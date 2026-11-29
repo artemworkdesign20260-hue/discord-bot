@@ -46,6 +46,8 @@ GENERATED_DISCORD_TOKEN = (
     os.getenv("GROX_BUILDER_DISCORD_TOKEN")
     or os.getenv("BUILDER_DISCORD_TOKEN")
 )
+if GENERATED_DISCORD_TOKEN is not None:
+    GENERATED_DISCORD_TOKEN = GENERATED_DISCORD_TOKEN.strip()
 
 # Dedicated database for Grox's own persistent order history.
 # This is deliberately separate from Bot 2's DATABASE_URL.
