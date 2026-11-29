@@ -979,10 +979,50 @@ FINAL_TZ: ...
 Якщо READY: YES — QUESTION залиш порожнім.
 """
 
-    result = await groq_request(
+    # Keep the first response metadata so a length-truncated answer can be
+    # continued instead of being discarded by groq_request().
+    generation = await groq_request(
         prompt,
-        max_output_tokens=3000
+        max_output_tokens=3000,
+        return_metadata=True,
     )
+    result = generation["content"]
+
+    # Continue only when Groq explicitly reports finish_reason="length".
+    # Each continuation receives the accumulated text and must return only
+    # the missing suffix, preventing the requirements stage from losing the
+    # already generated specification or restarting the order.
+    continuation_round = 0
+    max_continuations = 3
+    while generation.get("finish_reason") == "length" and continuation_round < max_continuations:
+        continuation_round += 1
+        continuation_prompt = f"""
+Попередня відповідь була обрізана лімітом токенів.
+Продовж її РІВНО з того місця, де вона обірвалася.
+Не повторюй жодного вже наявного тексту, не починай відповідь заново,
+не додавай пояснень або Markdown-огорож.
+Поверни лише відсутнє продовження, зберігаючи початковий формат READY / QUESTION / FINAL_TZ.
+
+ПОПЕРЕДНЯ ВІДПОВІДЬ:
+{result}
+"""
+        generation = await groq_request(
+            continuation_prompt,
+            max_output_tokens=2500,
+            return_metadata=True,
+        )
+        continuation = generation.get("content", "")
+        if not isinstance(continuation, str) or not continuation.strip():
+            raise RuntimeError(
+                "Groq не повернув продовження обрізаного технічного завдання."
+            )
+        result += continuation
+
+    if generation.get("finish_reason") == "length":
+        raise RuntimeError(
+            "Groq продовжував обрізати технічне завдання після "
+            f"{max_continuations} додаткових спроб; неповний результат відхилено."
+        )
 
     ready_match = re.search(
         r"READY\s*:\s*(YES|NO)",
