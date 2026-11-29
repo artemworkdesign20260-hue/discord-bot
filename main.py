@@ -996,19 +996,25 @@ FINAL_TZ: ...
     max_continuations = 3
     while generation.get("finish_reason") == "length" and continuation_round < max_continuations:
         continuation_round += 1
+        # Keep the follow-up prompt bounded so continuation calls still fit
+        # within the shared TPM budget, even after several chunks.
+        previous_tail = result[-6000:]
         continuation_prompt = f"""
+Початкове завдання та правила:
+{prompt}
+
 Попередня відповідь була обрізана лімітом токенів.
 Продовж її РІВНО з того місця, де вона обірвалася.
 Не повторюй жодного вже наявного тексту, не починай відповідь заново,
 не додавай пояснень або Markdown-огорож.
 Поверни лише відсутнє продовження, зберігаючи початковий формат READY / QUESTION / FINAL_TZ.
 
-ПОПЕРЕДНЯ ВІДПОВІДЬ:
-{result}
+КІНЕЦЬ ПОПЕРЕДНЬОЇ ВІДПОВІДІ (її початок уже збережено Grox):
+{previous_tail}
 """
         generation = await groq_request(
             continuation_prompt,
-            max_output_tokens=2500,
+            max_output_tokens=2200,
             return_metadata=True,
         )
         continuation = generation.get("content", "")
