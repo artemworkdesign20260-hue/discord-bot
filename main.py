@@ -1037,7 +1037,7 @@ FINAL_TZ: ...
     )
 
     question_match = re.search(
-        r"QUESTION\s*:\s*(.*?)(?=\nFINAL_TZ\s*:|\Z)",
+        r"QUESTION\s*:[ \t]*(.*?)(?=\nFINAL_TZ\s*:|\Z)",
         result,
         re.IGNORECASE | re.DOTALL
     )
