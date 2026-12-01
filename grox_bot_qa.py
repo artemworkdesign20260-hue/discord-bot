@@ -56,7 +56,8 @@ def _module_to_distribution(module):
         "OpenAI": "openai",
         "telegram": "python-telegram-bot",
     }
-    return aliases.get(module, re.sub(r"[-_.]+", "-", module).lower())
+    distribution = aliases.get(module, module)
+    return re.sub(r"[-_.]+", "-", distribution).lower()
 
 
 def validate_project_static(files, require_discord=False):
