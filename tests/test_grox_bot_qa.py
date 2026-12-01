@@ -50,7 +50,7 @@ class StaticProjectQATests(unittest.TestCase):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace(
             "TOKEN = os.getenv('DISCORD_TOKEN')",
-            "BOT_CREDENTIAL = 'MTEyMzQ1Njc4OTAxMjM0NTY3ODkw.abcd.abcdefghijklmnopqrstuv'",
+            "BOT_CREDENTIAL = 'MTEyMzQ1Njc4OTAxMjM0NTY3ODkw.abcdef.abcdefghijklmnopqrstuv'",
         )
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("секрет" in error or "токен" in error for error in errors))
