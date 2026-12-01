@@ -3,7 +3,7 @@ name: Grox QA self-tests
 on:
   push:
     branches:
-      - feat/pro-discord-bot-qa-20261201
+      - 'feat/pro-discord-bot-qa-20261201'
   pull_request:
     branches:
       - main
