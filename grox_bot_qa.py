@@ -12,7 +12,7 @@ _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?i)\b(?:bot_)?(?:discord_)?(?:token|api_key|secret|password)\s*=\s*(['"])(?!\s*(?:$|your_|replace_|changeme|example|none|null))[^'"]{12,}\1"""
 )
 _SECRET_VALUE_RE = re.compile(
-    r"""(?i)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|mfa\.[A-Za-z0-9_-]{20,})"""
+    r"""(?i)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,})"""
 )
 _DANGEROUS_CALLS = {"eval", "exec", "compile", "__import__"}
 _DANGEROUS_IMPORTS = {"subprocess", "pickle", "ctypes"}
