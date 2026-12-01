@@ -51,7 +51,10 @@ def _module_to_distribution(module):
         "yaml": "pyyaml",
         "discord": "discord.py",
         "playwright": "playwright",
-        "google": "google",
+        "google": "google-genai",
+        "Crypto": "pycryptodome",
+        "OpenAI": "openai",
+        "telegram": "python-telegram-bot",
     }
     return aliases.get(module, re.sub(r"[-_.]+", "-", module).lower())
 
