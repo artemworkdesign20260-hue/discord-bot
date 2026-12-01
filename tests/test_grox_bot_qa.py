@@ -61,6 +61,33 @@ class StaticProjectQATests(unittest.TestCase):
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("Gateway" in error for error in errors))
 
+    def test_detects_unfinished_placeholder_function(self):
+        files = self.valid_discord_project()
+        files["main.py"] += "\ndef unfinished_feature():\n    pass\n"
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("unfinished_feature" in error and "pass" in error for error in errors))
+
+    def test_detects_todo_marker(self):
+        files = self.valid_discord_project()
+        files["main.py"] += "\n# TODO: implement permission checks\n"
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("TODO" in error for error in errors))
+
+    def test_rejects_missing_readme(self):
+        files = self.valid_discord_project()
+        del files["README.md"]
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("README.md" in error for error in errors))
+
+    def test_rejects_missing_discord_token_environment_variable(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "TOKEN = os.getenv('DISCORD_TOKEN')",
+            "TOKEN = 'hardcoded-placeholder-token'",
+        )
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("DISCORD_TOKEN" in error for error in errors))
+
 
 if __name__ == "__main__":
     unittest.main()
