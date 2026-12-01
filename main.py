@@ -18,6 +18,8 @@ from discord.ext import commands
 
 from playwright.async_api import async_playwright
 
+from grox_bot_qa import validate_project_static
+
 
 
 # ============================================================
@@ -2585,8 +2587,15 @@ def validate_generated_project(
                 "У requirements.txt не вказана залежність discord.py або py-cord."
             )
 
+    # Extended deterministic QA: parse every Python file, verify imports against
+    # requirements, inspect credential handling and reject obvious unsafe or
+    # unfinished constructs. This inspects source only; it never executes it.
+    errors.extend(
+        validate_project_static(files, require_discord=require_discord)
+    )
+
     if not bot2 or not main_code:
-        return errors
+        return list(dict.fromkeys(errors))
 
     checks = [
         (r"import\s+discord|from\s+discord", "Discord.py"),
@@ -2632,7 +2641,9 @@ async def generate_software_project(client_task: str):
 
 ЗАГАЛЬНІ КРИТИЧНІ ВИМОГИ:
 - Реалізуй саме функції з ТЗ; код має бути робочим, не макетом.
-- Не залишай TODO, pass як заміну функціональності або фальшиві кнопки.
+- Не залишай TODO, FIXME, NotImplementedError, pass як заміну функціональності або фальшиві кнопки.
+- Перед поверненням результату самостійно проведи повний code review: звір кожну вимогу ТЗ з конкретною реалізацією, перевір усі команди, обробники подій, дозволи, intents, асинхронні задачі, обробку помилок, збереження даних і запуск. Виправ знайдене до відповіді.
+- Не стверджуй, що функція реалізована, якщо вона лише згадана в коментарі або README.
 - Проєкт повинен запускатися командою `python main.py`.
 - Створи health HTTP endpoint на `/`, який слухає PORT з environment variable та повертає JSON `{{"status":"ok","discord_ready":true}}` після підключення Discord та `false` до підключення; для Discord true дозволено лише після успішного підключення до Gateway.
 - Для Discord використовуй discord.py та читай токен тільки з DISCORD_TOKEN.
