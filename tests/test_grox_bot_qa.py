@@ -1,0 +1,66 @@
+import unittest
+
+from grox_bot_qa import validate_project_static
+
+
+class StaticProjectQATests(unittest.TestCase):
+    def valid_discord_project(self):
+        return {
+            "main.py": (
+                "import os\n"
+                "import discord\n"
+                "from discord.ext import commands\n"
+                "TOKEN = os.getenv('DISCORD_TOKEN')\n"
+                "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())\n"
+                "@bot.event\n"
+                "async def on_ready():\n"
+                "    print('connected')\n"
+                "if __name__ == '__main__':\n"
+                "    bot.run(TOKEN)\n"
+            ),
+            "requirements.txt": "discord.py\n",
+            "README.md": "Discord bot setup. Set DISCORD_TOKEN in Environment Variables.\n",
+        }
+
+    def test_accepts_basic_discord_project(self):
+        errors = validate_project_static(
+            self.valid_discord_project(), require_discord=True
+        )
+        self.assertEqual(errors, [])
+
+    def test_detects_syntax_error_in_any_python_file(self):
+        files = self.valid_discord_project()
+        files["helpers.py"] = "def broken(:\n    pass\n"
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("helpers.py" in error and "синтаксична" in error for error in errors))
+
+    def test_detects_missing_import_dependency(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace("import os\n", "import aiohttp\nimport os\n")
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("aiohttp" in error and "requirements.txt" in error for error in errors))
+
+    def test_detects_dangerous_import(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace("import os\n", "import os\nimport subprocess\n")
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("subprocess" in error for error in errors))
+
+    def test_detects_hardcoded_secret(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "TOKEN = os.getenv('DISCORD_TOKEN')",
+            "BOT_TOKEN = 'MTEyMzQ1Njc4OTAxMjM0NTY3ODkw.abcd.abcdefghijklmnopqrstuv'",
+        )
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("секрет" in error or "токен" in error for error in errors))
+
+    def test_detects_missing_discord_gateway_start(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace("    bot.run(TOKEN)\n", "    print('not started')\n")
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("Gateway" in error for error in errors))
+
+
+if __name__ == "__main__":
+    unittest.main()
