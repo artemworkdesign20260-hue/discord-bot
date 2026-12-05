@@ -142,6 +142,27 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
         self.assertIn('order.status = "UNSUPPORTED"', source)
         self.assertIn("Створення сайтів зараз вимкнене", source)
 
+    def test_order_limit_is_reserved_before_background_task_scheduling(self):
+        function = _function(self.tree, "on_message")
+        lines = _calls_with_line(function, "create_task")
+        self.assertEqual(len(lines), 1)
+        source = ast.get_source_segment(self.source, function)
+        self.assertLess(source.index("active_orders.add(message.id)"), source.index("asyncio.create_task"))
+        self.assertLess(source.index("active_clients[message.author.id] ="), source.index("asyncio.create_task"))
+
+    def test_process_order_does_not_double_count_reserved_order(self):
+        function = _function(self.tree, "process_order")
+        source = ast.get_source_segment(self.source, function)
+        self.assertNotIn("active_orders.add", source)
+        self.assertNotIn("active_clients[message.author.id] =", source)
+
+    def test_shutdown_awaits_order_tasks_before_database_close(self):
+        function = _function(self.tree, "main")
+        source = ast.get_source_segment(self.source, function)
+        self.assertIn("pending_order_tasks", source)
+        self.assertIn("asyncio.gather(*pending_order_tasks", source)
+        self.assertLess(source.index("asyncio.gather(*pending_order_tasks"), source.index("await close_database()"))
+
     def test_generation_failure_is_not_caught_before_publish(self):
         function = _function(self.tree, "build_and_deploy_software_bot")
         parents = {
