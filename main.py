@@ -791,6 +791,11 @@ async def _groq_request_unlocked(
                             error_message = api_error
                         else:
                             error_message = response_text or "порожня відповідь API"
+                        retry_after_header = response.headers.get("Retry-After")
+                        if retry_after_header:
+                            error_message = (
+                                f"{error_message} Retry-After: {retry_after_header}"
+                            )
                         error_message = redact_sensitive_text(str(error_message))
                         error_message = re.sub(
                             r"(?i)(bearer\s+)[^\s]+",
@@ -886,10 +891,15 @@ async def _groq_request_unlocked(
                 error,
                 (asyncio.TimeoutError, aiohttp.ClientError)
             ) or any(code in error_text for code in (
-                "413", "429", "rate limit", "resource exhausted", "503",
+                "413", "429", "rate limit", "resource exhausted",
                 "unavailable", "temporarily", "deadline", "timeout",
-                "overloaded", "service unavailable", "502", "504",
-            ))
+                "overloaded", "service unavailable", "502", "503", "504",
+            )) or bool(re.search(r"\\bhttp\\s+5\\d{2}\\b", error_text))
+
+            # Do not retry a 413 forever when the output budget is already
+            # at its configured minimum.
+            if "413" in error_text and payload["max_completion_tokens"] <= GROQ_MIN_COMPLETION_TOKENS:
+                temporary = False
             if not temporary:
                 print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
                 raise
@@ -897,12 +907,13 @@ async def _groq_request_unlocked(
                 break
             delay = min(60, (2 ** (attempt - 1)) + random.uniform(0.5, 2.0))
             retry_after_match = re.search(
-                r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s",
+                r"(?:try again in|retry after)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s|"
+                r"retry-after:\\s*([0-9]+(?:\\.[0-9]+)?)",
                 str(error),
                 re.IGNORECASE,
             )
             if retry_after_match:
-                provider_delay = float(retry_after_match.group(1))
+                provider_delay = float(retry_after_match.group(1) or retry_after_match.group(2))
                 delay = max(delay, provider_delay + random.uniform(0.25, 0.75))
             delay = min(120, delay)
             print(f"[GROQ] Тимчасова помилка. Повтор через {delay:.1f}s...")
