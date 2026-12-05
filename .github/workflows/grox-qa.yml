@@ -19,7 +19,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install runtime dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt ruff
+      - name: Run static lint checks
+        run: ruff check --select F,E4,E7,E9 main.py grox_bot_qa.py tests
       - name: Compile Grox QA code
         run: python -m py_compile main.py grox_bot_qa.py
       - name: Import Grox with isolated CI configuration
