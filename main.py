@@ -287,6 +287,7 @@ class Order:
 
 orders: dict[int, Order] = {}
 active_orders: set[int] = set()
+order_tasks: set[asyncio.Task] = set()
 
 # Number of currently open orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
@@ -3690,17 +3691,6 @@ async def process_order(
     if message.author.id != GROX_OWNER_ID:
         return
 
-    if message.id in active_orders:
-        return
-
-    active_orders.add(
-        message.id
-    )
-
-    active_clients[message.author.id] = (
-        active_clients.get(message.author.id, 0) + 1
-    )
-
     try:
         # ====================================================
         # CREATE ORDER
@@ -4204,17 +4194,23 @@ async def on_message(
             pass
         return
 
+    # Reserve synchronously before scheduling the coroutine. Without this,
+    # simultaneous on_message handlers can all pass the limit check before
+    # their process_order tasks increment active_clients.
+    active_orders.add(message.id)
+    active_clients[message.author.id] = (
+        active_clients.get(message.author.id, 0) + 1
+    )
+
     print(
         f"[ORDER DETECTED] user_id={message.author.id} "
         f"message_id={message.id} "
         f"message_length={len(message.content)}"
     )
 
-    asyncio.create_task(
-        process_order(
-            message
-        )
-    )
+    task = asyncio.create_task(process_order(message))
+    order_tasks.add(task)
+    task.add_done_callback(order_tasks.discard)
 
 
 # ============================================================
@@ -4382,6 +4378,16 @@ async def main():
         discord_ready = False
         if not bot.is_closed():
             await bot.close()
+
+        # Order listeners are independent asyncio tasks. Cancel and await
+        # them before closing PostgreSQL so their finally blocks can persist
+        # the interrupted order state safely.
+        pending_order_tasks = list(order_tasks)
+        for task in pending_order_tasks:
+            task.cancel()
+        if pending_order_tasks:
+            await asyncio.gather(*pending_order_tasks, return_exceptions=True)
+
         await health_runner.cleanup()
         await close_database()
 
