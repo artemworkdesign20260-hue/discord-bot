@@ -63,7 +63,7 @@ Grox ignores messages from every Discord account except the configured owner ID.
 
 ## Render deployment
 
-- Build command: pip install -r requirements.txt && playwright install chromium
+- Build command: pip install -r requirements.txt
 - Start command: python main.py
 - Liveness endpoints: / and /healthz
 - Readiness endpoint: /readyz
