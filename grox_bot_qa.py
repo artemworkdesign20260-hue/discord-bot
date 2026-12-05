@@ -307,3 +307,86 @@ def select_repair_targets(files, validation_errors, truncated_target=None):
         add("main.py")
 
     return targets
+
+
+async def repair_project_until_valid(
+    files,
+    validation_errors,
+    *,
+    request_repair,
+    extract_files,
+    validate_files,
+    max_rounds=3,
+    initial_result="",
+    initial_truncated=False,
+):
+    """Run a bounded repair/validation cycle; return only a fully valid project."""
+    working_files = dict(files or {})
+    errors = list(validation_errors or [])
+    if initial_truncated:
+        errors.append(
+            "Groq обрізав первинну відповідь за лімітом токенів; "
+            "потрібне повне виправлення."
+        )
+
+    repair_round = 0
+    while errors and repair_round < max_rounds:
+        repair_round += 1
+        truncated_target = None
+        if repair_round == 1 and initial_truncated:
+            marker = re.compile(
+                r"(?im)^\\s*===\\s*FILE\\s*:\\s*"
+                r"(main\\.py|requirements\\.txt|README\\.md)\\s*===\\s*$"
+            )
+            found = list(marker.finditer(initial_result or ""))
+            truncated_target = found[-1].group(1) if found else "main.py"
+
+        targets = select_repair_targets(
+            working_files, errors, truncated_target=truncated_target
+        )
+        try:
+            response = await request_repair(
+                targets, dict(working_files), list(errors), repair_round, max_rounds
+            )
+        except Exception as exc:
+            errors.append(
+                f"Раунд виправлення {repair_round}: запит до Groq не виконано "
+                f"({type(exc).__name__})."
+            )
+            continue
+
+        content = response.get("content", "") if isinstance(response, dict) else ""
+        truncated = (
+            response.get("finish_reason") == "length"
+            if isinstance(response, dict) else True
+        )
+        repaired_files = extract_files(content)
+        missing = [
+            name for name in targets
+            if not repaired_files.get(name, "").strip()
+        ]
+        if truncated or missing:
+            problems = []
+            if truncated:
+                problems.append("Groq обрізав відповідь за лімітом токенів")
+            if missing:
+                problems.append(
+                    "Groq не повернув повні цільові файли: " + ", ".join(missing)
+                )
+            errors.extend(
+                f"Раунд виправлення {repair_round}: {problem}."
+                for problem in problems
+            )
+            continue
+
+        working_files.update({name: repaired_files[name] for name in targets})
+        errors = list(validate_files(working_files) or [])
+
+    if errors:
+        raise RuntimeError(
+            f"Вичерпано {max_rounds} раунди виправлення; "
+            "проєкт не пройшов фінальну перевірку; файли НЕ опубліковано:\n- "
+            + "\n- ".join(errors)
+        )
+    return working_files
+
