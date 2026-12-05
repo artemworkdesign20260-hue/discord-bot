@@ -1,6 +1,6 @@
 import unittest
 
-from grox_bot_qa import validate_project_static
+from grox_bot_qa import select_repair_targets, validate_project_static
 
 
 class StaticProjectQATests(unittest.TestCase):
@@ -88,6 +88,29 @@ class StaticProjectQATests(unittest.TestCase):
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("DISCORD_TOKEN" in error for error in errors))
 
+
+    def test_selects_helper_file_that_failed_static_qa(self):
+        files = {
+            'main.py': 'import os\\n',
+            'helpers.py': 'def helper():\\n    pass\\n',
+            'requirements.txt': '',
+            'README.md': '',
+        }
+        targets = select_repair_targets(files, ['helpers.py: syntax error'])
+        self.assertIn('helpers.py', targets)
+        self.assertIn('requirements.txt', targets)
+        self.assertIn('README.md', targets)
+        self.assertNotIn('main.py', targets)
+
+    def test_selects_multiple_failed_python_modules(self):
+        files = {'main.py': 'pass', 'helpers.py': 'pass', 'cogs/moderation.py': 'pass', 'requirements.txt': 'discord.py', 'README.md': 'Discord'}
+        targets = select_repair_targets(files, ['helpers.py: unsafe import', 'cogs/moderation.py: placeholder'])
+        self.assertEqual(targets, ['helpers.py', 'cogs/moderation.py'])
+
+    def test_selects_truncated_file(self):
+        files = {'main.py': 'pass', 'requirements.txt': 'discord.py', 'README.md': 'Discord'}
+        targets = select_repair_targets(files, ['Groq truncated'], truncated_target='README.md')
+        self.assertEqual(targets, ['README.md'])
 
 if __name__ == "__main__":
     unittest.main()
