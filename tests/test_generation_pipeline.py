@@ -126,6 +126,68 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
         self.assertIn('order.status = "UNSUPPORTED"', source)
         self.assertIn("Створення сайтів зараз вимкнене", source)
 
+    def test_generated_projects_never_receive_grox_groq_key(self):
+        function = _function(self.tree, "build_and_deploy_software_bot")
+        source = ast.get_source_segment(self.source, function)
+        self.assertIn("GENERATED_GROQ_API_KEY", source)
+        self.assertIn('render_env["GROQ_API_KEY"] = GENERATED_GROQ_API_KEY', source)
+        self.assertNotIn('render_env["GROQ_API_KEY"] = GROQ_API_KEY', source)
+
+    def test_groq_key_detection_ignores_docs_but_detects_environment_reads(self):
+        function = _function(self.tree, "project_requires_groq_api_key")
+        namespace = {"ast": ast}
+        module = ast.Module(body=[function], type_ignores=[])
+        exec(compile(module, "<groq-key-helper>", "exec"), namespace)
+        check = namespace["project_requires_groq_api_key"]
+        self.assertFalse(check({
+            "main.py": "# GROQ_API_KEY is mentioned here\nprint('hello')",
+            "README.md": "Set GROQ_API_KEY if needed",
+        }))
+        self.assertTrue(check({"main.py": "import os\nkey = os.getenv('GROQ_API_KEY')"}))
+        self.assertTrue(check({"main.py": "import os\nkey = os.environ['GROQ_API_KEY']"}))
+
+    def test_discord_builder_token_fingerprint_prevents_reuse(self):
+        import hashlib
+        from types import SimpleNamespace
+        fingerprint = hashlib.sha256(b"test-token").hexdigest()
+        namespace = {
+            "hashlib": hashlib,
+            "orders": {
+                1001: SimpleNamespace(order_id=1001, builder_token_fingerprint=fingerprint)
+            },
+        }
+        functions = [
+            _function(self.tree, "discord_token_fingerprint"),
+            _function(self.tree, "builder_token_already_used"),
+        ]
+        exec(compile(ast.Module(body=functions, type_ignores=[]), "<token-guard>", "exec"), namespace)
+        self.assertTrue(namespace["builder_token_already_used"]("test-token", current_order_id=1002))
+        self.assertFalse(namespace["builder_token_already_used"]("test-token", current_order_id=1001))
+        self.assertFalse(namespace["builder_token_already_used"]("different-token", current_order_id=1002))
+
+    def test_builder_token_is_reserved_before_render_creation(self):
+        function = _function(self.tree, "build_and_deploy_software_bot")
+        fingerprint = _calls_with_line(function, "discord_token_fingerprint")
+        render = _calls_with_line(function, "deploy_project_to_render")
+        save = _calls_with_line(function, "save_order")
+        self.assertTrue(fingerprint)
+        self.assertTrue(render)
+        self.assertLess(fingerprint[0], render[0])
+        self.assertTrue(any(line < render[0] for line in save))
+
+    def test_website_requests_are_not_sent_to_legacy_site_pipeline(self):
+        function = _function(self.tree, "process_order")
+        website_calls = [
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "generate_test_and_fix_website"
+        ]
+        self.assertFalse(website_calls)
+        source = ast.get_source_segment(self.source, function)
+        self.assertIn('order.status = "UNSUPPORTED"', source)
+        self.assertIn("Створення сайтів зараз вимкнене", source)
+
     def test_generation_failure_is_not_caught_before_publish(self):
         function = _function(self.tree, "build_and_deploy_software_bot")
         parents = {
