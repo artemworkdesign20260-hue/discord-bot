@@ -864,6 +864,7 @@ async def _groq_request_unlocked(
 
             # A 413 from Groq can mean the reserved completion budget would
             # exceed TPM. Reduce the output reservation before retrying.
+            reduced_413_this_attempt = False
             if "413" in error_text and payload["max_completion_tokens"] > GROQ_MIN_COMPLETION_TOKENS:
                 requested_match = re.search(r"Requested\s+(\d+)", str(error), re.IGNORECASE)
                 limit_match = re.search(r"Limit\s+(\d+)", str(error), re.IGNORECASE)
@@ -880,6 +881,7 @@ async def _groq_request_unlocked(
                     GROQ_MIN_COMPLETION_TOKENS,
                     min(payload["max_completion_tokens"] - 1, reduced),
                 )
+                reduced_413_this_attempt = True
                 print(
                     "[GROQ] HTTP 413: reduced max_completion_tokens to "
                     f"{payload['max_completion_tokens']} and will retry."
@@ -898,7 +900,11 @@ async def _groq_request_unlocked(
 
             # Do not retry a 413 forever when the output budget is already
             # at its configured minimum.
-            if "413" in error_text and payload["max_completion_tokens"] <= GROQ_MIN_COMPLETION_TOKENS:
+            if (
+                "413" in error_text
+                and payload["max_completion_tokens"] <= GROQ_MIN_COMPLETION_TOKENS
+                and not reduced_413_this_attempt
+            ):
                 temporary = False
             if not temporary:
                 print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
