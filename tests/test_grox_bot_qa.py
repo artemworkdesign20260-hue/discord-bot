@@ -95,6 +95,14 @@ class StaticProjectQATests(unittest.TestCase):
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("секрет" in error or "токен" in error for error in errors))
 
+    def test_rejects_gateway_call_inside_unused_function(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "    bot.run(TOKEN)\\n", "    pass\\n"
+        ) + "\\ndef unused_startup():\\n    bot.run(TOKEN)\\n"
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("Gateway" in error for error in errors))
+
     def test_detects_missing_discord_gateway_start(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace("    bot.run(TOKEN)\n", "    print('not started')\n")
