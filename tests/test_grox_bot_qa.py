@@ -226,6 +226,64 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requested, ["README.md"])
         self.assertIn("Discord setup", repaired["README.md"])
 
+    async def test_groq_request_failure_retries_same_target_file(self):
+        calls = []
+
+        async def request_repair(targets, current, errors, round_no, max_rounds):
+            calls.append((list(targets), round_no))
+            if round_no == 1:
+                raise TimeoutError("temporary")
+            return {
+                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "finish_reason": "stop",
+            }
+
+        repaired = await repair_project_until_valid(
+            {
+                "main.py": "print('main')",
+                "helpers.py": "broken",
+                "requirements.txt": "discord.py",
+                "README.md": "Discord setup",
+            },
+            ["helpers.py: syntax error"],
+            request_repair=request_repair,
+            extract_files=self.extract_one_file,
+            validate_files=lambda project: [] if "return 42" in project["helpers.py"] else ["helpers.py: syntax error"],
+            max_rounds=3,
+        )
+        self.assertEqual(calls, [(["helpers.py"], 1), (["helpers.py"], 2)])
+        self.assertIn("return 42", repaired["helpers.py"])
+
+    async def test_truncated_repair_retries_same_target_without_merging_partial_file(self):
+        calls = []
+
+        async def request_repair(targets, current, errors, round_no, max_rounds):
+            calls.append((list(targets), current["helpers.py"], round_no))
+            return {
+                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "finish_reason": "length" if round_no == 1 else "stop",
+            }
+
+        repaired = await repair_project_until_valid(
+            {
+                "main.py": "print('main')",
+                "helpers.py": "broken",
+                "requirements.txt": "discord.py",
+                "README.md": "Discord setup",
+            },
+            ["helpers.py: syntax error"],
+            request_repair=request_repair,
+            extract_files=self.extract_one_file,
+            validate_files=lambda project: [] if "return 42" in project["helpers.py"] else ["helpers.py: syntax error"],
+            max_rounds=3,
+        )
+        self.assertEqual(calls[0][0], ["helpers.py"])
+        self.assertEqual(calls[0][1], "broken")
+        self.assertEqual(calls[1][0], ["helpers.py"])
+        self.assertEqual(calls[1][1], "broken")
+        self.assertIn("return 42", repaired["helpers.py"])
+
+
 
 if __name__ == "__main__":
     unittest.main()
