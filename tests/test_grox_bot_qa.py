@@ -95,6 +95,31 @@ class StaticProjectQATests(unittest.TestCase):
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("секрет" in error or "токен" in error for error in errors))
 
+    def test_accepts_async_main_with_awaited_discord_start(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "import os\n", "import asyncio\nimport os\n"
+        ).replace(
+            "if __name__ == '__main__':\n    bot.run(TOKEN)",
+            "async def main():\n    await bot.start(TOKEN)\n"
+            "if __name__ == '__main__':\n    asyncio.run(main())",
+        )
+        self.assertEqual(
+            validate_project_static(files, require_discord=True), []
+        )
+
+    def test_rejects_unrelated_imported_bot_class_as_discord_client(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "from discord.ext import commands",
+            "from unrelated_lib import Bot",
+        ).replace(
+            "commands.Bot(", "Bot("
+        )
+        files["requirements.txt"] += "unrelated-lib\n"
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("Discord Bot/Client" in error for error in errors))
+
     def test_rejects_gateway_call_inside_unused_function(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace(
