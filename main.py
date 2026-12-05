@@ -38,11 +38,6 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 
-# Optional Telegram credentials passed to generated Telegram projects.
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-TELEGRAM_API_ID = os.getenv("TELEGRAM_API_ID")
-TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH")
-
 # Token for a generated Discord bot (for example Grox Builder).
 # Never hardcode it or put it into GitHub; Grox passes it to Render as an env var.
 GENERATED_DISCORD_TOKEN = (
@@ -4241,7 +4236,8 @@ async def start_health_server():
     runner = web.AppRunner(app)
     await runner.setup()
 
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    # Render's public web-service runtime requires binding to all interfaces.
+    site = web.TCPSite(runner, "0.0.0.0", PORT)  # nosec B104
     await site.start()
 
     print(f"[HEALTH] Server listening on 0.0.0.0:{PORT}")
