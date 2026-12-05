@@ -89,6 +89,48 @@ class StaticProjectQATests(unittest.TestCase):
         self.assertTrue(any("DISCORD_TOKEN" in error for error in errors))
 
 
+    def test_accepts_os_environ_get_for_discord_token(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "os.getenv('DISCORD_TOKEN')",
+            "os.environ.get('DISCORD_TOKEN')",
+        )
+        self.assertEqual(
+            validate_project_static(files, require_discord=True), []
+        )
+
+    def test_accepts_aliased_getenv_and_constant_token_name(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "import os\\n", "from os import getenv as read_env\\n"
+        ).replace(
+            "os.getenv('DISCORD_TOKEN')",
+            "TOKEN_ENV = 'DISCORD_TOKEN'\\nTOKEN = read_env(TOKEN_ENV)",
+        )
+        self.assertEqual(
+            validate_project_static(files, require_discord=True), []
+        )
+
+    def test_accepts_aliased_discord_bot_constructor(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "from discord.ext import commands",
+            "from discord.ext.commands import Bot as DiscordBot",
+        ).replace(
+            "commands.Bot(", "DiscordBot("
+        )
+        self.assertEqual(
+            validate_project_static(files, require_discord=True), []
+        )
+
+    def test_rejects_unrelated_run_call_as_discord_gateway_start(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "bot.run(TOKEN)", "runner.run()"
+        )
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("Gateway" in error for error in errors))
+
     def test_selects_helper_file_that_failed_static_qa(self):
         files = {
             'main.py': 'import os\\n',
