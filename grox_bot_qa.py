@@ -138,7 +138,14 @@ def _discord_client_facts(tree):
     """Return whether a Discord client is constructed and its gateway is started."""
     discord_modules = {"discord"}
     commands_modules = {"commands"}
-    constructor_names = {"Bot", "Client", "AutoShardedBot", "AutoShardedClient"}
+    discord_constructor_exports = {
+        "Bot", "Client", "AutoShardedBot", "AutoShardedClient"
+    }
+    # Only trust unqualified constructor names when they are explicitly
+    # imported from a Discord module. A random third-party Bot class must
+    # never satisfy the Discord-client check.
+
+    imported_discord_constructors = set()
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -155,16 +162,19 @@ def _discord_client_facts(tree):
                         commands_modules.add(alias.asname or "commands")
             if module.startswith("discord"):
                 for alias in node.names:
-                    if alias.name in constructor_names:
-                        constructor_names.add(alias.asname or alias.name)
+                    if alias.name in discord_constructor_exports:
+                        discord_modules.add(alias.asname or alias.name)
+                        # Imported class aliases are recognized as constructors,
+                        # but kept separate from module aliases.
+                        imported_discord_constructors.add(alias.asname or alias.name)
 
     def is_constructor(call):
         if not isinstance(call, ast.Call):
             return False
         function = call.func
         if isinstance(function, ast.Name):
-            return function.id in constructor_names
-        if isinstance(function, ast.Attribute) and function.attr in constructor_names:
+            return function.id in imported_discord_constructors
+        if isinstance(function, ast.Attribute) and function.attr in discord_constructor_exports:
             receiver = function.value
             if isinstance(receiver, ast.Name):
                 return receiver.id in discord_modules | commands_modules
