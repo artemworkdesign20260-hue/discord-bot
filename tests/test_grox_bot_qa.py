@@ -253,7 +253,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         async def request_repair(targets, current, errors, round_no, max_rounds):
             calls.append((list(targets), list(errors)))
             return {
-                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "content": "===FILE: helpers.py===\ndef helper():\n    return 42",
                 "finish_reason": "stop",
             }
 
