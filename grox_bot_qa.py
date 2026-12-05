@@ -294,6 +294,12 @@ def select_repair_targets(files, validation_errors, truncated_target=None):
             if path in available:
                 add(path)
 
+        # Import/dependency diagnostics are project-level, but the repair
+        # belongs in requirements.txt rather than main.py. Otherwise Groq
+        # repeatedly edits valid source code and cannot resolve the failure.
+        if "не має очевидної залежності в requirements.txt" in message:
+            add("requirements.txt")
+
         # Also recognize required-file diagnostics, even if they are absent.
         for name in required:
             if name in message:
