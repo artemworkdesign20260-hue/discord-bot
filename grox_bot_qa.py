@@ -265,3 +265,45 @@ def validate_project_static(files, require_discord=False):
 
     # Deduplicate identical diagnostics while preserving deterministic order.
     return list(dict.fromkeys(errors))
+
+
+def select_repair_targets(files, validation_errors, truncated_target=None):
+    """Select every existing or required file implicated by QA diagnostics."""
+    available = set((files or {}).keys())
+    targets = []
+
+    def add(name):
+        if name and name not in targets:
+            targets.append(name)
+
+    # Required project files must be repairable even when absent.
+    required = ("main.py", "requirements.txt", "README.md")
+    for name in required:
+        if not (files or {}).get(name, "").strip():
+            add(name)
+
+    for error in validation_errors or []:
+        message = str(error)
+
+        # File-scoped diagnostics from the AST/static scanner, including helpers
+        # and nested Python modules, must repair the actual file that failed.
+        match = re.match(r"^\\s*([^:\\n]+\\.py):", message)
+        if match:
+            path = match.group(1).strip()
+            if path in available:
+                add(path)
+
+        # Also recognize required-file diagnostics, even if they are absent.
+        for name in required:
+            if name in message:
+                add(name)
+
+    if truncated_target in required:
+        add(truncated_target)
+
+    # Some project-level checks do not name a source file. In that case,
+    # request main.py as the conservative default rather than an empty repair.
+    if not targets:
+        add("main.py")
+
+    return targets
