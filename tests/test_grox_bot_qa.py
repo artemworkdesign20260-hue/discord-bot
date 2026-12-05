@@ -268,19 +268,19 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
     def valid_discord_project(self):
         return {
             "main.py": (
-                "import os\\n"
-                "import discord\\n"
-                "from discord.ext import commands\\n"
-                "TOKEN = os.getenv('DISCORD_TOKEN')\\n"
-                "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())\\n"
-                "@bot.event\\n"
-                "async def on_ready():\\n"
-                "    print('connected')\\n"
-                "if __name__ == '__main__':\\n"
-                "    bot.run(TOKEN)\\n"
+                "import os\n"
+                "import discord\n"
+                "from discord.ext import commands\n"
+                "TOKEN = os.getenv('DISCORD_TOKEN')\n"
+                "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())\n"
+                "@bot.event\n"
+                "async def on_ready():\n"
+                "    print('connected')\n"
+                "if __name__ == '__main__':\n"
+                "    bot.run(TOKEN)\n"
             ),
-            "requirements.txt": "discord.py\\n",
-            "README.md": "Discord bot setup. Set DISCORD_TOKEN in Environment Variables.\\n",
+            "requirements.txt": "discord.py\n",
+            "README.md": "Discord bot setup. Set DISCORD_TOKEN in Environment Variables.\n",
         }
 
     def extract_main_file(self, raw):
@@ -532,7 +532,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_broken_discord_project_is_repaired_by_mocked_groq_and_revalidated(self):
         files = self.valid_discord_project()
-        files["main.py"] = "import discord\\nbot = (\\n"
+        files["main.py"] = "import discord\nbot = (\n"
         original_main = files["main.py"]
         calls = []
 
@@ -541,7 +541,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(current["main.py"], original_main)
             self.assertTrue(any("синтаксична помилка" in error for error in errors))
             return {
-                "content": "===FILE: main.py===\\n" + self.valid_discord_project()["main.py"],
+                "content": "===FILE: main.py===\n" + self.valid_discord_project()["main.py"],
                 "finish_reason": "stop",
             }
 
@@ -565,14 +565,14 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_broken_discord_project_failing_three_repairs_is_rejected(self):
         files = self.valid_discord_project()
-        files["main.py"] = "import discord\\nbot = (\\n"
+        files["main.py"] = "import discord\nbot = (\n"
         original_files = dict(files)
         calls = []
 
         async def mocked_groq(targets, current, errors, round_no, max_rounds):
             calls.append(round_no)
             return {
-                "content": "===FILE: main.py===\\nimport discord\\nbot = (\\n",
+                "content": "===FILE: main.py===\nimport discord\nbot = (\n",
                 "finish_reason": "stop",
             }
 
