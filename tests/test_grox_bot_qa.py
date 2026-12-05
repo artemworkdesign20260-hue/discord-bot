@@ -265,6 +265,30 @@ class StaticProjectQATests(unittest.TestCase):
 
 
 class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
+    def valid_discord_project(self):
+        return {
+            "main.py": (
+                "import os\\n"
+                "import discord\\n"
+                "from discord.ext import commands\\n"
+                "TOKEN = os.getenv('DISCORD_TOKEN')\\n"
+                "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())\\n"
+                "@bot.event\\n"
+                "async def on_ready():\\n"
+                "    print('connected')\\n"
+                "if __name__ == '__main__':\\n"
+                "    bot.run(TOKEN)\\n"
+            ),
+            "requirements.txt": "discord.py\\n",
+            "README.md": "Discord bot setup. Set DISCORD_TOKEN in Environment Variables.\\n",
+        }
+
+    def extract_main_file(self, raw):
+        marker = "===FILE: main.py==="
+        if marker not in raw:
+            return {}
+        return {"main.py": raw.split(marker, 1)[1].strip()}
+
     def extract_one_file(self, raw):
         marker = "===FILE: helpers.py==="
         if marker not in raw:
@@ -472,7 +496,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         async def request_repair(targets, current, errors, round_no, max_rounds):
             calls.append((list(targets), current["helpers.py"], round_no))
             return {
-                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "content": "===FILE: helpers.py===\ndef helper():\n    return 42",
                 "finish_reason": "stop",
             }
 
@@ -504,6 +528,67 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(len(extraction_calls), 2)
         self.assertIn("return 42", repaired["helpers.py"])
+
+
+    async def test_broken_discord_project_is_repaired_by_mocked_groq_and_revalidated(self):
+        files = self.valid_discord_project()
+        files["main.py"] = "import discord\\nbot = (\\n"
+        original_main = files["main.py"]
+        calls = []
+
+        async def mocked_groq(targets, current, errors, round_no, max_rounds):
+            calls.append((list(targets), list(errors), round_no))
+            self.assertEqual(current["main.py"], original_main)
+            self.assertTrue(any("синтаксична помилка" in error for error in errors))
+            return {
+                "content": "===FILE: main.py===\\n" + self.valid_discord_project()["main.py"],
+                "finish_reason": "stop",
+            }
+
+        repaired = await repair_project_until_valid(
+            files,
+            [],
+            request_repair=mocked_groq,
+            extract_files=self.extract_main_file,
+            validate_files=lambda project: validate_project_static(
+                project, require_discord=True
+            ),
+            max_rounds=3,
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], ["main.py"])
+        self.assertEqual(calls[0][2], 1)
+        self.assertEqual(
+            validate_project_static(repaired, require_discord=True), []
+        )
+        self.assertEqual(files["main.py"], original_main)
+
+    async def test_broken_discord_project_failing_three_repairs_is_rejected(self):
+        files = self.valid_discord_project()
+        files["main.py"] = "import discord\\nbot = (\\n"
+        original_files = dict(files)
+        calls = []
+
+        async def mocked_groq(targets, current, errors, round_no, max_rounds):
+            calls.append(round_no)
+            return {
+                "content": "===FILE: main.py===\\nimport discord\\nbot = (\\n",
+                "finish_reason": "stop",
+            }
+
+        with self.assertRaisesRegex(RuntimeError, "НЕ опубліковано"):
+            await repair_project_until_valid(
+                files,
+                [],
+                request_repair=mocked_groq,
+                extract_files=self.extract_main_file,
+                validate_files=lambda project: validate_project_static(
+                    project, require_discord=True
+                ),
+                max_rounds=3,
+            )
+        self.assertEqual(calls, [1, 2, 3])
+        self.assertEqual(files, original_files)
 
     async def test_valid_initial_project_returns_without_calling_groq(self):
         async def unexpected_repair(*args, **kwargs):
