@@ -130,6 +130,18 @@ class StaticProjectQATests(unittest.TestCase):
             validate_project_static(files, require_discord=True), []
         )
 
+    def test_accepts_aliased_discord_commands_module(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "from discord.ext import commands",
+            "import discord.ext.commands as cmd",
+        ).replace(
+            "commands.Bot(", "cmd.Bot("
+        )
+        self.assertEqual(
+            validate_project_static(files, require_discord=True), []
+        )
+
     def test_rejects_unrelated_run_call_as_discord_gateway_start(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace(
