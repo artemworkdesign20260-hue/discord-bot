@@ -247,6 +247,36 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][2], 1)
         self.assertIn("return 42", repaired["helpers.py"])
 
+    async def test_initial_project_is_revalidated_even_without_supplied_errors(self):
+        calls = []
+
+        async def request_repair(targets, current, errors, round_no, max_rounds):
+            calls.append((list(targets), list(errors)))
+            return {
+                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "finish_reason": "stop",
+            }
+
+        def validate(project):
+            return [] if "return 42" in project["helpers.py"] else ["helpers.py: syntax error"]
+
+        repaired = await repair_project_until_valid(
+            {
+                "main.py": "print('main')",
+                "helpers.py": "def helper(:",
+                "requirements.txt": "discord.py",
+                "README.md": "Discord setup",
+            },
+            [],
+            request_repair=request_repair,
+            extract_files=self.extract_one_file,
+            validate_files=validate,
+            max_rounds=2,
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], ["helpers.py"])
+        self.assertIn("return 42", repaired["helpers.py"])
+
     async def test_unresolved_error_after_max_rounds_raises_and_returns_no_project(self):
         calls = []
 
