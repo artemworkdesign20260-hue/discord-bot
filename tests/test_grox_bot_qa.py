@@ -1,6 +1,6 @@
 import unittest
 
-from grox_bot_qa import select_repair_targets, validate_project_static
+from grox_bot_qa import repair_project_until_valid, select_repair_targets, validate_project_static
 
 
 class StaticProjectQATests(unittest.TestCase):
@@ -111,6 +111,121 @@ class StaticProjectQATests(unittest.TestCase):
         files = {'main.py': 'pass', 'requirements.txt': 'discord.py', 'README.md': 'Discord'}
         targets = select_repair_targets(files, ['Groq truncated'], truncated_target='README.md')
         self.assertEqual(targets, ['README.md'])
+
+
+class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
+    def extract_one_file(self, raw):
+        marker = "===FILE: helpers.py==="
+        if marker not in raw:
+            return {}
+        return {"helpers.py": raw.split(marker, 1)[1].strip()}
+
+    async def test_repair_is_requested_and_revalidated_until_valid(self):
+        calls = []
+        files = {
+            "main.py": "print('main')",
+            "helpers.py": "def helper(:",
+            "requirements.txt": "discord.py",
+            "README.md": "Discord setup",
+        }
+
+        async def request_repair(targets, current, errors, round_no, max_rounds):
+            calls.append((targets, errors, round_no))
+            return {
+                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "finish_reason": "stop",
+            }
+
+        def validate(project):
+            return [] if "return 42" in project["helpers.py"] else ["helpers.py: syntax error"]
+
+        repaired = await repair_project_until_valid(
+            files, ["helpers.py: syntax error"],
+            request_repair=request_repair,
+            extract_files=self.extract_one_file,
+            validate_files=validate,
+            max_rounds=3,
+        )
+        self.assertEqual(calls[0][0], ["helpers.py"])
+        self.assertEqual(calls[0][2], 1)
+        self.assertIn("return 42", repaired["helpers.py"])
+
+    async def test_unresolved_error_after_max_rounds_raises_and_returns_no_project(self):
+        calls = []
+
+        async def request_repair(targets, current, errors, round_no, max_rounds):
+            calls.append(round_no)
+            return {
+                "content": "===FILE: helpers.py===\\ndef helper(:",
+                "finish_reason": "stop",
+            }
+
+        with self.assertRaisesRegex(RuntimeError, "НЕ опубліковано"):
+            await repair_project_until_valid(
+                {
+                    "main.py": "print('main')",
+                    "helpers.py": "def helper(:",
+                    "requirements.txt": "discord.py",
+                    "README.md": "Discord setup",
+                },
+                ["helpers.py: syntax error"],
+                request_repair=request_repair,
+                extract_files=self.extract_one_file,
+                validate_files=lambda project: ["helpers.py: syntax error"],
+                max_rounds=3,
+            )
+        self.assertEqual(calls, [1, 2, 3])
+
+    async def test_partial_repair_response_is_never_accepted(self):
+        calls = []
+
+        async def request_repair(targets, current, errors, round_no, max_rounds):
+            calls.append(round_no)
+            return {"content": "Here is an explanation, no file marker", "finish_reason": "stop"}
+
+        with self.assertRaises(RuntimeError):
+            await repair_project_until_valid(
+                {
+                    "main.py": "print('main')",
+                    "helpers.py": "broken",
+                    "requirements.txt": "discord.py",
+                    "README.md": "Discord setup",
+                },
+                ["helpers.py: syntax error"],
+                request_repair=request_repair,
+                extract_files=self.extract_one_file,
+                validate_files=lambda project: [],
+                max_rounds=2,
+            )
+        self.assertEqual(calls, [1, 2])
+
+    async def test_truncated_initial_response_targets_last_started_file(self):
+        requested = []
+
+        async def request_repair(targets, current, errors, round_no, max_rounds):
+            requested.extend(targets)
+            return {
+                "content": "===FILE: README.md===\\nDiscord setup with environment variables",
+                "finish_reason": "stop",
+            }
+
+        repaired = await repair_project_until_valid(
+            {
+                "main.py": "print('main')",
+                "requirements.txt": "discord.py",
+                "README.md": "partial",
+            },
+            [],
+            request_repair=request_repair,
+            extract_files=lambda raw: {"README.md": raw.split("===FILE: README.md===", 1)[1].strip()},
+            validate_files=lambda project: [],
+            max_rounds=2,
+            initial_result="===FILE: main.py===\\nprint('main')\\n===FILE: README.md===\\npartial",
+            initial_truncated=True,
+        )
+        self.assertEqual(requested, ["README.md"])
+        self.assertIn("Discord setup", repaired["README.md"])
+
 
 if __name__ == "__main__":
     unittest.main()
