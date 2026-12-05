@@ -55,6 +55,15 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
         self.assertLess(generation[0], min(github_writes))
         self.assertLess(max(github_writes), render_creates[0])
 
+    def test_groq_retry_handles_retry_after_server_errors_and_413_floor(self):
+        function = _function(self.tree, "_groq_request_unlocked")
+        source = ast.get_source_segment(self.source, function)
+        self.assertIn('response.headers.get("Retry-After")', source)
+        self.assertIn('retry-after:', source)
+        self.assertIn(r'http\\s+5\\d{2}', source)
+        self.assertIn("GROQ_MIN_COMPLETION_TOKENS", source)
+        self.assertIn("reduced_413_this_attempt", source)
+
     def test_generation_failure_is_not_caught_before_publish(self):
         function = _function(self.tree, "build_and_deploy_software_bot")
         parents = {
