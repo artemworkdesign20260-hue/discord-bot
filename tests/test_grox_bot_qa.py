@@ -36,7 +36,7 @@ class StaticProjectQATests(unittest.TestCase):
 
     def test_accepts_py_cord_as_discord_import_dependency(self):
         files = self.valid_discord_project()
-        files["requirements.txt"] = 'py-cord[voice]>=2.3; python_version >= "3.10"\\n'
+        files["requirements.txt"] = 'py-cord[voice]>=2.3; python_version >= "3.10"\n'
         self.assertEqual(
             validate_project_static(files, require_discord=True), []
         )
