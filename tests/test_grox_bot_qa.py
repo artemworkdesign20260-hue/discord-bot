@@ -102,6 +102,18 @@ class StaticProjectQATests(unittest.TestCase):
         self.assertIn('README.md', targets)
         self.assertNotIn('main.py', targets)
 
+    def test_selects_requirements_for_missing_import_dependency(self):
+        files = {
+            'main.py': 'import aiohttp\\n',
+            'requirements.txt': 'discord.py\\n',
+            'README.md': 'Discord setup',
+        }
+        targets = select_repair_targets(
+            files,
+            ["Імпорт 'aiohttp' не має очевидної залежності в requirements.txt."]
+        )
+        self.assertEqual(targets, ["requirements.txt"])
+
     def test_selects_multiple_failed_python_modules(self):
         files = {'main.py': 'pass', 'helpers.py': 'pass', 'cogs/moderation.py': 'pass', 'requirements.txt': 'discord.py', 'README.md': 'Discord'}
         targets = select_repair_targets(files, ['helpers.py: unsafe import', 'cogs/moderation.py: placeholder'])
