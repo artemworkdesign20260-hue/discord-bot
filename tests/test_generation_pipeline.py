@@ -168,6 +168,16 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
         self.assertIn("asyncio.gather(*pending_order_tasks", source)
         self.assertLess(source.index("asyncio.gather(*pending_order_tasks"), source.index("await close_database()"))
 
+    def test_platform_detection_respects_explicit_telegram_exclusion(self):
+        function = _function(self.tree, "detect_bot_platform")
+        namespace = {"re": __import__("re"), "is_bot2_project": lambda task: False}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "<platform-detection>", "exec"), namespace)
+        detect = namespace["detect_bot_platform"]
+        self.assertEqual(detect("Create a Discord bot, not Telegram"), "Discord")
+        self.assertEqual(detect("Створи Discord-бота без Telegram"), "Discord")
+        self.assertEqual(detect("Create a Telegram bot"), "Telegram")
+        self.assertEqual(detect("Create a Discord and Telegram bot"), "Telegram")
+
     def test_generation_failure_is_not_caught_before_publish(self):
         function = _function(self.tree, "build_and_deploy_software_bot")
         parents = {
