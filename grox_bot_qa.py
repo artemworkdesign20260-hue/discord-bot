@@ -582,7 +582,21 @@ async def repair_project_until_valid(
             response.get("finish_reason") == "length"
             if isinstance(response, dict) else True
         )
-        repaired_files = extract_files(content)
+        try:
+            repaired_files = extract_files(content)
+            if not isinstance(repaired_files, dict):
+                raise TypeError("file extractor returned a non-dictionary result")
+        except Exception as exc:
+            # A malformed or unexpectedly formatted model response must not
+            # terminate the repair loop or allow partial output to proceed.
+            # Retry the exact same targets with the untouched working files.
+            retry_targets = list(targets)
+            errors.append(
+                f"Раунд виправлення {repair_round}: не вдалося розібрати "
+                f"повернуті файли ({type(exc).__name__})."
+            )
+            continue
+
         missing = [
             name for name in targets
             if not repaired_files.get(name, "").strip()
