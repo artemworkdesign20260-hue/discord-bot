@@ -287,7 +287,7 @@ def select_repair_targets(files, validation_errors, truncated_target=None):
 
         # File-scoped diagnostics from the AST/static scanner, including helpers
         # and nested Python modules, must repair the actual file that failed.
-        match = re.match(r"^\\s*([^:\\n]+\\.py):", message)
+        match = re.match(r"^\s*([^:\n]+\.py):", message)
         if match:
             path = match.group(1).strip()
             if path in available:
