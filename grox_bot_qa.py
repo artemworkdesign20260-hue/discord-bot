@@ -194,6 +194,42 @@ def _discord_client_facts(tree):
     has_client = bool(client_variables) or any(
         is_constructor(node) for node in ast.walk(tree)
     )
+    # A gateway call inside an unused helper must not satisfy the startup
+    # check. Accept module-level calls, or calls inside a function that is
+    # itself invoked from module scope (for example asyncio.run(main())).
+    parents = {
+        child: parent
+        for parent in ast.walk(tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+
+    def called_from_module_scope(function_name):
+        for candidate in ast.walk(tree):
+            if not (
+                isinstance(candidate, ast.Call)
+                and isinstance(candidate.func, ast.Name)
+                and candidate.func.id == function_name
+            ):
+                continue
+            ancestor = parents.get(candidate)
+            while ancestor is not None and not isinstance(
+                ancestor, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                ancestor = parents.get(ancestor)
+            if ancestor is None:
+                return True
+        return False
+
+    def gateway_call_is_reachable(call):
+        ancestor = parents.get(call)
+        while ancestor is not None:
+            if isinstance(ancestor, ast.ClassDef):
+                return False
+            if isinstance(ancestor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return called_from_module_scope(ancestor.name)
+            ancestor = parents.get(ancestor)
+        return True
+
     has_gateway_start = False
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -201,10 +237,12 @@ def _discord_client_facts(tree):
         if node.func.attr not in {"run", "start"}:
             continue
         receiver = node.func.value
-        if isinstance(receiver, ast.Name) and receiver.id in client_variables:
+        is_client_start = (
+            isinstance(receiver, ast.Name) and receiver.id in client_variables
+        ) or is_constructor(receiver)
+        if is_client_start and gateway_call_is_reachable(node):
             has_gateway_start = True
-        elif is_constructor(receiver):
-            has_gateway_start = True
+            break
     return has_client, has_gateway_start
 
 
