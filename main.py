@@ -6,6 +6,7 @@ import uuid
 import random
 import base64
 import json
+import hashlib
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
@@ -48,6 +49,8 @@ GENERATED_DISCORD_TOKEN = (
     os.getenv("GROX_BUILDER_DISCORD_TOKEN")
     or os.getenv("BUILDER_DISCORD_TOKEN")
 )
+# A generated project must never inherit Grox's own Groq credential.
+GENERATED_GROQ_API_KEY = os.getenv("GROX_BUILDER_GROQ_API_KEY")
 
 # Dedicated database for Grox's own persistent order history.
 # This is deliberately separate from Bot 2's DATABASE_URL.
@@ -274,6 +277,8 @@ class Order:
     project_repo_path: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
+    # SHA-256 fingerprint only; never persist the Discord token itself.
+    builder_token_fingerprint: str | None = None
 
     status: str = "WAITING_TZ"
 
@@ -287,8 +292,59 @@ active_orders: set[int] = set()
 # Number of currently open orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
 
-# Names of Render services deployed with the shared Discord builder token.
-builder_token_services: list[str] = []
+
+def discord_token_fingerprint(token: str) -> str:
+    """Return a one-way fingerprint so a bot token cannot be reused across projects."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def builder_token_already_used(token: str, current_order_id: int | None = None) -> bool:
+    fingerprint = discord_token_fingerprint(token)
+    return any(
+        order.order_id != current_order_id
+        and order.builder_token_fingerprint == fingerprint
+        for order in orders.values()
+    )
+
+
+def project_requires_groq_api_key(files: dict[str, str]) -> bool:
+    """Detect actual environment reads; comments and README mentions do not count."""
+    for path, source in (files or {}).items():
+        if not isinstance(path, str) or not path.endswith(".py") or not isinstance(source, str):
+            continue
+        try:
+            tree = ast.parse(source, filename=path)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and node.args:
+                first = node.args[0]
+                if not isinstance(first, ast.Constant) or first.value != "GROQ_API_KEY":
+                    continue
+                function = node.func
+                if isinstance(function, ast.Name) and function.id == "getenv":
+                    return True
+                if isinstance(function, ast.Attribute):
+                    if function.attr == "getenv":
+                        return True
+                    if (
+                        function.attr == "get"
+                        and isinstance(function.value, ast.Attribute)
+                        and function.value.attr == "environ"
+                    ):
+                        return True
+            if isinstance(node, ast.Subscript):
+                key = node.slice
+                receiver = node.value
+                if (
+                    isinstance(key, ast.Constant)
+                    and key.value == "GROQ_API_KEY"
+                    and isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "environ"
+                ):
+                    return True
+    return False
+
 
 next_order_id = 1000
 db_pool: asyncpg.Pool | None = None
