@@ -69,6 +69,24 @@ class HealthEndpointTests(unittest.IsolatedAsyncioTestCase):
         })
 
 
+class GatewayStateTransitionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnect_clears_gateway_readiness(self):
+        namespace = load_functions("on_disconnect")
+        namespace["discord_ready"] = True
+
+        await namespace["on_disconnect"]()
+
+        self.assertFalse(namespace["discord_ready"])
+
+    async def test_resume_restores_gateway_readiness(self):
+        namespace = load_functions("on_resumed")
+        namespace["discord_ready"] = False
+
+        await namespace["on_resumed"]()
+
+        self.assertTrue(namespace["discord_ready"])
+
+
 class DiscordReconnectPolicyTests(unittest.TestCase):
     def setUp(self):
         self.retry_delay = load_functions("discord_retry_delay")["discord_retry_delay"]
