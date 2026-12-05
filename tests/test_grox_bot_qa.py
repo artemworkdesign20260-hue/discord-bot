@@ -266,21 +266,22 @@ class StaticProjectQATests(unittest.TestCase):
 
 class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
     def valid_discord_project(self):
+        main = "\n".join([
+            "import os",
+            "import discord",
+            "from discord.ext import commands",
+            "TOKEN = os.getenv('DISCORD_TOKEN')",
+            "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())",
+            "@bot.event",
+            "async def on_ready():",
+            "    print('connected')",
+            "if __name__ == '__main__':",
+            "    bot.run(TOKEN)",
+        ])
         return {
-            "main.py": (
-                "import os\n"
-                "import discord\n"
-                "from discord.ext import commands\n"
-                "TOKEN = os.getenv('DISCORD_TOKEN')\n"
-                "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())\n"
-                "@bot.event\n"
-                "async def on_ready():\n"
-                "    print('connected')\n"
-                "if __name__ == '__main__':\n"
-                "    bot.run(TOKEN)\n"
-            ),
-            "requirements.txt": "discord.py\n",
-            "README.md": "Discord bot setup. Set DISCORD_TOKEN in Environment Variables.\n",
+            "main.py": main,
+            "requirements.txt": "discord.py",
+            "README.md": "Discord bot setup. Set DISCORD_TOKEN in Environment Variables.",
         }
 
     def extract_main_file(self, raw):
