@@ -463,7 +463,12 @@ async def repair_project_until_valid(
 ):
     """Run a bounded repair/validation cycle; return only a fully valid project."""
     working_files = dict(files or {})
-    errors = list(validation_errors or [])
+    # Re-run the validator at the boundary instead of trusting a caller's
+    # possibly stale or accidentally empty diagnostics. This guarantees that
+    # the function never returns an invalid initial project as "validated".
+    errors = list(dict.fromkeys(
+        list(validation_errors or []) + list(validate_files(working_files) or [])
+    ))
     if initial_truncated:
         errors.append(
             "Groq обрізав первинну відповідь за лімітом токенів; "
