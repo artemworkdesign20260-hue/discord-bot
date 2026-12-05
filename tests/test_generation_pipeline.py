@@ -84,10 +84,10 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
         self.assertTrue(check({"main.py": "import os\nkey = os.getenv('GROQ_API_KEY')"}))
         self.assertTrue(check({"main.py": "import os\nkey = os.environ['GROQ_API_KEY']"}))
         self.assertTrue(check({
-            "main.py": "from os import getenv as env\\nkey = env('GROQ_API_KEY')"
+            "main.py": "from os import getenv as env\nkey = env('GROQ_API_KEY')"
         }))
         self.assertTrue(check({
-            "main.py": "from os import environ as envs\\nkey = envs['GROQ_API_KEY']"
+            "main.py": "from os import environ as envs\nkey = envs['GROQ_API_KEY']"
         }))
 
     def test_discord_builder_token_fingerprint_prevents_reuse(self):
