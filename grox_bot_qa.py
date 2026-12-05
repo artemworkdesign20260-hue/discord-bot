@@ -296,7 +296,9 @@ def validate_project_static(files, require_discord=False):
         if module in stdlib or module in local_modules:
             continue
         distribution = _module_to_distribution(module)
-        if distribution not in requirement_names:
+        if distribution not in requirement_names and not (
+            module == "discord" and "py-cord" in requirement_names
+        ):
             errors.append(
                 "Імпорт '%s' не має очевидної залежності в requirements.txt."
                 % module
