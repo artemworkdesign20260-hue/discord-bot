@@ -18,7 +18,7 @@ from discord.ext import commands
 
 from playwright.async_api import async_playwright
 
-from grox_bot_qa import validate_project_static
+from grox_bot_qa import select_repair_targets, validate_project_static
 
 
 
@@ -2790,36 +2790,25 @@ async def generate_software_project(client_task: str):
     while validation_errors and repair_round < max_repair_rounds:
         repair_round += 1
 
-        missing_files = [
-            name for name in ("main.py", "requirements.txt", "README.md")
-            if not files.get(name, "").strip()
-        ]
-        repair_targets = list(missing_files)
-
-        error_text = "\n".join(validation_errors)
-        if "main.py" in error_text and "main.py" not in repair_targets:
-            repair_targets.insert(0, "main.py")
-        if "requirements.txt" in error_text and "requirements.txt" not in repair_targets:
-            repair_targets.append("requirements.txt")
-        if "README.md" in error_text and "README.md" not in repair_targets:
-            repair_targets.append("README.md")
-
-        # If the first answer was truncated, repair the last file that began.
+        # If the first answer was truncated, identify the last file that began.
+        truncated_target = None
         if repair_round == 1 and generation_truncated:
             file_marker = re.compile(
-                r"(?im)^\s*===\s*FILE\s*:\s*"
-                r"(main\.py|requirements\.txt|README\.md)\s*===\s*$"
+                r"(?im)^\\s*===\\s*FILE\\s*:\\s*"
+                r"(main\\.py|requirements\\.txt|README\\.md)\\s*===\\s*$"
             )
             generation_markers = list(file_marker.finditer(result or ""))
             truncated_target = (
                 generation_markers[-1].group(1)
                 if generation_markers else "main.py"
             )
-            if truncated_target not in repair_targets:
-                repair_targets.append(truncated_target)
 
-        if not repair_targets:
-            repair_targets = ["main.py"]
+        # Include every file named in QA diagnostics, including helper modules.
+        repair_targets = select_repair_targets(
+            files,
+            validation_errors,
+            truncated_target=truncated_target,
+        )
 
         requested_files = "\n".join(
             f"===FILE: {name}===\n<повний виправлений вміст {name}>"
