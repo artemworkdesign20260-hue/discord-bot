@@ -60,6 +60,135 @@ def _module_to_distribution(module):
     return re.sub(r"[-_.]+", "-", distribution).lower()
 
 
+def _discord_token_is_read_from_environment(tree):
+    """Recognize common safe DISCORD_TOKEN environment lookup idioms."""
+    os_modules = {"os"}
+    getenv_names = {"getenv"}
+    environ_names = {"environ"}
+    string_constants = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "os":
+                    os_modules.add(alias.asname or "os")
+        elif isinstance(node, ast.ImportFrom) and node.module == "os":
+            for alias in node.names:
+                if alias.name == "getenv":
+                    getenv_names.add(alias.asname or alias.name)
+                elif alias.name == "environ":
+                    environ_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            if isinstance(node.value.value, str):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        string_constants[target.id] = node.value.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Constant):
+            if isinstance(node.value.value, str) and isinstance(node.target, ast.Name):
+                string_constants[node.target.id] = node.value.value
+
+    def is_token_key(node):
+        if isinstance(node, ast.Constant):
+            return node.value == "DISCORD_TOKEN"
+        if isinstance(node, ast.Name):
+            return string_constants.get(node.id) == "DISCORD_TOKEN"
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            function = node.func
+            if not node.args or not is_token_key(node.args[0]):
+                continue
+            if isinstance(function, ast.Name) and function.id in getenv_names:
+                return True
+            if isinstance(function, ast.Attribute):
+                receiver = function.value
+                if function.attr == "getenv" and isinstance(receiver, ast.Name):
+                    if receiver.id in os_modules:
+                        return True
+                if function.attr == "get" and (
+                    isinstance(receiver, ast.Name) and receiver.id in environ_names
+                    or isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "environ"
+                    and isinstance(receiver.value, ast.Name)
+                    and receiver.value.id in os_modules
+                ):
+                    return True
+        elif isinstance(node, ast.Subscript) and is_token_key(node.slice):
+            receiver = node.value
+            if (
+                isinstance(receiver, ast.Name) and receiver.id in environ_names
+                or isinstance(receiver, ast.Attribute)
+                and receiver.attr == "environ"
+                and isinstance(receiver.value, ast.Name)
+                and receiver.value.id in os_modules
+            ):
+                return True
+    return False
+
+
+def _discord_client_facts(tree):
+    """Return whether a Discord client is constructed and its gateway is started."""
+    discord_modules = {"discord"}
+    commands_modules = {"commands"}
+    constructor_names = {"Bot", "Client", "AutoShardedBot"}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "discord":
+                    discord_modules.add(alias.asname or "discord")
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module == "discord.ext":
+                for alias in node.names:
+                    if alias.name == "commands":
+                        commands_modules.add(alias.asname or "commands")
+            if module.startswith("discord"):
+                for alias in node.names:
+                    if alias.name in constructor_names:
+                        constructor_names.add(alias.asname or alias.name)
+
+    def is_constructor(call):
+        if not isinstance(call, ast.Call):
+            return False
+        function = call.func
+        if isinstance(function, ast.Name):
+            return function.id in constructor_names
+        if isinstance(function, ast.Attribute) and function.attr in constructor_names:
+            return (
+                isinstance(function.value, ast.Name)
+                and function.value.id in discord_modules | commands_modules
+            )
+        return False
+
+    client_variables = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and is_constructor(node.value):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    client_variables.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and is_constructor(node.value):
+            if isinstance(node.target, ast.Name):
+                client_variables.add(node.target.id)
+
+    has_client = bool(client_variables) or any(
+        is_constructor(node) for node in ast.walk(tree)
+    )
+    has_gateway_start = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr not in {"run", "start"}:
+            continue
+        receiver = node.func.value
+        if isinstance(receiver, ast.Name) and receiver.id in client_variables:
+            has_gateway_start = True
+        elif is_constructor(receiver):
+            has_gateway_start = True
+    return has_client, has_gateway_start
+
+
 def validate_project_static(files, require_discord=False):
     """Return deterministic QA errors; never imports or executes generated code."""
     errors = []
@@ -189,52 +318,16 @@ def validate_project_static(files, require_discord=False):
         if not has_discord_import:
             errors.append("Discord QA: main.py не імпортує бібліотеку discord.py.")
 
-        has_token_env = any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "os"
-            and node.func.attr in {"getenv", "environ"}
-            and any(
-                isinstance(arg, ast.Constant)
-                and arg.value == "DISCORD_TOKEN"
-                for arg in node.args
-            )
-            for node in ast.walk(main_tree)
-        ) or any(
-            isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Attribute)
-            and isinstance(node.value.value, ast.Name)
-            and node.value.value.id == "os"
-            and node.value.attr == "environ"
-            and isinstance(node.slice, ast.Constant)
-            and node.slice.value == "DISCORD_TOKEN"
-            for node in ast.walk(main_tree)
-        )
+        has_token_env = _discord_token_is_read_from_environment(main_tree)
         if not has_token_env:
             errors.append(
                 "Discord QA: токен має читатися з environment variable DISCORD_TOKEN."
             )
 
-        has_client = any(
-            isinstance(node, ast.Call)
-            and (
-                isinstance(node.func, ast.Attribute)
-                and node.func.attr in {"Bot", "Client", "AutoShardedBot"}
-                or isinstance(node.func, ast.Name)
-                and node.func.id in {"Bot", "Client", "AutoShardedBot"}
-            )
-            for node in ast.walk(main_tree)
-        )
+        has_client, has_gateway_start = _discord_client_facts(main_tree)
         if not has_client:
             errors.append("Discord QA: не знайдено створення Discord Bot/Client.")
 
-        has_gateway_start = any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in {"run", "start"}
-            for node in ast.walk(main_tree)
-        )
         if not has_gateway_start:
             errors.append("Discord QA: не знайдено запуск Discord Gateway через run()/start().")
 
