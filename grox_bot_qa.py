@@ -250,7 +250,16 @@ def _discord_client_facts(tree):
         is_client_start = (
             isinstance(receiver, ast.Name) and receiver.id in client_variables
         ) or is_constructor(receiver)
-        if is_client_start and gateway_call_is_reachable(node):
+        # discord.py run()/start() require a token. A bare call is not
+        # evidence that the generated bot can authenticate to the Gateway.
+        has_token_argument = bool(node.args) or any(
+            keyword.arg == "token" for keyword in node.keywords
+        )
+        if (
+            is_client_start
+            and has_token_argument
+            and gateway_call_is_reachable(node)
+        ):
             has_gateway_start = True
             break
     return has_client, has_gateway_start
