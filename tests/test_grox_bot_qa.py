@@ -86,6 +86,15 @@ class StaticProjectQATests(unittest.TestCase):
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("секрет" in error or "токен" in error for error in errors))
 
+    def test_detects_annotated_hardcoded_secret(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "TOKEN = os.getenv('DISCORD_TOKEN')",
+            "TOKEN: str = 'this-is-a-long-hardcoded-secret'",
+        )
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("секрет" in error or "токен" in error for error in errors))
+
     def test_detects_missing_discord_gateway_start(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace("    bot.run(TOKEN)\n", "    print('not started')\n")
