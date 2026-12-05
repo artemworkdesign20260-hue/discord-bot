@@ -128,6 +128,19 @@ class StaticProjectQATests(unittest.TestCase):
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("Gateway" in error for error in errors))
 
+    def test_rejects_discord_gateway_start_without_token(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace("bot.run(TOKEN)", "bot.run()")
+        errors = validate_project_static(files, require_discord=True)
+        self.assertTrue(any("Gateway" in error for error in errors))
+
+    def test_accepts_discord_gateway_token_keyword_argument(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "bot.run(TOKEN)", "bot.run(token=TOKEN)"
+        )
+        self.assertEqual(validate_project_static(files, require_discord=True), [])
+
     def test_detects_missing_discord_gateway_start(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace("    bot.run(TOKEN)\n", "    print('not started')\n")
