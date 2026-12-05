@@ -144,7 +144,7 @@ class StaticProjectQATests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "import os\n", "from os import getenv as read_env\n"
         ).replace(
-            "os.getenv('DISCORD_TOKEN')",
+            "TOKEN = os.getenv('DISCORD_TOKEN')",
             "TOKEN_ENV = 'DISCORD_TOKEN'\nTOKEN = read_env(TOKEN_ENV)",
         )
         self.assertEqual(
