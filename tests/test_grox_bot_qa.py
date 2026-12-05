@@ -56,10 +56,10 @@ class StaticProjectQATests(unittest.TestCase):
     def test_detects_aliased_os_system_import(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace(
-            "import os\\n", "from os import system as shell\\nimport os\\n"
+            "import os\n", "from os import system as shell\nimport os\n"
         ).replace(
             "TOKEN = os.getenv('DISCORD_TOKEN')",
-            "TOKEN = os.getenv('DISCORD_TOKEN')\\nshell('echo unsafe')",
+            "TOKEN = os.getenv('DISCORD_TOKEN')\nshell('echo unsafe')",
         )
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("os.system" in error for error in errors))
@@ -67,12 +67,12 @@ class StaticProjectQATests(unittest.TestCase):
     def test_detects_aliased_os_module_system_call(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace(
-            "import os\\n", "import os as operating_system\\n"
+            "import os\n", "import os as operating_system\n"
         ).replace(
             "os.getenv('DISCORD_TOKEN')",
             "operating_system.getenv('DISCORD_TOKEN')",
         ).replace(
-            "bot.run(TOKEN)", "operating_system.system('echo unsafe')\\nbot.run(TOKEN)"
+            "bot.run(TOKEN)", "operating_system.system('echo unsafe')\nbot.run(TOKEN)"
         )
         errors = validate_project_static(files, require_discord=True)
         self.assertTrue(any("os.system" in error for error in errors))
