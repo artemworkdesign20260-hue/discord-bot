@@ -107,6 +107,9 @@ def validate_project_static(files, require_discord=False):
         if _SECRET_ASSIGNMENT_RE.search(source) or _SECRET_VALUE_RE.search(source):
             errors.append("%s: можливий захардкоджений секрет або токен." % path)
 
+        if re.search(r"(?im)^\s*(?:#\s*)?(?:TODO|FIXME|XXX)\b", source):
+            errors.append("%s: залишено TODO/FIXME/XXX." % path)
+
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
