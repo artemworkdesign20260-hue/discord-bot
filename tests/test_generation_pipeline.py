@@ -60,7 +60,7 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
         source = ast.get_source_segment(self.source, function)
         self.assertIn('response.headers.get("Retry-After")', source)
         self.assertIn('retry-after:', source)
-        self.assertIn(r'http\\s+5\\d{2}', source)
+        self.assertIn(r'http\s+5\d{2}', source)
         self.assertIn("GROQ_MIN_COMPLETION_TOKENS", source)
         self.assertIn("reduced_413_this_attempt", source)
 
