@@ -138,6 +138,8 @@ def _discord_client_facts(tree):
             for alias in node.names:
                 if alias.name == "discord":
                     discord_modules.add(alias.asname or "discord")
+                elif alias.name == "discord.ext.commands":
+                    commands_modules.add(alias.asname or "commands")
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             if module == "discord.ext":
@@ -156,10 +158,20 @@ def _discord_client_facts(tree):
         if isinstance(function, ast.Name):
             return function.id in constructor_names
         if isinstance(function, ast.Attribute) and function.attr in constructor_names:
-            return (
-                isinstance(function.value, ast.Name)
-                and function.value.id in discord_modules | commands_modules
-            )
+            receiver = function.value
+            if isinstance(receiver, ast.Name):
+                return receiver.id in discord_modules | commands_modules
+            if isinstance(receiver, ast.Attribute):
+                try:
+                    receiver_name = ast.unparse(receiver)
+                except Exception:
+                    return False
+                allowed_module_paths = set(discord_modules) | set(commands_modules)
+                allowed_module_paths.update(
+                    name + ".ext.commands" for name in discord_modules
+                )
+                return receiver_name in allowed_module_paths
+            return False
         return False
 
     client_variables = set()
