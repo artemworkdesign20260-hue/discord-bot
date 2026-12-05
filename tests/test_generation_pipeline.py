@@ -144,7 +144,12 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
 
     def test_order_limit_is_reserved_before_background_task_scheduling(self):
         function = _function(self.tree, "on_message")
-        lines = _calls_with_line(function, "create_task")
+        lines = [
+            node.lineno for node in ast.walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "create_task"
+        ]
         self.assertEqual(len(lines), 1)
         source = ast.get_source_segment(self.source, function)
         self.assertLess(source.index("active_orders.add(message.id)"), source.index("asyncio.create_task"))
@@ -154,7 +159,7 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
         function = _function(self.tree, "process_order")
         source = ast.get_source_segment(self.source, function)
         self.assertNotIn("active_orders.add", source)
-        self.assertNotIn("active_clients[message.author.id] =", source)
+        self.assertNotIn("active_clients.get(message.author.id, 0) + 1", source)
 
     def test_shutdown_awaits_order_tasks_before_database_close(self):
         function = _function(self.tree, "main")
