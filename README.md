@@ -37,7 +37,7 @@ Set secrets only in Render's private Environment settings. Never send tokens or 
 | GROX_BUILDER_DISCORD_TOKEN | Unique token for the generated Discord bot being deployed |
 | GROX_BUILDER_GROQ_API_KEY | Separate Groq key for a generated bot that explicitly reads GROQ_API_KEY |
 
-BUILDER_DISCORD_TOKEN is retained as a legacy fallback. A Discord bot token is fingerprinted and reserved for one generated project; do not reuse it for another bot. Grox never forwards its own GROQ_API_KEY to generated projects. If a generated project needs Groq, configure a separate GROX_BUILDER_GROQ_API_KEY.
+BUILDER_DISCORD_TOKEN is retained as a legacy fallback. A Discord bot token is fingerprinted and reserved for one generated project; do not reuse it for another bot. Services created before fingerprinting cannot be matched retroactively, so use a fresh, unique bot token before the first deployment after this update. Grox also blocks repeating an ambiguous Render deployment for the same order. Grox never forwards its own GROQ_API_KEY to generated projects. If a generated project needs Groq, configure a separate GROX_BUILDER_GROQ_API_KEY.
 
 ## Optional behavior settings
 
