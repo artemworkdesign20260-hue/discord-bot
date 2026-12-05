@@ -69,7 +69,7 @@ class StaticProjectQATests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "import os\n", "import os as operating_system\n"
         ).replace(
-            "os.getenv('DISCORD_TOKEN')",
+            "TOKEN = os.getenv('DISCORD_TOKEN')",
             "operating_system.getenv('DISCORD_TOKEN')",
         ).replace(
             "bot.run(TOKEN)", "operating_system.system('echo unsafe')\nbot.run(TOKEN)"
