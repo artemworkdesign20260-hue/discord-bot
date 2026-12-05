@@ -465,6 +465,66 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("return 42", repaired["helpers.py"])
 
 
+    async def test_file_extraction_error_retries_same_targets_without_mutation(self):
+        calls = []
+        extraction_calls = []
+
+        async def request_repair(targets, current, errors, round_no, max_rounds):
+            calls.append((list(targets), current["helpers.py"], round_no))
+            return {
+                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "finish_reason": "stop",
+            }
+
+        def extract(raw):
+            extraction_calls.append(raw)
+            if len(extraction_calls) == 1:
+                raise ValueError("malformed response")
+            return self.extract_one_file(raw)
+
+        repaired = await repair_project_until_valid(
+            {
+                "main.py": "print('main')",
+                "helpers.py": "broken",
+                "requirements.txt": "discord.py",
+                "README.md": "Discord setup",
+            },
+            ["helpers.py: syntax error"],
+            request_repair=request_repair,
+            extract_files=extract,
+            validate_files=lambda project: (
+                [] if "return 42" in project["helpers.py"]
+                else ["helpers.py: syntax error"]
+            ),
+            max_rounds=3,
+        )
+        self.assertEqual(calls, [
+            (["helpers.py"], "broken", 1),
+            (["helpers.py"], "broken", 2),
+        ])
+        self.assertEqual(len(extraction_calls), 2)
+        self.assertIn("return 42", repaired["helpers.py"])
+
+    async def test_valid_initial_project_returns_without_calling_groq(self):
+        async def unexpected_repair(*args, **kwargs):
+            self.fail("Groq must not be called for an already valid project")
+
+        files = {
+            "main.py": "print('ready')",
+            "requirements.txt": "discord.py",
+            "README.md": "Discord setup",
+        }
+        result = await repair_project_until_valid(
+            files,
+            [],
+            request_repair=unexpected_repair,
+            extract_files=self.extract_one_file,
+            validate_files=lambda project: [],
+            max_rounds=3,
+        )
+        self.assertEqual(result, files)
+
+
 
 if __name__ == "__main__":
     unittest.main()
