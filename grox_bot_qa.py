@@ -17,6 +17,13 @@ _SECRET_VALUE_RE = re.compile(
 _DANGEROUS_CALLS = {"eval", "exec", "compile", "__import__"}
 _DANGEROUS_IMPORTS = {"subprocess", "pickle", "ctypes"}
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*")
+_SECRET_NAME_RE = re.compile(
+    r"(?i)(?:^|_)(?:token|api[_-]?key|secret|password)$"
+)
+_SECRET_PLACEHOLDER_PREFIXES = (
+    "your_", "replace_", "changeme", "example", "none", "null",
+    "dummy", "placeholder",
+)
 
 
 def _requirement_names(text):
@@ -282,6 +289,23 @@ def validate_project_static(files, require_discord=False):
                     for alias in node.names:
                         if alias.name in _DANGEROUS_CALLS:
                             dynamic_call_names.add(alias.asname or alias.name)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                value = node.value
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    literal = value.value.strip()
+                    if (
+                        len(literal) >= 12
+                        and not literal.casefold().startswith(_SECRET_PLACEHOLDER_PREFIXES)
+                        and any(
+                            isinstance(target, ast.Name)
+                            and _SECRET_NAME_RE.search(target.id)
+                            for target in targets
+                        )
+                    ):
+                        errors.append(
+                            "%s: можливий захардкоджений секрет або токен." % path
+                        )
             elif isinstance(node, ast.Call):
                 function = node.func
                 if isinstance(function, ast.Name) and function.id in dynamic_call_names:
