@@ -163,6 +163,18 @@ class StaticProjectQATests(unittest.TestCase):
             validate_project_static(files, require_discord=True), []
         )
 
+    def test_accepts_discord_autosharded_client(self):
+        files = self.valid_discord_project()
+        files["main.py"] = files["main.py"].replace(
+            "from discord.ext import commands",
+            "from discord import AutoShardedClient as ShardedClient",
+        ).replace(
+            "commands.Bot(", "ShardedClient("
+        )
+        self.assertEqual(
+            validate_project_static(files, require_discord=True), []
+        )
+
     def test_accepts_aliased_discord_commands_module(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace(
