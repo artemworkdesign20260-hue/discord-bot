@@ -59,10 +59,9 @@ GROX_DATABASE_URL = os.getenv("GROX_DATABASE_URL")
 # Optional durable database connection for generated Bot 2 projects.
 # On Render, SQLite files may be lost when an instance is replaced unless
 # a persistent disk is configured. Prefer PostgreSQL via DATABASE_URL.
-BOT2_DATABASE_URL = (
-    os.getenv("BOT2_DATABASE_URL")
-    or os.getenv("DATABASE_URL")
-)
+# Only an explicitly dedicated Bot 2 database may be forwarded to a generated project.
+# Never fall back to a generic DATABASE_URL that could belong to Grox or another service.
+BOT2_DATABASE_URL = os.getenv("BOT2_DATABASE_URL")
 BOT2_MIN_GUILD_MEMBERS = int(os.getenv("BOT2_MIN_GUILD_MEMBERS", "500"))
 BOT2_DEPLOY_WAIT_SECONDS = int(os.getenv("BOT2_DEPLOY_WAIT_SECONDS", "600"))
 BOT2_HEALTH_POLL_INTERVAL = int(os.getenv("BOT2_HEALTH_POLL_INTERVAL", "15"))
