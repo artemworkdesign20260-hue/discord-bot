@@ -1890,10 +1890,6 @@ async def deploy_to_vercel(
                 headers=headers,
                 json=payload
             ) as response:
-                response_text = (
-                    await response.text()
-                )
-
                 try:
                     data = await response.json(
                         content_type=None
@@ -3577,14 +3573,6 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    if generated_platform == "Discord" and builder_token_services:
-        await thread.send(
-            "⚠️ **Увага: токен `GROX_BUILDER_DISCORD_TOKEN` уже використовує "
-            "сервіс: " + ", ".join(builder_token_services[-3:]) + ".**\n\n"
-            "Два сервіси з одним токеном одночасно відповідатимуть двічі. "
-            "Для кожного окремого Discord-бота потрібен власний токен."
-        )
-
     await thread.send(
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
@@ -4115,15 +4103,7 @@ async def on_ready():
         f"{CLIENT_CHANNEL_ID}"
     )
 
-    print(
-        f"🧪 Website QA enabled: "
-        f"YES"
-    )
-
-    print(
-        f"🔧 Max website fix attempts: "
-        f"{MAX_WEBSITE_FIX_ATTEMPTS}"
-    )
+    print("[MODE] Website generation disabled; Discord bot projects only.")
 
     print(
         f"🤖 Software bot generation: "
