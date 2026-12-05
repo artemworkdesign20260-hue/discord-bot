@@ -307,7 +307,10 @@ def builder_token_already_used(token: str, current_order_id: int | None = None) 
 
 
 def project_requires_groq_api_key(files: dict[str, str]) -> bool:
-    """Detect actual environment reads; comments and README mentions do not count."""
+    """Detect actual environment reads, including common os/getenv aliases."""
+    os_names = {"os"}
+    getenv_names = {"getenv"}
+    environ_names = {"environ"}
     for path, source in (files or {}).items():
         if not isinstance(path, str) or not path.endswith(".py") or not isinstance(source, str):
             continue
@@ -316,30 +319,47 @@ def project_requires_groq_api_key(files: dict[str, str]) -> bool:
         except SyntaxError:
             continue
         for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "os":
+                        os_names.add(alias.asname or "os")
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                for alias in node.names:
+                    if alias.name == "getenv":
+                        getenv_names.add(alias.asname or alias.name)
+                    elif alias.name == "environ":
+                        environ_names.add(alias.asname or alias.name)
+        for node in ast.walk(tree):
             if isinstance(node, ast.Call) and node.args:
                 first = node.args[0]
                 if not isinstance(first, ast.Constant) or first.value != "GROQ_API_KEY":
                     continue
                 function = node.func
-                if isinstance(function, ast.Name) and function.id == "getenv":
+                if isinstance(function, ast.Name) and function.id in getenv_names:
                     return True
                 if isinstance(function, ast.Attribute):
-                    if function.attr == "getenv":
+                    receiver = function.value
+                    if function.attr == "getenv" and isinstance(receiver, ast.Name) and receiver.id in os_names:
                         return True
-                    if (
-                        function.attr == "get"
-                        and isinstance(function.value, ast.Attribute)
-                        and function.value.attr == "environ"
+                    if function.attr == "get" and (
+                        isinstance(receiver, ast.Name) and receiver.id in environ_names
+                        or isinstance(receiver, ast.Attribute)
+                        and receiver.attr == "environ"
+                        and isinstance(receiver.value, ast.Name)
+                        and receiver.value.id in os_names
                     ):
                         return True
             if isinstance(node, ast.Subscript):
                 key = node.slice
                 receiver = node.value
+                if not (isinstance(key, ast.Constant) and key.value == "GROQ_API_KEY"):
+                    continue
                 if (
-                    isinstance(key, ast.Constant)
-                    and key.value == "GROQ_API_KEY"
-                    and isinstance(receiver, ast.Attribute)
+                    isinstance(receiver, ast.Name) and receiver.id in environ_names
+                    or isinstance(receiver, ast.Attribute)
                     and receiver.attr == "environ"
+                    and isinstance(receiver.value, ast.Name)
+                    and receiver.value.id in os_names
                 ):
                     return True
     return False
