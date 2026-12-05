@@ -117,7 +117,7 @@ class DiscordReconnectPolicyTests(unittest.TestCase):
 
         self.assertEqual(first_delay, 15)
         self.assertEqual(fourth_delay, 120)
-        self.assertEqual(late_delay, 300)
+        self.assertEqual(late_delay, 240)
 
 
 if __name__ == "__main__":
