@@ -328,6 +328,7 @@ async def repair_project_until_valid(
         )
 
     repair_round = 0
+    retry_targets = []
     while errors and repair_round < max_rounds:
         repair_round += 1
         truncated_target = None
@@ -339,14 +340,17 @@ async def repair_project_until_valid(
             found = list(marker.finditer(initial_result or ""))
             truncated_target = found[-1].group(1) if found else "main.py"
 
-        targets = select_repair_targets(
-            working_files, errors, truncated_target=truncated_target
-        )
+        targets = list(dict.fromkeys(
+            retry_targets + select_repair_targets(
+                working_files, errors, truncated_target=truncated_target
+            )
+        ))
         try:
             response = await request_repair(
                 targets, dict(working_files), list(errors), repair_round, max_rounds
             )
         except Exception as exc:
+            retry_targets = list(targets)
             errors.append(
                 f"Раунд виправлення {repair_round}: запит до Groq не виконано "
                 f"({type(exc).__name__})."
@@ -371,6 +375,7 @@ async def repair_project_until_valid(
                 problems.append(
                     "Groq не повернув повні цільові файли: " + ", ".join(missing)
                 )
+            retry_targets = list(targets)
             errors.extend(
                 f"Раунд виправлення {repair_round}: {problem}."
                 for problem in problems
@@ -378,6 +383,7 @@ async def repair_project_until_valid(
             continue
 
         working_files.update({name: repaired_files[name] for name in targets})
+        retry_targets = []
         errors = list(validate_files(working_files) or [])
 
     if errors:
