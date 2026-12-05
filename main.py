@@ -18,7 +18,7 @@ from discord.ext import commands
 
 from playwright.async_api import async_playwright
 
-from grox_bot_qa import select_repair_targets, validate_project_static
+from grox_bot_qa import repair_project_until_valid, validate_project_static
 
 
 
@@ -2782,48 +2782,23 @@ async def generate_software_project(client_task: str):
         validation_errors.append(
             "Groq обрізав первинну відповідь за лімітом токенів; потрібне повторне повне генерування."
         )
-    # Run a bounded repair/validation cycle. Never publish files unless the
-    # deterministic validator reports zero errors after a complete repair.
-    max_repair_rounds = 3
-    repair_round = 0
-
-    while validation_errors and repair_round < max_repair_rounds:
-        repair_round += 1
-
-        # If the first answer was truncated, identify the last file that began.
-        truncated_target = None
-        if repair_round == 1 and generation_truncated:
-            file_marker = re.compile(
-                r"(?im)^\\s*===\\s*FILE\\s*:\\s*"
-                r"(main\\.py|requirements\\.txt|README\\.md)\\s*===\\s*$"
-            )
-            generation_markers = list(file_marker.finditer(result or ""))
-            truncated_target = (
-                generation_markers[-1].group(1)
-                if generation_markers else "main.py"
-            )
-
-        # Include every file named in QA diagnostics, including helper modules.
-        repair_targets = select_repair_targets(
-            files,
-            validation_errors,
-            truncated_target=truncated_target,
-        )
-
-        requested_files = "\n".join(
-            f"===FILE: {name}===\n<повний виправлений вміст {name}>"
+    async def request_project_repair(
+        repair_targets, current_files, current_errors, repair_round, max_rounds
+    ):
+        requested_files = "\\n".join(
+            f"===FILE: {name}===\\n<повний виправлений вміст {name}>"
             for name in repair_targets
         )
-        current_files_context = "\n\n".join(
-            f"=== CURRENT FILE: {name} ===\n"
-            + redact_sensitive_text(files.get(name, ""))
+        current_files_context = "\\n\\n".join(
+            f"=== CURRENT FILE: {name} ===\\n"
+            + redact_sensitive_text(current_files.get(name, ""))
             for name in repair_targets
-            if files.get(name, "").strip()
+            if current_files.get(name, "").strip()
         )
         repair_prompt = (
             "Ти — senior Python/software engineer системи Grox. "
             "Це раунд виправлення " + str(repair_round) + " з "
-            + str(max_repair_rounds) + ". Виправ усі наведені помилки. "
+            + str(max_rounds) + ". Виправ усі наведені помилки. "
             "Цільові файли, які ОБОВ'ЯЗКОВО потрібно повернути повністю: "
             + ", ".join(repair_targets)
             + ". Прочитай поточний вміст кожного наявного файлу та збережи "
@@ -2831,91 +2806,40 @@ async def generate_software_project(client_task: str):
             "Перевір синтаксис, лапки, дужки, двокрапки, відступи, імпорти "
             "та узгодженість між файлами. Не видаляй функції заради проходження "
             "перевірки. Поверни кожен цільовий файл повністю, без diff, "
-            "фрагментів, пояснень або Markdown fences.\n\n"
-            "ОБОВ'ЯЗКОВИЙ ФОРМАТ:\n" + requested_files
-            + "\n\nПОТОЧНІ ФАЙЛИ:\n" + current_files_context
-            + "\n\nПОМИЛКИ ПЕРЕВІРКИ:\n- "
-            + "\n- ".join(validation_errors)
-            + "\n\nПОЧАТКОВЕ ТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task
-            + "\n\nПЛАТФОРМА:\n" + platform
-            + "\n\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + special_requirements
+            "фрагментів, пояснень або Markdown fences.\\n\\n"
+            "ОБОВ'ЯЗКОВИЙ ФОРМАТ:\\n" + requested_files
+            + "\\n\\nПОТОЧНІ ФАЙЛИ:\\n" + current_files_context
+            + "\\n\\nПОМИЛКИ ПЕРЕВІРКИ:\\n- "
+            + "\\n- ".join(current_errors)
+            + "\\n\\nПОЧАТКОВЕ ТЕХНІЧНЕ ЗАВДАННЯ:\\n" + client_task
+            + "\\n\\nПЛАТФОРМА:\\n" + platform
+            + "\\n\\nСПЕЦІАЛЬНІ ВИМОГИ:\\n" + special_requirements
         )
-
-        try:
-            repair_generation = await groq_request(
-                repair_prompt,
-                max_output_tokens=30000,
-                return_metadata=True,
-            )
-        except Exception as repair_error:
-            print(
-                "[PROJECT REPAIR] "
-                f"round={repair_round}/{max_repair_rounds} "
-                f"request_failed={type(repair_error).__name__}: {repair_error}"
-            )
-            validation_errors.append(
-                f"Раунд виправлення {repair_round}: запит до Groq не виконано "
-                f"({type(repair_error).__name__})."
-            )
-            continue
-
-        repaired_result = repair_generation["content"]
-        repair_truncated = repair_generation["finish_reason"] == "length"
-        repaired_files = extract_project_files(repaired_result)
-        returned_targets = [
-            name for name in repair_targets
-            if repaired_files.get(name, "").strip()
-        ]
-        missing_repair_targets = [
-            name for name in repair_targets
-            if name not in returned_targets
-        ]
+        repair_generation = await groq_request(
+            repair_prompt,
+            max_output_tokens=30000,
+            return_metadata=True,
+        )
         print(
             "[PROJECT REPAIR] "
-            f"round={repair_round}/{max_repair_rounds} "
-            f"response_chars={len(repaired_result)} "
-            f"extracted={sorted(repaired_files)} "
-            f"requested_targets={repair_targets} "
-            f"missing_targets={missing_repair_targets} "
-            f"truncated={repair_truncated}"
+            f"round={repair_round}/{max_rounds} "
+            f"response_chars={len(repair_generation.get('content', ''))} "
+            f"finish_reason={repair_generation.get('finish_reason')}"
         )
+        return repair_generation
 
-        # Do not merge partial or truncated responses. Keeping the previous
-        # files is safe, but they must not be treated as repaired.
-        if repair_truncated or missing_repair_targets:
-            problems = []
-            if repair_truncated:
-                problems.append("Groq обрізав відповідь за лімітом токенів")
-            if missing_repair_targets:
-                problems.append(
-                    "Groq не повернув повні цільові файли: "
-                    + ", ".join(missing_repair_targets)
-                )
-            validation_errors.extend(
-                f"Раунд виправлення {repair_round}: " + problem + "."
-                for problem in problems
-            )
-            continue
-
-        files.update({
-            name: repaired_files[name]
-            for name in repair_targets
-        })
-        validation_errors = validate_generated_project(
-            files, bot2=bot2, require_discord=(platform == "Discord")
-        )
-
-    if validation_errors:
-        validation_errors.insert(
-            0,
-            f"Вичерпано {max_repair_rounds} раунди виправлення; "
-            "проєкт не пройшов фінальну перевірку.",
-        )
-    if validation_errors:
-        raise RuntimeError(
-            "Згенерований проєкт не пройшов перевірку навіть після повторного виправлення; "
-            "файли НЕ опубліковано:\n- " + "\n- ".join(validation_errors)
-        )
+    files = await repair_project_until_valid(
+        files,
+        validation_errors,
+        request_repair=request_project_repair,
+        extract_files=extract_project_files,
+        validate_files=lambda project_files: validate_generated_project(
+            project_files, bot2=bot2, require_discord=(platform == "Discord")
+        ),
+        max_rounds=3,
+        initial_result=result,
+        initial_truncated=generation_truncated,
+    )
 
     return files
 
