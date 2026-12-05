@@ -132,7 +132,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         async def request_repair(targets, current, errors, round_no, max_rounds):
             calls.append((targets, errors, round_no))
             return {
-                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "content": "===FILE: helpers.py===\ndef helper():\n    return 42",
                 "finish_reason": "stop",
             }
 
@@ -156,7 +156,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         async def request_repair(targets, current, errors, round_no, max_rounds):
             calls.append(round_no)
             return {
-                "content": "===FILE: helpers.py===\\ndef helper(:",
+                "content": "===FILE: helpers.py===\ndef helper(:",
                 "finish_reason": "stop",
             }
 
@@ -205,7 +205,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         async def request_repair(targets, current, errors, round_no, max_rounds):
             requested.extend(targets)
             return {
-                "content": "===FILE: README.md===\\nDiscord setup with environment variables",
+                "content": "===FILE: README.md===\nDiscord setup with environment variables",
                 "finish_reason": "stop",
             }
 
@@ -220,7 +220,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
             extract_files=lambda raw: {"README.md": raw.split("===FILE: README.md===", 1)[1].strip()},
             validate_files=lambda project: [],
             max_rounds=2,
-            initial_result="===FILE: main.py===\\nprint('main')\\n===FILE: README.md===\\npartial",
+            initial_result="===FILE: main.py===\nprint('main')\n===FILE: README.md===\npartial",
             initial_truncated=True,
         )
         self.assertEqual(requested, ["README.md"])
