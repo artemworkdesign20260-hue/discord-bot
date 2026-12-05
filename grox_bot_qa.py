@@ -107,7 +107,6 @@ def validate_project_static(files, require_discord=False):
         if _SECRET_ASSIGNMENT_RE.search(source) or _SECRET_VALUE_RE.search(source):
             errors.append("%s: можливий захардкоджений секрет або токен." % path)
 
-                r"(main\.py|requirements\.txt|README\.md)\s*===\s*$"
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
