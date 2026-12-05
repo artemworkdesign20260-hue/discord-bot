@@ -102,10 +102,10 @@ class StaticProjectQATests(unittest.TestCase):
     def test_accepts_aliased_getenv_and_constant_token_name(self):
         files = self.valid_discord_project()
         files["main.py"] = files["main.py"].replace(
-            "import os\\n", "from os import getenv as read_env\\n"
+            "import os\n", "from os import getenv as read_env\n"
         ).replace(
             "os.getenv('DISCORD_TOKEN')",
-            "TOKEN_ENV = 'DISCORD_TOKEN'\\nTOKEN = read_env(TOKEN_ENV)",
+            "TOKEN_ENV = 'DISCORD_TOKEN'\nTOKEN = read_env(TOKEN_ENV)",
         )
         self.assertEqual(
             validate_project_static(files, require_discord=True), []
@@ -133,8 +133,8 @@ class StaticProjectQATests(unittest.TestCase):
 
     def test_selects_helper_file_that_failed_static_qa(self):
         files = {
-            'main.py': 'import os\\n',
-            'helpers.py': 'def helper():\\n    pass\\n',
+            'main.py': 'import os\n',
+            'helpers.py': 'def helper():\n    pass\n',
             'requirements.txt': '',
             'README.md': '',
         }
@@ -146,8 +146,8 @@ class StaticProjectQATests(unittest.TestCase):
 
     def test_selects_requirements_for_missing_import_dependency(self):
         files = {
-            'main.py': 'import aiohttp\\n',
-            'requirements.txt': 'discord.py\\n',
+            'main.py': 'import aiohttp\n',
+            'requirements.txt': 'discord.py\n',
             'README.md': 'Discord setup',
         }
         targets = select_repair_targets(
@@ -288,7 +288,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
             if round_no == 1:
                 raise TimeoutError("temporary")
             return {
-                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "content": "===FILE: helpers.py===\ndef helper():\n    return 42",
                 "finish_reason": "stop",
             }
 
@@ -314,7 +314,7 @@ class RepairPipelineTests(unittest.IsolatedAsyncioTestCase):
         async def request_repair(targets, current, errors, round_no, max_rounds):
             calls.append((list(targets), current["helpers.py"], round_no))
             return {
-                "content": "===FILE: helpers.py===\\ndef helper():\\n    return 42",
+                "content": "===FILE: helpers.py===\ndef helper():\n    return 42",
                 "finish_reason": "length" if round_no == 1 else "stop",
             }
 
