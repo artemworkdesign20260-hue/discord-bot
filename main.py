@@ -3523,6 +3523,20 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    if (
+        generated_platform == "Discord"
+        and GENERATED_DISCORD_TOKEN
+        and builder_token_already_used(
+            GENERATED_DISCORD_TOKEN, current_order_id=order.order_id
+        )
+    ):
+        await thread.send(
+            "🔒 **Цей Discord-токен уже закріплений за іншим створеним ботом.**\n\n"
+            "Discord-боти не можуть безпечно працювати з одним токеном у кількох сервісах. "
+            "Потрібен окремий токен для кожного нового бота."
+        )
+        return False
+
     if generated_platform == "Discord" and not GENERATED_DISCORD_TOKEN:
         await thread.send(
             "⚠️ **Не можу запустити Discord-бота без його токена.**\n\n"
@@ -3551,6 +3565,16 @@ async def build_and_deploy_software_bot(
     # nothing is published to GitHub in that case.
     files = await generate_software_project(order.task)
 
+    requires_groq_key = project_requires_groq_api_key(files)
+    if requires_groq_key and not GENERATED_GROQ_API_KEY:
+        await thread.send(
+            "⚠️ **Проєкту потрібен окремий Groq API key, але він не налаштований.**\n\n"
+            "З міркувань безпеки Grox не передає власний GROQ_API_KEY створеним ботам. "
+            "Якщо цей проєкт справді потребує Groq, додай окремий ключ у Render Environment "
+            "Grox під назвою GROX_BUILDER_GROQ_API_KEY. Файли ще не публікувалися."
+        )
+        return False
+
     # Unique suffix: order numbers restart after every Grox restart, and
     # Render service names must be unique within the workspace.
     suffix = uuid.uuid4().hex[:6]
@@ -3568,16 +3592,18 @@ async def build_and_deploy_software_bot(
         )
 
     order.project_repo_path = root_dir
+    if generated_platform == "Discord":
+        # Reserve the one-time token fingerprint before the Render request.
+        # If the request times out ambiguously, safety wins over token reuse.
+        order.builder_token_fingerprint = discord_token_fingerprint(GENERATED_DISCORD_TOKEN)
     await save_order(order)
     await thread.send("☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
 
-    # Generated projects may use Groq independently of Grox. Pass the
-    # dedicated Groq key only when the generated source explicitly references
-    # GROQ_API_KEY; never copy Render/GitHub/Vercel or Grox database secrets.
-    if any("GROQ_API_KEY" in content for content in files.values()):
-        render_env["GROQ_API_KEY"] = GROQ_API_KEY
+    # Never forward Grox's own Groq credential to generated code.
+    if requires_groq_key:
+        render_env["GROQ_API_KEY"] = GENERATED_GROQ_API_KEY
 
     if generated_platform == "Discord":
         render_env["DISCORD_TOKEN"] = GENERATED_DISCORD_TOKEN
@@ -3599,11 +3625,6 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     await save_order(order)
-
-    if generated_platform == "Discord":
-        builder_token_services.append(
-            render_info.get("name") or service_name
-        )
 
     if bot2:
         # A successful Render API response only means that the service was
