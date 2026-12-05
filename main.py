@@ -2778,10 +2778,6 @@ async def generate_software_project(client_task: str):
     validation_errors = validate_generated_project(
         files, bot2=bot2, require_discord=(platform == "Discord")
     )
-    if generation_truncated:
-        validation_errors.append(
-            "Groq обрізав первинну відповідь за лімітом токенів; потрібне повторне повне генерування."
-        )
     async def request_project_repair(
         repair_targets, current_files, current_errors, repair_round, max_rounds
     ):
