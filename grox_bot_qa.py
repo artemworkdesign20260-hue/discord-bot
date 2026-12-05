@@ -107,7 +107,6 @@ def validate_project_static(files, require_discord=False):
         if _SECRET_ASSIGNMENT_RE.search(source) or _SECRET_VALUE_RE.search(source):
             errors.append("%s: можливий захардкоджений секрет або токен." % path)
 
-                r"(?im)^\s*===\s*FILE\s*:\s*"
                 r"(main\.py|requirements\.txt|README\.md)\s*===\s*$"
 
         for node in ast.walk(tree):
@@ -335,8 +334,8 @@ async def repair_project_until_valid(
         truncated_target = None
         if repair_round == 1 and initial_truncated:
             marker = re.compile(
-                r"(?im)^\\s*===\\s*FILE\\s*:\\s*"
-                r"(main\\.py|requirements\\.txt|README\\.md)\\s*===\\s*$"
+                r"(?im)^\s*===\s*FILE\s*:\s*"
+                r"(main\.py|requirements\.txt|README\.md)\s*===\s*$"
             )
             found = list(marker.finditer(initial_result or ""))
             truncated_target = found[-1].group(1) if found else "main.py"
