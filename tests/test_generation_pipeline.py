@@ -168,6 +168,16 @@ class GenerationPipelineSafetyTests(unittest.TestCase):
         self.assertIn("asyncio.gather(*pending_order_tasks", source)
         self.assertLess(source.index("asyncio.gather(*pending_order_tasks"), source.index("await close_database()"))
 
+    def test_existing_or_ambiguous_render_deploy_is_not_repeated(self):
+        function = _function(self.tree, "build_and_deploy_software_bot")
+        source = ast.get_source_segment(self.source, function)
+        self.assertIn("order.render_service_id or order.deployment_url", source)
+        self.assertIn("order.builder_token_fingerprint == discord_token_fingerprint", source)
+        self.assertLess(
+            source.index("order.builder_token_fingerprint == discord_token_fingerprint"),
+            source.index("await deploy_project_to_render("),
+        )
+
     def test_platform_detection_respects_explicit_telegram_exclusion(self):
         function = _function(self.tree, "detect_bot_platform")
         namespace = {"re": __import__("re"), "is_bot2_project": lambda task: False}
