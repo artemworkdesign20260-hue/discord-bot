@@ -2493,14 +2493,25 @@ def is_software_bot_project(task: str) -> bool:
 
 
 def detect_bot_platform(task: str) -> str:
-    # Bot 2 is explicitly Discord-only, even if the description mentions
-    # other platforms while explaining what must NOT be supported.
+    # Bot 2 is explicitly Discord-only, even if its specification names
+    # platforms that must not be supported.
     if is_bot2_project(task):
         return "Discord"
 
     normalized = task.casefold()
+    mentions_telegram = any(
+        word in normalized for word in ("telegram", "телеграм")
+    )
+    telegram_is_excluded = bool(re.search(
+        r"(?:\b(?:no|not|without|exclude(?:d)?|avoid|don't|do not|не|без)\b.{0,40}\b(?:telegram|телеграм)\b|"
+        r"\b(?:telegram|телеграм)\b.{0,30}\b(?:excluded|not needed|не потрібн\w*|заборонено)\b)",
+        normalized,
+    ))
 
-    if any(word in normalized for word in ("telegram", "телеграм")):
+    # Positive Telegram requests (including cross-platform requests) are
+    # rejected by the deployment guard. A negated Telegram mention must not
+    # misroute an otherwise valid Discord-only request.
+    if mentions_telegram and not telegram_is_excluded:
         return "Telegram"
 
     if "discord" in normalized:
