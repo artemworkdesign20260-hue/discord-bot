@@ -894,7 +894,7 @@ async def _groq_request_unlocked(
                 "413", "429", "rate limit", "resource exhausted",
                 "unavailable", "temporarily", "deadline", "timeout",
                 "overloaded", "service unavailable", "502", "503", "504",
-            )) or bool(re.search(r"\\bhttp\\s+5\\d{2}\\b", error_text))
+            )) or bool(re.search(r"\bhttp\s+5\d{2}\b", error_text))
 
             # Do not retry a 413 forever when the output budget is already
             # at its configured minimum.
@@ -907,8 +907,8 @@ async def _groq_request_unlocked(
                 break
             delay = min(60, (2 ** (attempt - 1)) + random.uniform(0.5, 2.0))
             retry_after_match = re.search(
-                r"(?:try again in|retry after)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s|"
-                r"retry-after:\\s*([0-9]+(?:\\.[0-9]+)?)",
+                r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s|"
+                r"retry-after:\s*([0-9]+(?:\.[0-9]+)?)",
                 str(error),
                 re.IGNORECASE,
             )
