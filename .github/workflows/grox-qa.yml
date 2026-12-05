@@ -18,7 +18,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install runtime dependencies
+        run: pip install -r requirements.txt
       - name: Compile Grox QA code
         run: python -m py_compile main.py grox_bot_qa.py
+      - name: Import Grox with isolated CI configuration
+        env:
+          DISCORD_TOKEN: ci-placeholder-token
+          GROQ_API_KEY: ci-placeholder-key
+          CLIENT_CHANNEL_ID: "1"
+          GROX_OWNER_ID: "1"
+          GROX_DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
+        run: python -c "import main; print('Grox import smoke test passed')"
       - name: Run QA unit tests
         run: python -m unittest discover -s tests -v
