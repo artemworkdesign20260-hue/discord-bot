@@ -3537,11 +3537,30 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    if order.render_service_id or order.deployment_url:
+        await thread.send(
+            "🔒 **Для цього замовлення Render-сервіс уже зареєстрований.**\n\n"
+            "Не створюватиму дубль. Перевір наявний сервіс у Render."
+        )
+        return False
+
     if GENERATED_DISCORD_TOKEN and GENERATED_DISCORD_TOKEN == DISCORD_TOKEN:
         await thread.send(
             "🔒 **Токен нового бота збігається з токеном самого Grox.**\n\n"
             "Створи окремий Discord application/bot і налаштуй його токен "
             "у GROX_BUILDER_DISCORD_TOKEN. Не використовуй токен Grox."
+        )
+        return False
+
+    if (
+        generated_platform == "Discord"
+        and GENERATED_DISCORD_TOKEN
+        and order.builder_token_fingerprint == discord_token_fingerprint(GENERATED_DISCORD_TOKEN)
+    ):
+        await thread.send(
+            "🔒 **Цей токен уже зарезервовано для попередньої спроби цього замовлення.**\n\n"
+            "Щоб не створити два Discord-сервіси з одним токеном після невизначеної відповіді Render, "
+            "перевір Render або встанови новий унікальний токен."
         )
         return False
 
