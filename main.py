@@ -2785,12 +2785,12 @@ async def generate_software_project(client_task: str):
     async def request_project_repair(
         repair_targets, current_files, current_errors, repair_round, max_rounds
     ):
-        requested_files = "\\n".join(
-            f"===FILE: {name}===\\n<повний виправлений вміст {name}>"
+        requested_files = "\n".join(
+            f"===FILE: {name}===\n<повний виправлений вміст {name}>"
             for name in repair_targets
         )
-        current_files_context = "\\n\\n".join(
-            f"=== CURRENT FILE: {name} ===\\n"
+        current_files_context = "\n\n".join(
+            f"=== CURRENT FILE: {name} ===\n"
             + redact_sensitive_text(current_files.get(name, ""))
             for name in repair_targets
             if current_files.get(name, "").strip()
@@ -2806,14 +2806,14 @@ async def generate_software_project(client_task: str):
             "Перевір синтаксис, лапки, дужки, двокрапки, відступи, імпорти "
             "та узгодженість між файлами. Не видаляй функції заради проходження "
             "перевірки. Поверни кожен цільовий файл повністю, без diff, "
-            "фрагментів, пояснень або Markdown fences.\\n\\n"
-            "ОБОВ'ЯЗКОВИЙ ФОРМАТ:\\n" + requested_files
-            + "\\n\\nПОТОЧНІ ФАЙЛИ:\\n" + current_files_context
-            + "\\n\\nПОМИЛКИ ПЕРЕВІРКИ:\\n- "
-            + "\\n- ".join(current_errors)
-            + "\\n\\nПОЧАТКОВЕ ТЕХНІЧНЕ ЗАВДАННЯ:\\n" + client_task
-            + "\\n\\nПЛАТФОРМА:\\n" + platform
-            + "\\n\\nСПЕЦІАЛЬНІ ВИМОГИ:\\n" + special_requirements
+            "фрагментів, пояснень або Markdown fences.\n\n"
+            "ОБОВ'ЯЗКОВИЙ ФОРМАТ:\n" + requested_files
+            + "\n\nПОТОЧНІ ФАЙЛИ:\n" + current_files_context
+            + "\n\nПОМИЛКИ ПЕРЕВІРКИ:\n- "
+            + "\n- ".join(current_errors)
+            + "\n\nПОЧАТКОВЕ ТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task
+            + "\n\nПЛАТФОРМА:\n" + platform
+            + "\n\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + special_requirements
         )
         repair_generation = await groq_request(
             repair_prompt,
