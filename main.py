@@ -3883,50 +3883,16 @@ async def process_order(
         # ====================================================
 
         if website_project:
-            try:
-                success = await (
-                    generate_test_and_fix_website(
-                        order,
-                        thread
-                    )
-                )
-
-            except Exception as error:
-                print(
-                    "========================================"
-                )
-
-                print(
-                    "[WEBSITE PROCESS ERROR]"
-                )
-
-                print(
-                    f"Type: {type(error).__name__}"
-                )
-
-                print(
-                    f"Safe diagnostic: {safe_error_detail(error)}"
-                )
-
-                print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
-
-                print(
-                    "========================================"
-                )
-
-                await thread.send(
-                    "❌ **Не вдалося завершити "
-                    "генерацію або перевірку сайту.**\n\n"
-                    "🔒 Фінальна передача заблокована."
-                )
-
-                order.status = "ERROR"
-                return
-
-            if not success:
-                order.status = "QA_FAILED"
-                await save_order(order)
-                return
+            # Website creation is intentionally disabled: Grox is focused on
+            # reliable Discord bot generation and deployment.
+            await thread.send(
+                "ℹ️ **Створення сайтів зараз вимкнене.**\n\n"
+                "Grox зосереджений на створенні та запуску Discord-ботів. "
+                "Ваше ТЗ збережено, але сайт не генерувався й не публікувався."
+            )
+            order.status = "UNSUPPORTED"
+            await save_order(order)
+            return
 
         # ====================================================
         # SOFTWARE BOT
