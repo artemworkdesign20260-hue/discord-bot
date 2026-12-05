@@ -138,7 +138,7 @@ def _discord_client_facts(tree):
     """Return whether a Discord client is constructed and its gateway is started."""
     discord_modules = {"discord"}
     commands_modules = {"commands"}
-    constructor_names = {"Bot", "Client", "AutoShardedBot"}
+    constructor_names = {"Bot", "Client", "AutoShardedBot", "AutoShardedClient"}
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
