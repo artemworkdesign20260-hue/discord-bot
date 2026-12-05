@@ -252,6 +252,10 @@ def validate_project_static(files, require_discord=False):
             errors.append("%s: залишено TODO/FIXME/XXX." % path)
 
 
+        os_module_names = {"os"}
+        os_system_names = {"system"}
+        builtins_module_names = {"builtins"}
+        dynamic_call_names = set(_DANGEROUS_CALLS)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -260,31 +264,54 @@ def validate_project_static(files, require_discord=False):
                         errors.append(
                             "%s: заборонений імпорт %s." % (path, alias.name.split(".", 1)[0])
                         )
+                    if alias.name == "os":
+                        os_module_names.add(alias.asname or "os")
+                    elif alias.name == "builtins":
+                        builtins_module_names.add(alias.asname or "builtins")
             elif isinstance(node, ast.ImportFrom):
                 root = (node.module or "").split(".", 1)[0]
                 if root:
                     imported_modules.add(root)
                 if root in _DANGEROUS_IMPORTS:
                     errors.append("%s: заборонений імпорт %s." % (path, root))
+                if root == "os":
+                    for alias in node.names:
+                        if alias.name == "system":
+                            os_system_names.add(alias.asname or alias.name)
+                elif root == "builtins":
+                    for alias in node.names:
+                        if alias.name in _DANGEROUS_CALLS:
+                            dynamic_call_names.add(alias.asname or alias.name)
             elif isinstance(node, ast.Call):
                 function = node.func
-                if isinstance(function, ast.Name) and function.id in _DANGEROUS_CALLS:
+                if isinstance(function, ast.Name) and function.id in dynamic_call_names:
                     errors.append(
                         "%s: заборонений динамічний виклик %s()." % (path, function.id)
                     )
-                if (
-                    isinstance(function, ast.Attribute)
-                    and isinstance(function.value, ast.Name)
-                    and function.value.id == "os"
-                    and function.attr == "system"
-                ):
+                if isinstance(function, ast.Name) and function.id in os_system_names:
                     errors.append("%s: заборонений виклик os.system()." % path)
-                if (
-                    isinstance(function, ast.Attribute)
-                    and isinstance(function.value, ast.Name)
-                    and function.value.id == "subprocess"
-                ):
-                    errors.append("%s: заборонені виклики subprocess." % path)
+                if isinstance(function, ast.Attribute):
+                    receiver = function.value
+                    if (
+                        isinstance(receiver, ast.Name)
+                        and receiver.id in os_module_names
+                        and function.attr == "system"
+                    ):
+                        errors.append("%s: заборонений виклик os.system()." % path)
+                    if (
+                        isinstance(receiver, ast.Name)
+                        and receiver.id in builtins_module_names
+                        and function.attr in _DANGEROUS_CALLS
+                    ):
+                        errors.append(
+                            "%s: заборонений динамічний виклик %s()."
+                            % (path, function.attr)
+                        )
+                    if (
+                        isinstance(receiver, ast.Name)
+                        and receiver.id == "subprocess"
+                    ):
+                        errors.append("%s: заборонені виклики subprocess." % path)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 body = node.body
                 if len(body) == 1 and isinstance(body[0], ast.Pass):
