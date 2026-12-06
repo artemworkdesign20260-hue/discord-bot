@@ -284,7 +284,6 @@ class Order:
     approval_message_id: int = 0
 
 
-orders: dict[int, Order] = {}
 active_orders: set[int] = set()
 order_tasks: set[asyncio.Task] = set()
 
@@ -339,31 +338,24 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        rows = await connection.fetch(
-            "SELECT payload FROM grox_orders ORDER BY order_id"
+        next_order_id = await connection.fetchval(
+            "SELECT COALESCE(MAX(order_id), 1000) FROM grox_orders"
+        )
+        restored = await connection.fetchval(
+            "SELECT COUNT(*) FROM grox_orders"
+        )
+        interrupted_result = await connection.execute(
+            """
+            UPDATE grox_orders
+            SET status = 'INTERRUPTED',
+                payload = jsonb_set(payload, '{status}', to_jsonb('INTERRUPTED'::text), true),
+                updated_at = NOW()
+            WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
+            """
         )
 
-    restored = 0
-    for row in rows:
-        payload = row["payload"]
-        if isinstance(payload, str):
-            payload = json.loads(payload)
-        order = Order(**payload)
-        orders[order.order_id] = order
-        restored += 1
-
-    if orders:
-        next_order_id = max(orders)
-
-    # In-memory Discord listeners/tasks cannot survive a Render restart.
-    # Mark unfinished orders as interrupted instead of leaving them falsely
-    # looking active forever after the process comes back online.
-    interrupted = 0
-    for order in orders.values():
-        if order.status in {"WAITING_TZ", "IN_PROGRESS"}:
-            order.status = "INTERRUPTED"
-            await save_order(order)
-            interrupted += 1
+    next_order_id = int(next_order_id or 1000)
+    interrupted = int(interrupted_result.rsplit(" ", 1)[-1])
 
     print(
         f"[DATABASE] Neon connected; restored {restored} saved order(s); "
@@ -481,8 +473,6 @@ def create_order(message: discord.Message):
         client_id=message.author.id,
         client_name=message.author.name,
     )
-
-    orders[order.order_id] = order
 
     print(
         f"[ORDER CREATED] #{order.order_id} "
