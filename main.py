@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 import aiohttp
 from github_atomic_publish import publish_files_atomically
+from render_deploy import build_render_service_payload, normalize_render_service_response
 import asyncpg
 from aiohttp import web
 
@@ -3516,52 +3517,15 @@ async def deploy_project_to_render(
             f"https://github.com/{repo}.git"
         )
 
-        env_vars = [
-            {
-                "key": "PORT",
-                "value": "10000",
-            }
-        ]
-
-        # Generated services receive only credentials explicitly required
-        # by their task. Never copy Grox's unrelated platform credentials.
-        optional_env = dict(extra_env or {})
-
-        for key, value in optional_env.items():
-            if value:
-                env_vars.append(
-                    {
-                        "key": key,
-                        "value": str(value),
-                    }
-                )
-
-        # Per the Render API: envVars is a TOP-LEVEL field, and
-        # buildCommand / startCommand belong in
-        # serviceDetails.envSpecificDetails (not directly in serviceDetails).
-        payload = {
-            "type": "web_service",
-            "name": service_name,
-            "ownerId": owner_id,
-            "repo": repo_url,
-            "branch": GITHUB_BRANCH,
-            "rootDir": root_dir,
-            "envVars": env_vars,
-            "serviceDetails": {
-                "runtime": "python",
-                "plan": "free",
-                "region": "frankfurt",
-                "healthCheckPath": (
-                    "/health" if is_bot2_service else "/"
-                ),
-                "envSpecificDetails": {
-                    "buildCommand": (
-                        "pip install -r requirements.txt"
-                    ),
-                    "startCommand": "python main.py",
-                },
-            },
-        }
+        payload = build_render_service_payload(
+            service_name=service_name,
+            owner_id=owner_id,
+            repo=repo,
+            branch=GITHUB_BRANCH,
+            root_dir=root_dir,
+            extra_env=extra_env,
+            is_bot2_service=is_bot2_service,
+        )
 
         async with session.post(
             f"{api_url}/services",
@@ -3582,34 +3546,7 @@ async def deploy_project_to_render(
                     "Render service creation повернув некоректний JSON; відповідь API приховано."
                 ) from error
 
-    # Render may return a service object, a wrapped object, or a one-item list.
-    if isinstance(data, list):
-        service = data[0] if data and isinstance(data[0], dict) else {}
-    elif isinstance(data, dict):
-        service = data.get("service", data)
-        if isinstance(service, list):
-            service = service[0] if service and isinstance(service[0], dict) else {}
-    else:
-        service = {}
-
-    if not isinstance(service, dict):
-        raise RuntimeError(
-            "Render API повернув неочікувану відповідь сервісу; вміст відповіді приховано."
-        )
-
-    service_details = service.get("serviceDetails")
-    if not isinstance(service_details, dict):
-        service_details = {}
-
-    # Render's service-list response nests the primary URL under
-    # serviceDetails.url; creation responses may expose it at the top level.
-    service_url = service.get("url") or service_details.get("url")
-
-    return {
-        "id": service.get("id"),
-        "url": service_url,
-        "name": service.get("name", service_name),
-    }
+    return normalize_render_service_response(data, service_name)
 
 
 async def build_and_deploy_software_bot(
@@ -3743,11 +3680,18 @@ async def build_and_deploy_software_bot(
 
     render_env: dict[str, str] = {}
 
-    # Generated projects may use Groq independently of Grox. Pass the
-    # dedicated Groq key only when the generated source explicitly references
-    # GROQ_API_KEY; never copy Render/GitHub/Vercel or Grox database secrets.
+    # Never pass Grox's own Groq credential to generated code.
+    # AI-enabled generated bots need a separate GROX_BUILDER_GROQ_API_KEY.
     if any("GROQ_API_KEY" in content for content in files.values()):
-        render_env["GROQ_API_KEY"] = GROQ_API_KEY
+        generated_groq_key = os.getenv("GROX_BUILDER_GROQ_API_KEY")
+        if not generated_groq_key:
+            await thread.send(
+                "🔒 **Проєкт запитує GROQ_API_KEY, але окремий ключ для створених ботів не налаштований.**\n\n"
+                "Я зупинив публікацію. Ключ самого Grox не передаватиму іншому проєкту. "
+                "За потреби налаштуй окремий GROX_BUILDER_GROQ_API_KEY у Render Environment."
+            )
+            return False
+        render_env["GROQ_API_KEY"] = generated_groq_key
 
     if generated_platform == "Discord":
         render_env["DISCORD_TOKEN"] = GENERATED_DISCORD_TOKEN
