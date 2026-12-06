@@ -35,6 +35,11 @@ async def on_ready():
     global discord_ready
     discord_ready = True
 
+@bot.event
+async def on_disconnect():
+    global discord_ready
+    discord_ready = False
+
 async def health_handler(request):
     return {"status": "ok", "discord_ready": discord_ready}
 
@@ -92,6 +97,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace("    discord_ready = True\n", "    print('connected')\n")
         self.assertTrue(any("on_ready()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_on_disconnect_without_resetting_readiness(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("    discord_ready = False\\n\\nasync def health_handler", "    print('disconnected')\\n\\nasync def health_handler")
+        self.assertTrue(any("on_disconnect()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_readiness_flag_without_initial_false(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("discord_ready = False\\n", "discord_ready = True\\n", 1)
+        self.assertTrue(any("початково дорівнювати False" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_missing_root_health_route(self):
         files = self.valid_files()
