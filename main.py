@@ -2594,71 +2594,204 @@ def validate_generated_project(
             errors.append(f"Відсутній або порожній файл {required}.")
 
     main_code = files.get("main.py", "")
-    if main_code:
+    python_trees = {}
+    forbidden_secrets = {
+        "GITHUB_TOKEN", "RENDER_API_KEY",
+        "VERCEL_TOKEN", "GROX_DATABASE_URL",
+    }
+    secret_literal_patterns = (
+        re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
+        re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}", re.IGNORECASE),
+        re.compile(r"gsk_[A-Za-z0-9]{20,}", re.IGNORECASE),
+        re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{24,}\\.[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])"),
+        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    )
+
+    # Validate every Python file, not just main.py. A syntax error in a helper
+    # module or an obvious committed credential can break/leak the whole app.
+    for filename, source in files.items():
+        if not filename.lower().endswith(".py") or not isinstance(source, str):
+            continue
         try:
-            tree = ast.parse(main_code, filename="generated_main.py")
+            tree = ast.parse(source, filename=filename)
         except SyntaxError as error:
             errors.append(
-                f"Синтаксична помилка main.py: рядок {error.lineno}: {error.msg}."
+                f"Синтаксична помилка {filename}: рядок {error.lineno}: {error.msg}."
             )
-            tree = None
+            continue
+        python_trees[filename] = tree
 
-        # Inspect executable syntax rather than comments or string literals.
-        if tree is not None:
-            forbidden_secrets = {
-                "GITHUB_TOKEN", "RENDER_API_KEY",
-                "VERCEL_TOKEN", "GROX_DATABASE_URL",
-            }
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    modules = {alias.name.split(".", 1)[0] for alias in node.names}
-                    if "subprocess" in modules:
-                        errors.append("У main.py заборонено імпорт subprocess.")
-                    if "pickle" in modules:
-                        errors.append("У main.py заборонено імпорт pickle.")
-                elif isinstance(node, ast.ImportFrom):
-                    module = (node.module or "").split(".", 1)[0]
-                    if module == "subprocess":
-                        errors.append("У main.py заборонено імпорт subprocess.")
-                    if module == "pickle":
-                        errors.append("У main.py заборонено імпорт pickle.")
+        if any(pattern.search(source) for pattern in secret_literal_patterns):
+            errors.append(
+                f"У {filename} знайдено рядок, схожий на секрет або приватний ключ. "
+                "Видали його та використовуй Environment Variables."
+            )
 
-                if isinstance(node, ast.Call):
-                    function = node.func
-                    if isinstance(function, ast.Name) and function.id in {"eval", "exec", "__import__"}:
-                        errors.append(f"У main.py заборонено виклик {function.id}().")
-                    if (
-                        isinstance(function, ast.Attribute)
-                        and isinstance(function.value, ast.Name)
-                        and function.value.id == "os"
-                        and function.attr == "system"
-                    ):
-                        errors.append("У main.py заборонено виклик os.system().")
-                    if (
-                        isinstance(function, ast.Attribute)
-                        and isinstance(function.value, ast.Name)
-                        and function.value.id == "subprocess"
-                    ):
-                        errors.append("У main.py заборонено виклики subprocess.")
-                    if (
-                        isinstance(function, ast.Attribute)
-                        and isinstance(function.value, ast.Name)
-                        and function.value.id == "pickle"
-                        and function.attr in {"load", "loads"}
-                    ):
-                        errors.append("У main.py заборонено десеріалізацію через pickle.")
-                    if (
-                        isinstance(function, ast.Attribute)
-                        and isinstance(function.value, ast.Name)
-                        and function.value.id == "os"
-                        and function.attr == "getenv"
-                        and node.args
-                        and isinstance(node.args[0], ast.Constant)
-                        and node.args[0].value in forbidden_secrets
-                    ):
-                        errors.append(
-                            f"У main.py заборонено читати захищену змінну {node.args[0].value}."
+        os_aliases = {"os"}
+        getenv_aliases = set()
+        environ_aliases = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "os":
+                        os_aliases.add(alias.asname or "os")
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                for alias in node.names:
+                    if alias.name == "getenv":
+                        getenv_aliases.add(alias.asname or "getenv")
+                    elif alias.name == "environ":
+                        environ_aliases.add(alias.asname or "environ")
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = {alias.name.split(".", 1)[0] for alias in node.names}
+                if "subprocess" in modules:
+                    errors.append(f"У {filename} заборонено імпорт subprocess.")
+                if "pickle" in modules:
+                    errors.append(f"У {filename} заборонено імпорт pickle.")
+            elif isinstance(node, ast.ImportFrom):
+                module = (node.module or "").split(".", 1)[0]
+                if module == "subprocess":
+                    errors.append(f"У {filename} заборонено імпорт subprocess.")
+                if module == "pickle":
+                    errors.append(f"У {filename} заборонено імпорт pickle.")
+
+            if isinstance(node, ast.Call):
+                function = node.func
+                if isinstance(function, ast.Name) and function.id in {"eval", "exec", "__import__"}:
+                    errors.append(f"У {filename} заборонено виклик {function.id}().")
+                if (
+                    isinstance(function, ast.Attribute)
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in os_aliases
+                    and function.attr == "system"
+                ):
+                    errors.append(f"У {filename} заборонено виклик os.system().")
+                if (
+                    isinstance(function, ast.Attribute)
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id == "pickle"
+                    and function.attr in {"load", "loads"}
+                ):
+                    errors.append(f"У {filename} заборонено десеріалізацію через pickle.")
+
+                env_key = None
+                if node.args and isinstance(node.args[0], ast.Constant):
+                    env_key = node.args[0].value
+                is_getenv = (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "getenv"
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in os_aliases
+                ) or (
+                    isinstance(function, ast.Name)
+                    and function.id in getenv_aliases
+                )
+                is_environ_get = (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "get"
+                    and (
+                        (
+                            isinstance(function.value, ast.Attribute)
+                            and function.value.attr == "environ"
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id in os_aliases
                         )
+                        or (
+                            isinstance(function.value, ast.Name)
+                            and function.value.id in environ_aliases
+                        )
+                    )
+                )
+                if (is_getenv or is_environ_get) and env_key in forbidden_secrets:
+                    errors.append(
+                        f"У {filename} заборонено читати захищену змінну {env_key}."
+                    )
+
+            if isinstance(node, ast.Subscript):
+                value = node.value
+                is_os_environ = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "environ"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in os_aliases
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in environ_aliases
+                )
+                key = node.slice
+                if (
+                    is_os_environ
+                    and isinstance(key, ast.Constant)
+                    and key.value in forbidden_secrets
+                ):
+                    errors.append(
+                        f"У {filename} заборонено читати захищену змінну {key.value}."
+                    )
+
+    # Check common third-party imports against requirements.txt. This catches
+    # the most frequent "works locally, crashes on Render" missing-package bug.
+    requirement_lines = [
+        line.split("#", 1)[0].strip()
+        for line in files.get("requirements.txt", "").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    declared_distributions = {
+        re.split(r"[<>=!~;\\[]", line, maxsplit=1)[0].strip().lower().replace("_", "-")
+        for line in requirement_lines
+    }
+    import_to_distributions = {
+        "aiohttp": {"aiohttp"},
+        "asyncpg": {"asyncpg"},
+        "discord": {"discord.py", "py-cord"},
+        "playwright": {"playwright"},
+        "requests": {"requests"},
+        "httpx": {"httpx"},
+        "PIL": {"pillow"},
+        "yaml": {"pyyaml"},
+        "dotenv": {"python-dotenv"},
+        "bs4": {"beautifulsoup4"},
+        "cv2": {"opencv-python", "opencv-python-headless"},
+        "numpy": {"numpy"},
+        "pandas": {"pandas"},
+        "sqlalchemy": {"sqlalchemy"},
+        "google": {"google-genai", "google-generativeai"},
+        "openai": {"openai"},
+        "groq": {"groq"},
+        "fastapi": {"fastapi"},
+        "flask": {"flask"},
+        "aiogram": {"aiogram"},
+        "telethon": {"telethon"},
+        "tweepy": {"tweepy"},
+        "websockets": {"websockets"},
+        "redis": {"redis"},
+        "psycopg": {"psycopg", "psycopg2", "psycopg2-binary"},
+        "psycopg2": {"psycopg2", "psycopg2-binary"},
+        "pymongo": {"pymongo"},
+        "motor": {"motor"},
+        "cryptography": {"cryptography"},
+        "jwt": {"pyjwt"},
+        "apscheduler": {"apscheduler"},
+        "dateutil": {"python-dateutil"},
+        "lxml": {"lxml"},
+        "serial": {"pyserial"},
+        "Crypto": {"pycryptodome"},
+        "sklearn": {"scikit-learn"},
+    }
+    imported_roots = set()
+    for tree in python_trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported_roots.update(alias.name.split(".", 1)[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported_roots.add(node.module.split(".", 1)[0])
+
+    for module_name, distributions in import_to_distributions.items():
+        if module_name in imported_roots and not (distributions & declared_distributions):
+            errors.append(
+                f"Імпорт {module_name} використовується в Python-коді, "
+                "але відповідну залежність не вказано в requirements.txt."
+            )
 
     # Require the Discord runtime dependency only for projects routed to
     # Discord. Telegram and other software projects must not be rejected for
