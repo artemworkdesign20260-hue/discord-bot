@@ -4314,6 +4314,32 @@ async def main():
         while True:
             attempt += 1
             discord_ready = False
+            # Safe pre-Gateway identity check: confirms which Discord application owns this token.
+            # This REST request does not request privileged Gateway intents and never logs the token.
+            try:
+                async with aiohttp.ClientSession() as identity_session:
+                    async with identity_session.get(
+                        "https://discord.com/api/v10/users/@me",
+                        headers={"Authorization": f"Bot {DISCORD_TOKEN}"},
+                        timeout=aiohttp.ClientTimeout(total=15),
+                    ) as identity_response:
+                        if identity_response.status == 200:
+                            identity = await identity_response.json()
+                            print(
+                                f"[DISCORD IDENTITY CHECK] token_bot_id={identity.get('id')} "
+                                f"username={identity.get('username')}"
+                            )
+                        else:
+                            print(
+                                f"[DISCORD IDENTITY CHECK] REST rejected token: "
+                                f"HTTP {identity_response.status}"
+                            )
+            except Exception as identity_error:
+                print(
+                    f"[DISCORD IDENTITY CHECK] request failed: "
+                    f"{type(identity_error).__name__}"
+                )
+
             print(f"[DISCORD] Підключення до Discord (спроба {attempt})...")
 
             try:
