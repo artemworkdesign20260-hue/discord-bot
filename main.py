@@ -4106,13 +4106,9 @@ async def process_order(
     if message.id in active_orders:
         return
 
-    active_orders.add(
-        message.id
-    )
-
-    active_clients[message.author.id] = (
-        active_clients.get(message.author.id, 0) + 1
-    )
+    # Capacity was reserved synchronously in on_message before this task
+    # was scheduled, so simultaneous Discord messages cannot overbook slots.
+    active_orders.add(message.id)
     active_slot_released = False
 
     def release_active_client_slot():
@@ -4679,6 +4675,13 @@ async def on_message(
         except Exception:
             pass
         return
+
+    # Reserve synchronously before scheduling process_order. Discord event
+    # callbacks run on one event loop, so the next message sees this increment.
+    active_orders.add(message.id)
+    active_clients[message.author.id] = (
+        active_clients.get(message.author.id, 0) + 1
+    )
 
     print(
         f"[ORDER DETECTED] user_id={message.author.id} "
