@@ -6,6 +6,7 @@ import uuid
 import random
 import base64
 import json
+import hashlib
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
@@ -17,6 +18,8 @@ import discord
 from discord.ext import commands
 
 from playwright.async_api import async_playwright
+
+from grox_bot_qa import repair_project_until_valid, validate_project_static
 
 
 
@@ -35,17 +38,14 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 
-# Optional Telegram credentials passed to generated Telegram projects.
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-TELEGRAM_API_ID = os.getenv("TELEGRAM_API_ID")
-TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH")
-
 # Token for a generated Discord bot (for example Grox Builder).
 # Never hardcode it or put it into GitHub; Grox passes it to Render as an env var.
 GENERATED_DISCORD_TOKEN = (
     os.getenv("GROX_BUILDER_DISCORD_TOKEN")
     or os.getenv("BUILDER_DISCORD_TOKEN")
 )
+# A generated project must never inherit Grox's own Groq credential.
+GENERATED_GROQ_API_KEY = os.getenv("GROX_BUILDER_GROQ_API_KEY")
 
 # Dedicated database for Grox's own persistent order history.
 # This is deliberately separate from Bot 2's DATABASE_URL.
@@ -54,10 +54,9 @@ GROX_DATABASE_URL = os.getenv("GROX_DATABASE_URL")
 # Optional durable database connection for generated Bot 2 projects.
 # On Render, SQLite files may be lost when an instance is replaced unless
 # a persistent disk is configured. Prefer PostgreSQL via DATABASE_URL.
-BOT2_DATABASE_URL = (
-    os.getenv("BOT2_DATABASE_URL")
-    or os.getenv("DATABASE_URL")
-)
+# Only an explicitly dedicated Bot 2 database may be forwarded to a generated project.
+# Never fall back to a generic DATABASE_URL that could belong to Grox or another service.
+BOT2_DATABASE_URL = os.getenv("BOT2_DATABASE_URL")
 BOT2_MIN_GUILD_MEMBERS = int(os.getenv("BOT2_MIN_GUILD_MEMBERS", "500"))
 BOT2_DEPLOY_WAIT_SECONDS = int(os.getenv("BOT2_DEPLOY_WAIT_SECONDS", "600"))
 BOT2_HEALTH_POLL_INTERVAL = int(os.getenv("BOT2_HEALTH_POLL_INTERVAL", "15"))
@@ -272,6 +271,8 @@ class Order:
     project_repo_path: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
+    # SHA-256 fingerprint only; never persist the Discord token itself.
+    builder_token_fingerprint: str | None = None
 
     status: str = "WAITING_TZ"
 
@@ -281,12 +282,84 @@ class Order:
 
 orders: dict[int, Order] = {}
 active_orders: set[int] = set()
+order_tasks: set[asyncio.Task] = set()
 
 # Number of currently open orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
 
-# Names of Render services deployed with the shared Discord builder token.
-builder_token_services: list[str] = []
+
+def discord_token_fingerprint(token: str) -> str:
+    """Return a one-way fingerprint so a bot token cannot be reused across projects."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def builder_token_already_used(token: str, current_order_id: int | None = None) -> bool:
+    fingerprint = discord_token_fingerprint(token)
+    return any(
+        order.order_id != current_order_id
+        and order.builder_token_fingerprint == fingerprint
+        for order in orders.values()
+    )
+
+
+def project_requires_groq_api_key(files: dict[str, str]) -> bool:
+    """Detect actual environment reads, including common os/getenv aliases."""
+    os_names = {"os"}
+    getenv_names = {"getenv"}
+    environ_names = {"environ"}
+    for path, source in (files or {}).items():
+        if not isinstance(path, str) or not path.endswith(".py") or not isinstance(source, str):
+            continue
+        try:
+            tree = ast.parse(source, filename=path)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "os":
+                        os_names.add(alias.asname or "os")
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                for alias in node.names:
+                    if alias.name == "getenv":
+                        getenv_names.add(alias.asname or alias.name)
+                    elif alias.name == "environ":
+                        environ_names.add(alias.asname or alias.name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and node.args:
+                first = node.args[0]
+                if not isinstance(first, ast.Constant) or first.value != "GROQ_API_KEY":
+                    continue
+                function = node.func
+                if isinstance(function, ast.Name) and function.id in getenv_names:
+                    return True
+                if isinstance(function, ast.Attribute):
+                    receiver = function.value
+                    if function.attr == "getenv" and isinstance(receiver, ast.Name) and receiver.id in os_names:
+                        return True
+                    if function.attr == "get" and (
+                        isinstance(receiver, ast.Name) and receiver.id in environ_names
+                        or isinstance(receiver, ast.Attribute)
+                        and receiver.attr == "environ"
+                        and isinstance(receiver.value, ast.Name)
+                        and receiver.value.id in os_names
+                    ):
+                        return True
+            if isinstance(node, ast.Subscript):
+                key = node.slice
+                receiver = node.value
+                if not (isinstance(key, ast.Constant) and key.value == "GROQ_API_KEY"):
+                    continue
+                if (
+                    isinstance(receiver, ast.Name) and receiver.id in environ_names
+                    or isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "environ"
+                    and isinstance(receiver.value, ast.Name)
+                    and receiver.value.id in os_names
+                ):
+                    return True
+    return False
+
 
 next_order_id = 1000
 db_pool: asyncpg.Pool | None = None
@@ -789,6 +862,11 @@ async def _groq_request_unlocked(
                             error_message = api_error
                         else:
                             error_message = response_text or "порожня відповідь API"
+                        retry_after_header = response.headers.get("Retry-After")
+                        if retry_after_header:
+                            error_message = (
+                                f"{error_message} Retry-After: {retry_after_header}"
+                            )
                         error_message = redact_sensitive_text(str(error_message))
                         error_message = re.sub(
                             r"(?i)(bearer\s+)[^\s]+",
@@ -857,6 +935,7 @@ async def _groq_request_unlocked(
 
             # A 413 from Groq can mean the reserved completion budget would
             # exceed TPM. Reduce the output reservation before retrying.
+            reduced_413_this_attempt = False
             if "413" in error_text and payload["max_completion_tokens"] > GROQ_MIN_COMPLETION_TOKENS:
                 requested_match = re.search(r"Requested\s+(\d+)", str(error), re.IGNORECASE)
                 limit_match = re.search(r"Limit\s+(\d+)", str(error), re.IGNORECASE)
@@ -873,6 +952,7 @@ async def _groq_request_unlocked(
                     GROQ_MIN_COMPLETION_TOKENS,
                     min(payload["max_completion_tokens"] - 1, reduced),
                 )
+                reduced_413_this_attempt = True
                 print(
                     "[GROQ] HTTP 413: reduced max_completion_tokens to "
                     f"{payload['max_completion_tokens']} and will retry."
@@ -884,10 +964,19 @@ async def _groq_request_unlocked(
                 error,
                 (asyncio.TimeoutError, aiohttp.ClientError)
             ) or any(code in error_text for code in (
-                "413", "429", "rate limit", "resource exhausted", "503",
+                "413", "429", "rate limit", "resource exhausted",
                 "unavailable", "temporarily", "deadline", "timeout",
-                "overloaded", "service unavailable", "502", "504",
-            ))
+                "overloaded", "service unavailable", "502", "503", "504",
+            )) or bool(re.search(r"\bhttp\s+5\d{2}\b", error_text))
+
+            # Do not retry a 413 forever when the output budget is already
+            # at its configured minimum.
+            if (
+                "413" in error_text
+                and payload["max_completion_tokens"] <= GROQ_MIN_COMPLETION_TOKENS
+                and not reduced_413_this_attempt
+            ):
+                temporary = False
             if not temporary:
                 print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
                 raise
@@ -895,12 +984,13 @@ async def _groq_request_unlocked(
                 break
             delay = min(60, (2 ** (attempt - 1)) + random.uniform(0.5, 2.0))
             retry_after_match = re.search(
-                r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s",
+                r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s|"
+                r"retry-after:\s*([0-9]+(?:\.[0-9]+)?)",
                 str(error),
                 re.IGNORECASE,
             )
             if retry_after_match:
-                provider_delay = float(retry_after_match.group(1))
+                provider_delay = float(retry_after_match.group(1) or retry_after_match.group(2))
                 delay = max(delay, provider_delay + random.uniform(0.25, 0.75))
             delay = min(120, delay)
             print(f"[GROQ] Тимчасова помилка. Повтор через {delay:.1f}s...")
@@ -1795,10 +1885,6 @@ async def deploy_to_vercel(
                 headers=headers,
                 json=payload
             ) as response:
-                response_text = (
-                    await response.text()
-                )
-
                 try:
                     data = await response.json(
                         content_type=None
@@ -2398,14 +2484,25 @@ def is_software_bot_project(task: str) -> bool:
 
 
 def detect_bot_platform(task: str) -> str:
-    # Bot 2 is explicitly Discord-only, even if the description mentions
-    # other platforms while explaining what must NOT be supported.
+    # Bot 2 is explicitly Discord-only, even if its specification names
+    # platforms that must not be supported.
     if is_bot2_project(task):
         return "Discord"
 
     normalized = task.casefold()
+    mentions_telegram = any(
+        word in normalized for word in ("telegram", "телеграм")
+    )
+    telegram_is_excluded = bool(re.search(
+        r"(?:\b(?:no|not|without|exclude(?:d)?|avoid|don't|do not|не|без)\b.{0,40}\b(?:telegram|телеграм)\b|"
+        r"\b(?:telegram|телеграм)\b.{0,30}\b(?:excluded|not needed|не потрібн\w*|заборонено)\b)",
+        normalized,
+    ))
 
-    if any(word in normalized for word in ("telegram", "телеграм")):
+    # Positive Telegram requests (including cross-platform requests) are
+    # rejected by the deployment guard. A negated Telegram mention must not
+    # misroute an otherwise valid Discord-only request.
+    if mentions_telegram and not telegram_is_excluded:
         return "Telegram"
 
     if "discord" in normalized:
@@ -2585,8 +2682,15 @@ def validate_generated_project(
                 "У requirements.txt не вказана залежність discord.py або py-cord."
             )
 
+    # Extended deterministic QA: parse every Python file, verify imports against
+    # requirements, inspect credential handling and reject obvious unsafe or
+    # unfinished constructs. This inspects source only; it never executes it.
+    errors.extend(
+        validate_project_static(files, require_discord=require_discord)
+    )
+
     if not bot2 or not main_code:
-        return errors
+        return list(dict.fromkeys(errors))
 
     checks = [
         (r"import\s+discord|from\s+discord", "Discord.py"),
@@ -2632,7 +2736,9 @@ async def generate_software_project(client_task: str):
 
 ЗАГАЛЬНІ КРИТИЧНІ ВИМОГИ:
 - Реалізуй саме функції з ТЗ; код має бути робочим, не макетом.
-- Не залишай TODO, pass як заміну функціональності або фальшиві кнопки.
+- Не залишай TODO, FIXME, NotImplementedError, pass як заміну функціональності або фальшиві кнопки.
+- Перед поверненням результату самостійно проведи повний code review: звір кожну вимогу ТЗ з конкретною реалізацією, перевір усі команди, обробники подій, дозволи, intents, асинхронні задачі, обробку помилок, збереження даних і запуск. Виправ знайдене до відповіді.
+- Не стверджуй, що функція реалізована, якщо вона лише згадана в коментарі або README.
 - Проєкт повинен запускатися командою `python main.py`.
 - Створи health HTTP endpoint на `/`, який слухає PORT з environment variable та повертає JSON `{{"status":"ok","discord_ready":true}}` після підключення Discord та `false` до підключення; для Discord true дозволено лише після успішного підключення до Gateway.
 - Для Discord використовуй discord.py та читай токен тільки з DISCORD_TOKEN.
@@ -2767,63 +2873,23 @@ async def generate_software_project(client_task: str):
     validation_errors = validate_generated_project(
         files, bot2=bot2, require_discord=(platform == "Discord")
     )
-    if generation_truncated:
-        validation_errors.append(
-            "Groq обрізав первинну відповідь за лімітом токенів; потрібне повторне повне генерування."
-        )
-    # Run a bounded repair/validation cycle. Never publish files unless the
-    # deterministic validator reports zero errors after a complete repair.
-    max_repair_rounds = 3
-    repair_round = 0
-
-    while validation_errors and repair_round < max_repair_rounds:
-        repair_round += 1
-
-        missing_files = [
-            name for name in ("main.py", "requirements.txt", "README.md")
-            if not files.get(name, "").strip()
-        ]
-        repair_targets = list(missing_files)
-
-        error_text = "\n".join(validation_errors)
-        if "main.py" in error_text and "main.py" not in repair_targets:
-            repair_targets.insert(0, "main.py")
-        if "requirements.txt" in error_text and "requirements.txt" not in repair_targets:
-            repair_targets.append("requirements.txt")
-        if "README.md" in error_text and "README.md" not in repair_targets:
-            repair_targets.append("README.md")
-
-        # If the first answer was truncated, repair the last file that began.
-        if repair_round == 1 and generation_truncated:
-            file_marker = re.compile(
-                r"(?im)^\s*===\s*FILE\s*:\s*"
-                r"(main\.py|requirements\.txt|README\.md)\s*===\s*$"
-            )
-            generation_markers = list(file_marker.finditer(result or ""))
-            truncated_target = (
-                generation_markers[-1].group(1)
-                if generation_markers else "main.py"
-            )
-            if truncated_target not in repair_targets:
-                repair_targets.append(truncated_target)
-
-        if not repair_targets:
-            repair_targets = ["main.py"]
-
+    async def request_project_repair(
+        repair_targets, current_files, current_errors, repair_round, max_rounds
+    ):
         requested_files = "\n".join(
             f"===FILE: {name}===\n<повний виправлений вміст {name}>"
             for name in repair_targets
         )
         current_files_context = "\n\n".join(
             f"=== CURRENT FILE: {name} ===\n"
-            + redact_sensitive_text(files.get(name, ""))
+            + redact_sensitive_text(current_files.get(name, ""))
             for name in repair_targets
-            if files.get(name, "").strip()
+            if current_files.get(name, "").strip()
         )
         repair_prompt = (
             "Ти — senior Python/software engineer системи Grox. "
             "Це раунд виправлення " + str(repair_round) + " з "
-            + str(max_repair_rounds) + ". Виправ усі наведені помилки. "
+            + str(max_rounds) + ". Виправ усі наведені помилки. "
             "Цільові файли, які ОБОВ'ЯЗКОВО потрібно повернути повністю: "
             + ", ".join(repair_targets)
             + ". Прочитай поточний вміст кожного наявного файлу та збережи "
@@ -2835,87 +2901,36 @@ async def generate_software_project(client_task: str):
             "ОБОВ'ЯЗКОВИЙ ФОРМАТ:\n" + requested_files
             + "\n\nПОТОЧНІ ФАЙЛИ:\n" + current_files_context
             + "\n\nПОМИЛКИ ПЕРЕВІРКИ:\n- "
-            + "\n- ".join(validation_errors)
+            + "\n- ".join(current_errors)
             + "\n\nПОЧАТКОВЕ ТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task
             + "\n\nПЛАТФОРМА:\n" + platform
             + "\n\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + special_requirements
         )
-
-        try:
-            repair_generation = await groq_request(
-                repair_prompt,
-                max_output_tokens=30000,
-                return_metadata=True,
-            )
-        except Exception as repair_error:
-            print(
-                "[PROJECT REPAIR] "
-                f"round={repair_round}/{max_repair_rounds} "
-                f"request_failed={type(repair_error).__name__}: {repair_error}"
-            )
-            validation_errors.append(
-                f"Раунд виправлення {repair_round}: запит до Groq не виконано "
-                f"({type(repair_error).__name__})."
-            )
-            continue
-
-        repaired_result = repair_generation["content"]
-        repair_truncated = repair_generation["finish_reason"] == "length"
-        repaired_files = extract_project_files(repaired_result)
-        returned_targets = [
-            name for name in repair_targets
-            if repaired_files.get(name, "").strip()
-        ]
-        missing_repair_targets = [
-            name for name in repair_targets
-            if name not in returned_targets
-        ]
+        repair_generation = await groq_request(
+            repair_prompt,
+            max_output_tokens=30000,
+            return_metadata=True,
+        )
         print(
             "[PROJECT REPAIR] "
-            f"round={repair_round}/{max_repair_rounds} "
-            f"response_chars={len(repaired_result)} "
-            f"extracted={sorted(repaired_files)} "
-            f"requested_targets={repair_targets} "
-            f"missing_targets={missing_repair_targets} "
-            f"truncated={repair_truncated}"
+            f"round={repair_round}/{max_rounds} "
+            f"response_chars={len(repair_generation.get('content', ''))} "
+            f"finish_reason={repair_generation.get('finish_reason')}"
         )
+        return repair_generation
 
-        # Do not merge partial or truncated responses. Keeping the previous
-        # files is safe, but they must not be treated as repaired.
-        if repair_truncated or missing_repair_targets:
-            problems = []
-            if repair_truncated:
-                problems.append("Groq обрізав відповідь за лімітом токенів")
-            if missing_repair_targets:
-                problems.append(
-                    "Groq не повернув повні цільові файли: "
-                    + ", ".join(missing_repair_targets)
-                )
-            validation_errors.extend(
-                f"Раунд виправлення {repair_round}: " + problem + "."
-                for problem in problems
-            )
-            continue
-
-        files.update({
-            name: repaired_files[name]
-            for name in repair_targets
-        })
-        validation_errors = validate_generated_project(
-            files, bot2=bot2, require_discord=(platform == "Discord")
-        )
-
-    if validation_errors:
-        validation_errors.insert(
-            0,
-            f"Вичерпано {max_repair_rounds} раунди виправлення; "
-            "проєкт не пройшов фінальну перевірку.",
-        )
-    if validation_errors:
-        raise RuntimeError(
-            "Згенерований проєкт не пройшов перевірку навіть після повторного виправлення; "
-            "файли НЕ опубліковано:\n- " + "\n- ".join(validation_errors)
-        )
+    files = await repair_project_until_valid(
+        files,
+        validation_errors,
+        request_repair=request_project_repair,
+        extract_files=extract_project_files,
+        validate_files=lambda project_files: validate_generated_project(
+            project_files, bot2=bot2, require_discord=(platform == "Discord")
+        ),
+        max_rounds=3,
+        initial_result=result,
+        initial_truncated=generation_truncated,
+    )
 
     return files
 
@@ -3522,11 +3537,44 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    if order.render_service_id or order.deployment_url:
+        await thread.send(
+            "🔒 **Для цього замовлення Render-сервіс уже зареєстрований.**\n\n"
+            "Не створюватиму дубль. Перевір наявний сервіс у Render."
+        )
+        return False
+
     if GENERATED_DISCORD_TOKEN and GENERATED_DISCORD_TOKEN == DISCORD_TOKEN:
         await thread.send(
             "🔒 **Токен нового бота збігається з токеном самого Grox.**\n\n"
             "Створи окремий Discord application/bot і налаштуй його токен "
             "у GROX_BUILDER_DISCORD_TOKEN. Не використовуй токен Grox."
+        )
+        return False
+
+    if (
+        generated_platform == "Discord"
+        and GENERATED_DISCORD_TOKEN
+        and order.builder_token_fingerprint == discord_token_fingerprint(GENERATED_DISCORD_TOKEN)
+    ):
+        await thread.send(
+            "🔒 **Цей токен уже зарезервовано для попередньої спроби цього замовлення.**\n\n"
+            "Щоб не створити два Discord-сервіси з одним токеном після невизначеної відповіді Render, "
+            "перевір Render або встанови новий унікальний токен."
+        )
+        return False
+
+    if (
+        generated_platform == "Discord"
+        and GENERATED_DISCORD_TOKEN
+        and builder_token_already_used(
+            GENERATED_DISCORD_TOKEN, current_order_id=order.order_id
+        )
+    ):
+        await thread.send(
+            "🔒 **Цей Discord-токен уже закріплений за іншим створеним ботом.**\n\n"
+            "Discord-боти не можуть безпечно працювати з одним токеном у кількох сервісах. "
+            "Потрібен окремий токен для кожного нового бота."
         )
         return False
 
@@ -3539,14 +3587,6 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    if generated_platform == "Discord" and builder_token_services:
-        await thread.send(
-            "⚠️ **Увага: токен `GROX_BUILDER_DISCORD_TOKEN` уже використовує "
-            "сервіс: " + ", ".join(builder_token_services[-3:]) + ".**\n\n"
-            "Два сервіси з одним токеном одночасно відповідатимуть двічі. "
-            "Для кожного окремого Discord-бота потрібен власний токен."
-        )
-
     await thread.send(
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
@@ -3557,6 +3597,16 @@ async def build_and_deploy_software_bot(
     # RuntimeError (with the list of problems) if validation fails, so
     # nothing is published to GitHub in that case.
     files = await generate_software_project(order.task)
+
+    requires_groq_key = project_requires_groq_api_key(files)
+    if requires_groq_key and not GENERATED_GROQ_API_KEY:
+        await thread.send(
+            "⚠️ **Проєкту потрібен окремий Groq API key, але він не налаштований.**\n\n"
+            "З міркувань безпеки Grox не передає власний GROQ_API_KEY створеним ботам. "
+            "Якщо цей проєкт справді потребує Groq, додай окремий ключ у Render Environment "
+            "Grox під назвою GROX_BUILDER_GROQ_API_KEY. Файли ще не публікувалися."
+        )
+        return False
 
     # Unique suffix: order numbers restart after every Grox restart, and
     # Render service names must be unique within the workspace.
@@ -3575,16 +3625,18 @@ async def build_and_deploy_software_bot(
         )
 
     order.project_repo_path = root_dir
+    if generated_platform == "Discord":
+        # Reserve the one-time token fingerprint before the Render request.
+        # If the request times out ambiguously, safety wins over token reuse.
+        order.builder_token_fingerprint = discord_token_fingerprint(GENERATED_DISCORD_TOKEN)
     await save_order(order)
     await thread.send("☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
 
-    # Generated projects may use Groq independently of Grox. Pass the
-    # dedicated Groq key only when the generated source explicitly references
-    # GROQ_API_KEY; never copy Render/GitHub/Vercel or Grox database secrets.
-    if any("GROQ_API_KEY" in content for content in files.values()):
-        render_env["GROQ_API_KEY"] = GROQ_API_KEY
+    # Never forward Grox's own Groq credential to generated code.
+    if requires_groq_key:
+        render_env["GROQ_API_KEY"] = GENERATED_GROQ_API_KEY
 
     if generated_platform == "Discord":
         render_env["DISCORD_TOKEN"] = GENERATED_DISCORD_TOKEN
@@ -3606,11 +3658,6 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     await save_order(order)
-
-    if generated_platform == "Discord":
-        builder_token_services.append(
-            render_info.get("name") or service_name
-        )
 
     if bot2:
         # A successful Render API response only means that the service was
@@ -3656,17 +3703,6 @@ async def process_order(
 ):
     if message.author.id != GROX_OWNER_ID:
         return
-
-    if message.id in active_orders:
-        return
-
-    active_orders.add(
-        message.id
-    )
-
-    active_clients[message.author.id] = (
-        active_clients.get(message.author.id, 0) + 1
-    )
 
     try:
         # ====================================================
@@ -3869,50 +3905,16 @@ async def process_order(
         # ====================================================
 
         if website_project:
-            try:
-                success = await (
-                    generate_test_and_fix_website(
-                        order,
-                        thread
-                    )
-                )
-
-            except Exception as error:
-                print(
-                    "========================================"
-                )
-
-                print(
-                    "[WEBSITE PROCESS ERROR]"
-                )
-
-                print(
-                    f"Type: {type(error).__name__}"
-                )
-
-                print(
-                    f"Safe diagnostic: {safe_error_detail(error)}"
-                )
-
-                print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
-
-                print(
-                    "========================================"
-                )
-
-                await thread.send(
-                    "❌ **Не вдалося завершити "
-                    "генерацію або перевірку сайту.**\n\n"
-                    "🔒 Фінальна передача заблокована."
-                )
-
-                order.status = "ERROR"
-                return
-
-            if not success:
-                order.status = "QA_FAILED"
-                await save_order(order)
-                return
+            # Website creation is intentionally disabled: Grox is focused on
+            # reliable Discord bot generation and deployment.
+            await thread.send(
+                "ℹ️ **Створення сайтів зараз вимкнене.**\n\n"
+                "Grox зосереджений на створенні та запуску Discord-ботів. "
+                "Ваше ТЗ збережено, але сайт не генерувався й не публікувався."
+            )
+            order.status = "UNSUPPORTED"
+            await save_order(order)
+            return
 
         # ====================================================
         # SOFTWARE BOT
@@ -4115,15 +4117,7 @@ async def on_ready():
         f"{CLIENT_CHANNEL_ID}"
     )
 
-    print(
-        f"🧪 Website QA enabled: "
-        f"YES"
-    )
-
-    print(
-        f"🔧 Max website fix attempts: "
-        f"{MAX_WEBSITE_FIX_ATTEMPTS}"
-    )
+    print("[MODE] Website generation disabled; Discord bot projects only.")
 
     print(
         f"🤖 Software bot generation: "
@@ -4205,17 +4199,23 @@ async def on_message(
             pass
         return
 
+    # Reserve synchronously before scheduling the coroutine. Without this,
+    # simultaneous on_message handlers can all pass the limit check before
+    # their process_order tasks increment active_clients.
+    active_orders.add(message.id)
+    active_clients[message.author.id] = (
+        active_clients.get(message.author.id, 0) + 1
+    )
+
     print(
         f"[ORDER DETECTED] user_id={message.author.id} "
         f"message_id={message.id} "
         f"message_length={len(message.content)}"
     )
 
-    asyncio.create_task(
-        process_order(
-            message
-        )
-    )
+    task = asyncio.create_task(process_order(message))
+    order_tasks.add(task)
+    task.add_done_callback(order_tasks.discard)
 
 
 # ============================================================
@@ -4255,7 +4255,8 @@ async def start_health_server():
     runner = web.AppRunner(app)
     await runner.setup()
 
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    # Render's public web-service runtime requires binding to all interfaces.
+    site = web.TCPSite(runner, "0.0.0.0", PORT)  # nosec B104
     await site.start()
 
     print(f"[HEALTH] Server listening on 0.0.0.0:{PORT}")
@@ -4383,6 +4384,16 @@ async def main():
         discord_ready = False
         if not bot.is_closed():
             await bot.close()
+
+        # Order listeners are independent asyncio tasks. Cancel and await
+        # them before closing PostgreSQL so their finally blocks can persist
+        # the interrupted order state safely.
+        pending_order_tasks = list(order_tasks)
+        for task in pending_order_tasks:
+            task.cancel()
+        if pending_order_tasks:
+            await asyncio.gather(*pending_order_tasks, return_exceptions=True)
+
         await health_runner.cleanup()
         await close_database()
 
