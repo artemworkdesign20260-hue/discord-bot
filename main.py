@@ -2644,25 +2644,65 @@ def validate_generated_project(
                 if not imported_discord:
                     errors.append("Discord-проєкт не імпортує бібліотеку discord.py.")
 
-                reads_discord_token = any(
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id == "os"
-                    and node.func.attr == "getenv"
-                    and node.args
-                    and isinstance(node.args[0], ast.Constant)
-                    and node.args[0].value == "DISCORD_TOKEN"
-                    for node in ast.walk(discord_tree)
-                ) or bool(re.search(r"""os\\.environ\\s*\\[\\s*["']DISCORD_TOKEN["']\\s*\\]""", main_code))
-                if not reads_discord_token:
+                def is_discord_token_lookup(node):
+                    if isinstance(node, ast.Call) and node.args:
+                        function = node.func
+                        if (
+                            isinstance(function, ast.Attribute)
+                            and isinstance(function.value, ast.Name)
+                            and function.value.id == "os"
+                            and function.attr == "getenv"
+                            and isinstance(node.args[0], ast.Constant)
+                            and node.args[0].value == "DISCORD_TOKEN"
+                        ):
+                            return True
+                        if (
+                            isinstance(function, ast.Attribute)
+                            and isinstance(function.value, ast.Attribute)
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id == "os"
+                            and function.value.attr == "environ"
+                            and function.attr == "get"
+                            and isinstance(node.args[0], ast.Constant)
+                            and node.args[0].value == "DISCORD_TOKEN"
+                        ):
+                            return True
+                    if (
+                        isinstance(node, ast.Subscript)
+                        and isinstance(node.value, ast.Attribute)
+                        and isinstance(node.value.value, ast.Name)
+                        and node.value.value.id == "os"
+                        and node.value.attr == "environ"
+                        and isinstance(node.slice, ast.Constant)
+                        and node.slice.value == "DISCORD_TOKEN"
+                    ):
+                        return True
+                    return False
+
+                if not any(is_discord_token_lookup(node) for node in ast.walk(discord_tree)):
                     errors.append("Discord-проєкт не читає токен із DISCORD_TOKEN.")
 
-                has_gateway_start = bool(re.search(r"\\b(?:bot|client)\\.(?:run|start)\\s*\\(", main_code))
+                has_gateway_start = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"run", "start"}
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in {"bot", "client"}
+                    for node in ast.walk(discord_tree)
+                )
                 if not has_gateway_start:
                     errors.append("Discord-проєкт не запускає Discord Gateway через bot.run() або client.start().")
 
-                has_ready_handler = bool(re.search(r"on_ready|wait_until_ready", main_code))
+                has_ready_handler = any(
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == "on_ready"
+                    for node in ast.walk(discord_tree)
+                ) or any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "wait_until_ready"
+                    for node in ast.walk(discord_tree)
+                )
                 if not has_ready_handler:
                     errors.append("Discord-проєкт не має обробника готовності Discord.")
 
