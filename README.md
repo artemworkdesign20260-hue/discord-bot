@@ -36,6 +36,7 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | `GITHUB_BRANCH` | Target branch; defaults to `main` |
 | `RENDER_API_KEY` | Create Render services for generated bots |
 | `GROX_BUILDER_DISCORD_TOKEN` | Token for the next generated Discord bot. Each bot must have its own token. After one token is used for a deployment, change this value to the next bot's token in Render Environment and restart Grox before creating another bot. Grox stores only a SHA-256 fingerprint in Neon; the raw token is passed to the generated Render service as an environment variable. |
+| `GROX_BUILDER_GROQ_API_KEY` | Optional separate Groq key for generated bots that explicitly need `GROQ_API_KEY`. Grox never forwards its own `GROQ_API_KEY`; generation stops if a generated project requests this variable and the separate key is missing. |
 | `BUILDER_DISCORD_TOKEN` | Legacy fallback for the generated Discord bot token. Avoid this fallback when rotating tokens between generated bots. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Optional Telegram credentials passed only to generated Telegram projects |
 
@@ -53,7 +54,7 @@ If a required integration is not configured, the corresponding publishing step c
 - `MAX_ACTIVE_ORDERS_PER_USER` — maximum simultaneous tasks (default 3).
 - `PORT` — health server port (default 10000).
 
-The `BOT2_*` and `DATABASE_URL` settings are legacy options for the separate Bot 2 deployment flow; they are not Grox's own order database.
+The `BOT2_*` and `DATABASE_URL` settings are legacy options for the separate Bot 2 deployment flow; they are not Grox's own order database. The Render deployment helper also rejects unapproved environment-variable names and unsafe project root paths.
 
 ## Discord setup
 
