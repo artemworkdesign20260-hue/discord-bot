@@ -149,6 +149,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
         self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_hardcoded_secret_in_env_file(self):
+        files = self.valid_files()
+        files[".env"] = "GROQ_API_KEY=gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+        self.assertTrue(any("секрет" in error and ".env" in error for error in validate_generated_project(files, require_discord=True)))
+
 
 if __name__ == "__main__":
     unittest.main()
