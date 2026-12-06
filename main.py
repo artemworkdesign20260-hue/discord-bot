@@ -2707,12 +2707,47 @@ def validate_generated_project(
                 if not has_ready_handler:
                     errors.append("Discord-проєкт не має обробника готовності Discord.")
 
-                has_readiness_health = (
-                    "discord_ready" in main_code
-                    and bool(re.search(r"health|readyz|healthz", main_code, re.IGNORECASE))
+                ready_functions = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == "on_ready"
+                ]
+                ready_sets_flag = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is True
+                    for handler in ready_functions
+                    for node in ast.walk(handler)
                 )
-                if not has_readiness_health:
-                    errors.append("Discord-проєкт не повідомляє стан Discord у health/readiness endpoint.")
+                if ready_functions and not ready_sets_flag:
+                    errors.append("on_ready() не встановлює discord_ready = True після підключення до Gateway.")
+
+                has_root_route = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"add_get", "add_route", "get", "route"}
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "/"
+                    for node in ast.walk(discord_tree)
+                )
+                if not has_root_route:
+                    errors.append("Discord-проєкт не реєструє health endpoint на кореневому шляху /.")
+
+                has_health_flag_payload = any(
+                    isinstance(node, ast.Dict)
+                    and any(
+                        isinstance(key, ast.Constant)
+                        and key.value == "discord_ready"
+                        and isinstance(value, ast.Name)
+                        and value.id == "discord_ready"
+                        for key, value in zip(node.keys, node.values)
+                    )
+                    for node in ast.walk(discord_tree)
+                )
+                if not has_health_flag_payload:
+                    errors.append("Health endpoint не повертає фактичний прапорець discord_ready.")
 
     if not bot2 or not main_code:
         return errors
