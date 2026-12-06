@@ -3340,64 +3340,6 @@ async def generate_software_project(client_task: str):
     return files
 
 
-async def wait_for_bot2_ready(service_url: str, thread: discord.Thread) -> bool:
-    """Wait for the deployed Bot 2 to report that its Discord client is ready."""
-    if not service_url:
-        await thread.send(
-            "⚠️ Render створив сервіс, але не повернув URL. "
-            "Не можу підтвердити готовність Bot 2. Перевір сервіс у Render."
-        )
-        return False
-
-    health_url = service_url.rstrip("/") + "/health"
-    deadline = asyncio.get_running_loop().time() + BOT2_DEPLOY_WAIT_SECONDS
-    last_problem = "Render ще запускає сервіс."
-
-    await thread.send(
-        "⏳ **Очікую запуск Bot 2 у Render та перевіряю підключення до Discord...**"
-    )
-
-    timeout = aiohttp.ClientTimeout(total=25)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        while asyncio.get_running_loop().time() < deadline:
-            try:
-                async with session.get(health_url) as response:
-                    body = await response.text()
-                    if response.status == 200:
-                        try:
-                            payload = json.loads(body)
-                        except json.JSONDecodeError:
-                            payload = {}
-                        if (
-                            isinstance(payload, dict)
-                            and payload.get("status") == "ok"
-                            and payload.get("discord_ready") is True
-                        ):
-                            await thread.send(
-                                "✅ **Bot 2 запущений!** Render health-check підтвердив, "
-                                "що бот підключений і готовий у Discord."
-                            )
-                            return True
-                        last_problem = (
-                            "Health endpoint відповідає, але Discord ще не підтвердив готовність."
-                        )
-                    else:
-                        last_problem = f"Health endpoint повернув HTTP {response.status}."
-            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-                last_problem = f"Очікування Render: {type(error).__name__}."
-
-            await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
-
-    await thread.send(
-        "❌ **Не вдалося підтвердити запуск Bot 2.**\n\n"
-        f"Останній стан: {last_problem}\n"
-        "Код збережений у GitHub, але я НЕ позначаю Bot 2 як готовий. "
-        "Перевір Build/Deploy Logs у Render."
-    )
-    return False
-
-
-
 async def wait_for_generated_service_ready(
     service_url: str,
     thread: discord.Thread,
