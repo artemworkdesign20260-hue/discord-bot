@@ -29,7 +29,9 @@ def release_order_slot(
     active_clients: dict[int, int],
 ) -> None:
     """Release one order reservation safely; repeated calls are harmless."""
-    active_orders.discard(message_id)
+    if message_id not in active_orders:
+        return
+    active_orders.remove(message_id)
     remaining = active_clients.get(client_id, 0) - 1
     if remaining > 0:
         active_clients[client_id] = remaining
