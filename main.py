@@ -3146,8 +3146,8 @@ async def wait_for_generated_service_ready(
             await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
 
     await thread.send(
-        "❌ **Не вдалося підтвердити готовність сервісу.**\\n\\n"
-        f"Останній стан: {last_problem}\\n"
+        "❌ **Не вдалося підтвердити готовність сервісу.**\n\n"
+        f"Останній стан: {last_problem}\n"
         "Проєкт збережено в GitHub, але я не позначаю його як готовий. Перевір Render Logs."
     )
     return False
@@ -3410,7 +3410,7 @@ async def github_upsert_file(
                             "Діагностика не вдалася: "
                             f"{type(diag_error).__name__}"
                         )
-                    message += f"\\nДіагностика: {diagnosis}"
+                    message += f"\nДіагностика: {diagnosis}"
                 elif status == 403:
                     # Перевіряємо реального власника PAT і push-доступ.
                     try:
@@ -3422,7 +3422,7 @@ async def github_upsert_file(
                             "Діагностика PAT не вдалася: "
                             f"{type(diag_error).__name__}"
                         )
-                    message += f"\\n{diagnosis}"
+                    message += f"\n{diagnosis}"
     
                 raise RuntimeError(message)
     
@@ -3622,7 +3622,7 @@ async def build_and_deploy_software_bot(
         generated_groq_key = os.getenv("GROX_BUILDER_GROQ_API_KEY")
         if not generated_groq_key:
             await thread.send(
-                "🔒 **Проєкт запитує GROQ_API_KEY, але окремий ключ для створених ботів не налаштований.**\\n\\n"
+                "🔒 **Проєкт запитує GROQ_API_KEY, але окремий ключ для створених ботів не налаштований.**\n\n"
                 "Я зупинив створення до публікації. Ключ самого Grox не передаватиму іншому проєкту. "
                 "За потреби налаштуй окремий GROX_BUILDER_GROQ_API_KEY у Render Environment."
             )
