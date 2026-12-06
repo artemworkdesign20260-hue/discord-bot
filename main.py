@@ -6,6 +6,7 @@ import uuid
 import random
 import base64
 import json
+import hashlib
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
@@ -285,8 +286,8 @@ active_orders: set[int] = set()
 # Number of currently open orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
 
-# Names of Render services deployed with the shared Discord builder token.
-builder_token_services: list[str] = []
+# Discord bot tokens are reserved by SHA-256 fingerprint in Neon.
+# Raw tokens are never written to the database.
 
 next_order_id = 1000
 db_pool: asyncpg.Pool | None = None
@@ -320,6 +321,13 @@ async def initialize_database():
                 status TEXT NOT NULL,
                 payload JSONB NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        await connection.execute("""
+            CREATE TABLE IF NOT EXISTS grox_discord_token_reservations (
+                token_fingerprint TEXT PRIMARY KEY,
+                order_id BIGINT NOT NULL,
+                reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
         rows = await connection.fetch(
@@ -359,6 +367,37 @@ async def close_database():
     if db_pool is not None:
         await db_pool.close()
         db_pool = None
+
+
+async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bool, str]:
+    """Persist only a one-way token fingerprint; never store the raw bot token."""
+    if db_pool is None:
+        raise RuntimeError("Grox database is not initialized.")
+    if not isinstance(token, str) or len(token) < 30:
+        raise RuntimeError("Токен нового Discord-бота відсутній або має неправильний формат.")
+
+    fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    async with db_pool.acquire() as connection:
+        inserted = await connection.fetchval(
+            """
+            INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id)
+            VALUES ($1, $2)
+            ON CONFLICT (token_fingerprint) DO NOTHING
+            RETURNING token_fingerprint
+            """,
+            fingerprint,
+            order_id,
+        )
+        if inserted:
+            return True, fingerprint
+
+        existing_order = await connection.fetchval(
+            "SELECT order_id FROM grox_discord_token_reservations WHERE token_fingerprint = $1",
+            fingerprint,
+        )
+        # Idempotent retries of the same order are allowed; another order
+        # must never start a second Discord Gateway session with this token.
+        return existing_order == order_id, fingerprint
 
 
 async def save_order(order: Order):
@@ -3539,14 +3578,6 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    if generated_platform == "Discord" and builder_token_services:
-        await thread.send(
-            "⚠️ **Увага: токен `GROX_BUILDER_DISCORD_TOKEN` уже використовує "
-            "сервіс: " + ", ".join(builder_token_services[-3:]) + ".**\n\n"
-            "Два сервіси з одним токеном одночасно відповідатимуть двічі. "
-            "Для кожного окремого Discord-бота потрібен власний токен."
-        )
-
     await thread.send(
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
@@ -3557,6 +3588,22 @@ async def build_and_deploy_software_bot(
     # RuntimeError (with the list of problems) if validation fails, so
     # nothing is published to GitHub in that case.
     files = await generate_software_project(order.task)
+
+    # A single Environment variable supplies the token for the current build.
+    # Reserve its fingerprint durably before publishing or deploying anything.
+    # The same token is allowed only for an idempotent retry of this order.
+    token_reserved, _token_fingerprint = await reserve_generated_discord_token(
+        order.order_id, GENERATED_DISCORD_TOKEN
+    )
+    if not token_reserved:
+        await thread.send(
+            "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
+            "Я зупинив створення до публікації в GitHub і запуску в Render. "
+            "Для нового бота потрібен окремий токен його Discord-застосунку. "
+            "Заміни значення `GROX_BUILDER_DISCORD_TOKEN` у Render Environment "
+            "на новий токен і перезапусти Grox. Не надсилай токен у Discord."
+        )
+        return False
 
     # Unique suffix: order numbers restart after every Grox restart, and
     # Render service names must be unique within the workspace.
@@ -3606,11 +3653,6 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     await save_order(order)
-
-    if generated_platform == "Discord":
-        builder_token_services.append(
-            render_info.get("name") or service_name
-        )
 
     if bot2:
         # A successful Render API response only means that the service was
