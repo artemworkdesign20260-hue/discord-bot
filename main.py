@@ -3367,21 +3367,67 @@ async def wait_for_bot2_ready(service_url: str, thread: discord.Thread) -> bool:
 async def wait_for_generated_service_ready(
     service_url: str,
     thread: discord.Thread,
+    service_id: str | None = None,
     require_discord_ready: bool = False,
 ) -> bool:
-    """Do not report a generated service as complete until its health endpoint responds."""
-    if not service_url:
-        await thread.send("⚠️ Render створив сервіс, але не повернув URL; готовність не підтверджена.")
+    """Require both a live Render deploy and a healthy application endpoint."""
+    if not service_url or not service_id or not RENDER_API_KEY:
+        await thread.send(
+            "⚠️ Render створив сервіс без повного набору даних для перевірки "
+            "(service ID, URL або API key). Готовність не підтверджена."
+        )
         return False
 
     health_url = service_url.rstrip("/") + "/"
+    deploys_url = (
+        "https://api.render.com/v1/services/"
+        + quote(service_id, safe="")
+        + "/deploys?limit=1"
+    )
+    render_headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
     deadline = asyncio.get_running_loop().time() + BOT2_DEPLOY_WAIT_SECONDS
     last_problem = "Render ще запускає сервіс."
     timeout = aiohttp.ClientTimeout(total=25)
+    terminal_failures = {
+        "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
+    }
 
-    await thread.send("⏳ **Перевіряю запуск створеного сервісу в Render...**")
+    await thread.send("⏳ **Перевіряю статус деплою та запуск створеного сервісу в Render...**")
     async with aiohttp.ClientSession(timeout=timeout) as session:
         while asyncio.get_running_loop().time() < deadline:
+            try:
+                async with session.get(deploys_url, headers=render_headers) as response:
+                    if response.status != 200:
+                        last_problem = f"Render Deploy API повернув HTTP {response.status}."
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
+                    deploy_data = await response.json(content_type=None)
+                    if isinstance(deploy_data, list) and deploy_data:
+                        first = deploy_data[0]
+                        deploy = first.get("deploy", first) if isinstance(first, dict) else {}
+                    elif isinstance(deploy_data, dict):
+                        deploy = deploy_data.get("deploy", deploy_data)
+                    else:
+                        deploy = {}
+                    deploy_status = deploy.get("status") if isinstance(deploy, dict) else None
+                    if deploy_status in terminal_failures:
+                        await thread.send(
+                            "❌ **Render повідомив про невдалий деплой.**\n\n"
+                            f"Статус: {deploy_status}. Код проєкту збережено в GitHub; "
+                            "я не позначаю бота як готового. Сервіс автоматично не видаляю."
+                        )
+                        return False
+                    if deploy_status != "live":
+                        last_problem = (
+                            f"Render deploy status: {deploy_status or 'невідомий'}."
+                        )
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
+            except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
+                last_problem = f"Перевірка Render Deploy API: {type(error).__name__}."
+                await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                continue
+
             try:
                 async with session.get(health_url) as response:
                     body = await response.text()
@@ -3391,15 +3437,22 @@ async def wait_for_generated_service_ready(
                         except json.JSONDecodeError:
                             payload = {}
                         healthy = isinstance(payload, dict) and payload.get("status") == "ok"
-                        discord_ok = (not require_discord_ready) or (isinstance(payload, dict) and payload.get("discord_ready") is True)
+                        discord_ok = (
+                            not require_discord_ready
+                            or (isinstance(payload, dict) and payload.get("discord_ready") is True)
+                        )
                         if healthy and discord_ok:
-                            await thread.send("✅ **Render health-check успішний. Сервіс відповідає та готовий.**")
+                            await thread.send(
+                                "✅ **Render deploy має статус live, health-check успішний, "
+                                "Discord готовий.**"
+                            )
                             return True
-                        last_problem = "Health endpoint відповідає, але сервіс або Discord ще не готовий."
+                        last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
                     else:
                         last_problem = f"Health endpoint повернув HTTP {response.status}."
             except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-                last_problem = f"Очікування Render: {type(error).__name__}."
+                last_problem = f"Очікування health endpoint: {type(error).__name__}."
+
             await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
 
     await thread.send(
@@ -3989,6 +4042,7 @@ async def build_and_deploy_software_bot(
     ready = await wait_for_generated_service_ready(
         order.deployment_url,
         thread,
+        service_id=order.render_service_id,
         require_discord_ready=(generated_platform == "Discord"),
     )
     if not ready:
