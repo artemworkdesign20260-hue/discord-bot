@@ -2662,9 +2662,11 @@ def validate_generated_project(
                     isinstance(function, ast.Attribute)
                     and isinstance(function.value, ast.Name)
                     and function.value.id in os_aliases
-                    and function.attr == "system"
+                    and function.attr in {"system", "popen"}
                 ):
-                    errors.append(f"У {filename} заборонено виклик os.system().")
+                    errors.append(
+                        f"У {filename} заборонено виклик os.{function.attr}()."
+                    )
                 if (
                     isinstance(function, ast.Attribute)
                     and isinstance(function.value, ast.Name)
