@@ -133,6 +133,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = "def broken(:\n"
         self.assertTrue(any("Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_subprocess_import(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import subprocess\\n"
+        self.assertTrue(any("subprocess" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_dynamic_eval(self):
+        files = self.valid_files()
+        files["helpers.py"] = "result = eval('1 + 1')\\n"
+        self.assertTrue(any("eval()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_os_popen(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import os\\nos.popen('id')\\n"
+        self.assertTrue(any("os.popen()" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_syntax_error_in_helper_module(self):
         files = self.valid_files()
         files["helpers.py"] = "def broken(:\n"
