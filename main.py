@@ -3703,23 +3703,24 @@ async def build_and_deploy_software_bot(
     await thread.send("📦 **Публікую перевірені файли в GitHub...**")
 
     try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=120)
-        ) as github_session:
-            publish_result = await publish_files_atomically(
-                github_session,
-                GITHUB_API_URL,
-                {
-                    "Authorization": f"Bearer {GITHUB_TOKEN}",
-                    "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
-                repo,
-                GITHUB_BRANCH,
-                root_dir,
-                files,
-                f"Grox: publish complete project for order #{order.order_id}",
-            )
+        async with GITHUB_WRITE_LOCK:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120)
+            ) as github_session:
+                publish_result = await publish_files_atomically(
+                    github_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    GITHUB_BRANCH,
+                    root_dir,
+                    files,
+                    f"Grox: publish complete project for order #{order.order_id}",
+                )
     except Exception as error:
         print(
             f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
