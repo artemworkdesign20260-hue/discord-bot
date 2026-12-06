@@ -2621,6 +2621,58 @@ def validate_generated_project(
                 "У requirements.txt не вказана залежність discord.py або py-cord."
             )
 
+        # A dependency alone does not prove that the generated project is a
+        # Discord bot. Check the essential runtime wiring before publication.
+        if main_code:
+            try:
+                discord_tree = ast.parse(main_code, filename="generated_main.py")
+            except SyntaxError:
+                discord_tree = None
+
+            if discord_tree is not None:
+                imported_discord = any(
+                    (
+                        isinstance(node, ast.Import)
+                        and any(alias.name == "discord" or alias.name.startswith("discord.") for alias in node.names)
+                    )
+                    or (
+                        isinstance(node, ast.ImportFrom)
+                        and (node.module == "discord" or (node.module or "").startswith("discord."))
+                    )
+                    for node in ast.walk(discord_tree)
+                )
+                if not imported_discord:
+                    errors.append("Discord-проєкт не імпортує бібліотеку discord.py.")
+
+                reads_discord_token = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "os"
+                    and node.func.attr == "getenv"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "DISCORD_TOKEN"
+                    for node in ast.walk(discord_tree)
+                ) or bool(re.search(r"""os\\.environ\\s*\\[\\s*["']DISCORD_TOKEN["']\\s*\\]""", main_code))
+                if not reads_discord_token:
+                    errors.append("Discord-проєкт не читає токен із DISCORD_TOKEN.")
+
+                has_gateway_start = bool(re.search(r"\\b(?:bot|client)\\.(?:run|start)\\s*\\(", main_code))
+                if not has_gateway_start:
+                    errors.append("Discord-проєкт не запускає Discord Gateway через bot.run() або client.start().")
+
+                has_ready_handler = bool(re.search(r"on_ready|wait_until_ready", main_code))
+                if not has_ready_handler:
+                    errors.append("Discord-проєкт не має обробника готовності Discord.")
+
+                has_readiness_health = (
+                    "discord_ready" in main_code
+                    and bool(re.search(r"health|readyz|healthz", main_code, re.IGNORECASE))
+                )
+                if not has_readiness_health:
+                    errors.append("Discord-проєкт не повідомляє стан Discord у health/readiness endpoint.")
+
     if not bot2 or not main_code:
         return errors
 
