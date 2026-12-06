@@ -2720,7 +2720,7 @@ def validate_generated_project(
                     for handler in ready_functions
                     for node in ast.walk(handler)
                 )
-                if ready_functions and not ready_sets_flag:
+                if not ready_functions or not ready_sets_flag:
                     errors.append("on_ready() не встановлює discord_ready = True після підключення до Gateway.")
 
                 has_root_route = any(
