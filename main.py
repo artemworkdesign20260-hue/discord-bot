@@ -4104,9 +4104,9 @@ async def process_order(
     if message.author.id != GROX_OWNER_ID:
         return
 
-    if message.id in active_orders:
-        return
-
+    # Capacity and duplicate checks were completed synchronously in
+    # on_message before this task was scheduled.
+    # Do not reject this message merely because its slot is already reserved.
     # Capacity was reserved synchronously in on_message before this task
     # was scheduled, so simultaneous Discord messages cannot overbook slots.
     active_orders.add(message.id)
