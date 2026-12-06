@@ -16,6 +16,7 @@ import aiohttp
 from github_atomic_publish import publish_files_atomically
 from render_deploy import build_render_service_payload, normalize_render_service_response, requires_groq_api_key
 from grox_platform import detect_bot_platform
+from order_limits import reserve_order_slot, release_order_slot
 import asyncpg
 from aiohttp import web
 
@@ -4115,11 +4116,12 @@ async def process_order(
         nonlocal active_slot_released
         if active_slot_released:
             return
-        remaining = active_clients.get(message.author.id, 1) - 1
-        if remaining > 0:
-            active_clients[message.author.id] = remaining
-        else:
-            active_clients.pop(message.author.id, None)
+        release_order_slot(
+            message.id,
+            message.author.id,
+            active_orders,
+            active_clients,
+        )
         active_slot_released = True
 
     try:
@@ -4659,13 +4661,19 @@ async def on_message(
     ):
         return
 
-    if message.id in active_orders:
+    # Reserve synchronously before scheduling process_order. This helper
+    # performs the duplicate and capacity checks without yielding to another
+    # event-loop task, preventing simultaneous messages from overbooking.
+    reservation = reserve_order_slot(
+        message.id,
+        message.author.id,
+        active_orders,
+        active_clients,
+        MAX_ACTIVE_ORDERS_PER_USER,
+    )
+    if reservation == "duplicate":
         return
-
-    if (
-        active_clients.get(message.author.id, 0)
-        >= MAX_ACTIVE_ORDERS_PER_USER
-    ):
+    if reservation == "limit":
         try:
             await message.reply(
                 f"⏳ У вас уже відкрито максимум замовлень "
@@ -4675,13 +4683,6 @@ async def on_message(
         except Exception:
             pass
         return
-
-    # Reserve synchronously before scheduling process_order. Discord event
-    # callbacks run on one event loop, so the next message sees this increment.
-    active_orders.add(message.id)
-    active_clients[message.author.id] = (
-        active_clients.get(message.author.id, 0) + 1
-    )
 
     print(
         f"[ORDER DETECTED] user_id={message.author.id} "
