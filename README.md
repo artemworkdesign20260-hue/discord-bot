@@ -34,8 +34,8 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | `GITHUB_REPO` | Target repository in `owner/repository` format |
 | `GITHUB_BRANCH` | Target branch; defaults to `main` |
 | `RENDER_API_KEY` | Create Render services for generated bots |
-| `GROX_BUILDER_DISCORD_TOKEN` | Discord token injected into a generated Discord bot service |
-| `BUILDER_DISCORD_TOKEN` | Legacy fallback for the generated Discord bot token |
+| `GROX_BUILDER_DISCORD_TOKEN` | Token for the next generated Discord bot. Each bot must have its own token. After one token is used for a deployment, change this value to the next bot's token in Render Environment and restart Grox before creating another bot. Grox stores only a SHA-256 fingerprint in Neon; the raw token is passed to the generated Render service as an environment variable. |
+| `BUILDER_DISCORD_TOKEN` | Legacy fallback for the generated Discord bot token. Avoid this fallback when rotating tokens between generated bots. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Optional Telegram credentials passed only to generated Telegram projects |
 
 If a required integration is not configured, the corresponding publishing step cannot run.
