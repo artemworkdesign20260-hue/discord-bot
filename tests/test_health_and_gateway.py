@@ -8,6 +8,12 @@ import unittest
 MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
 
+class FakeBot:
+    @staticmethod
+    def event(function):
+        return function
+
+
 class FakeWeb:
     @staticmethod
     def json_response(payload, status=200):
@@ -25,7 +31,7 @@ def load_functions(*names):
     found = {node.name for node in selected}
     if found != set(names):
         raise AssertionError("Missing functions: " + ", ".join(sorted(set(names) - found)))
-    namespace = {"web": FakeWeb, "re": re, "discord_ready": False}
+    namespace = {"web": FakeWeb, "re": re, "bot": FakeBot(), "discord_ready": False}
     exec(
         compile(ast.Module(body=selected, type_ignores=[]), "<grox-health-tests>", "exec"),
         namespace,
