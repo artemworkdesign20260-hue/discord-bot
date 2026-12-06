@@ -2917,6 +2917,34 @@ def validate_generated_project(
                 if not ready_functions or not ready_sets_flag:
                     errors.append("on_ready() не встановлює discord_ready = True після підключення до Gateway.")
 
+                disconnect_functions = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == "on_disconnect"
+                ]
+                disconnect_resets_flag = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is False
+                    for handler in disconnect_functions
+                    for node in ast.walk(handler)
+                )
+                if not disconnect_functions or not disconnect_resets_flag:
+                    errors.append(
+                        "on_disconnect() не скидає discord_ready = False; health endpoint може показувати застарілу готовність."
+                    )
+
+                has_initial_not_ready = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is False
+                    for node in discord_tree.body
+                )
+                if not has_initial_not_ready:
+                    errors.append("discord_ready має початково дорівнювати False до підключення до Gateway.")
+
                 has_root_route = any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
