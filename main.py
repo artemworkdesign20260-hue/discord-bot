@@ -286,8 +286,9 @@ class Order:
 
 orders: dict[int, Order] = {}
 active_orders: set[int] = set()
+order_tasks: set[asyncio.Task] = set()
 
-# Number of currently open orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
+# Number of currently building orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
 
 # Discord bot tokens are reserved by SHA-256 fingerprint in Neon.
@@ -375,6 +376,18 @@ async def close_database():
     if db_pool is not None:
         await db_pool.close()
         db_pool = None
+
+
+async def cancel_order_tasks():
+    """Stop tracked order/follow-up tasks and let their finally blocks persist state."""
+    pending = [task for task in order_tasks if not task.done()]
+    if not pending:
+        return
+    print(f"[SHUTDOWN] Cancelling {len(pending)} active order task(s).")
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    order_tasks.difference_update(pending)
 
 
 async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bool, str]:
@@ -4638,11 +4651,12 @@ async def on_message(
         f"message_length={len(message.content)}"
     )
 
-    asyncio.create_task(
-        process_order(
-            message
-        )
+    task = asyncio.create_task(
+        process_order(message),
+        name=f"grox-order-{message.id}",
     )
+    order_tasks.add(task)
+    task.add_done_callback(order_tasks.discard)
 
 
 # ============================================================
@@ -4782,6 +4796,9 @@ async def main():
                     await asyncio.sleep(delay)
         if not database_ready:
             raise RuntimeError("Neon did not become available after 10 startup attempts.")
+        if bot.is_closed():
+            print("[SHUTDOWN] Stop requested during database startup.")
+            return
 
         while True:
             attempt += 1
@@ -4854,6 +4871,7 @@ async def main():
 
     finally:
         discord_ready = False
+        await cancel_order_tasks()
         if not bot.is_closed():
             await bot.close()
         await health_runner.cleanup()
