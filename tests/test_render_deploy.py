@@ -44,6 +44,12 @@ class RenderPayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
+    def test_rejects_dot_only_root_path(self):
+        args = self.valid_args()
+        args["root_dir"] = "."
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
     def test_rejects_unapproved_environment_variable(self):
         args = self.valid_args()
         args["extra_env"]["GITHUB_TOKEN"] = "must-not-pass"
