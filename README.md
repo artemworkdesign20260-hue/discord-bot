@@ -1,6 +1,8 @@
 # Grox — private AI developer assistant
 
-Grox is a private Discord assistant for one configured owner. It is not a public client-order or freelance bot.
+Grox is an owner-only Discord assistant for one configured owner. It is not a public client-order or freelance bot.
+
+**Repository visibility is separate from runtime access:** the GitHub repositories may be public even though the running Grox bot ignores everyone except the configured owner. Do not store credentials, tokens, private data, or customer secrets in these repositories. Change repository visibility only after checking the Render GitHub integration and deployment access.
 
 ## What it does
 
