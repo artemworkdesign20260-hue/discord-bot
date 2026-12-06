@@ -108,3 +108,52 @@ def normalize_render_service_response(data, service_name: str) -> dict:
         "url": url.rstrip("/") if isinstance(url, str) else None,
         "name": service.get("name", service_name),
     }
+
+
+
+def requires_groq_api_key(files: dict[str, str]) -> bool:
+    """Detect actual Python reads of GROQ_API_KEY, not README mentions or comments."""
+    import ast
+
+    for filename, source in files.items():
+        if not filename.endswith(".py") or not isinstance(source, str):
+            continue
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            # Syntax validation is handled elsewhere; fail closed here.
+            return True
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                func = node.func
+                is_getenv = (
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "getenv"
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "os"
+                )
+                is_environ_get = (
+                    isinstance(func, ast.Call)
+                    and isinstance(func.func, ast.Attribute)
+                    and func.func.attr == "get"
+                    and isinstance(func.func.value, ast.Attribute)
+                    and func.func.value.attr == "environ"
+                    and isinstance(func.func.value.value, ast.Name)
+                    and func.func.value.value.id == "os"
+                )
+                if (is_getenv or is_environ_get) and node.args:
+                    first = node.args[0]
+                    if isinstance(first, ast.Constant) and first.value == "GROQ_API_KEY":
+                        return True
+            if isinstance(node, ast.Subscript):
+                value = node.value
+                is_os_environ = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "environ"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id == "os"
+                )
+                key = node.slice
+                if is_os_environ and isinstance(key, ast.Constant) and key.value == "GROQ_API_KEY":
+                    return True
+    return False
