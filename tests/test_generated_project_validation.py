@@ -108,6 +108,32 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = "def broken(:\n"
         self.assertTrue(any("Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_syntax_error_in_helper_module(self):
+        files = self.valid_files()
+        files["helpers.py"] = "def broken(:\\n"
+        self.assertTrue(any("helpers.py" in error and "Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_missing_common_import_dependency(self):
+        files = self.valid_files()
+        files["main.py"] += "\\nimport requests\\n"
+        files["requirements.txt"] = "discord.py\\n"
+        self.assertTrue(any("requests" in error and "requirements.txt" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_accepts_version_pinned_dependencies(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py==2.5.0\\naiohttp>=3.9\\n"
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_rejects_secret_access_through_environ_get_in_helper(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'import os\\nkey = os.environ.get("GITHUB_TOKEN")\\n'
+        self.assertTrue(any("GITHUB_TOKEN" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_hardcoded_groq_key_pattern(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\\n'
+        self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
 
 if __name__ == "__main__":
     unittest.main()
