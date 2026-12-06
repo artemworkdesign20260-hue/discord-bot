@@ -79,12 +79,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_accepts_aliased_os_for_discord_token(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace("import os\\n", "import os as operating_system\\n").replace('os.getenv("DISCORD_TOKEN")', 'operating_system.getenv("DISCORD_TOKEN")')
+        files["main.py"] = files["main.py"].replace("import os\n", "import os as operating_system\n").replace('os.getenv("DISCORD_TOKEN")', 'operating_system.getenv("DISCORD_TOKEN")')
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
     def test_accepts_imported_getenv_for_discord_token(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace("import os\\n", "from os import getenv as read_env\\n").replace('os.getenv("DISCORD_TOKEN")', 'read_env("DISCORD_TOKEN")')
+        files["main.py"] = files["main.py"].replace("import os\n", "from os import getenv as read_env\n").replace('os.getenv("DISCORD_TOKEN")', 'read_env("DISCORD_TOKEN")')
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
     def test_rejects_project_without_gateway_start(self):
