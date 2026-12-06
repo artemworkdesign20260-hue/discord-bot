@@ -3403,8 +3403,11 @@ async def wait_for_generated_service_ready(
     thread: discord.Thread,
     service_id: str | None = None,
     require_discord_ready: bool = False,
+    health_path: str = "/",
 ) -> bool:
-    """Require both a live Render deploy and a healthy application endpoint."""
+    """Require a live Render deploy and a healthy application endpoint."""
+    if health_path not in {"/", "/health"}:
+        raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
         await thread.send(
             "⚠️ Render створив сервіс без повного набору даних для перевірки "
@@ -3412,7 +3415,7 @@ async def wait_for_generated_service_ready(
         )
         return False
 
-    health_url = service_url.rstrip("/") + "/"
+    health_url = service_url.rstrip("/") + health_path
     deploys_url = (
         "https://api.render.com/v1/services/"
         + quote(service_id, safe="")
@@ -4061,9 +4064,15 @@ async def build_and_deploy_software_bot(
     await save_order(order)
 
     if bot2:
-        # A successful Render API response only means that the service was
-        # created. It does NOT prove the Discord bot is connected.
-        ready = await wait_for_bot2_ready(order.deployment_url, thread)
+        # Use the same Render deploy-state check as every other generated bot;
+        # Bot 2 exposes its health payload at /health rather than /.
+        ready = await wait_for_generated_service_ready(
+            order.deployment_url,
+            thread,
+            service_id=order.render_service_id,
+            require_discord_ready=True,
+            health_path="/health",
+        )
         if not ready:
             return False
         await thread.send(
