@@ -306,6 +306,10 @@ async def initialize_database():
 
     # Neon connection strings include libpq query parameters such as
     # sslmode/channel_binding. asyncpg uses ssl=True instead.
+    if db_pool is not None:
+        await db_pool.close()
+        db_pool = None
+
     database_dsn = GROX_DATABASE_URL.split("?", 1)[0]
     db_pool = await asyncpg.create_pool(
         dsn=database_dsn,
@@ -4444,25 +4448,23 @@ async def health_handler(request):
 
 
 async def readiness_handler(request):
-    if not discord_ready:
-        return web.json_response(
-            {"status": "starting", "discord_ready": False, "database_ready": False},
-            status=503,
-        )
+    database_ready = False
+    if db_pool is not None:
+        try:
+            async with db_pool.acquire() as connection:
+                await connection.fetchval("SELECT 1")
+            database_ready = True
+        except Exception as error:
+            print(f"[READINESS] Database check failed: {type(error).__name__}")
 
-    if db_pool is None:
+    if not discord_ready or not database_ready:
+        status = "starting" if not discord_ready else "database_unavailable"
         return web.json_response(
-            {"status": "database_unavailable", "discord_ready": True, "database_ready": False},
-            status=503,
-        )
-
-    try:
-        async with db_pool.acquire() as connection:
-            await connection.fetchval("SELECT 1")
-    except Exception as error:
-        print(f"[READINESS] Database check failed: {type(error).__name__}")
-        return web.json_response(
-            {"status": "database_unavailable", "discord_ready": True, "database_ready": False},
+            {
+                "status": status,
+                "discord_ready": discord_ready,
+                "database_ready": database_ready,
+            },
             status=503,
         )
 
@@ -4535,6 +4537,16 @@ async def main():
     attempt = 0
 
     try:
+        # Render sends SIGTERM during deploys. Close the Discord client so the
+        # normal finally block can clean up HTTP and database resources.
+        try:
+            asyncio.get_running_loop().add_signal_handler(
+                signal.SIGTERM,
+                lambda: asyncio.create_task(bot.close()),
+            )
+        except (NotImplementedError, RuntimeError):
+            pass
+
         # Neon may be waking from autosuspend or briefly unavailable during
         # maintenance. Retry startup instead of exiting on the first failure.
         database_ready = False
@@ -4555,16 +4567,6 @@ async def main():
                     await asyncio.sleep(delay)
         if not database_ready:
             raise RuntimeError("Neon did not become available after 10 startup attempts.")
-
-        # Render sends SIGTERM during deploys. Close the Discord client so the
-        # normal finally block can clean up HTTP and database resources.
-        try:
-            asyncio.get_running_loop().add_signal_handler(
-                signal.SIGTERM,
-                lambda: asyncio.create_task(bot.close()),
-            )
-        except (NotImplementedError, RuntimeError):
-            pass
 
         while True:
             attempt += 1
