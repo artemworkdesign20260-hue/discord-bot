@@ -58,6 +58,14 @@ class OrderSlotTests(unittest.TestCase):
         self.assertNotIn(101, self.active_orders)
         self.assertNotIn(7, self.active_clients)
 
+    def test_duplicate_release_does_not_release_another_order(self):
+        reserve_order_slot(101, 7, self.active_orders, self.active_clients, 2)
+        reserve_order_slot(102, 7, self.active_orders, self.active_clients, 2)
+        release_order_slot(101, 7, self.active_orders, self.active_clients)
+        release_order_slot(101, 7, self.active_orders, self.active_clients)
+        self.assertEqual(self.active_clients[7], 1)
+        self.assertIn(102, self.active_orders)
+
 
 if __name__ == "__main__":
     unittest.main()
