@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
 import aiohttp
+from github_atomic_publish import publish_files_atomically
 import asyncpg
 from aiohttp import web
 
@@ -3701,13 +3702,39 @@ async def build_and_deploy_software_bot(
 
     await thread.send("📦 **Публікую перевірені файли в GitHub...**")
 
-    for filename, content in files.items():
-        await github_upsert_file(
-            root_dir,
-            f"{root_dir}/{filename}",
-            content,
-            f"Grox: generate order #{order.order_id} - {filename}"
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=120)
+        ) as github_session:
+            publish_result = await publish_files_atomically(
+                github_session,
+                GITHUB_API_URL,
+                {
+                    "Authorization": f"Bearer {GITHUB_TOKEN}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+                repo,
+                GITHUB_BRANCH,
+                root_dir,
+                files,
+                f"Grox: publish complete project for order #{order.order_id}",
+            )
+    except Exception as error:
+        print(
+            f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
+            "project was not sent to Render."
         )
+        await thread.send(
+            "❌ **Не вдалося цілісно опублікувати проєкт у GitHub.**\n\n"
+            "Я не створював Render-сервіс. Перевір GitHub та повтори спробу "
+            "лише після з'ясування стану гілки."
+        )
+        return False
+
+    await thread.send(
+        f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
+    )
 
     order.project_repo_path = root_dir
     await save_order(order)
