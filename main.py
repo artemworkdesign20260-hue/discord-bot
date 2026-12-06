@@ -7,6 +7,7 @@ import random
 import base64
 import json
 import hashlib
+import time
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
@@ -734,6 +735,38 @@ def extract_budget(text: str):
 # ============================================================
 
 GROQ_REQUEST_LOCK = asyncio.Lock()
+GROQ_TPM_RESERVATIONS: list[tuple[float, int]] = []
+GROQ_TPM_WINDOW_SECONDS = 60
+
+
+async def reserve_groq_tpm_capacity(tokens: int):
+    """Reserve a conservative rolling 60-second TPM budget before each API attempt."""
+    capacity = max(1, GROQ_TPM_LIMIT - GROQ_TPM_RESERVE)
+    if tokens > capacity:
+        raise RuntimeError(
+            "Один запит до Groq перевищує доступний бюджет TPM навіть без інших запитів."
+        )
+
+    while True:
+        now = time.monotonic()
+        cutoff = now - GROQ_TPM_WINDOW_SECONDS
+        GROQ_TPM_RESERVATIONS[:] = [
+            (timestamp, amount)
+            for timestamp, amount in GROQ_TPM_RESERVATIONS
+            if timestamp > cutoff
+        ]
+        used = sum(amount for _, amount in GROQ_TPM_RESERVATIONS)
+        if used + tokens <= capacity:
+            GROQ_TPM_RESERVATIONS.append((now, tokens))
+            return
+
+        oldest_timestamp = GROQ_TPM_RESERVATIONS[0][0]
+        delay = max(0.1, oldest_timestamp + GROQ_TPM_WINDOW_SECONDS - now + 0.1)
+        print(
+            f"[GROQ] Rolling TPM budget full ({used}/{capacity}); "
+            f"waiting {delay:.1f}s before next request."
+        )
+        await asyncio.sleep(delay)
 
 
 def estimate_groq_prompt_tokens(prompt: str) -> int:
@@ -800,6 +833,11 @@ async def _groq_request_unlocked(
 
     for attempt in range(1, total_attempts + 1):
         try:
+            # Count every retry attempt: failed/413 requests can still consume
+            # provider-side rate budget. Leave the configured reserve for other usage.
+            await reserve_groq_tpm_capacity(
+                estimated_input_tokens + int(payload["max_completion_tokens"])
+            )
             print(
                 f"[GROQ] Attempt {attempt}/{total_attempts} "
                 f"model={GROQ_MODEL} "
@@ -1206,9 +1244,11 @@ async def discover_requirements(
                 timeout=CLIENT_TIMEOUT
             )
         except asyncio.TimeoutError:
+            order.status = "EXPIRED"
+            await save_order(order)
             await thread.send(
                 "⏰ Час очікування відповіді минув.\n\n"
-                "Якщо хочете продовжити — створіть нове замовлення."
+                "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове."
             )
             return None
 
@@ -1216,6 +1256,8 @@ async def discover_requirements(
 
         control_action = requirement_control_action(answer)
         if control_action == "cancel":
+            order.status = "CANCELLED"
+            await save_order(order)
             await thread.send(
                 "🛑 **Уточнення зупинено.** Замовлення скасовано; "
                 "це повідомлення не було додане до технічного завдання."
@@ -1250,9 +1292,19 @@ async def discover_requirements(
             )
             continue
 
-        conversation += (
-            f"\n\nКлієнт: {answer}"
+        updated_conversation = (
+            conversation
+            + f"\n\nGrox: {question}"
+            + f"\n\nКлієнт: {answer}"
         )
+        if len(updated_conversation) > MAX_TASK_LENGTH:
+            await thread.send(
+                "❌ Загальний обсяг ТЗ разом з уточненнями перевищив ліміт "
+                f"{MAX_TASK_LENGTH} символів. Скороти відповідь і надішли її ще раз."
+            )
+            continue
+
+        conversation = updated_conversation
         order.task = conversation
         await save_order(order)
 
@@ -3806,6 +3858,18 @@ async def process_order(
     active_clients[message.author.id] = (
         active_clients.get(message.author.id, 0) + 1
     )
+    active_slot_released = False
+
+    def release_active_client_slot():
+        nonlocal active_slot_released
+        if active_slot_released:
+            return
+        remaining = active_clients.get(message.author.id, 1) - 1
+        if remaining > 0:
+            active_clients[message.author.id] = remaining
+        else:
+            active_clients.pop(message.author.id, None)
+        active_slot_released = True
 
     try:
         # ====================================================
@@ -3943,7 +4007,8 @@ async def process_order(
         )
 
         if not final_task:
-            order.status = "ERROR"
+            if order.status not in {"CANCELLED", "EXPIRED"}:
+                order.status = "ERROR"
             await save_order(order)
             return
 
@@ -4159,6 +4224,10 @@ async def process_order(
         # POST-DELIVERY CLIENT CONVERSATION
         # ====================================================
 
+        # Free capacity before the optional follow-up chat, which may wait 24h.
+        release_active_client_slot()
+        active_orders.discard(message.id)
+
         await post_delivery_conversation(
             order,
             thread
@@ -4168,7 +4237,7 @@ async def process_order(
         # Do not leave a failed order marked WAITING_TZ or IN_PROGRESS.
         # Completed/expired/unsupported orders keep their terminal status.
         if "order" in locals() and order.status not in {
-            "COMPLETED", "ERROR", "EXPIRED", "QA_FAILED",
+            "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED",
             "UNSUPPORTED", "INTERRUPTED",
         }:
             order.status = "ERROR"
@@ -4217,12 +4286,7 @@ async def process_order(
             message.id
         )
 
-        remaining = active_clients.get(message.author.id, 1) - 1
-
-        if remaining > 0:
-            active_clients[message.author.id] = remaining
-        else:
-            active_clients.pop(message.author.id, None)
+        release_active_client_slot()
 
 
 # ============================================================
