@@ -60,6 +60,30 @@ class RenderPayloadTests(unittest.TestCase):
     def test_requires_groq_key_when_python_reads_it(self):
         self.assertTrue(requires_groq_api_key({"main.py": 'import os\nkey = os.getenv("GROQ_API_KEY")'}))
 
+    def test_requires_groq_key_when_python_reads_it_through_environ_get(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": 'import os\\nkey = os.environ.get("GROQ_API_KEY")'
+        }))
+
+    def test_requires_groq_key_when_python_reads_it_through_environ_subscript(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": 'import os\\nkey = os.environ["GROQ_API_KEY"]'
+        }))
+
+    def test_supports_aliased_os_and_imported_getenv(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                'import os as operating_system\\n'
+                'key = operating_system.getenv("GROQ_API_KEY")'
+            )
+        }))
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                'from os import getenv as read_env\\n'
+                'key = read_env("GROQ_API_KEY")'
+            )
+        }))
+
     def test_does_not_require_groq_key_for_readme_mention(self):
         self.assertFalse(requires_groq_api_key({"README.md": "Set GROQ_API_KEY if needed"}))
 
