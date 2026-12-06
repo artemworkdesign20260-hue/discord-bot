@@ -1110,20 +1110,22 @@ FINAL_TZ: ...
     max_continuations = 3
     while generation.get("finish_reason") == "length" and continuation_round < max_continuations:
         continuation_round += 1
-        # Keep the follow-up prompt bounded so continuation calls still fit
-        # within the shared TPM budget, even after several chunks.
-        previous_tail = result[-6000:]
+        # Reuse only a short task excerpt and the end of the partial answer.
+        # Repeating the entire original prompt here doubled the context and
+        # could exhaust the TPM budget before Groq could continue.
+        previous_tail = result[-3500:]
+        task_context = conversation[-2000:]
         continuation_prompt = f"""
-Початкове завдання та правила:
-{prompt}
+Ти продовжуєш відповідь Grox для цього завдання:
+{task_context}
 
-Попередня відповідь була обрізана лімітом токенів.
-Продовж її РІВНО з того місця, де вона обірвалася.
-Не повторюй жодного вже наявного тексту, не починай відповідь заново,
-не додавай пояснень або Markdown-огорож.
-Поверни лише відсутнє продовження, зберігаючи початковий формат READY / QUESTION / FINAL_TZ.
+Попередню відповідь обрізало обмеження токенів.
+Продовж її точно з місця зупинки. Не повторюй уже наявний текст.
+Не починай відповідь заново й не додавай пояснень або Markdown-огорож.
+Зберігай формат READY: YES/NO, QUESTION і FINAL_TZ.
+Поверни лише відсутнє продовження.
 
-КІНЕЦЬ ПОПЕРЕДНЬОЇ ВІДПОВІДІ (її початок уже збережено Grox):
+КІНЕЦЬ ПОПЕРЕДНЬОЇ ВІДПОВІДІ:
 {previous_tail}
 """
         generation = await groq_request(
@@ -2576,22 +2578,6 @@ MANDATORY REQUIREMENTS:
 The application must start with `python main.py`, read its bot token only
 from DISCORD_TOKEN, and never print or commit secrets.
 """
-
-
-# Constructs that a generated customer bot has no legitimate need for.
-# Best-effort static screening: it cannot make LLM-written code "safe",
-# it only blocks the most obvious dangerous patterns before publishing.
-DANGEROUS_CODE_PATTERNS = (
-    (r"\bos\s*\.\s*system\s*\(", "os.system()"),
-    (r"\bsubprocess\b", "subprocess"),
-    (r"(?<![\w.])(?:eval|exec)\s*\(", "eval()/exec()"),
-    (r"__import__\s*\(", "__import__()"),
-    (r"\bpickle\s*\.\s*loads?\s*\(", "pickle.load()"),
-    (
-        r"GITHUB_TOKEN|RENDER_API_KEY|VERCEL_TOKEN",
-        "доступ до секретів Grox",
-    ),
-)
 
 
 def validate_generated_project(
