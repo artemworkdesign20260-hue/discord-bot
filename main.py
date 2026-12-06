@@ -391,13 +391,10 @@ async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bo
         if inserted:
             return True, fingerprint
 
-        existing_order = await connection.fetchval(
-            "SELECT order_id FROM grox_discord_token_reservations WHERE token_fingerprint = $1",
-            fingerprint,
-        )
-        # Idempotent retries of the same order are allowed; another order
-        # must never start a second Discord Gateway session with this token.
-        return existing_order == order_id, fingerprint
+        # A reservation is permanent for this deployment attempt. Even a
+        # retry of the same order must not create a second Render service
+        # with the same token; that would start a second Gateway session.
+        return False, fingerprint
 
 
 async def save_order(order: Order):
@@ -3591,7 +3588,6 @@ async def build_and_deploy_software_bot(
 
     # A single Environment variable supplies the token for the current build.
     # Reserve its fingerprint durably before publishing or deploying anything.
-    # The same token is allowed only for an idempotent retry of this order.
     token_reserved, _token_fingerprint = await reserve_generated_discord_token(
         order.order_id, GENERATED_DISCORD_TOKEN
     )
