@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import aiohttp
 from github_atomic_publish import publish_files_atomically
-from render_deploy import build_render_service_payload, normalize_render_service_response
+from render_deploy import build_render_service_payload, normalize_render_service_response, requires_groq_api_key
 import asyncpg
 from aiohttp import web
 
@@ -59,7 +59,6 @@ GROX_DATABASE_URL = os.getenv("GROX_DATABASE_URL")
 # a persistent disk is configured. Prefer PostgreSQL via DATABASE_URL.
 BOT2_DATABASE_URL = (
     os.getenv("BOT2_DATABASE_URL")
-    or os.getenv("DATABASE_URL")
 )
 BOT2_MIN_GUILD_MEMBERS = int(os.getenv("BOT2_MIN_GUILD_MEMBERS", "500"))
 BOT2_DEPLOY_WAIT_SECONDS = int(os.getenv("BOT2_DEPLOY_WAIT_SECONDS", "600"))
@@ -3616,6 +3615,19 @@ async def build_and_deploy_software_bot(
     # nothing is published to GitHub in that case.
     files = await generate_software_project(order.task)
 
+    # A generated bot may use Groq only with a dedicated key. Never reuse
+    # Grox's own credential, and check this before reserving tokens or publishing.
+    generated_groq_key = None
+    if requires_groq_api_key(files):
+        generated_groq_key = os.getenv("GROX_BUILDER_GROQ_API_KEY")
+        if not generated_groq_key:
+            await thread.send(
+                "🔒 **Проєкт запитує GROQ_API_KEY, але окремий ключ для створених ботів не налаштований.**\\n\\n"
+                "Я зупинив створення до публікації. Ключ самого Grox не передаватиму іншому проєкту. "
+                "За потреби налаштуй окремий GROX_BUILDER_GROQ_API_KEY у Render Environment."
+            )
+            return False
+
     # A single Environment variable supplies the token for the current build.
     # Reserve its fingerprint durably before publishing or deploying anything.
     token_reserved, _token_fingerprint = await reserve_generated_discord_token(
@@ -3680,17 +3692,7 @@ async def build_and_deploy_software_bot(
 
     render_env: dict[str, str] = {}
 
-    # Never pass Grox's own Groq credential to generated code.
-    # AI-enabled generated bots need a separate GROX_BUILDER_GROQ_API_KEY.
-    if any("GROQ_API_KEY" in content for content in files.values()):
-        generated_groq_key = os.getenv("GROX_BUILDER_GROQ_API_KEY")
-        if not generated_groq_key:
-            await thread.send(
-                "🔒 **Проєкт запитує GROQ_API_KEY, але окремий ключ для створених ботів не налаштований.**\n\n"
-                "Я зупинив публікацію. Ключ самого Grox не передаватиму іншому проєкту. "
-                "За потреби налаштуй окремий GROX_BUILDER_GROQ_API_KEY у Render Environment."
-            )
-            return False
+    if generated_groq_key:
         render_env["GROQ_API_KEY"] = generated_groq_key
 
     if generated_platform == "Discord":
