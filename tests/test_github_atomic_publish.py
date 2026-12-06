@@ -43,6 +43,101 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("../outside", {"main.py": "bad"})
 
+class FakeResponse:
+    def __init__(self, status, payload):
+        import json
+        self.status = status
+        self.headers = {"X-GitHub-Request-Id": "test-request"}
+        self._body = json.dumps(payload)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def text(self):
+        return self._body
+
+
+class FakeRequest:
+    def __init__(self, response):
+        self.response = response
+
+    async def __aenter__(self):
+        return self.response
+
+    async def __aexit__(self, *args):
+        return False
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def _request(self, method, url, **kwargs):
+        self.calls.append((method.upper(), url, kwargs))
+        return FakeRequest(self.responses.pop(0))
+
+    def get(self, url, **kwargs):
+        return self._request("GET", url, **kwargs)
+
+    def post(self, url, **kwargs):
+        return self._request("POST", url, **kwargs)
+
+    def patch(self, url, **kwargs):
+        return self._request("PATCH", url, **kwargs)
+
+
+class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_publishes_all_files_in_one_tree_and_one_commit(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+        ])
+        result = await publish_files_atomically(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_1",
+            {"main.py": "print('ok')", "requirements.txt": "discord.py"},
+            "publish complete project",
+        )
+
+        self.assertEqual(result["files"], 2)
+        self.assertEqual(result["commit"], "commit-new")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH"],
+        )
+        tree_payload = session.calls[2][2]["json"]
+        self.assertEqual(len(tree_payload["tree"]), 2)
+        commit_payload = session.calls[3][2]["json"]
+        self.assertEqual(commit_payload["parents"], ["base123"])
+        ref_payload = session.calls[4][2]["json"]
+        self.assertEqual(ref_payload, {"sha": "commit-new", "force": False})
+
+    async def test_stops_before_commit_and_ref_update_if_tree_creation_fails(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(422, {"message": "tree rejected"}),
+        ])
+        with self.assertRaises(RuntimeError):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_1",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "POST"])
+
 
 if __name__ == "__main__":
     unittest.main()
