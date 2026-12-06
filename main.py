@@ -8,6 +8,7 @@ import base64
 import json
 import hashlib
 import time
+import signal
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
@@ -406,26 +407,46 @@ async def save_order(order: Order):
         raise RuntimeError("Grox database is not initialized.")
 
     payload = json.dumps(asdict(order), ensure_ascii=False)
-    async with db_pool.acquire() as connection:
-        await connection.execute(
-            """
-            INSERT INTO grox_orders (
-                order_id, discord_message_id, client_id, status, payload, updated_at
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            async with db_pool.acquire() as connection:
+                await connection.execute(
+                    """
+                    INSERT INTO grox_orders (
+                        order_id, discord_message_id, client_id, status, payload, updated_at
+                    )
+                    VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
+                    ON CONFLICT (order_id) DO UPDATE SET
+                        discord_message_id = EXCLUDED.discord_message_id,
+                        client_id = EXCLUDED.client_id,
+                        status = EXCLUDED.status,
+                        payload = EXCLUDED.payload,
+                        updated_at = NOW()
+                    """,
+                    order.order_id,
+                    order.discord_message_id,
+                    order.client_id,
+                    order.status,
+                    payload,
+                )
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            last_error = error
+            if attempt >= 3:
+                break
+            delay = attempt * 2
+            print(
+                f"[DATABASE] Order save attempt {attempt}/3 failed "
+                f"({type(error).__name__}); retrying in {delay}s."
             )
-            VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
-            ON CONFLICT (order_id) DO UPDATE SET
-                discord_message_id = EXCLUDED.discord_message_id,
-                client_id = EXCLUDED.client_id,
-                status = EXCLUDED.status,
-                payload = EXCLUDED.payload,
-                updated_at = NOW()
-            """,
-            order.order_id,
-            order.discord_message_id,
-            order.client_id,
-            order.status,
-            payload,
-        )
+            await asyncio.sleep(delay)
+
+    raise RuntimeError(
+        f"Не вдалося зберегти замовлення після 3 спроб: {type(last_error).__name__}"
+    )
 
 
 # ============================================================
@@ -4423,13 +4444,31 @@ async def health_handler(request):
 
 
 async def readiness_handler(request):
-    payload = {
-        "status": "ok" if discord_ready else "starting",
-        "discord_ready": discord_ready,
-    }
+    if not discord_ready:
+        return web.json_response(
+            {"status": "starting", "discord_ready": False, "database_ready": False},
+            status=503,
+        )
+
+    if db_pool is None:
+        return web.json_response(
+            {"status": "database_unavailable", "discord_ready": True, "database_ready": False},
+            status=503,
+        )
+
+    try:
+        async with db_pool.acquire() as connection:
+            await connection.fetchval("SELECT 1")
+    except Exception as error:
+        print(f"[READINESS] Database check failed: {type(error).__name__}")
+        return web.json_response(
+            {"status": "database_unavailable", "discord_ready": True, "database_ready": False},
+            status=503,
+        )
+
     return web.json_response(
-        payload,
-        status=200 if discord_ready else 503,
+        {"status": "ok", "discord_ready": True, "database_ready": True},
+        status=200,
     )
 
 
@@ -4496,7 +4535,37 @@ async def main():
     attempt = 0
 
     try:
-        await initialize_database()
+        # Neon may be waking from autosuspend or briefly unavailable during
+        # maintenance. Retry startup instead of exiting on the first failure.
+        database_ready = False
+        for db_attempt in range(1, 11):
+            try:
+                await initialize_database()
+                database_ready = True
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                delay = min(60, 5 * (2 ** min(db_attempt - 1, 4)))
+                print(
+                    f"[DATABASE] Startup attempt {db_attempt}/10 failed "
+                    f"({type(error).__name__}). Retry in {delay}s."
+                )
+                if db_attempt < 10:
+                    await asyncio.sleep(delay)
+        if not database_ready:
+            raise RuntimeError("Neon did not become available after 10 startup attempts.")
+
+        # Render sends SIGTERM during deploys. Close the Discord client so the
+        # normal finally block can clean up HTTP and database resources.
+        try:
+            asyncio.get_running_loop().add_signal_handler(
+                signal.SIGTERM,
+                lambda: asyncio.create_task(bot.close()),
+            )
+        except (NotImplementedError, RuntimeError):
+            pass
+
         while True:
             attempt += 1
             discord_ready = False
