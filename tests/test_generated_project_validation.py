@@ -60,7 +60,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_project_without_discord_import(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace("import discord\n", "")
+        files["main.py"] = files["main.py"].replace("import discord\n", "").replace("from discord.ext import commands\n", "")
         self.assertTrue(any("не імпортує" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_project_without_discord_token(self):
