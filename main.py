@@ -2592,9 +2592,23 @@ def validate_generated_project(
         re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
         re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}", re.IGNORECASE),
         re.compile(r"gsk_[A-Za-z0-9]{20,}", re.IGNORECASE),
-        re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{24,}\\.[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])"),
+        re.compile(r"sk-[A-Za-z0-9]{20,}", re.IGNORECASE),
+        re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}", re.IGNORECASE),
+        re.compile(r"AKIA[0-9A-Z]{16}"),
+        re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])"),
         re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     )
+
+    # Scan every generated text file, including .env, JSON, and configuration
+    # files, rather than looking for credential literals only in Python.
+    for filename, source in files.items():
+        if isinstance(source, str) and any(
+            pattern.search(source) for pattern in secret_literal_patterns
+        ):
+            errors.append(
+                f"У {filename} знайдено рядок, схожий на секрет або приватний ключ. "
+                "Видали його та використовуй Environment Variables."
+            )
 
     # Validate every Python file, not just main.py. A syntax error in a helper
     # module or an obvious committed credential can break/leak the whole app.
@@ -2609,12 +2623,6 @@ def validate_generated_project(
             )
             continue
         python_trees[filename] = tree
-
-        if any(pattern.search(source) for pattern in secret_literal_patterns):
-            errors.append(
-                f"У {filename} знайдено рядок, схожий на секрет або приватний ключ. "
-                "Видали його та використовуй Environment Variables."
-            )
 
         os_aliases = {"os"}
         getenv_aliases = set()
@@ -2744,7 +2752,6 @@ def validate_generated_project(
         "numpy": {"numpy"},
         "pandas": {"pandas"},
         "sqlalchemy": {"sqlalchemy"},
-        "google": {"google-genai", "google-generativeai"},
         "openai": {"openai"},
         "groq": {"groq"},
         "fastapi": {"fastapi"},
