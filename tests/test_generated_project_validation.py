@@ -85,7 +85,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_project_without_health_readiness(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace("discord_ready", "connected_flag").replace("health_handler", "status_handler")
-        self.assertTrue(any("health/readiness" in error for error in validate_generated_project(files, require_discord=True)))
+        self.assertTrue(any("discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
 
 
     def test_rejects_on_ready_without_setting_discord_ready(self):
