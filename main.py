@@ -4268,7 +4268,14 @@ async def process_order(
             return
 
         if len(final_task) > MAX_TASK_LENGTH:
-            final_task = final_task[:MAX_TASK_LENGTH]
+            await thread.send(
+                "⚠️ Фінальне ТЗ перевищило дозволений обсяг. Я не обрізатиму його "
+                "автоматично, щоб не втратити важливі вимоги. Скороти початковий опис "
+                "і створи нове замовлення."
+            )
+            order.status = "ERROR"
+            await save_order(order)
+            return
 
         order.task = final_task
         await save_order(order)
