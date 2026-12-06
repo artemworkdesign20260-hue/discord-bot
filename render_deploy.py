@@ -123,6 +123,21 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
         except SyntaxError:
             # Syntax validation is handled elsewhere; fail closed here.
             return True
+        os_aliases = {"os"}
+        getenv_aliases = set()
+        environ_aliases = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "os":
+                        os_aliases.add(alias.asname or "os")
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                for alias in node.names:
+                    if alias.name == "getenv":
+                        getenv_aliases.add(alias.asname or "getenv")
+                    elif alias.name == "environ":
+                        environ_aliases.add(alias.asname or "environ")
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 func = node.func
@@ -130,16 +145,26 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     isinstance(func, ast.Attribute)
                     and func.attr == "getenv"
                     and isinstance(func.value, ast.Name)
-                    and func.value.id == "os"
+                    and func.value.id in os_aliases
+                ) or (
+                    isinstance(func, ast.Name)
+                    and func.id in getenv_aliases
                 )
                 is_environ_get = (
-                    isinstance(func, ast.Call)
-                    and isinstance(func.func, ast.Attribute)
-                    and func.func.attr == "get"
-                    and isinstance(func.func.value, ast.Attribute)
-                    and func.func.value.attr == "environ"
-                    and isinstance(func.func.value.value, ast.Name)
-                    and func.func.value.value.id == "os"
+                    isinstance(func, ast.Attribute)
+                    and func.attr == "get"
+                    and (
+                        (
+                            isinstance(func.value, ast.Attribute)
+                            and func.value.attr == "environ"
+                            and isinstance(func.value.value, ast.Name)
+                            and func.value.value.id in os_aliases
+                        )
+                        or (
+                            isinstance(func.value, ast.Name)
+                            and func.value.id in environ_aliases
+                        )
+                    )
                 )
                 if (is_getenv or is_environ_get) and node.args:
                     first = node.args[0]
@@ -151,7 +176,10 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     isinstance(value, ast.Attribute)
                     and value.attr == "environ"
                     and isinstance(value.value, ast.Name)
-                    and value.value.id == "os"
+                    and value.value.id in os_aliases
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in environ_aliases
                 )
                 key = node.slice
                 if is_os_environ and isinstance(key, ast.Constant) and key.value == "GROQ_API_KEY":
