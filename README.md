@@ -86,7 +86,7 @@ Grox requires a dedicated `GROX_DATABASE_URL` connection string. The application
 
 Use a Neon PostgreSQL connection string from the Neon Console. Keep it private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
 
-The database preserves the task record across restarts; it does not automatically resume a generation process that was interrupted while Grox was offline. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
+The database preserves task records across restarts. Grox reads the latest order ID without loading the full history into memory, and marks unfinished orders as INTERRUPTED after a restart; it does not automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
 
 ## Local syntax check
 
