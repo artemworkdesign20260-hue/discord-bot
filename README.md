@@ -10,6 +10,7 @@ Grox is a private Discord assistant for one configured owner. It is not a public
 - Runs read-only browser QA for generated websites.
 - Can publish websites through Vercel.
 - Can publish generated bot projects to GitHub and create Render services.
+- Publishes every generated project as one Git tree and one Git commit; Render creation starts only after GitHub confirms the branch update. A failed tree/commit/ref operation stops deployment rather than leaving Grox to continue with a partially uploaded project.
 
 Website QA checks page loading, HTML structure, JavaScript errors, network failures, and visible controls without clicking buttons or submitting forms. Passing this check is not proof that every application feature or backend integration works.
 
