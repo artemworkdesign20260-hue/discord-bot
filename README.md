@@ -46,6 +46,9 @@ If a required integration is not configured, the corresponding publishing step c
 
 - `GROQ_MODEL` — defaults to `openai/gpt-oss-120b`.
 - `GROQ_RETRIES` — retry count for temporary Groq failures (default 4).
+- `GROQ_TPM_LIMIT` — conservative rolling 60-second token budget (default 8000).
+- `GROQ_TPM_RESERVE` — tokens kept free for other workspace usage (default 700).
+- `GROQ_MIN_COMPLETION_TOKENS` — minimum allowed completion reservation (default 256).
 - `CLIENT_TIMEOUT` — seconds to wait for an owner reply (default 600).
 - `MAX_REQUIREMENT_ROUNDS` — maximum clarification rounds (default 3).
 - `MAX_TASK_LENGTH` — maximum task/message size (default 12000).
@@ -53,6 +56,8 @@ If a required integration is not configured, the corresponding publishing step c
 - `POST_DELIVERY_TIMEOUT` — follow-up window in seconds (default 86400).
 - `MAX_ACTIVE_ORDERS_PER_USER` — maximum simultaneous tasks (default 3).
 - `PORT` — health server port (default 10000).
+- `BOT2_DEPLOY_WAIT_SECONDS` — maximum time to verify a generated service's Render deploy and health endpoint (default 600).
+- `BOT2_HEALTH_POLL_INTERVAL` — seconds between Render deploy/health checks (default 15).
 
 The `BOT2_*` and `DATABASE_URL` settings are legacy options for the separate Bot 2 deployment flow; they are not Grox's own order database. The Render deployment helper also rejects unapproved environment-variable names and unsafe project root paths.
 
@@ -72,7 +77,8 @@ Grox ignores messages from every Discord account except the configured owner ID.
 - Build command: `pip install -r requirements.txt && playwright install chromium`
 - Start command: `python main.py`
 - Liveness endpoints: `/` and `/healthz`
-- Readiness endpoint: `/readyz`
+- Readiness endpoint: `/readyz` (requires both Discord Gateway readiness and a successful Neon `SELECT 1`).
+- Generated bot delivery requires Render's latest deploy status to be `live`, followed by a successful application health check and `discord_ready: true`.
 
 ## Grox data persistence
 
