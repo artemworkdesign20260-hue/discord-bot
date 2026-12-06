@@ -2737,7 +2737,7 @@ def validate_generated_project(
         if line.strip() and not line.lstrip().startswith("#")
     ]
     declared_distributions = {
-        re.split(r"[<>=!~;\\[]", line, maxsplit=1)[0].strip().lower().replace("_", "-")
+        re.split(r"[<>=!~;\[]", line, maxsplit=1)[0].strip().lower().replace("_", "-")
         for line in requirement_lines
     }
     import_to_distributions = {
