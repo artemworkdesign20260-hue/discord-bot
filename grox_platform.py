@@ -17,7 +17,7 @@ def _has_positive_platform_mention(task: str, aliases: tuple[str, ...]) -> bool:
         for match in re.finditer(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", text):
             before = text[max(0, match.start() - 48):match.start()]
             after = text[match.end():match.end() + 40]
-            if negative_prefix.search(before.split(".")[-1]):
+            if negative_prefix.search(re.split(r"[.;,!?]\\s*", before)[-1]):
                 continue
             if negative_suffix.search(after):
                 continue
