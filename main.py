@@ -4511,6 +4511,16 @@ async def process_order(
 
     finally:
         if "order" in locals():
+            current_task = asyncio.current_task()
+            if (
+                current_task is not None
+                and current_task.cancelling()
+                and order.status not in {
+                    "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
+                    "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
+                }
+            ):
+                order.status = "INTERRUPTED"
             try:
                 await save_order(order)
             except Exception as persist_error:
