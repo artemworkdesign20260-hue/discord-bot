@@ -1,6 +1,6 @@
 import unittest
 
-from render_deploy import build_render_service_payload, normalize_render_service_response
+from render_deploy import build_render_service_payload, normalize_render_service_response, requires_groq_api_key
 
 
 class RenderPayloadTests(unittest.TestCase):
@@ -55,6 +55,16 @@ class RenderPayloadTests(unittest.TestCase):
         args["extra_env"] = {}
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
+
+
+    def test_requires_groq_key_when_python_reads_it(self):
+        self.assertTrue(requires_groq_api_key({"main.py": 'import os\\nkey = os.getenv("GROQ_API_KEY")'}))
+
+    def test_does_not_require_groq_key_for_readme_mention(self):
+        self.assertFalse(requires_groq_api_key({"README.md": "Set GROQ_API_KEY if needed"}))
+
+    def test_does_not_require_groq_key_for_comment(self):
+        self.assertFalse(requires_groq_api_key({"main.py": '# GROQ_API_KEY\\nprint("hello")'}))
 
     def test_rejects_non_string_environment_values(self):
         args = self.valid_args()
