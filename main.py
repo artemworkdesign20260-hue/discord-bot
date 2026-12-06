@@ -2835,39 +2835,73 @@ def validate_generated_project(
                 if not imported_discord:
                     errors.append("Discord-проєкт не імпортує бібліотеку discord.py.")
 
+                token_os_aliases = {"os"}
+                token_getenv_aliases = set()
+                token_environ_aliases = set()
+                for candidate in ast.walk(discord_tree):
+                    if isinstance(candidate, ast.Import):
+                        for alias in candidate.names:
+                            if alias.name == "os":
+                                token_os_aliases.add(alias.asname or "os")
+                    elif isinstance(candidate, ast.ImportFrom) and candidate.module == "os":
+                        for alias in candidate.names:
+                            if alias.name == "getenv":
+                                token_getenv_aliases.add(alias.asname or "getenv")
+                            elif alias.name == "environ":
+                                token_environ_aliases.add(alias.asname or "environ")
+
                 def is_discord_token_lookup(node):
                     if isinstance(node, ast.Call) and node.args:
                         function = node.func
-                        if (
+                        first = node.args[0]
+                        is_getenv = (
                             isinstance(function, ast.Attribute)
-                            and isinstance(function.value, ast.Name)
-                            and function.value.id == "os"
                             and function.attr == "getenv"
-                            and isinstance(node.args[0], ast.Constant)
-                            and node.args[0].value == "DISCORD_TOKEN"
-                        ):
-                            return True
-                        if (
+                            and isinstance(function.value, ast.Name)
+                            and function.value.id in token_os_aliases
+                        ) or (
+                            isinstance(function, ast.Name)
+                            and function.id in token_getenv_aliases
+                        )
+                        is_environ_get = (
                             isinstance(function, ast.Attribute)
-                            and isinstance(function.value, ast.Attribute)
-                            and isinstance(function.value.value, ast.Name)
-                            and function.value.value.id == "os"
-                            and function.value.attr == "environ"
                             and function.attr == "get"
-                            and isinstance(node.args[0], ast.Constant)
-                            and node.args[0].value == "DISCORD_TOKEN"
+                            and (
+                                (
+                                    isinstance(function.value, ast.Attribute)
+                                    and function.value.attr == "environ"
+                                    and isinstance(function.value.value, ast.Name)
+                                    and function.value.value.id in token_os_aliases
+                                )
+                                or (
+                                    isinstance(function.value, ast.Name)
+                                    and function.value.id in token_environ_aliases
+                                )
+                            )
+                        )
+                        if (
+                            (is_getenv or is_environ_get)
+                            and isinstance(first, ast.Constant)
+                            and first.value == "DISCORD_TOKEN"
                         ):
                             return True
-                    if (
-                        isinstance(node, ast.Subscript)
-                        and isinstance(node.value, ast.Attribute)
-                        and isinstance(node.value.value, ast.Name)
-                        and node.value.value.id == "os"
-                        and node.value.attr == "environ"
-                        and isinstance(node.slice, ast.Constant)
-                        and node.slice.value == "DISCORD_TOKEN"
-                    ):
-                        return True
+                    if isinstance(node, ast.Subscript):
+                        value = node.value
+                        is_os_environ = (
+                            isinstance(value, ast.Attribute)
+                            and value.attr == "environ"
+                            and isinstance(value.value, ast.Name)
+                            and value.value.id in token_os_aliases
+                        ) or (
+                            isinstance(value, ast.Name)
+                            and value.id in token_environ_aliases
+                        )
+                        if (
+                            is_os_environ
+                            and isinstance(node.slice, ast.Constant)
+                            and node.slice.value == "DISCORD_TOKEN"
+                        ):
+                            return True
                     return False
 
                 if not any(is_discord_token_lookup(node) for node in ast.walk(discord_tree)):
