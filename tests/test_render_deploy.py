@@ -1,0 +1,184 @@
+import unittest
+
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage
+
+
+class RenderCreationOutcomeTests(unittest.TestCase):
+    def test_definitive_client_errors_are_not_ambiguous(self):
+        from render_deploy import render_creation_outcome_uncertain
+        for status in (400, 401, 403, 404, 422):
+            with self.subTest(status=status):
+                self.assertFalse(render_creation_outcome_uncertain(status))
+
+    def test_timeout_rate_limit_and_server_errors_are_ambiguous(self):
+        from render_deploy import render_creation_outcome_uncertain
+        for status in (408, 429, 500, 502, 503):
+            with self.subTest(status=status):
+                self.assertTrue(render_creation_outcome_uncertain(status))
+
+    def test_creation_error_preserves_certainty_flag(self):
+        from render_deploy import RenderServiceCreationError
+        definitive = RenderServiceCreationError("rejected", creation_uncertain=False)
+        ambiguous = RenderServiceCreationError("timeout", creation_uncertain=True)
+        self.assertFalse(definitive.creation_uncertain)
+        self.assertTrue(ambiguous.creation_uncertain)
+
+
+class RenderPayloadTests(unittest.TestCase):
+    def valid_args(self):
+        return {
+            "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "owner_123",
+            "repo": "owner/grox-projects",
+            "branch": "main",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+            "extra_env": {"DISCORD_TOKEN": "unique-discord-token"},
+        }
+
+
+    def test_normalizes_whitespace_around_discord_token(self):
+        self.assertEqual(normalize_discord_token("  token-value  "), "token-value")
+
+    def test_empty_or_whitespace_discord_token_is_missing(self):
+        self.assertIsNone(normalize_discord_token(None))
+        self.assertIsNone(normalize_discord_token(""))
+        self.assertIsNone(normalize_discord_token("   "))
+
+    def test_rejects_non_string_discord_token(self):
+        with self.assertRaises(TypeError):
+            normalize_discord_token(123)
+
+    def test_builds_expected_python_web_service_payload(self):
+        payload = build_render_service_payload(**self.valid_args())
+        self.assertEqual(payload["type"], "web_service")
+        self.assertEqual(payload["repo"], "https://github.com/owner/grox-projects.git")
+        self.assertEqual(payload["branch"], "main")
+        self.assertEqual(payload["rootDir"], "generated_projects/order_1001_ab12cd")
+        self.assertEqual(payload["serviceDetails"]["healthCheckPath"], "/")
+        self.assertEqual(payload["serviceDetails"]["envSpecificDetails"]["startCommand"], "python main.py")
+        self.assertEqual(payload["envVars"], [
+            {"key": "PORT", "value": "10000"},
+            {"key": "DISCORD_TOKEN", "value": "unique-discord-token"},
+        ])
+
+    def test_bot2_uses_health_path(self):
+        args = self.valid_args()
+        args["is_bot2_service"] = True
+        args["extra_env"]["DATABASE_URL"] = "postgresql://user:password@example/db"
+        self.assertEqual(build_render_service_payload(**args)["serviceDetails"]["healthCheckPath"], "/health")
+
+    def test_bot2_requires_dedicated_database_url_in_payload(self):
+        args = self.valid_args()
+        args["is_bot2_service"] = True
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_bot2_storage_validation_requires_persistent_database(self):
+        with self.assertRaises(ValueError):
+            validate_bot2_storage(True, None)
+        with self.assertRaises(ValueError):
+            validate_bot2_storage(True, "   ")
+        validate_bot2_storage(True, "postgresql://user:password@example/db")
+
+    def test_other_discord_bots_do_not_require_database(self):
+        validate_bot2_storage(False, None)
+
+    def test_rejects_parent_path(self):
+        args = self.valid_args()
+        args["root_dir"] = "../outside"
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_rejects_absolute_path(self):
+        args = self.valid_args()
+        args["root_dir"] = "/etc"
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_rejects_dot_only_root_path(self):
+        args = self.valid_args()
+        args["root_dir"] = "."
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_rejects_unapproved_environment_variable(self):
+        args = self.valid_args()
+        args["extra_env"]["GITHUB_TOKEN"] = "must-not-pass"
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_requires_discord_token(self):
+        args = self.valid_args()
+        args["extra_env"] = {}
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+
+    def test_requires_groq_key_when_python_reads_it(self):
+        self.assertTrue(requires_groq_api_key({"main.py": 'import os\nkey = os.getenv("GROQ_API_KEY")'}))
+
+    def test_requires_groq_key_when_python_reads_it_through_environ_get(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": 'import os\nkey = os.environ.get("GROQ_API_KEY")'
+        }))
+
+    def test_requires_groq_key_when_python_reads_it_through_environ_subscript(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": 'import os\nkey = os.environ["GROQ_API_KEY"]'
+        }))
+
+    def test_supports_aliased_os_and_imported_getenv(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                'import os as operating_system\n'
+                'key = operating_system.getenv("GROQ_API_KEY")'
+            )
+        }))
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                'from os import getenv as read_env\n'
+                'key = read_env("GROQ_API_KEY")'
+            )
+        }))
+
+    def test_does_not_require_groq_key_for_readme_mention(self):
+        self.assertFalse(requires_groq_api_key({"README.md": "Set GROQ_API_KEY if needed"}))
+
+    def test_does_not_require_groq_key_for_comment(self):
+        self.assertFalse(requires_groq_api_key({"main.py": '# GROQ_API_KEY\nprint("hello")'}))
+
+    def test_rejects_non_string_environment_values(self):
+        args = self.valid_args()
+        args["extra_env"]["BOT2_MODE"] = 1
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+
+class RenderResponseTests(unittest.TestCase):
+    def test_normalizes_service_details_url(self):
+        result = normalize_render_service_response(
+            {"service": {"id": "srv_123", "name": "grox-order", "serviceDetails": {"url": "https://example.onrender.com/"}}},
+            "fallback-name",
+        )
+        self.assertEqual(result, {"id": "srv_123", "url": "https://example.onrender.com", "name": "grox-order"})
+
+    def test_accepts_top_level_url(self):
+        result = normalize_render_service_response(
+            {"id": "srv_123", "url": "https://example.onrender.com"},
+            "fallback-name",
+        )
+        self.assertEqual(result["url"], "https://example.onrender.com")
+
+    def test_rejects_missing_service_id(self):
+        with self.assertRaises(RuntimeError):
+            normalize_render_service_response({"url": "https://example.onrender.com"}, "name")
+
+    def test_rejects_invalid_service_url(self):
+        with self.assertRaises(RuntimeError):
+            normalize_render_service_response(
+                {"id": "srv_123", "url": "http://example.com"}, "name"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

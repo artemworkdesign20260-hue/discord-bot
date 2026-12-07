@@ -1,0 +1,378 @@
+import ast
+import re
+import unittest
+from pathlib import Path
+
+
+def load_validator():
+    source = Path(__file__).resolve().parents[1].joinpath("main.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "validate_generated_project"
+    )
+    isolated = ast.Module(body=[function], type_ignores=[])
+    namespace = {"ast": ast, "re": re}
+    exec(compile(isolated, "main.py", "exec"), namespace)
+    return namespace["validate_generated_project"]
+
+
+validate_generated_project = load_validator()
+
+
+VALID_DISCORD_MAIN = '''
+import os
+import asyncio
+import discord
+from discord.ext import commands
+from aiohttp import web
+
+PORT = int(os.getenv("PORT", "10000"))
+intents = discord.Intents.default()
+bot = commands.Bot(command_prefix="!", intents=intents)
+discord_ready = False
+
+@bot.event
+async def on_ready():
+    global discord_ready
+    discord_ready = True
+
+@bot.event
+async def on_disconnect():
+    global discord_ready
+    discord_ready = False
+
+async def health_handler(request):
+    return {"status": "ok", "discord_ready": discord_ready}
+
+async def start_health_server():
+    app = web.Application()
+    app.router.add_get("/", health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+async def main():
+    await start_health_server()
+    await bot.start(os.getenv("DISCORD_TOKEN"))
+
+if __name__ == "__main__":
+    asyncio.run(main())
+'''
+
+
+class GeneratedProjectValidationTests(unittest.TestCase):
+    def valid_files(self):
+        return {
+            "main.py": VALID_DISCORD_MAIN,
+            "requirements.txt": "discord.py==2.7.1\naiohttp==3.14.5\n",
+            "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n",
+        }
+
+    def test_accepts_minimal_wired_discord_project(self):
+        self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
+
+    def test_rejects_missing_discord_dependency(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "aiohttp\n"
+        self.assertTrue(any("discord.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_discord_import(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import discord\n", "").replace("from discord.ext import commands\n", "")
+        self.assertTrue(any("не імпортує" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_discord_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('os.getenv("DISCORD_TOKEN")', '"placeholder"')
+        self.assertTrue(any("DISCORD_TOKEN" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_accepts_aliased_os_for_discord_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import os\n", "import os as operating_system\n").replace('os.getenv("DISCORD_TOKEN")', 'operating_system.getenv("DISCORD_TOKEN")')
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_accepts_imported_getenv_for_discord_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import os\n", "from os import getenv as read_env\n").replace('os.getenv("DISCORD_TOKEN")', 'read_env("DISCORD_TOKEN")')
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_rejects_project_without_gateway_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('await bot.start(os.getenv("DISCORD_TOKEN"))', 'print("not started")')
+        self.assertTrue(any("Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_readiness_handler(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("async def on_ready():", "async def ready_callback():")
+        self.assertTrue(any("готовності" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_health_readiness(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("discord_ready", "connected_flag").replace("health_handler", "status_handler")
+        self.assertTrue(any("discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_on_ready_without_setting_discord_ready(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("    discord_ready = True\n", "    print('connected')\n")
+        self.assertTrue(any("on_ready()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_on_disconnect_without_resetting_readiness(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("    discord_ready = False\n\nasync def health_handler", "    print('disconnected')\n\nasync def health_handler")
+        self.assertTrue(any("on_disconnect()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_readiness_flag_without_initial_false(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("discord_ready = False\n", "discord_ready = True\n", 1)
+        self.assertTrue(any("початково дорівнювати False" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_missing_root_health_route(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('app.router.add_get("/", health_handler)', "")
+        self.assertTrue(any("кореневому шляху" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_payload_without_gateway_flag(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('"discord_ready": discord_ready', '"connected": True')
+        self.assertTrue(any("фактичний прапорець discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_health_server_not_started_from_main(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("await start_health_server()", "pass")
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_only_in_setup_hook_event(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            "@bot.event" + newline
+            + "async def setup_hook():" + newline
+            + "    await start_health_server()" + newline + newline
+            + "async def main():",
+        ).replace(
+            "async def main():" + newline + "    await start_health_server()",
+            "async def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("setup_hook" in error for error in errors))
+        self.assertTrue(any("Health HTTP server" in error for error in errors))
+
+    def test_rejects_ready_flag_set_before_command_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "discord_ready = True",
+            "discord_ready = True" + chr(10) + "    await bot.tree.sync()",
+        )
+        self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_bound_to_localhost(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('"0.0.0.0"', '"127.0.0.1"')
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_ready_handler_without_global_readiness_declaration(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def on_ready():" + newline + "    global discord_ready",
+            "async def on_ready():",
+        )
+        self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_disconnect_handler_without_global_readiness_declaration(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def on_disconnect():" + newline + "    global discord_ready",
+            "async def on_disconnect():",
+        )
+        self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_start_without_await(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("await site.start()", "site.start()")
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_blocking_bot_run_inside_async_main(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'bot.run(os.getenv("DISCORD_TOKEN"))',
+        )
+        self.assertTrue(any("main() має запускати Discord Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unawaited_gateway_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'bot.start(os.getenv("DISCORD_TOKEN"))',
+        )
+        self.assertTrue(any("main() має запускати Discord Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_all_discord_intents(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "discord.Intents.default()",
+            "discord.Intents.all()",
+        )
+        self.assertTrue(any("discord.Intents.all()" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_message_content_without_privileged_intent(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            "@bot.event" + newline
+            + "async def on_message(message):" + newline
+            + "    print(message.content)" + newline + newline
+            + "async def main():",
+        )
+        self.assertTrue(any("intents.message_content" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_accepts_message_content_when_the_bot_intents_enable_it(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()",
+            "intents = discord.Intents.default()" + newline + "intents.message_content = True",
+        ).replace(
+            "async def main():",
+            "@bot.event" + newline
+            + "async def on_message(message):" + newline
+            + "    print(message.content)" + newline + newline
+            + "async def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("intents.message_content" in error for error in errors))
+
+    def test_rejects_syntax_error(self):
+        files = self.valid_files()
+        files["main.py"] = "def broken(:\n"
+        self.assertTrue(any("Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_subprocess_import(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import subprocess\n"
+        self.assertTrue(any("subprocess" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_dynamic_eval(self):
+        files = self.valid_files()
+        files["helpers.py"] = "result = eval('1 + 1')\n"
+        self.assertTrue(any("eval()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_os_popen(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import os\nos.popen('id')\n"
+        self.assertTrue(any("os.popen()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_os_process_function_imported_as_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = "from os import system as run_command\nrun_command('id')\n"
+        self.assertTrue(any("небезпечних функцій запуску процесів" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_os_exec_function_imported_as_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = "from os import execv as replace_process\nreplace_process('/bin/sh', ['sh'])\n"
+        self.assertTrue(any("небезпечних функцій запуску процесів" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_process_execution_through_aliased_os_module(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import os as runtime\nruntime.execv('/bin/sh', ['sh'])\n"
+        self.assertTrue(any("os.execv()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_builtins_eval_imported_as_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = "from builtins import eval as evaluate\nevaluate('1 + 1')\n"
+        self.assertTrue(any("небезпечних builtins" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_builtins_exec_through_module_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import builtins as runtime\nruntime.exec('print(1)')\n"
+        self.assertTrue(any("builtins.exec()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_syntax_error_in_helper_module(self):
+        files = self.valid_files()
+        files["helpers.py"] = "def broken(:\n"
+        self.assertTrue(any("helpers.py" in error and "Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_missing_common_import_dependency(self):
+        files = self.valid_files()
+        files["main.py"] += "\nimport requests\n"
+        files["requirements.txt"] = "discord.py\n"
+        self.assertTrue(any("requests" in error and "requirements.txt" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_accepts_version_pinned_dependencies(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py==2.7.1\naiohttp==3.14.5\n"
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+
+    def test_rejects_discord_py_below_supported_minimum(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py>=2.7.0\naiohttp==3.14.5\n"
+        self.assertTrue(any("не нижче 2.7.1" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_aiohttp_below_supported_minimum(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py==2.7.1\naiohttp>=3.14.4\n"
+        self.assertTrue(any("aiohttp не нижче 3.14.5" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unpinned_discord_runtime_dependencies(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py\naiohttp\n"
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("не нижче 2.7.1" in error for error in errors))
+        self.assertTrue(any("aiohttp не нижче 3.14.5" in error for error in errors))
+
+    def test_rejects_secret_access_through_environ_get_in_helper(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
+        self.assertTrue(any("GITHUB_TOKEN" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_hardcoded_groq_key_pattern(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
+        self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_hardcoded_secret_in_env_file(self):
+        files = self.valid_files()
+        files[".env"] = "GROQ_API_KEY=gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+        self.assertTrue(any("секрет" in error and ".env" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_gateway_start_with_a_different_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'token = os.getenv("DISCORD_TOKEN")' + chr(10) + '    await bot.start("another-token")',
+        )
+        self.assertTrue(any("саме з DISCORD_TOKEN" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unregistered_ready_callback(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "@bot.event\nasync def on_ready():",
+            "async def on_ready():",
+        )
+        self.assertTrue(any("on_ready()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unrelated_root_route_when_health_payload_is_elsewhere(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'app.router.add_get("/", health_handler)',
+            'app.router.add_get("/", other_handler)\n\ndef other_handler(request):\n    return {"status": "ok"}',
+        )
+        self.assertTrue(any("кореневого маршруту" in error for error in validate_generated_project(files, require_discord=True)))
+
+if __name__ == "__main__":
+    unittest.main()

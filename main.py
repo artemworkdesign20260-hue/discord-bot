@@ -1286,9 +1286,6 @@ async def compact_final_requirements(conversation: str, draft: str) -> str:
 РОЗМОВА (джерело правди):
 {conversation}
 
-ЧЕРНЕТКА ФІНАЛЬНОГО ТЗ:
-{draft}
-
 Поверни лише:
 FINAL_TZ:
 [стисле ТЗ]
@@ -1307,7 +1304,7 @@ FINAL_TZ:
             if content == "NEEDS_MORE_SPACE":
                 break
             match = re.search(
-                r"(?is)^FINAL_TZ\\s*:\\s*(.+)$",
+                r"(?is)^FINAL_TZ\s*:\s*(.+)$",
                 content,
             )
             compact = match.group(1).strip() if match else ""
