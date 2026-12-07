@@ -16,12 +16,12 @@ class RenderPayloadTests(unittest.TestCase):
 
 
     def test_normalizes_whitespace_around_discord_token(self):
-        self.assertEqual(normalize_discord_token("  token-value\\n"), "token-value")
+        self.assertEqual(normalize_discord_token("  token-value\n"), "token-value")
 
     def test_empty_or_whitespace_discord_token_is_missing(self):
         self.assertIsNone(normalize_discord_token(None))
         self.assertIsNone(normalize_discord_token(""))
-        self.assertIsNone(normalize_discord_token("  \\n  "))
+        self.assertIsNone(normalize_discord_token("  \n  "))
 
     def test_rejects_non_string_discord_token(self):
         with self.assertRaises(TypeError):
