@@ -171,6 +171,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_accepts_command_sync_before_ready_and_only_once(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "discord_ready = False",
+            "discord_ready = False" + chr(10) + "commands_synced = False",
+        ).replace(
+            "    global discord_ready" + chr(10) + "    discord_ready = True",
+            "    global discord_ready, commands_synced" + chr(10)
+            + "    if not commands_synced:" + chr(10)
+            + "        await bot.tree.sync()" + chr(10)
+            + "        commands_synced = True" + chr(10)
+            + "    discord_ready = True",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
     def test_rejects_health_server_bound_to_localhost(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace('"0.0.0.0"', '"127.0.0.1"')

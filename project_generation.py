@@ -80,8 +80,18 @@ async def generate_discord_project(client_task, groq_request, validate_project,
 Токен лише через os.getenv("DISCORD_TOKEN"), не виводь секрети.
 Використовуй discord.Intents.default(); вмикай message_content=True лише
 коли читаєш message.content; передай intents у commands.Bot.
-На рівні модуля discord_ready = False.
-async on_ready через @bot.event встановлює discord_ready=True після готовності.
+На рівні модуля discord_ready = False і commands_synced = False.
+async on_ready через @bot.event має виконувати саме такий порядок:
+    global discord_ready, commands_synced
+    if not commands_synced:
+        await bot.tree.sync()
+        commands_synced = True
+    discord_ready = True
+Синхронізація команд ОБОВ'ЯЗКОВО завершується до discord_ready=True.
+Не став discord_ready=True раніше за await bot.tree.sync().
+Якщо синхронізація завершується помилкою, не ковтай її і не позначай бота готовим.
+Прапорець commands_synced не скидай в on_disconnect: після reconnect не синхронізуй
+команди повторно в тому самому процесі.
 async on_disconnect через @bot.event скидає discord_ready=False.
 aiohttp health handler на "/" повертає JSON зі status="ok" і discord_ready.
 ОБОВ'ЯЗКОВИЙ КАРКАС ЗАПУСКУ — відтвори саме цю структуру, не замінюй
