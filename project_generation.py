@@ -34,6 +34,15 @@ def _requirements(source):
         "psycopg": "psycopg[binary]==3.2.12",
         "psycopg2": "psycopg2-binary==2.9.11", "redis": "redis==7.0.1",
         "numpy": "numpy==2.3.5", "pandas": "pandas==2.3.3",
+        "playwright": "playwright==1.56.0", "fastapi": "fastapi==0.121.2",
+        "flask": "Flask==3.1.2", "aiogram": "aiogram==3.22.0",
+        "telethon": "Telethon==1.42.0", "tweepy": "tweepy==4.16.0",
+        "websockets": "websockets==15.0.1", "pymongo": "pymongo==4.15.3",
+        "motor": "motor==3.7.1", "cryptography": "cryptography==46.0.3",
+        "jwt": "PyJWT==2.10.1", "apscheduler": "APScheduler==3.11.1",
+        "dateutil": "python-dateutil==2.9.0.post0", "lxml": "lxml==6.0.2",
+        "serial": "pyserial==3.5", "Crypto": "pycryptodome==3.23.0",
+        "sklearn": "scikit-learn==1.7.2", "cv2": "opencv-python-headless==4.12.0.88",
     }
     selected = {"discord.py==2.7.1", "aiohttp==3.14.5"}
     for root, requirement in mapping.items():
@@ -82,8 +91,11 @@ async main(): AppRunner, TCPSite(runner,"0.0.0.0",PORT), await site.start(),
 Не створюй сайти чи вебзастосунки. Для Bot 2 виконай спеціальні вимоги.
 Поверни лише Python-код без пояснень і Markdown fences.
 """
-    prompt = (rules + "\nТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task[:max_task_length]
-              + "\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + (special_requirements or "")[:4500])
+    # Keep prompt + completion within the configured rolling TPM budget.
+    task_limit = min(int(max_task_length), 5000)
+    special_limit = 2500 if bot2 else 500
+    prompt = (rules + "\nТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task[:task_limit]
+              + "\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + (special_requirements or "")[:special_limit])
     errors = []
     for attempt in range(1, 3):
         current_prompt = prompt
@@ -92,7 +104,7 @@ async main(): AppRunner, TCPSite(runner,"0.0.0.0",PORT), await site.start(),
                                "Згенеруй повний main.py заново:\n- "
                                + "\n- ".join(errors[:10]))
         try:
-            result = await groq_request(current_prompt, max_output_tokens=4200,
+            result = await groq_request(current_prompt, max_output_tokens=3000,
                                         return_metadata=True)
         except Exception as error:
             errors = ["Groq API тимчасово відхилив запит або вичерпано TPM."]
