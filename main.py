@@ -19,12 +19,7 @@ from render_deploy import build_render_service_payload, normalize_render_service
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from shutdown_control import wait_or_shutdown
-from runtime_coordination import (
-    GROX_INSTANCE_LOCK_ID,
-    acquire_advisory_lock,
-    allocate_order_id,
-    ensure_order_id_sequence,
-)
+from runtime_coordination import allocate_order_id, ensure_order_id_sequence
 import asyncpg
 from aiohttp import web
 
@@ -5137,9 +5132,6 @@ async def main():
     health_runner = await start_health_server()
     attempt = 0
     shutdown_event = asyncio.Event()
-    instance_lock_conn = None
-    instance_lock_acquired = False
-
     try:
         # Render sends SIGTERM during deploys. Interrupt retry waits so the
         # finally block can cancel background tasks and close resources.
@@ -5160,37 +5152,12 @@ async def main():
         database_ready = False
         for db_attempt in range(1, 11):
             try:
-                if instance_lock_conn is None or instance_lock_conn.is_closed():
-                    database_dsn = GROX_DATABASE_URL.split("?", 1)[0]
-                    instance_lock_conn = await asyncpg.connect(
-                        dsn=database_dsn,
-                        ssl=True,
-                        command_timeout=30,
-                    )
-                    instance_lock_acquired = False
-
-                if not instance_lock_acquired:
-                    print("[DATABASE] Waiting for the single-instance advisory lock.")
-                    instance_lock_acquired = await acquire_advisory_lock(
-                        instance_lock_conn,
-                        GROX_INSTANCE_LOCK_ID,
-                        shutdown_event,
-                        poll_interval=5,
-                    )
-                    if not instance_lock_acquired:
-                        print("[SHUTDOWN] Stop requested while waiting for the database lock.")
-                        return
-                    print("[DATABASE] Single-instance advisory lock acquired.")
-
                 await initialize_database()
                 database_ready = True
                 break
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                if instance_lock_conn is not None and instance_lock_conn.is_closed():
-                    instance_lock_conn = None
-                    instance_lock_acquired = False
                 delay = min(60, 5 * (2 ** min(db_attempt - 1, 4)))
                 print(
                     f"[DATABASE] Startup attempt {db_attempt}/10 failed "
@@ -5289,8 +5256,6 @@ async def main():
             await bot.close()
         await health_runner.cleanup()
         await close_database()
-        if instance_lock_conn is not None and not instance_lock_conn.is_closed():
-            await instance_lock_conn.close()
 
 
 # ============================================================
