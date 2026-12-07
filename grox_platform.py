@@ -27,6 +27,14 @@ def _has_positive_platform_mention(task: str, aliases: tuple[str, ...]) -> bool:
 
 def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
     """Return Discord, Telegram, or generic software intent without negation false positives."""
+    # WhatsApp exclusion has priority over the Bot 2 shortcut. A request
+    # mentioning Bot 2 must never bypass the explicitly unsupported platform.
+    whatsapp_requested = _has_positive_platform_mention(
+        task, ("whatsapp", "whats app", "ватсап", "вотсап")
+    )
+    if whatsapp_requested:
+        return "WhatsApp"
+
     if bot2 or any(
         re.search(pattern, (task or "").casefold())
         for pattern in (
@@ -40,14 +48,6 @@ def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
 
     discord_requested = _has_positive_platform_mention(task, ("discord",))
     telegram_requested = _has_positive_platform_mention(task, ("telegram", "телеграм"))
-    whatsapp_requested = _has_positive_platform_mention(
-        task, ("whatsapp", "whats app", "ватсап", "вотсап")
-    )
-
-    # Reject non-Discord platforms even when a mixed request also mentions
-    # Discord; WhatsApp is explicitly outside Grox's supported scope.
-    if whatsapp_requested:
-        return "WhatsApp"
     if telegram_requested:
         return "Telegram"
     if discord_requested:
