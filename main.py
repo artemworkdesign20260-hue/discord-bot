@@ -2822,6 +2822,35 @@ def validate_generated_project(
                 "У requirements.txt не вказана залежність discord.py або py-cord."
             )
 
+        def declares_minimum_version(package_names, minimum):
+            for line in requirement_lines:
+                match = re.match(
+                    r"^([A-Za-z0-9_.-]+)(?:\\[[^\\]]+\\])?\\s*(.*)$",
+                    line,
+                    re.IGNORECASE,
+                )
+                if not match or match.group(1).lower() not in package_names:
+                    continue
+                for operator, version in re.findall(
+                    r"(==|>=|~=)\\s*(\\d+(?:\\.\\d+){1,2})",
+                    match.group(2),
+                ):
+                    version_parts = tuple(int(part) for part in version.split("."))
+                    if version_parts >= minimum:
+                        return True
+            return False
+
+        if has_discord_dependency and not declares_minimum_version(
+            {"discord.py", "py-cord"}, (2, 7, 1)
+        ):
+            errors.append(
+                "Discord-залежність має бути обмежена версією не нижче 2.7.1."
+            )
+        if not declares_minimum_version({"aiohttp"}, (3, 14, 5)):
+            errors.append(
+                "Для health HTTP server у requirements.txt потрібен aiohttp не нижче 3.14.5."
+            )
+
         # A dependency alone does not prove that the generated project is a
         # Discord bot. Check the essential runtime wiring before publication.
         if main_code:
@@ -3323,7 +3352,7 @@ async def generate_software_project(client_task: str):
 - Для Discord обов'язково ініціалізуй `discord_ready = False` на рівні модуля; у `on_ready()` спочатку залишай False, виконуй `await tree.sync()` (якщо є slash-команди), і лише після успіху встановлюй True; у `on_disconnect()` негайно скидай назад у False.
 - Запускай health HTTP server з `async main()`: створи `web.TCPSite(runner, "0.0.0.0", PORT)`, виконай `await site.start()`, потім паралельно запускай Discord Gateway. Виклич `asyncio.run(main())` у entry point.
 - Не реєструй `setup_hook()` або `close()` через `@bot.event`: це методи життєвого циклу, а не Discord events.
-- Для Discord використовуй discord.py та читай токен тільки з DISCORD_TOKEN.
+- Для Discord використовуй `discord.py==2.7.1` та `aiohttp==3.14.5` у requirements.txt (інші залежності також фіксуй сумісними версіями) і читай токен тільки з DISCORD_TOKEN.
 - Не вставляй секрети в код, README, логи або GitHub.
 - Усі токени/API keys бери з environment variables; не вигадуй їх.
 - Створи requirements.txt з усіма залежностями та повний README.md.
