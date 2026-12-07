@@ -19,6 +19,7 @@ from render_deploy import build_render_service_payload, normalize_render_service
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from shutdown_control import wait_or_shutdown
+from discord_session import close_http_session
 from runtime_coordination import allocate_order_id, ensure_order_id_sequence
 import asyncpg
 from aiohttp import web
@@ -5197,6 +5198,7 @@ async def main():
                 discord.LoginFailure,
                 discord.PrivilegedIntentsRequired,
             ) as error:
+                await close_http_session(bot)
                 # LoginFailure is NOT a subclass of HTTPException, so it
                 # used to fall into the generic handler and retry every
                 # few minutes. It is a configuration problem.
@@ -5214,6 +5216,7 @@ async def main():
 
             except discord.HTTPException as error:
                 discord_ready = False
+                await close_http_session(bot)
                 delay, reason = discord_retry_delay(error, attempt)
                 # Do not dump Cloudflare's full HTML challenge page into logs.
                 print(
@@ -5228,6 +5231,7 @@ async def main():
 
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as error:
                 discord_ready = False
+                await close_http_session(bot)
                 delay = min(300, 15 * (2 ** min(attempt - 1, 4)))
                 print(
                     f"[DISCORD] Мережева помилка {type(error).__name__}: "
@@ -5239,6 +5243,7 @@ async def main():
 
             except Exception as error:
                 discord_ready = False
+                await close_http_session(bot)
                 delay = min(300, 30 * (2 ** min(attempt - 1, 3)))
                 print(
                     f"[DISCORD] Непередбачена помилка {type(error).__name__}: "
