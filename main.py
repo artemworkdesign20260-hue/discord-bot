@@ -2989,6 +2989,30 @@ def validate_generated_project(
                 if not any(is_discord_token_lookup(node) for node in ast.walk(discord_tree)):
                     errors.append("Discord-проєкт не читає токен із DISCORD_TOKEN.")
 
+                uses_all_intents = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "all"
+                    and (
+                        (
+                            isinstance(node.func.value, ast.Attribute)
+                            and node.func.value.attr == "Intents"
+                            and isinstance(node.func.value.value, ast.Name)
+                            and node.func.value.value.id == "discord"
+                        )
+                        or (
+                            isinstance(node.func.value, ast.Name)
+                            and node.func.value.id == "Intents"
+                        )
+                    )
+                    for node in ast.walk(discord_tree)
+                )
+                if uses_all_intents:
+                    errors.append(
+                        "Не використовуй discord.Intents.all(); увімкни лише конкретні intents, "
+                        "які справді потрібні завданню."
+                    )
+
                 bot_variable_names = set()
                 bot_constructors = {"Bot", "Client", "AutoShardedBot"}
                 for candidate in ast.walk(discord_tree):
@@ -3385,6 +3409,7 @@ async def generate_software_project(client_task: str):
 - Запускай health HTTP server з `async main()`: створи `web.TCPSite(runner, "0.0.0.0", PORT)`, виконай `await site.start()`, потім паралельно запускай Discord Gateway. Виклич `asyncio.run(main())` у entry point.
 - Не реєструй `setup_hook()` або `close()` через `@bot.event`: це методи життєвого циклу, а не Discord events.
 - Для Discord використовуй `discord.py==2.7.1` та `aiohttp==3.14.5` у requirements.txt (інші залежності також фіксуй сумісними версіями) і читай токен тільки з DISCORD_TOKEN.
+- Використовуй `discord.Intents.default()`; вмикай лише конкретні intents, потрібні функціям бота. Ніколи не використовуй `discord.Intents.all()`. Якщо потрібен privileged intent, вкажи його в README як обов'язкове налаштування Developer Portal.
 - Не вставляй секрети в код, README, логи або GitHub.
 - Усі токени/API keys бери з environment variables; не вигадуй їх.
 - Створи requirements.txt з усіма залежностями та повний README.md.

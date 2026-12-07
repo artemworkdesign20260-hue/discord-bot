@@ -29,7 +29,7 @@ from discord.ext import commands
 from aiohttp import web
 
 PORT = int(os.getenv("PORT", "10000"))
-bot = commands.Bot(command_prefix="!", intents=discord.Intents.all())
+bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
 discord_ready = False
 
 @bot.event
@@ -215,6 +215,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'bot.start(os.getenv("DISCORD_TOKEN"))',
         )
         self.assertTrue(any("main() має запускати Discord Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_all_discord_intents(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "discord.Intents.default()",
+            "discord.Intents.all()",
+        )
+        self.assertTrue(any("discord.Intents.all()" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_syntax_error(self):
         files = self.valid_files()
