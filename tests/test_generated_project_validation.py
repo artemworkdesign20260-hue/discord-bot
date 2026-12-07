@@ -66,7 +66,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def valid_files(self):
         return {
             "main.py": VALID_DISCORD_MAIN,
-            "requirements.txt": "discord.py\naiohttp\n",
+            "requirements.txt": "discord.py==2.7.1\naiohttp==3.14.5\n",
             "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n",
         }
 
@@ -249,8 +249,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_accepts_version_pinned_dependencies(self):
         files = self.valid_files()
-        files["requirements.txt"] = "discord.py==2.5.0\naiohttp>=3.9\n"
+        files["requirements.txt"] = "discord.py==2.7.1\naiohttp==3.14.5\n"
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+
+    def test_rejects_discord_py_below_supported_minimum(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py>=2.7.0\naiohttp==3.14.5\n"
+        self.assertTrue(any("не нижче 2.7.1" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_aiohttp_below_supported_minimum(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py==2.7.1\naiohttp>=3.14.4\n"
+        self.assertTrue(any("aiohttp не нижче 3.14.5" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unpinned_discord_runtime_dependencies(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py\naiohttp\n"
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("не нижче 2.7.1" in error for error in errors))
+        self.assertTrue(any("aiohttp не нижче 3.14.5" in error for error in errors))
 
     def test_rejects_secret_access_through_environ_get_in_helper(self):
         files = self.valid_files()

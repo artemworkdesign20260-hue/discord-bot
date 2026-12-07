@@ -9,7 +9,7 @@ Grox is an owner-only Discord assistant for one configured owner. It is not a pu
 - Accepts project instructions from the owner in the configured Discord channel.
 - Asks follow-up questions and prepares a technical specification.
 - Generates and deploys Discord bots only.
-- Website, landing-page, web-app generation and Vercel deployment are disabled; website requests are marked `UNSUPPORTED`.
+- Telegram and WhatsApp integrations are rejected; website, landing-page, web-app generation and Vercel deployment are disabled.
 - Can publish generated Discord bot projects to GitHub and create Render services.
 - Publishes each generated bot to its own Git branch (by default `generated-projects/<project-slug>`), preventing a new bot from triggering redeploys of other generated bot services.
 - Publishes every generated project as one Git tree and one Git commit; a new project branch is created only after the complete commit exists. A failed tree/commit/ref operation stops deployment rather than leaving Grox to continue with a partially uploaded project.
