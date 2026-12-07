@@ -18,6 +18,9 @@ from groq_retry import is_groq_tpm_limit_error, parse_retry_delay_seconds
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
+from shutdown_control import wait_or_shutdown
+from discord_session import close_http_session
+from runtime_coordination import allocate_order_id, ensure_order_id_sequence
 import asyncpg
 from aiohttp import web
 
@@ -36,8 +39,8 @@ DISCORD_TOKEN = normalize_discord_token(os.getenv("DISCORD_TOKEN"))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 
-# Optional GitHub/Render integration for generated software bots.
-# These are intentionally optional so Grox can still run for website-only work.
+# Optional GitHub/Render integration for generated Discord bots.
+# Grox can still start in owner-only diagnostic mode before these are configured.
 RENDER_API_KEY = os.getenv("RENDER_API_KEY")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
@@ -302,13 +305,12 @@ active_clients: dict[int, int] = {}
 # Discord bot tokens are reserved by SHA-256 fingerprint in Neon.
 # Raw tokens are never written to the database.
 
-next_order_id = 1000
 db_pool: asyncpg.Pool | None = None
 
 
 async def initialize_database():
     """Create Grox's own tables and restore saved order records."""
-    global db_pool, next_order_id
+    global db_pool
 
     if not GROX_DATABASE_URL:
         raise RuntimeError("Відсутня Environment Variable: GROX_DATABASE_URL")
@@ -347,9 +349,7 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        next_order_id = await connection.fetchval(
-            "SELECT COALESCE(MAX(order_id), 1000) FROM grox_orders"
-        )
+        await ensure_order_id_sequence(connection)
         restored = await connection.fetchval(
             "SELECT COUNT(*) FROM grox_orders"
         )
@@ -363,7 +363,6 @@ async def initialize_database():
             """
         )
 
-    next_order_id = int(next_order_id or 1000)
     interrupted = int(interrupted_result.rsplit(" ", 1)[-1])
 
     print(
@@ -491,13 +490,11 @@ async def save_order(order: Order):
 # ORDER HELPERS
 # ============================================================
 
-def create_order(message: discord.Message):
-    global next_order_id
-
-    next_order_id += 1
+async def create_order(message: discord.Message):
+    order_id = await allocate_order_id(db_pool)
 
     order = Order(
-        order_id=next_order_id,
+        order_id=order_id,
         discord_message_id=message.id,
         client_id=message.author.id,
         client_name=message.author.name,
@@ -2535,8 +2532,8 @@ async def generate_test_and_fix_website(
 # ============================================================
 
 def is_bot2_project(task: str) -> bool:
-    """Recognize Bot 2 without allowing its shortcut to bypass WhatsApp exclusion."""
-    if detect_bot_platform(task) == "WhatsApp":
+    """Recognize Bot 2 only when its task remains within Discord-only scope."""
+    if detect_bot_platform(task) != "Discord":
         return False
     normalized = re.sub(r"\s+", " ", task.casefold()).strip()
     patterns = (
@@ -4519,7 +4516,7 @@ async def process_order(
         # CREATE ORDER
         # ====================================================
 
-        order = create_order(
+        order = await create_order(
             message
         )
         await save_order(order)
@@ -4928,15 +4925,7 @@ async def on_ready():
         f"{CLIENT_CHANNEL_ID}"
     )
 
-    print(
-        f"🧪 Website QA enabled: "
-        f"YES"
-    )
-
-    print(
-        f"🔧 Max website fix attempts: "
-        f"{MAX_WEBSITE_FIX_ATTEMPTS}"
-    )
+    print("🌐 Website generation: DISABLED (Discord-only mode).")
 
     print(
         f"🤖 Software bot generation: "
@@ -5143,14 +5132,18 @@ async def main():
     print("🚀 Starting Grox...")
     health_runner = await start_health_server()
     attempt = 0
-
+    shutdown_event = asyncio.Event()
     try:
-        # Render sends SIGTERM during deploys. Close the Discord client so the
-        # normal finally block can clean up HTTP and database resources.
+        # Render sends SIGTERM during deploys. Interrupt retry waits so the
+        # finally block can cancel background tasks and close resources.
         try:
+            def request_shutdown():
+                shutdown_event.set()
+                asyncio.create_task(bot.close())
+
             asyncio.get_running_loop().add_signal_handler(
                 signal.SIGTERM,
-                lambda: asyncio.create_task(bot.close()),
+                request_shutdown,
             )
         except (NotImplementedError, RuntimeError):
             pass
@@ -5171,8 +5164,9 @@ async def main():
                     f"[DATABASE] Startup attempt {db_attempt}/10 failed "
                     f"({type(error).__name__}). Retry in {delay}s."
                 )
-                if db_attempt < 10:
-                    await asyncio.sleep(delay)
+                if db_attempt < 10 and await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during database retry delay.")
+                    return
         if not database_ready:
             raise RuntimeError("Neon did not become available after 10 startup attempts.")
         if bot.is_closed():
@@ -5204,6 +5198,7 @@ async def main():
                 discord.LoginFailure,
                 discord.PrivilegedIntentsRequired,
             ) as error:
+                await close_http_session(bot)
                 # LoginFailure is NOT a subclass of HTTPException, so it
                 # used to fall into the generic handler and retry every
                 # few minutes. It is a configuration problem.
@@ -5215,10 +5210,13 @@ async def main():
                     "(Message Content Intent) у Discord Developer Portal. "
                     f"Наступна спроба через {delay} секунд."
                 )
-                await asyncio.sleep(delay)
+                if await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during Discord retry delay.")
+                    break
 
             except discord.HTTPException as error:
                 discord_ready = False
+                await close_http_session(bot)
                 delay, reason = discord_retry_delay(error, attempt)
                 # Do not dump Cloudflare's full HTML challenge page into logs.
                 print(
@@ -5227,26 +5225,34 @@ async def main():
                     f"{type(error).__name__}."
                 )
                 print(f"[DISCORD] {reason}. Наступна спроба через {delay} секунд.")
-                await asyncio.sleep(delay)
+                if await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during Discord retry delay.")
+                    break
 
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as error:
                 discord_ready = False
+                await close_http_session(bot)
                 delay = min(300, 15 * (2 ** min(attempt - 1, 4)))
                 print(
                     f"[DISCORD] Мережева помилка {type(error).__name__}: "
                     f"{safe_exception(error)}. Повтор через {delay} секунд."
                 )
-                await asyncio.sleep(delay)
+                if await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during Discord retry delay.")
+                    break
 
             except Exception as error:
                 discord_ready = False
+                await close_http_session(bot)
                 delay = min(300, 30 * (2 ** min(attempt - 1, 3)))
                 print(
                     f"[DISCORD] Непередбачена помилка {type(error).__name__}: "
                     f"{safe_exception(error)}. Повтор через {delay} секунд."
                 )
                 print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
-                await asyncio.sleep(delay)
+                if await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during Discord retry delay.")
+                    break
 
     finally:
         discord_ready = False

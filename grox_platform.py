@@ -27,13 +27,17 @@ def _has_positive_platform_mention(task: str, aliases: tuple[str, ...]) -> bool:
 
 def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
     """Return Discord, Telegram, or generic software intent without negation false positives."""
-    # WhatsApp exclusion has priority over the Bot 2 shortcut. A request
-    # mentioning Bot 2 must never bypass the explicitly unsupported platform.
+    # Unsupported platform requests must never be hidden by the Bot 2 shortcut.
     whatsapp_requested = _has_positive_platform_mention(
         task, ("whatsapp", "whats app", "ватсап", "вотсап")
     )
     if whatsapp_requested:
         return "WhatsApp"
+
+    # Negated mentions (e.g. "without Telegram") remain safe.
+    telegram_requested = _has_positive_platform_mention(task, ("telegram", "телеграм"))
+    if telegram_requested:
+        return "Telegram"
 
     if bot2 or any(
         re.search(pattern, (task or "").casefold())
@@ -47,9 +51,6 @@ def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
         return "Discord"
 
     discord_requested = _has_positive_platform_mention(task, ("discord",))
-    telegram_requested = _has_positive_platform_mention(task, ("telegram", "телеграм"))
-    if telegram_requested:
-        return "Telegram"
     if discord_requested:
         return "Discord"
     return "Software bot"

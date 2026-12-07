@@ -1,9 +1,47 @@
 import unittest
 
+import ast
+import re
+from pathlib import Path
+
 from grox_platform import detect_bot_platform, is_website_project
 
 
+
+def load_is_bot2_project():
+    source = Path(__file__).resolve().parents[1].joinpath("main.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "is_bot2_project"
+    )
+    isolated = ast.Module(body=[function], type_ignores=[])
+    namespace = {"re": re, "detect_bot_platform": detect_bot_platform}
+    exec(compile(isolated, "main.py", "exec"), namespace)
+    return namespace["is_bot2_project"]
+
+
 class PlatformDetectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.is_bot2_project = staticmethod(load_is_bot2_project())
+
+
+    def test_bot_two_shortcut_rejects_whatsapp_request(self):
+        self.assertFalse(
+            self.is_bot2_project("Bot 2: Discord bot with WhatsApp integration")
+        )
+
+    def test_bot_two_shortcut_rejects_telegram_request(self):
+        self.assertFalse(
+            self.is_bot2_project("Bot 2: Discord bot with Telegram integration")
+        )
+
+    def test_bot_two_shortcut_accepts_discord_only_request(self):
+        self.assertTrue(
+            self.is_bot2_project("Bot 2: Discord bot without Telegram or WhatsApp")
+        )
+
     def test_discord_request_with_telegram_exclusion(self):
         self.assertEqual(
             detect_bot_platform("Створи Discord-бота, не Telegram."),
@@ -32,6 +70,25 @@ class PlatformDetectionTests(unittest.TestCase):
         self.assertEqual(
             detect_bot_platform("Not Discord; make a Telegram bot."),
             "Telegram",
+        )
+
+    def test_telegram_is_rejected_even_for_bot_two_shortcut(self):
+        self.assertEqual(
+            detect_bot_platform("Bot 2: Discord bot with Telegram integration"),
+            "Telegram",
+        )
+        self.assertEqual(
+            detect_bot_platform(
+                "Bot 2: Discord bot with Telegram integration",
+                bot2=True,
+            ),
+            "Telegram",
+        )
+
+    def test_negated_telegram_does_not_override_bot_two(self):
+        self.assertEqual(
+            detect_bot_platform("Bot 2: Discord bot without Telegram", bot2=True),
+            "Discord",
         )
 
     def test_bot_two_is_discord_only_even_with_telegram_mention(self):
