@@ -3023,7 +3023,7 @@ def validate_generated_project(
                         else function.attr if isinstance(function, ast.Attribute)
                         else ""
                     )
-                    if constructor_name not in bot_constructors:
+                    if constructor_name not in {"Bot", "Client", "AutoShardedBot"}:
                         continue
                     for keyword in candidate.keywords:
                         if keyword.arg == "intents" and isinstance(keyword.value, ast.Name):
