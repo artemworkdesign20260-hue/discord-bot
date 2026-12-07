@@ -37,8 +37,8 @@ DISCORD_TOKEN = normalize_discord_token(os.getenv("DISCORD_TOKEN"))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 
-# Optional GitHub/Render integration for generated software bots.
-# These are intentionally optional so Grox can still run for website-only work.
+# Optional GitHub/Render integration for generated Discord bots.
+# Grox can still start in owner-only diagnostic mode before these are configured.
 RENDER_API_KEY = os.getenv("RENDER_API_KEY")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
@@ -4929,15 +4929,7 @@ async def on_ready():
         f"{CLIENT_CHANNEL_ID}"
     )
 
-    print(
-        f"🧪 Website QA enabled: "
-        f"YES"
-    )
-
-    print(
-        f"🔧 Max website fix attempts: "
-        f"{MAX_WEBSITE_FIX_ATTEMPTS}"
-    )
+    print("🌐 Website generation: DISABLED (Discord-only mode).")
 
     print(
         f"🤖 Software bot generation: "
