@@ -48,3 +48,11 @@ def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
     if discord_requested:
         return "Discord"
     return "Software bot"
+
+
+def is_website_project(task: str) -> bool:
+    """Identify explicit website requests so Grox can keep its Discord-bot-only scope."""
+    return _has_positive_platform_mention(
+        task,
+        ("website", "web site", "landing page", "landing", "сайт", "вебсайт", "лендинг"),
+    )
