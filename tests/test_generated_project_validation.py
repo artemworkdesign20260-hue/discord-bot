@@ -142,17 +142,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_health_server_not_started_from_main(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace(
-            "    await start_health_server()\\n",
-            "",
-        )
+        files["main.py"] = files["main.py"].replace("await start_health_server()", "pass")
         self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_health_server_only_in_setup_hook_event(self):
         files = self.valid_files()
+        newline = chr(10)
         files["main.py"] = files["main.py"].replace(
-            "async def main():\\n    await start_health_server()\\n    await bot.start(os.getenv(\\"DISCORD_TOKEN\\"))",
-            "@bot.event\\nasync def setup_hook():\\n    await start_health_server()\\n\\nasync def main():\\n    await bot.start(os.getenv(\\"DISCORD_TOKEN\\"))",
+            "async def main():" + newline + "    await start_health_server()" + newline,
+            "@bot.event" + newline
+            + "async def setup_hook():" + newline
+            + "    await start_health_server()" + newline + newline
+            + "async def main():" + newline,
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("setup_hook" in error for error in errors))
@@ -161,8 +162,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_ready_flag_set_before_command_sync(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "    discord_ready = True",
-            "    discord_ready = True\\n    await bot.tree.sync()",
+            "discord_ready = True",
+            "discord_ready = True" + chr(10) + "    await bot.tree.sync()",
         )
         self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
 
