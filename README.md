@@ -84,11 +84,15 @@ Grox ignores messages from every Discord account except the configured owner ID.
 
 ## Grox data persistence
 
-Grox requires a dedicated `GROX_DATABASE_URL` connection string. The application creates its own `grox_orders` table in that database and saves task details, requirement conversations, status, thread IDs, and deployment metadata. On startup, Grox counts the saved records and marks unfinished orders as INTERRUPTED; it does not reload them into active tasks or automatically resume generation.
+Grox requires a dedicated `GROX_DATABASE_URL` connection string. The database stores task details, requirement conversations, statuses, thread IDs, deployment metadata, and SHA-256 fingerprints of reserved Discord bot tokens. Raw bot tokens are never stored in Neon.
 
-Use a Neon PostgreSQL connection string from the Neon Console. Keep it private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
+**Before connecting a new Neon database**, run `migrations/001_grox_database.sql` in the Neon SQL Editor as the database owner. The migration creates the required tables and order-ID sequence, sets the sequence default, and grants the runtime role its required table/sequence permissions. It is safe to rerun: it never moves an already-used sequence backwards. The script grants access to the production role `grox_runtime`; change that role name in the GRANT statements if your runtime connection uses a different role.
 
-The database preserves task records across restarts. Grox reads the latest order ID without loading the full history into memory, and marks unfinished orders as INTERRUPTED after a restart; it does not automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
+The runtime allocates IDs with PostgreSQL `nextval()` and does not run privileged ALTER TABLE or ALTER SEQUENCE commands during startup. Set `GROX_DATABASE_URL` to the connection string for the runtime role, not the database owner.
+
+Keep the connection string private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
+
+On startup, Grox counts saved records and marks unfinished orders as INTERRUPTED; it does not reload them into active tasks or automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
 
 ## Local syntax check
 
