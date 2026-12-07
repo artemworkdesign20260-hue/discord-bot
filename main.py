@@ -15,7 +15,7 @@ from urllib.parse import quote
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, parse_retry_delay_seconds
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from shutdown_control import wait_or_shutdown
@@ -4275,6 +4275,18 @@ async def build_and_deploy_software_bot(
 
     bot2 = is_bot2_project(order.task)
     generated_platform = "Discord" if bot2 else detect_bot_platform(order.task)
+
+    try:
+        validate_bot2_storage(bot2, BOT2_DATABASE_URL)
+    except ValueError:
+        await thread.send(
+            "🔒 **Bot 2 потребує окрему постійну базу PostgreSQL.**\n\n"
+            "Зараз BOT2_DATABASE_URL не налаштований. Я зупинив створення до "
+            "генерації, публікації в GitHub і запуску Render, щоб дані бота "
+            "не зникали після перезапуску безкоштовного сервісу. "
+            "Налаштуй окремий BOT2_DATABASE_URL у Render Environment Grox."
+        )
+        return False
 
     if generated_platform != "Discord":
         await thread.send(
