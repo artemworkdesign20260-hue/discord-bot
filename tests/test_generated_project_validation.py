@@ -180,5 +180,29 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("секрет" in error and ".env" in error for error in validate_generated_project(files, require_discord=True)))
 
 
+    def test_rejects_gateway_start_with_a_different_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'bot.run(os.getenv("DISCORD_TOKEN"))',
+            'token = os.getenv("DISCORD_TOKEN")\nbot.run("another-token")',
+        )
+        self.assertTrue(any("саме з DISCORD_TOKEN" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unregistered_ready_callback(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "@bot.event\nasync def on_ready():",
+            "async def on_ready():",
+        )
+        self.assertTrue(any("on_ready()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unrelated_root_route_when_health_payload_is_elsewhere(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'app.router.add_get("/", health_handler)',
+            'app.router.add_get("/", other_handler)\n\ndef other_handler(request):\n    return {"status": "ok"}',
+        )
+        self.assertTrue(any("кореневий health endpoint" in error for error in validate_generated_project(files, require_discord=True)))
+
 if __name__ == "__main__":
     unittest.main()
