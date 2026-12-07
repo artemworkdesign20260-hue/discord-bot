@@ -35,6 +35,17 @@ def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
     if whatsapp_requested:
         return "WhatsApp"
 
+    # Positive unsupported-platform requests must not be hidden by the
+    # Bot 2 shortcut. Negated mentions (e.g. "without Telegram") remain safe.
+    whatsapp_requested = _has_positive_platform_mention(
+        task, ("whatsapp", "whats app", "ватсап", "вотсап")
+    )
+    if whatsapp_requested:
+        return "WhatsApp"
+    telegram_requested = _has_positive_platform_mention(task, ("telegram", "телеграм"))
+    if telegram_requested:
+        return "Telegram"
+
     if bot2 or any(
         re.search(pattern, (task or "").casefold())
         for pattern in (
@@ -47,9 +58,6 @@ def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
         return "Discord"
 
     discord_requested = _has_positive_platform_mention(task, ("discord",))
-    telegram_requested = _has_positive_platform_mention(task, ("telegram", "телеграм"))
-    if telegram_requested:
-        return "Telegram"
     if discord_requested:
         return "Discord"
     return "Software bot"
