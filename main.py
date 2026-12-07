@@ -3239,7 +3239,7 @@ def validate_generated_project(
                     or not main_is_invoked
                 ):
                     errors.append(
-                        "main() має запускати Discord Gateway з DISCORD_TOKEN та health HTTP server: "
+                        "main() має запускати Discord Gateway з DISCORD_TOKEN та Health HTTP server: "
                         "web.TCPSite на 0.0.0.0:PORT з await site.start(), а сам main() має запускатися з entry point."
                     )
 
