@@ -19,6 +19,12 @@ from render_deploy import build_render_service_payload, normalize_render_service
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from shutdown_control import wait_or_shutdown
+from runtime_coordination import (
+    GROX_INSTANCE_LOCK_ID,
+    acquire_advisory_lock,
+    allocate_order_id,
+    ensure_order_id_sequence,
+)
 import asyncpg
 from aiohttp import web
 
@@ -303,13 +309,12 @@ active_clients: dict[int, int] = {}
 # Discord bot tokens are reserved by SHA-256 fingerprint in Neon.
 # Raw tokens are never written to the database.
 
-next_order_id = 1000
 db_pool: asyncpg.Pool | None = None
 
 
 async def initialize_database():
     """Create Grox's own tables and restore saved order records."""
-    global db_pool, next_order_id
+    global db_pool
 
     if not GROX_DATABASE_URL:
         raise RuntimeError("Відсутня Environment Variable: GROX_DATABASE_URL")
@@ -348,9 +353,7 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        next_order_id = await connection.fetchval(
-            "SELECT COALESCE(MAX(order_id), 1000) FROM grox_orders"
-        )
+        await ensure_order_id_sequence(connection)
         restored = await connection.fetchval(
             "SELECT COUNT(*) FROM grox_orders"
         )
@@ -364,7 +367,6 @@ async def initialize_database():
             """
         )
 
-    next_order_id = int(next_order_id or 1000)
     interrupted = int(interrupted_result.rsplit(" ", 1)[-1])
 
     print(
@@ -492,13 +494,11 @@ async def save_order(order: Order):
 # ORDER HELPERS
 # ============================================================
 
-def create_order(message: discord.Message):
-    global next_order_id
-
-    next_order_id += 1
+async def create_order(message: discord.Message):
+    order_id = await allocate_order_id(db_pool)
 
     order = Order(
-        order_id=next_order_id,
+        order_id=order_id,
         discord_message_id=message.id,
         client_id=message.author.id,
         client_name=message.author.name,
@@ -4520,7 +4520,7 @@ async def process_order(
         # CREATE ORDER
         # ====================================================
 
-        order = create_order(
+        order = await create_order(
             message
         )
         await save_order(order)
@@ -5137,6 +5137,8 @@ async def main():
     health_runner = await start_health_server()
     attempt = 0
     shutdown_event = asyncio.Event()
+    instance_lock_conn = None
+    instance_lock_acquired = False
 
     try:
         # Render sends SIGTERM during deploys. Interrupt retry waits so the
@@ -5158,12 +5160,37 @@ async def main():
         database_ready = False
         for db_attempt in range(1, 11):
             try:
+                if instance_lock_conn is None or instance_lock_conn.is_closed():
+                    database_dsn = GROX_DATABASE_URL.split("?", 1)[0]
+                    instance_lock_conn = await asyncpg.connect(
+                        dsn=database_dsn,
+                        ssl=True,
+                        command_timeout=30,
+                    )
+                    instance_lock_acquired = False
+
+                if not instance_lock_acquired:
+                    print("[DATABASE] Waiting for the single-instance advisory lock.")
+                    instance_lock_acquired = await acquire_advisory_lock(
+                        instance_lock_conn,
+                        GROX_INSTANCE_LOCK_ID,
+                        shutdown_event,
+                        poll_interval=5,
+                    )
+                    if not instance_lock_acquired:
+                        print("[SHUTDOWN] Stop requested while waiting for the database lock.")
+                        return
+                    print("[DATABASE] Single-instance advisory lock acquired.")
+
                 await initialize_database()
                 database_ready = True
                 break
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                if instance_lock_conn is not None and instance_lock_conn.is_closed():
+                    instance_lock_conn = None
+                    instance_lock_acquired = False
                 delay = min(60, 5 * (2 ** min(db_attempt - 1, 4)))
                 print(
                     f"[DATABASE] Startup attempt {db_attempt}/10 failed "
@@ -5262,6 +5289,8 @@ async def main():
             await bot.close()
         await health_runner.cleanup()
         await close_database()
+        if instance_lock_conn is not None and not instance_lock_conn.is_closed():
+            await instance_lock_conn.close()
 
 
 # ============================================================
