@@ -5,6 +5,7 @@ on:
     branches: [main, "fix/**"]
   push:
     branches: [main, "grox/**", "fix/**"]
+  workflow_dispatch:
 
 jobs:
   compile:
