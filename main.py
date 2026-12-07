@@ -15,7 +15,7 @@ from urllib.parse import quote
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
-from grox_platform import detect_bot_platform
+from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 import asyncpg
 from aiohttp import web
@@ -3329,6 +3329,7 @@ async def generate_software_project(client_task: str):
 - Створи requirements.txt з усіма залежностями та повний README.md.
 - main.py має запускати health server паралельно з основним ботом.
 - Якщо credentials відсутні, повідомляй про це зрозуміло й без витоку секретів.
+- Grox зараз створює лише Discord-ботів. Не генеруй сайти, landing pages, вебзастосунки, Vercel deployments або website QA.
 - Якщо це Bot 2, суворо дотримуйся Discord-only вимог вище; не додавай інші платформи.
 
 ПОВЕРНИ РІВНО ТРИ ФАЙЛИ В ТАКОМУ ФОРМАТІ:
@@ -4541,18 +4542,8 @@ async def process_order(
         # ====================================================
 
         website_project = (
-            not is_software_bot_project(order.task)
-            and has_keyword(
-                order.task,
-                (
-                    "сайт",
-                    "website",
-                    "web",
-                    "лендинг",
-                    "landing",
-                    "вебсайт",
-                )
-            )
+            is_website_project(order.task)
+            and not is_software_bot_project(order.task)
         )
 
         # ====================================================
@@ -4560,56 +4551,16 @@ async def process_order(
         # ====================================================
 
         if website_project:
-            try:
-                success = await (
-                    generate_test_and_fix_website(
-                        order,
-                        thread
-                    )
-                )
+            await thread.send(
+                "ℹ️ Grox зараз працює лише над створенням Discord-ботів. "
+                "Створення сайтів і вебзастосунків вимкнено. "
+                "Переформулюй ТЗ як завдання для Discord-бота."
+            )
+            order.status = "UNSUPPORTED"
+            await save_order(order)
+            return
 
-            except Exception as error:
-                print(
-                    "========================================"
-                )
-
-                print(
-                    "[WEBSITE PROCESS ERROR]"
-                )
-
-                print(
-                    f"Type: {type(error).__name__}"
-                )
-
-                print(
-                    f"Safe diagnostic: {safe_error_detail(error)}"
-                )
-
-                print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
-
-                print(
-                    "========================================"
-                )
-
-                await thread.send(
-                    "❌ **Не вдалося завершити "
-                    "генерацію або перевірку сайту.**\n\n"
-                    "🔒 Фінальна передача заблокована."
-                )
-
-                order.status = "ERROR"
-                return
-
-            if not success:
-                order.status = "QA_FAILED"
-                await save_order(order)
-                return
-
-        # ====================================================
-        # SOFTWARE BOT
-        # ====================================================
-
-        elif is_software_bot_project(order.task):
+        if is_software_bot_project(order.task):
             try:
                 success = await build_and_deploy_software_bot(
                     order,
@@ -4656,8 +4607,8 @@ async def process_order(
             # was built. It must not claim a delivery that did not happen.
             await thread.send(
                 "ℹ️ **Цей тип проєкту Grox поки не створює автоматично.**\n\n"
-                "Зараз я можу автоматично зробити лише сайт або "
-                "програмного бота. Ваше ТЗ збережено, замовлення "
+                "Зараз Grox автоматично створює лише Discord-ботів. "
+                "Ваше ТЗ збережено, замовлення "
                 "не позначено як виконане."
             )
 
