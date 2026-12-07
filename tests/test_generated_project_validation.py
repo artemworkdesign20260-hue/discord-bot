@@ -23,10 +23,12 @@ validate_generated_project = load_validator()
 
 VALID_DISCORD_MAIN = '''
 import os
+import asyncio
 import discord
 from discord.ext import commands
 from aiohttp import web
 
+PORT = int(os.getenv("PORT", "10000"))
 bot = commands.Bot(command_prefix="!", intents=discord.Intents.all())
 discord_ready = False
 
@@ -43,11 +45,20 @@ async def on_disconnect():
 async def health_handler(request):
     return {"status": "ok", "discord_ready": discord_ready}
 
-app = web.Application()
-app.router.add_get("/", health_handler)
+async def start_health_server():
+    app = web.Application()
+    app.router.add_get("/", health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+async def main():
+    await start_health_server()
+    await bot.start(os.getenv("DISCORD_TOKEN"))
 
 if __name__ == "__main__":
-    bot.run(os.getenv("DISCORD_TOKEN"))
+    asyncio.run(main())
 '''
 
 
@@ -127,6 +138,38 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace('"discord_ready": discord_ready', '"connected": True')
         self.assertTrue(any("фактичний прапорець discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_health_server_not_started_from_main(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    await start_health_server()\\n",
+            "",
+        )
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_only_in_setup_hook_event(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def main():\\n    await start_health_server()\\n    await bot.start(os.getenv(\\"DISCORD_TOKEN\\"))",
+            "@bot.event\\nasync def setup_hook():\\n    await start_health_server()\\n\\nasync def main():\\n    await bot.start(os.getenv(\\"DISCORD_TOKEN\\"))",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("setup_hook" in error for error in errors))
+        self.assertTrue(any("Health HTTP server" in error for error in errors))
+
+    def test_rejects_ready_flag_set_before_command_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    discord_ready = True",
+            "    discord_ready = True\\n    await bot.tree.sync()",
+        )
+        self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_bound_to_localhost(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('"0.0.0.0"', '"127.0.0.1"')
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_syntax_error(self):
         files = self.valid_files()
