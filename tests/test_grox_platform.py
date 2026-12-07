@@ -59,6 +59,25 @@ class PlatformDetectionTests(unittest.TestCase):
             "WhatsApp",
         )
 
+    def test_whatsapp_is_rejected_even_for_bot_two_shortcut(self):
+        self.assertEqual(
+            detect_bot_platform("Bot 2: Discord bot with WhatsApp integration"),
+            "WhatsApp",
+        )
+        self.assertEqual(
+            detect_bot_platform(
+                "Bot 2: Discord bot with WhatsApp integration",
+                bot2=True,
+            ),
+            "WhatsApp",
+        )
+
+    def test_negated_whatsapp_does_not_override_bot_two(self):
+        self.assertEqual(
+            detect_bot_platform("Bot 2: Discord bot without WhatsApp", bot2=True),
+            "Discord",
+        )
+
     def test_negated_whatsapp_does_not_override_discord(self):
         self.assertEqual(
             detect_bot_platform("Create a Discord bot without WhatsApp"),
