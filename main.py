@@ -3186,28 +3186,34 @@ def validate_generated_project(
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and node.name == "main"
                 ]
+                async_main_functions = [
+                    function for function in main_functions
+                    if isinstance(function, ast.AsyncFunctionDef)
+                ]
+
+                def contains_health_server_start(node):
+                    return any(
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Name)
+                        and child.func.id in health_server_functions
+                        for child in ast.walk(node)
+                    )
+
                 starts_health_from_main = any(
                     (
                         isinstance(node, ast.Await)
-                        and isinstance(node.value, ast.Call)
-                        and isinstance(node.value.func, ast.Name)
-                        and node.value.func.id in health_server_functions
+                        and contains_health_server_start(node.value)
                     )
                     or (
                         isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Attribute)
-                        and node.func.attr in {"create_task", "gather"}
-                        and any(
-                            isinstance(child, ast.Call)
-                            and isinstance(child.func, ast.Name)
-                            and child.func.id in health_server_functions
-                            for argument in node.args
-                            for child in ast.walk(argument)
-                        )
+                        and node.func.attr == "create_task"
+                        and contains_health_server_start(node)
                     )
-                    for function in main_functions
+                    for function in async_main_functions
                     for node in ast.walk(function)
                 )
+
                 def is_gateway_start_call(node):
                     return (
                         isinstance(node, ast.Call)
@@ -3219,23 +3225,22 @@ def validate_generated_project(
                         and passes_discord_token(node.args[0])
                     )
 
-                async_main_functions = [
-                    function for function in main_functions
-                    if isinstance(function, ast.AsyncFunctionDef)
-                ]
+                def contains_gateway_start(node):
+                    return any(
+                        is_gateway_start_call(child)
+                        for child in ast.walk(node)
+                    )
+
                 gateway_starts_from_main = any(
                     (
                         isinstance(node, ast.Await)
-                        and (
-                            is_gateway_start_call(node.value)
-                            or any(is_gateway_start_call(child) for child in ast.walk(node.value))
-                        )
+                        and contains_gateway_start(node.value)
                     )
                     or (
                         isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Attribute)
                         and node.func.attr == "create_task"
-                        and any(is_gateway_start_call(child) for child in ast.walk(node))
+                        and contains_gateway_start(node)
                     )
                     for function in async_main_functions
                     for node in ast.walk(function)
