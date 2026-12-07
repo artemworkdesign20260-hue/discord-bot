@@ -13,6 +13,19 @@ _ALLOWED_GENERATED_ENV = {
 
 
 
+class RenderServiceCreationError(RuntimeError):
+    """Render creation failure with an explicit service-creation certainty flag."""
+
+    def __init__(self, message: str, *, creation_uncertain: bool):
+        super().__init__(message)
+        self.creation_uncertain = bool(creation_uncertain)
+
+
+def render_creation_outcome_uncertain(status: int) -> bool:
+    """Treat timeouts, rate limits, and server errors as potentially ambiguous."""
+    return status in {408, 429} or status >= 500
+
+
 def normalize_discord_token(value: str | None) -> str | None:
     """Trim accidental whitespace and treat an empty Discord token as missing."""
     if value is None:
