@@ -2907,19 +2907,63 @@ def validate_generated_project(
                             return True
                     return False
 
+                token_variable_names = set()
+                for candidate in ast.walk(discord_tree):
+                    if isinstance(candidate, ast.Assign) and is_discord_token_lookup(candidate.value):
+                        token_variable_names.update(
+                            target.id for target in candidate.targets
+                            if isinstance(target, ast.Name)
+                        )
+                    elif isinstance(candidate, ast.AnnAssign) and is_discord_token_lookup(candidate.value):
+                        if isinstance(candidate.target, ast.Name):
+                            token_variable_names.add(candidate.target.id)
+
                 if not any(is_discord_token_lookup(node) for node in ast.walk(discord_tree)):
                     errors.append("Discord-проєкт не читає токен із DISCORD_TOKEN.")
+
+                bot_variable_names = set()
+                bot_constructors = {"Bot", "Client", "AutoShardedBot"}
+                for candidate in ast.walk(discord_tree):
+                    if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    value = candidate.value
+                    if not isinstance(value, ast.Call):
+                        continue
+                    function = value.func
+                    constructor_name = (
+                        function.id if isinstance(function, ast.Name)
+                        else function.attr if isinstance(function, ast.Attribute)
+                        else ""
+                    )
+                    if constructor_name not in bot_constructors:
+                        continue
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    bot_variable_names.update(
+                        target.id for target in targets if isinstance(target, ast.Name)
+                    )
+
+                def passes_discord_token(argument):
+                    return any(
+                        (isinstance(node, ast.Name) and node.id in token_variable_names)
+                        or is_discord_token_lookup(node)
+                        for node in ast.walk(argument)
+                    )
 
                 has_gateway_start = any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr in {"run", "start"}
                     and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id in {"bot", "client"}
+                    and node.func.value.id in bot_variable_names
+                    and bool(node.args)
+                    and passes_discord_token(node.args[0])
                     for node in ast.walk(discord_tree)
                 )
                 if not has_gateway_start:
-                    errors.append("Discord-проєкт не запускає Discord Gateway через bot.run() або client.start().")
+                    errors.append(
+                        "Discord-проєкт не запускає створений bot/client через Gateway "
+                        "із токеном, прочитаним саме з DISCORD_TOKEN."
+                    )
 
                 has_ready_handler = any(
                     isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -2934,10 +2978,23 @@ def validate_generated_project(
                 if not has_ready_handler:
                     errors.append("Discord-проєкт не має обробника готовності Discord.")
 
+                def is_registered_discord_event(handler):
+                    for decorator in handler.decorator_list:
+                        candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                        if (
+                            isinstance(candidate, ast.Attribute)
+                            and candidate.attr == "event"
+                            and isinstance(candidate.value, ast.Name)
+                            and candidate.value.id in bot_variable_names
+                        ):
+                            return True
+                    return False
+
                 ready_functions = [
                     node for node in ast.walk(discord_tree)
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and node.name == "on_ready"
+                    and is_registered_discord_event(node)
                 ]
                 ready_sets_flag = any(
                     isinstance(node, ast.Assign)
@@ -2954,6 +3011,7 @@ def validate_generated_project(
                     node for node in ast.walk(discord_tree)
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and node.name == "on_disconnect"
+                    and is_registered_discord_event(node)
                 ]
                 disconnect_resets_flag = any(
                     isinstance(node, ast.Assign)
@@ -2978,17 +3036,33 @@ def validate_generated_project(
                 if not has_initial_not_ready:
                     errors.append("discord_ready має початково дорівнювати False до підключення до Gateway.")
 
-                has_root_route = any(
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in {"add_get", "add_route", "get", "route"}
-                    and node.args
-                    and isinstance(node.args[0], ast.Constant)
-                    and node.args[0].value == "/"
-                    for node in ast.walk(discord_tree)
-                )
-                if not has_root_route:
-                    errors.append("Discord-проєкт не реєструє health endpoint на кореневому шляху /.")
+                root_health_handler_names = set()
+                for candidate in ast.walk(discord_tree):
+                    if not isinstance(candidate, ast.Call) or not isinstance(candidate.func, ast.Attribute):
+                        continue
+                    route_name = candidate.func.attr
+                    if route_name == "add_get" and len(candidate.args) >= 2:
+                        path_arg, handler_arg = candidate.args[0], candidate.args[1]
+                    elif route_name == "add_route" and len(candidate.args) >= 3:
+                        path_arg, handler_arg = candidate.args[1], candidate.args[2]
+                    else:
+                        continue
+                    if (
+                        isinstance(path_arg, ast.Constant)
+                        and path_arg.value == "/"
+                        and isinstance(handler_arg, ast.Name)
+                    ):
+                        root_health_handler_names.add(handler_arg.id)
+
+                root_health_handlers = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name in root_health_handler_names
+                ]
+                if not root_health_handlers:
+                    errors.append(
+                        "Discord-проєкт не реєструє функцію-обробник health endpoint на кореневому шляху /."
+                    )
 
                 has_health_flag_payload = any(
                     isinstance(node, ast.Dict)
@@ -2999,10 +3073,21 @@ def validate_generated_project(
                         and value.id == "discord_ready"
                         for key, value in zip(node.keys, node.values)
                     )
-                    for node in ast.walk(discord_tree)
+                    and any(
+                        isinstance(key, ast.Constant)
+                        and key.value == "status"
+                        and isinstance(value, ast.Constant)
+                        and value.value == "ok"
+                        for key, value in zip(node.keys, node.values)
+                    )
+                    for handler in root_health_handlers
+                    for node in ast.walk(handler)
                 )
                 if not has_health_flag_payload:
-                    errors.append("Health endpoint не повертає фактичний прапорець discord_ready.")
+                    errors.append(
+                        "Обробник кореневого health endpoint не повертає JSON зі status=ok "
+                        "та фактичним прапорцем discord_ready."
+                    )
 
     if not bot2 or not main_code:
         return errors
