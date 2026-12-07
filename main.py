@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
+from groq_retry import is_groq_tpm_limit_error, parse_retry_delay_seconds
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
@@ -889,6 +890,7 @@ async def _groq_request_unlocked(
     timeout = aiohttp.ClientTimeout(total=CLIENT_TIMEOUT)
 
     for attempt in range(1, total_attempts + 1):
+        retry_delay_hint = None
         try:
             # Count every retry attempt: failed/413 requests can still consume
             # provider-side rate budget. Leave the configured reserve for other usage.
@@ -927,6 +929,14 @@ async def _groq_request_unlocked(
                             r"\1[REDACTED]",
                             error_message,
                         )
+                        if is_groq_tpm_limit_error(response.status, error_message):
+                            retry_delay_hint = (
+                                parse_retry_delay_seconds(response.headers.get("retry-after"))
+                                or parse_retry_delay_seconds(
+                                    response.headers.get("x-ratelimit-reset-tokens")
+                                )
+                                or 60
+                            )
                         raise RuntimeError(
                             f"Groq API HTTP {response.status}: {error_message[:500]}"
                         )
@@ -1034,6 +1044,8 @@ async def _groq_request_unlocked(
             if retry_after_match:
                 provider_delay = float(retry_after_match.group(1))
                 delay = max(delay, provider_delay + random.uniform(0.25, 0.75))
+            if retry_delay_hint is not None:
+                delay = max(delay, float(retry_delay_hint))
             delay = min(120, delay)
             print(f"[GROQ] Тимчасова помилка. Повтор через {delay:.1f}s...")
             await asyncio.sleep(delay)
