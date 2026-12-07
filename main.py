@@ -418,6 +418,26 @@ async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bo
         return False, fingerprint
 
 
+async def release_generated_discord_token(order_id: int, token: str) -> bool:
+    """Release a token reservation only when no Render service was created."""
+    if db_pool is None:
+        raise RuntimeError("Grox database is not initialized.")
+    if not isinstance(token, str) or len(token) < 30:
+        raise RuntimeError("Discord token cannot be normalized for reservation release.")
+
+    fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    async with db_pool.acquire() as connection:
+        result = await connection.execute(
+            """
+            DELETE FROM grox_discord_token_reservations
+            WHERE token_fingerprint = $1 AND order_id = $2
+            """,
+            fingerprint,
+            order_id,
+        )
+    return result.endswith(" 1")
+
+
 async def save_order(order: Order):
     """Persist a complete order snapshot; fail loudly if storage is unavailable."""
     if db_pool is None:
@@ -4216,6 +4236,13 @@ async def build_and_deploy_software_bot(
             )
             return False
 
+    # Prepare the isolated project branch before reserving a token. A bad
+    # branch prefix must never consume a one-time token reservation.
+    suffix = uuid.uuid4().hex[:6]
+    root_dir = f"generated_projects/order_{order.order_id}_{suffix}"
+    service_name = f"grox-order-{order.order_id}-{suffix}"
+    project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
+
     # A single Environment variable supplies the token for the current build.
     # Reserve its fingerprint durably before publishing or deploying anything.
     token_reserved, _token_fingerprint = await reserve_generated_discord_token(
@@ -4230,13 +4257,6 @@ async def build_and_deploy_software_bot(
             "на новий токен і перезапусти Grox. Не надсилай токен у Discord."
         )
         return False
-
-    # Unique suffix: order numbers restart after every Grox restart, and
-    # Render service names must be unique within the workspace.
-    suffix = uuid.uuid4().hex[:6]
-    root_dir = f"generated_projects/order_{order.order_id}_{suffix}"
-    service_name = f"grox-order-{order.order_id}-{suffix}"
-    project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
 
     await thread.send("📦 **Публікую перевірені файли в GitHub...**")
 
@@ -4266,6 +4286,15 @@ async def build_and_deploy_software_bot(
             f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
             "project was not sent to Render."
         )
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
         await thread.send(
             "❌ **Не вдалося цілісно опублікувати проєкт у GitHub.**\n\n"
             "Я не створював Render-сервіс. Перевір GitHub та повтори спробу "
@@ -4279,7 +4308,19 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
-    await save_order(order)
+    try:
+        await save_order(order)
+    except Exception:
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
     await thread.send("☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
