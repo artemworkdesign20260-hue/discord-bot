@@ -29,7 +29,8 @@ from discord.ext import commands
 from aiohttp import web
 
 PORT = int(os.getenv("PORT", "10000"))
-bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+intents = discord.Intents.default()
+bot = commands.Bot(command_prefix="!", intents=intents)
 discord_ready = False
 
 @bot.event
@@ -224,6 +225,35 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "discord.Intents.all()",
         )
         self.assertTrue(any("discord.Intents.all()" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_message_content_without_privileged_intent(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            "@bot.event" + newline
+            + "async def on_message(message):" + newline
+            + "    print(message.content)" + newline + newline
+            + "async def main():",
+        )
+        self.assertTrue(any("intents.message_content" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_accepts_message_content_when_the_bot_intents_enable_it(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()",
+            "intents = discord.Intents.default()" + newline + "intents.message_content = True",
+        ).replace(
+            "async def main():",
+            "@bot.event" + newline
+            + "async def on_message(message):" + newline
+            + "    print(message.content)" + newline + newline
+            + "async def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("intents.message_content" in error for error in errors))
 
     def test_rejects_syntax_error(self):
         files = self.valid_files()
