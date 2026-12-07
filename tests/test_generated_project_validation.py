@@ -1,0 +1,113 @@
+import ast
+import re
+import unittest
+from pathlib import Path
+
+
+def load_validator():
+    source = Path(__file__).resolve().parents[1].joinpath("main.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "validate_generated_project"
+    )
+    isolated = ast.Module(body=[function], type_ignores=[])
+    namespace = {"ast": ast, "re": re}
+    exec(compile(isolated, "main.py", "exec"), namespace)
+    return namespace["validate_generated_project"]
+
+
+validate_generated_project = load_validator()
+
+
+VALID_DISCORD_MAIN = '''
+import os
+import discord
+from discord.ext import commands
+from aiohttp import web
+
+bot = commands.Bot(command_prefix="!", intents=discord.Intents.all())
+discord_ready = False
+
+@bot.event
+async def on_ready():
+    global discord_ready
+    discord_ready = True
+
+async def health_handler(request):
+    return {"status": "ok", "discord_ready": discord_ready}
+
+app = web.Application()
+app.router.add_get("/", health_handler)
+
+if __name__ == "__main__":
+    bot.run(os.getenv("DISCORD_TOKEN"))
+'''
+
+
+class GeneratedProjectValidationTests(unittest.TestCase):
+    def valid_files(self):
+        return {
+            "main.py": VALID_DISCORD_MAIN,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n",
+        }
+
+    def test_accepts_minimal_wired_discord_project(self):
+        self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
+
+    def test_rejects_missing_discord_dependency(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "aiohttp\n"
+        self.assertTrue(any("discord.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_discord_import(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import discord\n", "").replace("from discord.ext import commands\n", "")
+        self.assertTrue(any("не імпортує" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_discord_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('os.getenv("DISCORD_TOKEN")', '"placeholder"')
+        self.assertTrue(any("DISCORD_TOKEN" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_gateway_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('bot.run(os.getenv("DISCORD_TOKEN"))', 'print("not started")')
+        self.assertTrue(any("Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_readiness_handler(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("async def on_ready():", "async def ready_callback():")
+        self.assertTrue(any("готовності" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_project_without_health_readiness(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("discord_ready", "connected_flag").replace("health_handler", "status_handler")
+        self.assertTrue(any("discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_on_ready_without_setting_discord_ready(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("    discord_ready = True\n", "    print('connected')\n")
+        self.assertTrue(any("on_ready()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_missing_root_health_route(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('app.router.add_get("/", health_handler)\n', "")
+        self.assertTrue(any("кореневому шляху" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_payload_without_gateway_flag(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('"discord_ready": discord_ready', '"connected": True')
+        self.assertTrue(any("прапорець discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_syntax_error(self):
+        files = self.valid_files()
+        files["main.py"] = "def broken(:\n"
+        self.assertTrue(any("Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+if __name__ == "__main__":
+    unittest.main()

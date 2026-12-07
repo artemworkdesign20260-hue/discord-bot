@@ -6,10 +6,13 @@ import uuid
 import random
 import base64
 import json
+import hashlib
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
 import aiohttp
+from github_atomic_publish import publish_files_atomically
+from render_deploy import build_render_service_payload, normalize_render_service_response, requires_groq_api_key
 import asyncpg
 from aiohttp import web
 
@@ -56,7 +59,6 @@ GROX_DATABASE_URL = os.getenv("GROX_DATABASE_URL")
 # a persistent disk is configured. Prefer PostgreSQL via DATABASE_URL.
 BOT2_DATABASE_URL = (
     os.getenv("BOT2_DATABASE_URL")
-    or os.getenv("DATABASE_URL")
 )
 BOT2_MIN_GUILD_MEMBERS = int(os.getenv("BOT2_MIN_GUILD_MEMBERS", "500"))
 BOT2_DEPLOY_WAIT_SECONDS = int(os.getenv("BOT2_DEPLOY_WAIT_SECONDS", "600"))
@@ -285,8 +287,8 @@ active_orders: set[int] = set()
 # Number of currently open orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
 
-# Names of Render services deployed with the shared Discord builder token.
-builder_token_services: list[str] = []
+# Discord bot tokens are reserved by SHA-256 fingerprint in Neon.
+# Raw tokens are never written to the database.
 
 next_order_id = 1000
 db_pool: asyncpg.Pool | None = None
@@ -320,6 +322,13 @@ async def initialize_database():
                 status TEXT NOT NULL,
                 payload JSONB NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        await connection.execute("""
+            CREATE TABLE IF NOT EXISTS grox_discord_token_reservations (
+                token_fingerprint TEXT PRIMARY KEY,
+                order_id BIGINT NOT NULL,
+                reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
         rows = await connection.fetch(
@@ -359,6 +368,34 @@ async def close_database():
     if db_pool is not None:
         await db_pool.close()
         db_pool = None
+
+
+async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bool, str]:
+    """Persist only a one-way token fingerprint; never store the raw bot token."""
+    if db_pool is None:
+        raise RuntimeError("Grox database is not initialized.")
+    if not isinstance(token, str) or len(token) < 30:
+        raise RuntimeError("Токен нового Discord-бота відсутній або має неправильний формат.")
+
+    fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    async with db_pool.acquire() as connection:
+        inserted = await connection.fetchval(
+            """
+            INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id)
+            VALUES ($1, $2)
+            ON CONFLICT (token_fingerprint) DO NOTHING
+            RETURNING token_fingerprint
+            """,
+            fingerprint,
+            order_id,
+        )
+        if inserted:
+            return True, fingerprint
+
+        # A reservation is permanent for this deployment attempt. Even a
+        # retry of the same order must not create a second Render service
+        # with the same token; that would start a second Gateway session.
+        return False, fingerprint
 
 
 async def save_order(order: Order):
@@ -2585,6 +2622,133 @@ def validate_generated_project(
                 "У requirements.txt не вказана залежність discord.py або py-cord."
             )
 
+        # A dependency alone does not prove that the generated project is a
+        # Discord bot. Check the essential runtime wiring before publication.
+        if main_code:
+            try:
+                discord_tree = ast.parse(main_code, filename="generated_main.py")
+            except SyntaxError:
+                discord_tree = None
+
+            if discord_tree is not None:
+                imported_discord = any(
+                    (
+                        isinstance(node, ast.Import)
+                        and any(alias.name == "discord" or alias.name.startswith("discord.") for alias in node.names)
+                    )
+                    or (
+                        isinstance(node, ast.ImportFrom)
+                        and (node.module == "discord" or (node.module or "").startswith("discord."))
+                    )
+                    for node in ast.walk(discord_tree)
+                )
+                if not imported_discord:
+                    errors.append("Discord-проєкт не імпортує бібліотеку discord.py.")
+
+                def is_discord_token_lookup(node):
+                    if isinstance(node, ast.Call) and node.args:
+                        function = node.func
+                        if (
+                            isinstance(function, ast.Attribute)
+                            and isinstance(function.value, ast.Name)
+                            and function.value.id == "os"
+                            and function.attr == "getenv"
+                            and isinstance(node.args[0], ast.Constant)
+                            and node.args[0].value == "DISCORD_TOKEN"
+                        ):
+                            return True
+                        if (
+                            isinstance(function, ast.Attribute)
+                            and isinstance(function.value, ast.Attribute)
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id == "os"
+                            and function.value.attr == "environ"
+                            and function.attr == "get"
+                            and isinstance(node.args[0], ast.Constant)
+                            and node.args[0].value == "DISCORD_TOKEN"
+                        ):
+                            return True
+                    if (
+                        isinstance(node, ast.Subscript)
+                        and isinstance(node.value, ast.Attribute)
+                        and isinstance(node.value.value, ast.Name)
+                        and node.value.value.id == "os"
+                        and node.value.attr == "environ"
+                        and isinstance(node.slice, ast.Constant)
+                        and node.slice.value == "DISCORD_TOKEN"
+                    ):
+                        return True
+                    return False
+
+                if not any(is_discord_token_lookup(node) for node in ast.walk(discord_tree)):
+                    errors.append("Discord-проєкт не читає токен із DISCORD_TOKEN.")
+
+                has_gateway_start = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"run", "start"}
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in {"bot", "client"}
+                    for node in ast.walk(discord_tree)
+                )
+                if not has_gateway_start:
+                    errors.append("Discord-проєкт не запускає Discord Gateway через bot.run() або client.start().")
+
+                has_ready_handler = any(
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == "on_ready"
+                    for node in ast.walk(discord_tree)
+                ) or any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "wait_until_ready"
+                    for node in ast.walk(discord_tree)
+                )
+                if not has_ready_handler:
+                    errors.append("Discord-проєкт не має обробника готовності Discord.")
+
+                ready_functions = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == "on_ready"
+                ]
+                ready_sets_flag = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is True
+                    for handler in ready_functions
+                    for node in ast.walk(handler)
+                )
+                if not ready_functions or not ready_sets_flag:
+                    errors.append("on_ready() не встановлює discord_ready = True після підключення до Gateway.")
+
+                has_root_route = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"add_get", "add_route", "get", "route"}
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "/"
+                    for node in ast.walk(discord_tree)
+                )
+                if not has_root_route:
+                    errors.append("Discord-проєкт не реєструє health endpoint на кореневому шляху /.")
+
+                has_health_flag_payload = any(
+                    isinstance(node, ast.Dict)
+                    and any(
+                        isinstance(key, ast.Constant)
+                        and key.value == "discord_ready"
+                        and isinstance(value, ast.Name)
+                        and value.id == "discord_ready"
+                        for key, value in zip(node.keys, node.values)
+                    )
+                    for node in ast.walk(discord_tree)
+                )
+                if not has_health_flag_payload:
+                    errors.append("Health endpoint не повертає фактичний прапорець discord_ready.")
+
     if not bot2 or not main_code:
         return errors
 
@@ -3017,8 +3181,8 @@ async def wait_for_generated_service_ready(
             await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
 
     await thread.send(
-        "❌ **Не вдалося підтвердити готовність сервісу.**\\n\\n"
-        f"Останній стан: {last_problem}\\n"
+        "❌ **Не вдалося підтвердити готовність сервісу.**\n\n"
+        f"Останній стан: {last_problem}\n"
         "Проєкт збережено в GitHub, але я не позначаю його як готовий. Перевір Render Logs."
     )
     return False
@@ -3281,7 +3445,7 @@ async def github_upsert_file(
                             "Діагностика не вдалася: "
                             f"{type(diag_error).__name__}"
                         )
-                    message += f"\\nДіагностика: {diagnosis}"
+                    message += f"\nДіагностика: {diagnosis}"
                 elif status == 403:
                     # Перевіряємо реального власника PAT і push-доступ.
                     try:
@@ -3293,7 +3457,7 @@ async def github_upsert_file(
                             "Діагностика PAT не вдалася: "
                             f"{type(diag_error).__name__}"
                         )
-                    message += f"\\n{diagnosis}"
+                    message += f"\n{diagnosis}"
     
                 raise RuntimeError(message)
     
@@ -3387,52 +3551,15 @@ async def deploy_project_to_render(
             f"https://github.com/{repo}.git"
         )
 
-        env_vars = [
-            {
-                "key": "PORT",
-                "value": "10000",
-            }
-        ]
-
-        # Generated services receive only credentials explicitly required
-        # by their task. Never copy Grox's unrelated platform credentials.
-        optional_env = dict(extra_env or {})
-
-        for key, value in optional_env.items():
-            if value:
-                env_vars.append(
-                    {
-                        "key": key,
-                        "value": str(value),
-                    }
-                )
-
-        # Per the Render API: envVars is a TOP-LEVEL field, and
-        # buildCommand / startCommand belong in
-        # serviceDetails.envSpecificDetails (not directly in serviceDetails).
-        payload = {
-            "type": "web_service",
-            "name": service_name,
-            "ownerId": owner_id,
-            "repo": repo_url,
-            "branch": GITHUB_BRANCH,
-            "rootDir": root_dir,
-            "envVars": env_vars,
-            "serviceDetails": {
-                "runtime": "python",
-                "plan": "free",
-                "region": "frankfurt",
-                "healthCheckPath": (
-                    "/health" if is_bot2_service else "/"
-                ),
-                "envSpecificDetails": {
-                    "buildCommand": (
-                        "pip install -r requirements.txt"
-                    ),
-                    "startCommand": "python main.py",
-                },
-            },
-        }
+        payload = build_render_service_payload(
+            service_name=service_name,
+            owner_id=owner_id,
+            repo=repo,
+            branch=GITHUB_BRANCH,
+            root_dir=root_dir,
+            extra_env=extra_env,
+            is_bot2_service=is_bot2_service,
+        )
 
         async with session.post(
             f"{api_url}/services",
@@ -3453,34 +3580,7 @@ async def deploy_project_to_render(
                     "Render service creation повернув некоректний JSON; відповідь API приховано."
                 ) from error
 
-    # Render may return a service object, a wrapped object, or a one-item list.
-    if isinstance(data, list):
-        service = data[0] if data and isinstance(data[0], dict) else {}
-    elif isinstance(data, dict):
-        service = data.get("service", data)
-        if isinstance(service, list):
-            service = service[0] if service and isinstance(service[0], dict) else {}
-    else:
-        service = {}
-
-    if not isinstance(service, dict):
-        raise RuntimeError(
-            "Render API повернув неочікувану відповідь сервісу; вміст відповіді приховано."
-        )
-
-    service_details = service.get("serviceDetails")
-    if not isinstance(service_details, dict):
-        service_details = {}
-
-    # Render's service-list response nests the primary URL under
-    # serviceDetails.url; creation responses may expose it at the top level.
-    service_url = service.get("url") or service_details.get("url")
-
-    return {
-        "id": service.get("id"),
-        "url": service_url,
-        "name": service.get("name", service_name),
-    }
+    return normalize_render_service_response(data, service_name)
 
 
 async def build_and_deploy_software_bot(
@@ -3539,14 +3639,6 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    if generated_platform == "Discord" and builder_token_services:
-        await thread.send(
-            "⚠️ **Увага: токен `GROX_BUILDER_DISCORD_TOKEN` уже використовує "
-            "сервіс: " + ", ".join(builder_token_services[-3:]) + ".**\n\n"
-            "Два сервіси з одним токеном одночасно відповідатимуть двічі. "
-            "Для кожного окремого Discord-бота потрібен власний токен."
-        )
-
     await thread.send(
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
@@ -3558,6 +3650,34 @@ async def build_and_deploy_software_bot(
     # nothing is published to GitHub in that case.
     files = await generate_software_project(order.task)
 
+    # A generated bot may use Groq only with a dedicated key. Never reuse
+    # Grox's own credential, and check this before reserving tokens or publishing.
+    generated_groq_key = None
+    if requires_groq_api_key(files):
+        generated_groq_key = os.getenv("GROX_BUILDER_GROQ_API_KEY")
+        if not generated_groq_key:
+            await thread.send(
+                "🔒 **Проєкт запитує GROQ_API_KEY, але окремий ключ для створених ботів не налаштований.**\n\n"
+                "Я зупинив створення до публікації. Ключ самого Grox не передаватиму іншому проєкту. "
+                "За потреби налаштуй окремий GROX_BUILDER_GROQ_API_KEY у Render Environment."
+            )
+            return False
+
+    # A single Environment variable supplies the token for the current build.
+    # Reserve its fingerprint durably before publishing or deploying anything.
+    token_reserved, _token_fingerprint = await reserve_generated_discord_token(
+        order.order_id, GENERATED_DISCORD_TOKEN
+    )
+    if not token_reserved:
+        await thread.send(
+            "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
+            "Я зупинив створення до публікації в GitHub і запуску в Render. "
+            "Для нового бота потрібен окремий токен його Discord-застосунку. "
+            "Заміни значення `GROX_BUILDER_DISCORD_TOKEN` у Render Environment "
+            "на новий токен і перезапусти Grox. Не надсилай токен у Discord."
+        )
+        return False
+
     # Unique suffix: order numbers restart after every Grox restart, and
     # Render service names must be unique within the workspace.
     suffix = uuid.uuid4().hex[:6]
@@ -3566,13 +3686,40 @@ async def build_and_deploy_software_bot(
 
     await thread.send("📦 **Публікую перевірені файли в GitHub...**")
 
-    for filename, content in files.items():
-        await github_upsert_file(
-            root_dir,
-            f"{root_dir}/{filename}",
-            content,
-            f"Grox: generate order #{order.order_id} - {filename}"
+    try:
+        async with GITHUB_WRITE_LOCK:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120)
+            ) as github_session:
+                publish_result = await publish_files_atomically(
+                    github_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    GITHUB_BRANCH,
+                    root_dir,
+                    files,
+                    f"Grox: publish complete project for order #{order.order_id}",
+                )
+    except Exception as error:
+        print(
+            f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
+            "project was not sent to Render."
         )
+        await thread.send(
+            "❌ **Не вдалося цілісно опублікувати проєкт у GitHub.**\n\n"
+            "Я не створював Render-сервіс. Перевір GitHub та повтори спробу "
+            "лише після з'ясування стану гілки."
+        )
+        return False
+
+    await thread.send(
+        f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
+    )
 
     order.project_repo_path = root_dir
     await save_order(order)
@@ -3580,11 +3727,8 @@ async def build_and_deploy_software_bot(
 
     render_env: dict[str, str] = {}
 
-    # Generated projects may use Groq independently of Grox. Pass the
-    # dedicated Groq key only when the generated source explicitly references
-    # GROQ_API_KEY; never copy Render/GitHub/Vercel or Grox database secrets.
-    if any("GROQ_API_KEY" in content for content in files.values()):
-        render_env["GROQ_API_KEY"] = GROQ_API_KEY
+    if generated_groq_key:
+        render_env["GROQ_API_KEY"] = generated_groq_key
 
     if generated_platform == "Discord":
         render_env["DISCORD_TOKEN"] = GENERATED_DISCORD_TOKEN
@@ -3606,11 +3750,6 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     await save_order(order)
-
-    if generated_platform == "Discord":
-        builder_token_services.append(
-            render_info.get("name") or service_name
-        )
 
     if bot2:
         # A successful Render API response only means that the service was
