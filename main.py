@@ -2535,8 +2535,8 @@ async def generate_test_and_fix_website(
 # ============================================================
 
 def is_bot2_project(task: str) -> bool:
-    """Recognize Bot 2 without allowing its shortcut to bypass WhatsApp exclusion."""
-    if detect_bot_platform(task) == "WhatsApp":
+    """Recognize Bot 2 only when its task remains within Discord-only scope."""
+    if detect_bot_platform(task) != "Discord":
         return False
     normalized = re.sub(r"\s+", " ", task.casefold()).strip()
     patterns = (
