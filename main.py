@@ -2825,14 +2825,14 @@ def validate_generated_project(
         def declares_minimum_version(package_names, minimum):
             for line in requirement_lines:
                 match = re.match(
-                    r"^([A-Za-z0-9_.-]+)(?:\\[[^\\]]+\\])?\\s*(.*)$",
+                    r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(.*)$",
                     line,
                     re.IGNORECASE,
                 )
                 if not match or match.group(1).lower() not in package_names:
                     continue
                 for operator, version in re.findall(
-                    r"(==|>=|~=)\\s*(\\d+(?:\\.\\d+){1,2})",
+                    r"(==|>=|~=)\s*(\d+(?:\.\d+){1,2})",
                     match.group(2),
                 ):
                     version_parts = tuple(int(part) for part in version.split("."))
