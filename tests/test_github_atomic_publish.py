@@ -1,6 +1,6 @@
 import unittest
 
-from github_atomic_publish import build_github_tree_entries
+from github_atomic_publish import build_github_tree_entries, generated_project_branch
 
 
 class GitHubAtomicPublishTests(unittest.TestCase):
@@ -46,6 +46,27 @@ class GitHubAtomicPublishTests(unittest.TestCase):
     def test_rejects_dot_only_project_root(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries(".", {"main.py": "bad"})
+
+
+    def test_builds_isolated_branch_from_project_directory(self):
+        self.assertEqual(
+            generated_project_branch("generated_projects/order_1040_ab12cd"),
+            "generated-projects/order_1040_ab12cd",
+        )
+
+    def test_supports_configured_branch_prefix(self):
+        self.assertEqual(
+            generated_project_branch("generated_projects/order_1040_ab12cd", "bots"),
+            "bots/order_1040_ab12cd",
+        )
+
+    def test_rejects_unsafe_branch_prefix(self):
+        with self.assertRaises(ValueError):
+            generated_project_branch("generated_projects/order_1_ab12cd", "../main")
+
+    def test_rejects_unsafe_project_branch_name(self):
+        with self.assertRaises(ValueError):
+            generated_project_branch("generated_projects/../escape")
 
     def test_rejects_dot_only_filename(self):
         with self.assertRaises(ValueError):
@@ -128,6 +149,74 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(commit_payload["parents"], ["base123"])
         ref_payload = session.calls[4][2]["json"]
         self.assertEqual(ref_payload, {"sha": "commit-new", "force": False})
+
+
+    async def test_creates_new_project_branch_only_after_complete_commit(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(201, {"ref": "refs/heads/generated-projects/order_1_ab12cd"}),
+        ])
+        result = await publish_files_atomically(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            "generated-projects/order_1_ab12cd",
+            "generated/order_1_ab12cd",
+            {"main.py": "print('ok')"},
+            "publish isolated project",
+            create_branch_if_missing=True,
+            base_branch="main",
+        )
+
+        self.assertTrue(result["branch_created"])
+        self.assertEqual(result["branch"], "generated-projects/order_1_ab12cd")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "GET", "POST", "POST", "POST"],
+        )
+        self.assertEqual(
+            session.calls[-1][2]["json"],
+            {
+                "ref": "refs/heads/generated-projects/order_1_ab12cd",
+                "sha": "commit-new",
+            },
+        )
+
+    async def test_does_not_create_branch_when_commit_creation_fails(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(422, {"message": "commit rejected"}),
+        ])
+        with self.assertRaises(RuntimeError):
+            await publish_files_atomically(
+                session,
+                "https://api.github.com",
+                {"Authorization": "Bearer test"},
+                "owner/repo",
+                "generated-projects/order_1_ab12cd",
+                "generated/order_1_ab12cd",
+                {"main.py": "print('ok')"},
+                "publish isolated project",
+                create_branch_if_missing=True,
+                base_branch="main",
+            )
+
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "GET", "POST", "POST"],
+        )
 
     async def test_stops_before_commit_and_ref_update_if_tree_creation_fails(self):
         from github_atomic_publish import publish_files_atomically

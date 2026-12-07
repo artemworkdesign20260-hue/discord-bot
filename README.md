@@ -11,8 +11,9 @@ Grox is an owner-only Discord assistant for one configured owner. It is not a pu
 - Generates static websites and supported software bots.
 - Runs read-only browser QA for generated websites.
 - Can publish websites through Vercel.
-- Can publish generated bot projects to GitHub and create Render services.
-- Publishes every generated project as one Git tree and one Git commit; Render creation starts only after GitHub confirms the branch update. A failed tree/commit/ref operation stops deployment rather than leaving Grox to continue with a partially uploaded project.
+- Can publish generated Discord bot projects to GitHub and create Render services.
+- Publishes each generated bot to its own Git branch (by default `generated-projects/<project-slug>`), preventing a new bot from triggering redeploys of other generated bot services.
+- Publishes every generated project as one Git tree and one Git commit; a new project branch is created only after the complete commit exists. A failed tree/commit/ref operation stops deployment rather than leaving Grox to continue with a partially uploaded project.
 
 Website QA checks page loading, HTML structure, JavaScript errors, network failures, and visible controls without clicking buttons or submitting forms. Passing this check is not proof that every application feature or backend integration works.
 
@@ -35,7 +36,8 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | `VERCEL_TOKEN` | Deploy generated websites |
 | `GITHUB_TOKEN` | Write generated project files to GitHub |
 | `GITHUB_REPO` | Target repository in `owner/repository` format |
-| `GITHUB_BRANCH` | Target branch; defaults to `main` |
+| `GITHUB_BRANCH` | Base branch used when creating an isolated project branch; defaults to `main` |
+| `GROX_PROJECTS_BRANCH` | Prefix for per-project branches; defaults to `generated-projects` |
 | `RENDER_API_KEY` | Create Render services for generated bots |
 | `GROX_BUILDER_DISCORD_TOKEN` | Token for the next generated Discord bot. Each bot must have its own token. After one token is used for a deployment, change this value to the next bot's token in Render Environment and restart Grox before creating another bot. Grox stores only a SHA-256 fingerprint in Neon; the raw token is passed to the generated Render service as an environment variable. |
 | `GROX_BUILDER_GROQ_API_KEY` | Optional separate Groq key for generated bots that explicitly need `GROQ_API_KEY`. Grox never forwards its own `GROQ_API_KEY`; generation stops if a generated project requests this variable and the separate key is missing. |
