@@ -2999,10 +2999,15 @@ def validate_generated_project(
 
                 ready_functions = [
                     node for node in ast.walk(discord_tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_ready"
                     and is_registered_discord_event(node)
                 ]
+                ready_declares_global = any(
+                    isinstance(node, ast.Global) and "discord_ready" in node.names
+                    for handler in ready_functions
+                    for node in ast.walk(handler)
+                )
                 ready_sets_flag = any(
                     isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
@@ -3011,8 +3016,11 @@ def validate_generated_project(
                     for handler in ready_functions
                     for node in ast.walk(handler)
                 )
-                if not ready_functions or not ready_sets_flag:
-                    errors.append("on_ready() не встановлює discord_ready = True після підключення до Gateway.")
+                if not ready_functions or not ready_sets_flag or not ready_declares_global:
+                    errors.append(
+                        "on_ready() має бути async, зареєстрованим на bot/client, "
+                        "оголошувати global discord_ready і встановлювати його в True."
+                    )
 
                 for handler in ready_functions:
                     sync_lines = [
@@ -3042,10 +3050,15 @@ def validate_generated_project(
 
                 disconnect_functions = [
                     node for node in ast.walk(discord_tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_disconnect"
                     and is_registered_discord_event(node)
                 ]
+                disconnect_declares_global = any(
+                    isinstance(node, ast.Global) and "discord_ready" in node.names
+                    for handler in disconnect_functions
+                    for node in ast.walk(handler)
+                )
                 disconnect_resets_flag = any(
                     isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
@@ -3054,9 +3067,10 @@ def validate_generated_project(
                     for handler in disconnect_functions
                     for node in ast.walk(handler)
                 )
-                if not disconnect_functions or not disconnect_resets_flag:
+                if not disconnect_functions or not disconnect_resets_flag or not disconnect_declares_global:
                     errors.append(
-                        "on_disconnect() не скидає discord_ready = False; health endpoint може показувати застарілу готовність."
+                        "on_disconnect() має бути async, зареєстрованим на bot/client, "
+                        "оголошувати global discord_ready і скидати його в False."
                     )
 
                 invalid_event_callbacks = [
@@ -3152,12 +3166,17 @@ def validate_generated_project(
                         and len(call.args) >= 2
                         and isinstance(call.args[1], ast.Constant)
                         and call.args[1].value == "0.0.0.0"
+                        and (len(call.args) >= 3 or any(
+                            keyword.arg == "port" for keyword in call.keywords
+                        ))
                         for call in calls
                     )
                     starts_site = any(
-                        isinstance(call.func, ast.Attribute)
-                        and call.func.attr == "start"
-                        for call in calls
+                        isinstance(node, ast.Await)
+                        and isinstance(node.value, ast.Call)
+                        and isinstance(node.value.func, ast.Attribute)
+                        and node.value.func.attr == "start"
+                        for node in ast.walk(function)
                     )
                     if has_public_tcp_site and starts_site:
                         health_server_functions.add(function.name)
@@ -3168,9 +3187,35 @@ def validate_generated_project(
                     and node.name == "main"
                 ]
                 starts_health_from_main = any(
+                    (
+                        isinstance(node, ast.Await)
+                        and isinstance(node.value, ast.Call)
+                        and isinstance(node.value.func, ast.Name)
+                        and node.value.func.id in health_server_functions
+                    )
+                    or (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in {"create_task", "gather"}
+                        and any(
+                            isinstance(child, ast.Call)
+                            and isinstance(child.func, ast.Name)
+                            and child.func.id in health_server_functions
+                            for argument in node.args
+                            for child in ast.walk(argument)
+                        )
+                    )
+                    for function in main_functions
+                    for node in ast.walk(function)
+                )
+                gateway_starts_from_main = any(
                     isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id in health_server_functions
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"run", "start"}
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in bot_variable_names
+                    and bool(node.args)
+                    and passes_discord_token(node.args[0])
                     for function in main_functions
                     for node in ast.walk(function)
                 )
@@ -3187,10 +3232,15 @@ def validate_generated_project(
                         main_is_invoked = True
                         break
 
-                if not health_server_functions or not starts_health_from_main or not main_is_invoked:
+                if (
+                    not health_server_functions
+                    or not starts_health_from_main
+                    or not gateway_starts_from_main
+                    or not main_is_invoked
+                ):
                     errors.append(
-                        "Health HTTP server має реально запускатися з main(): створити web.TCPSite "
-                        "на 0.0.0.0, викликати await site.start() та запустити main() з entry point."
+                        "main() має запускати Discord Gateway з DISCORD_TOKEN та health HTTP server: "
+                        "web.TCPSite на 0.0.0.0:PORT з await site.start(), а сам main() має запускатися з entry point."
                     )
 
     if not bot2 or not main_code:
