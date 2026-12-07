@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from render_deploy import build_render_service_payload, normalize_render_service_response, requires_groq_api_key
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
 from grox_platform import detect_bot_platform
 from order_limits import reserve_order_slot, release_order_slot
 import asyncpg
@@ -31,7 +31,7 @@ from playwright.async_api import async_playwright
 # ENVIRONMENT VARIABLES
 # ============================================================
 
-DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+DISCORD_TOKEN = normalize_discord_token(os.getenv("DISCORD_TOKEN"))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 
@@ -55,12 +55,10 @@ TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH")
 
 # Token for a generated Discord bot (for example Grox Builder).
 # Never hardcode it or put it into GitHub; Grox passes it to Render as an env var.
-GENERATED_DISCORD_TOKEN = (
+GENERATED_DISCORD_TOKEN = normalize_discord_token(
     os.getenv("GROX_BUILDER_DISCORD_TOKEN")
     or os.getenv("BUILDER_DISCORD_TOKEN")
 )
-if GENERATED_DISCORD_TOKEN is not None:
-    GENERATED_DISCORD_TOKEN = GENERATED_DISCORD_TOKEN.strip() or None
 
 # Dedicated database for Grox's own persistent order history.
 # This is deliberately separate from Bot 2's DATABASE_URL.
