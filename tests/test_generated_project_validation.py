@@ -23,10 +23,12 @@ validate_generated_project = load_validator()
 
 VALID_DISCORD_MAIN = '''
 import os
+import asyncio
 import discord
 from discord.ext import commands
 from aiohttp import web
 
+PORT = int(os.getenv("PORT", "10000"))
 bot = commands.Bot(command_prefix="!", intents=discord.Intents.all())
 discord_ready = False
 
@@ -43,11 +45,20 @@ async def on_disconnect():
 async def health_handler(request):
     return {"status": "ok", "discord_ready": discord_ready}
 
-app = web.Application()
-app.router.add_get("/", health_handler)
+async def start_health_server():
+    app = web.Application()
+    app.router.add_get("/", health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+
+async def main():
+    await start_health_server()
+    await bot.start(os.getenv("DISCORD_TOKEN"))
 
 if __name__ == "__main__":
-    bot.run(os.getenv("DISCORD_TOKEN"))
+    asyncio.run(main())
 '''
 
 
@@ -89,7 +100,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_project_without_gateway_start(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace('bot.run(os.getenv("DISCORD_TOKEN"))', 'print("not started")')
+        files["main.py"] = files["main.py"].replace('await bot.start(os.getenv("DISCORD_TOKEN"))', 'print("not started")')
         self.assertTrue(any("Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_project_without_readiness_handler(self):
@@ -120,13 +131,90 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_missing_root_health_route(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace('app.router.add_get("/", health_handler)\n', "")
+        files["main.py"] = files["main.py"].replace('app.router.add_get("/", health_handler)', "")
         self.assertTrue(any("кореневому шляху" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_health_payload_without_gateway_flag(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace('"discord_ready": discord_ready', '"connected": True')
         self.assertTrue(any("фактичний прапорець discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_health_server_not_started_from_main(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("await start_health_server()", "pass")
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_only_in_setup_hook_event(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            "@bot.event" + newline
+            + "async def setup_hook():" + newline
+            + "    await start_health_server()" + newline + newline
+            + "async def main():",
+        ).replace(
+            "async def main():" + newline + "    await start_health_server()",
+            "async def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("setup_hook" in error for error in errors))
+        self.assertTrue(any("Health HTTP server" in error for error in errors))
+
+    def test_rejects_ready_flag_set_before_command_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "discord_ready = True",
+            "discord_ready = True" + chr(10) + "    await bot.tree.sync()",
+        )
+        self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_bound_to_localhost(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace('"0.0.0.0"', '"127.0.0.1"')
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_ready_handler_without_global_readiness_declaration(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def on_ready():" + newline + "    global discord_ready",
+            "async def on_ready():",
+        )
+        self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_disconnect_handler_without_global_readiness_declaration(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def on_disconnect():" + newline + "    global discord_ready",
+            "async def on_disconnect():",
+        )
+        self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_start_without_await(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("await site.start()", "site.start()")
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
+
+
+    def test_rejects_blocking_bot_run_inside_async_main(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'bot.run(os.getenv("DISCORD_TOKEN"))',
+        )
+        self.assertTrue(any("main() має запускати Discord Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unawaited_gateway_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'bot.start(os.getenv("DISCORD_TOKEN"))',
+        )
+        self.assertTrue(any("main() має запускати Discord Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_syntax_error(self):
         files = self.valid_files()
@@ -183,8 +271,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_gateway_start_with_a_different_token(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'bot.run(os.getenv("DISCORD_TOKEN"))',
-            'token = os.getenv("DISCORD_TOKEN")\nbot.run("another-token")',
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'token = os.getenv("DISCORD_TOKEN")' + chr(10) + '    await bot.start("another-token")',
         )
         self.assertTrue(any("саме з DISCORD_TOKEN" in error for error in validate_generated_project(files, require_discord=True)))
 

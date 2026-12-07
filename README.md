@@ -78,6 +78,7 @@ Grox ignores messages from every Discord account except the configured owner ID.
 
 ## Render deployment
 
+- Python runtime is pinned to 3.14.3 in `.python-version`; direct production dependencies are pinned in `requirements.txt`.
 - Build command: `pip install -r requirements.txt && playwright install chromium`
 - Start command: `python main.py`
 - Liveness endpoints: `/` and `/healthz`

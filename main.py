@@ -2999,10 +2999,15 @@ def validate_generated_project(
 
                 ready_functions = [
                     node for node in ast.walk(discord_tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_ready"
                     and is_registered_discord_event(node)
                 ]
+                ready_declares_global = any(
+                    isinstance(node, ast.Global) and "discord_ready" in node.names
+                    for handler in ready_functions
+                    for node in ast.walk(handler)
+                )
                 ready_sets_flag = any(
                     isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
@@ -3011,15 +3016,49 @@ def validate_generated_project(
                     for handler in ready_functions
                     for node in ast.walk(handler)
                 )
-                if not ready_functions or not ready_sets_flag:
-                    errors.append("on_ready() не встановлює discord_ready = True після підключення до Gateway.")
+                if not ready_functions or not ready_sets_flag or not ready_declares_global:
+                    errors.append(
+                        "on_ready() має бути async, зареєстрованим на bot/client, "
+                        "оголошувати global discord_ready і встановлювати його в True."
+                    )
+
+                for handler in ready_functions:
+                    sync_lines = [
+                        node.lineno for node in ast.walk(handler)
+                        if isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "sync"
+                    ]
+                    ready_true_lines = [
+                        node.lineno for node in ast.walk(handler)
+                        if isinstance(node, ast.Assign)
+                        and any(
+                            isinstance(target, ast.Name) and target.id == "discord_ready"
+                            for target in node.targets
+                        )
+                        and isinstance(node.value, ast.Constant)
+                        and node.value.value is True
+                    ]
+                    if sync_lines and ready_true_lines and not all(
+                        line > max(sync_lines) for line in ready_true_lines
+                    ):
+                        errors.append(
+                            "on_ready() встановлює discord_ready = True до завершення "
+                            "синхронізації Discord-команд."
+                        )
+                        break
 
                 disconnect_functions = [
                     node for node in ast.walk(discord_tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_disconnect"
                     and is_registered_discord_event(node)
                 ]
+                disconnect_declares_global = any(
+                    isinstance(node, ast.Global) and "discord_ready" in node.names
+                    for handler in disconnect_functions
+                    for node in ast.walk(handler)
+                )
                 disconnect_resets_flag = any(
                     isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
@@ -3028,9 +3067,22 @@ def validate_generated_project(
                     for handler in disconnect_functions
                     for node in ast.walk(handler)
                 )
-                if not disconnect_functions or not disconnect_resets_flag:
+                if not disconnect_functions or not disconnect_resets_flag or not disconnect_declares_global:
                     errors.append(
-                        "on_disconnect() не скидає discord_ready = False; health endpoint може показувати застарілу готовність."
+                        "on_disconnect() має бути async, зареєстрованим на bot/client, "
+                        "оголошувати global discord_ready і скидати його в False."
+                    )
+
+                invalid_event_callbacks = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name in {"setup_hook", "close"}
+                    and is_registered_discord_event(node)
+                ]
+                if invalid_event_callbacks:
+                    errors.append(
+                        "@bot.event не можна використовувати для setup_hook() або close(); "
+                        "це методи життєвого циклу, а не Discord events."
                     )
 
                 has_initial_not_ready = any(
@@ -3096,6 +3148,128 @@ def validate_generated_project(
                         "у зареєстрованому обробнику кореневого маршруту."
                     )
 
+                health_server_functions = set()
+                for function in ast.walk(discord_tree):
+                    if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    calls = [
+                        node for node in ast.walk(function)
+                        if isinstance(node, ast.Call)
+                    ]
+                    has_public_tcp_site = any(
+                        (
+                            isinstance(call.func, ast.Attribute)
+                            and call.func.attr == "TCPSite"
+                            or isinstance(call.func, ast.Name)
+                            and call.func.id == "TCPSite"
+                        )
+                        and len(call.args) >= 2
+                        and isinstance(call.args[1], ast.Constant)
+                        and call.args[1].value == "0.0.0.0"
+                        and (len(call.args) >= 3 or any(
+                            keyword.arg == "port" for keyword in call.keywords
+                        ))
+                        for call in calls
+                    )
+                    starts_site = any(
+                        isinstance(node, ast.Await)
+                        and isinstance(node.value, ast.Call)
+                        and isinstance(node.value.func, ast.Attribute)
+                        and node.value.func.attr == "start"
+                        for node in ast.walk(function)
+                    )
+                    if has_public_tcp_site and starts_site:
+                        health_server_functions.add(function.name)
+
+                main_functions = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == "main"
+                ]
+                async_main_functions = [
+                    function for function in main_functions
+                    if isinstance(function, ast.AsyncFunctionDef)
+                ]
+
+                def contains_health_server_start(node):
+                    return any(
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Name)
+                        and child.func.id in health_server_functions
+                        for child in ast.walk(node)
+                    )
+
+                starts_health_from_main = any(
+                    (
+                        isinstance(node, ast.Await)
+                        and contains_health_server_start(node.value)
+                    )
+                    or (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "create_task"
+                        and contains_health_server_start(node)
+                    )
+                    for function in async_main_functions
+                    for node in ast.walk(function)
+                )
+
+                def is_gateway_start_call(node):
+                    return (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "start"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in bot_variable_names
+                        and bool(node.args)
+                        and passes_discord_token(node.args[0])
+                    )
+
+                def contains_gateway_start(node):
+                    return any(
+                        is_gateway_start_call(child)
+                        for child in ast.walk(node)
+                    )
+
+                gateway_starts_from_main = any(
+                    (
+                        isinstance(node, ast.Await)
+                        and contains_gateway_start(node.value)
+                    )
+                    or (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "create_task"
+                        and contains_gateway_start(node)
+                    )
+                    for function in async_main_functions
+                    for node in ast.walk(function)
+                )
+                main_is_invoked = False
+                for statement in discord_tree.body:
+                    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        continue
+                    if any(
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == "main"
+                        for node in ast.walk(statement)
+                    ):
+                        main_is_invoked = True
+                        break
+
+                if (
+                    not health_server_functions
+                    or not starts_health_from_main
+                    or not async_main_functions
+                    or not gateway_starts_from_main
+                    or not main_is_invoked
+                ):
+                    errors.append(
+                        "main() має запускати Discord Gateway з DISCORD_TOKEN та Health HTTP server: "
+                        "web.TCPSite на 0.0.0.0:PORT з await site.start(), а сам main() має запускатися з entry point."
+                    )
+
     if not bot2 or not main_code:
         return errors
 
@@ -3146,7 +3320,9 @@ async def generate_software_project(client_task: str):
 - Не залишай TODO, pass як заміну функціональності або фальшиві кнопки.
 - Проєкт повинен запускатися командою `python main.py`.
 - Створи health HTTP endpoint на `/`, який слухає PORT з environment variable та повертає JSON `{{"status":"ok","discord_ready":true}}` після підключення Discord та `false` до підключення; для Discord true дозволено лише після успішного підключення до Gateway.
-- Для Discord обов'язково ініціалізуй `discord_ready = False` на рівні модуля; у `on_ready()` встановлюй True, а в `on_disconnect()` негайно скидай назад у False, щоб health endpoint не показував застарілу готовність.
+- Для Discord обов'язково ініціалізуй `discord_ready = False` на рівні модуля; у `on_ready()` спочатку залишай False, виконуй `await tree.sync()` (якщо є slash-команди), і лише після успіху встановлюй True; у `on_disconnect()` негайно скидай назад у False.
+- Запускай health HTTP server з `async main()`: створи `web.TCPSite(runner, "0.0.0.0", PORT)`, виконай `await site.start()`, потім паралельно запускай Discord Gateway. Виклич `asyncio.run(main())` у entry point.
+- Не реєструй `setup_hook()` або `close()` через `@bot.event`: це методи життєвого циклу, а не Discord events.
 - Для Discord використовуй discord.py та читай токен тільки з DISCORD_TOKEN.
 - Не вставляй секрети в код, README, логи або GitHub.
 - Усі токени/API keys бери з environment variables; не вигадуй їх.
