@@ -2665,17 +2665,36 @@ def validate_generated_project(
         os_aliases = {"os"}
         getenv_aliases = set()
         environ_aliases = set()
+        dangerous_os_functions = {
+            "system", "popen", "popen2", "popen3", "popen4",
+            "execl", "execle", "execlp", "execlpe", "execv", "execve",
+            "execvp", "execvpe", "spawnl", "spawnle", "spawnlp",
+            "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+            "posix_spawn", "posix_spawnp", "startfile", "fork", "forkpty",
+        }
+        dangerous_builtin_functions = {"eval", "exec", "compile", "__import__"}
+        dangerous_os_aliases = set()
+        dangerous_builtin_aliases = set()
+        builtins_aliases = {"builtins"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "os":
                         os_aliases.add(alias.asname or "os")
+                    elif alias.name == "builtins":
+                        builtins_aliases.add(alias.asname or "builtins")
             elif isinstance(node, ast.ImportFrom) and node.module == "os":
                 for alias in node.names:
                     if alias.name == "getenv":
                         getenv_aliases.add(alias.asname or "getenv")
                     elif alias.name == "environ":
                         environ_aliases.add(alias.asname or "environ")
+                    elif alias.name in dangerous_os_functions:
+                        dangerous_os_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
+                for alias in node.names:
+                    if alias.name in dangerous_builtin_functions:
+                        dangerous_builtin_aliases.add(alias.asname or alias.name)
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -2690,16 +2709,35 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if module == "pickle":
                     errors.append(f"У {filename} заборонено імпорт pickle.")
+                if module == "os" and any(alias.name in dangerous_os_functions for alias in node.names):
+                    errors.append(f"У {filename} заборонено імпорт небезпечних функцій запуску процесів з os.")
+                if module == "builtins" and any(alias.name in dangerous_builtin_functions for alias in node.names):
+                    errors.append(f"У {filename} заборонено імпорт небезпечних builtins для виконання коду.")
 
             if isinstance(node, ast.Call):
                 function = node.func
-                if isinstance(function, ast.Name) and function.id in {"eval", "exec", "__import__"}:
-                    errors.append(f"У {filename} заборонено виклик {function.id}().")
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in (dangerous_builtin_functions | dangerous_builtin_aliases)
+                ):
+                    errors.append(f"У {filename} заборонено виклик небезпечної функції виконання коду.")
+                if (
+                    isinstance(function, ast.Attribute)
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in builtins_aliases
+                    and function.attr in dangerous_builtin_functions
+                ):
+                    errors.append(f"У {filename} заборонено виклик builtins.{function.attr}().")
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in dangerous_os_aliases
+                ):
+                    errors.append(f"У {filename} заборонено виклик імпортованої функції запуску процесів.")
                 if (
                     isinstance(function, ast.Attribute)
                     and isinstance(function.value, ast.Name)
                     and function.value.id in os_aliases
-                    and function.attr in {"system", "popen"}
+                    and function.attr in dangerous_os_functions
                 ):
                     errors.append(
                         f"У {filename} заборонено виклик os.{function.attr}()."
