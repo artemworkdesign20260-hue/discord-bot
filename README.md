@@ -8,14 +8,11 @@ Grox is an owner-only Discord assistant for one configured owner. It is not a pu
 
 - Accepts project instructions from the owner in the configured Discord channel.
 - Asks follow-up questions and prepares a technical specification.
-- Generates static websites and supported software bots.
-- Runs read-only browser QA for generated websites.
-- Can publish websites through Vercel.
+- Generates and deploys Discord bots only.
+- Website, landing-page, web-app generation and Vercel deployment are disabled; website requests are marked `UNSUPPORTED`.
 - Can publish generated Discord bot projects to GitHub and create Render services.
 - Publishes each generated bot to its own Git branch (by default `generated-projects/<project-slug>`), preventing a new bot from triggering redeploys of other generated bot services.
 - Publishes every generated project as one Git tree and one Git commit; a new project branch is created only after the complete commit exists. A failed tree/commit/ref operation stops deployment rather than leaving Grox to continue with a partially uploaded project.
-
-Website QA checks page loading, HTML structure, JavaScript errors, network failures, and visible controls without clicking buttons or submitting forms. Passing this check is not proof that every application feature or backend integration works.
 
 ## Required Render environment variables
 
@@ -33,7 +30,7 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 
 | Variable | Purpose |
 |---|---|
-| `VERCEL_TOKEN` | Deploy generated websites |
+| `VERCEL_TOKEN` | Legacy variable; website deployment is disabled and this key is not used by the active workflow |
 | `GITHUB_TOKEN` | Write generated project files to GitHub |
 | `GITHUB_REPO` | Target repository in `owner/repository` format |
 | `GITHUB_BRANCH` | Base branch used when creating an isolated project branch; defaults to `main` |
@@ -56,7 +53,6 @@ If a required integration is not configured, the corresponding publishing step c
 - `CLIENT_TIMEOUT` — seconds to wait for an owner reply (default 600).
 - `MAX_REQUIREMENT_ROUNDS` — maximum clarification rounds (default 3).
 - `MAX_TASK_LENGTH` — maximum task/message size (default 12000).
-- Website QA/fix attempts are currently fixed at 4 in code; `MAX_WEBSITE_FIX_ATTEMPTS` is not read from Environment.
 - `POST_DELIVERY_TIMEOUT` — follow-up window in seconds (default 86400).
 - `MAX_ACTIVE_ORDERS_PER_USER` — maximum simultaneous tasks (default 3).
 - `PORT` — health server port (default 10000).
@@ -99,4 +95,4 @@ The database preserves task records across restarts. Grox reads the latest order
 python -m py_compile main.py
 ```
 
-The GitHub Actions workflow runs this syntax check on pushes to the Grox branch and pull requests targeting `main`. Passing syntax checks does not replace integration tests against Discord, Groq, Vercel, GitHub, or Render.
+The GitHub Actions workflow runs this syntax check on pushes to the Grox branch and pull requests targeting `main`. Passing syntax checks does not replace integration tests against Discord, Groq, GitHub, or Render.
