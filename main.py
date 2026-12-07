@@ -18,6 +18,7 @@ from groq_retry import is_groq_tpm_limit_error, parse_retry_delay_seconds
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
+from shutdown_control import wait_or_shutdown
 import asyncpg
 from aiohttp import web
 
@@ -5143,14 +5144,19 @@ async def main():
     print("🚀 Starting Grox...")
     health_runner = await start_health_server()
     attempt = 0
+    shutdown_event = asyncio.Event()
 
     try:
-        # Render sends SIGTERM during deploys. Close the Discord client so the
-        # normal finally block can clean up HTTP and database resources.
+        # Render sends SIGTERM during deploys. Interrupt retry waits so the
+        # finally block can cancel background tasks and close resources.
         try:
+            def request_shutdown():
+                shutdown_event.set()
+                asyncio.create_task(bot.close())
+
             asyncio.get_running_loop().add_signal_handler(
                 signal.SIGTERM,
-                lambda: asyncio.create_task(bot.close()),
+                request_shutdown,
             )
         except (NotImplementedError, RuntimeError):
             pass
@@ -5171,8 +5177,9 @@ async def main():
                     f"[DATABASE] Startup attempt {db_attempt}/10 failed "
                     f"({type(error).__name__}). Retry in {delay}s."
                 )
-                if db_attempt < 10:
-                    await asyncio.sleep(delay)
+                if db_attempt < 10 and await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during database retry delay.")
+                    return
         if not database_ready:
             raise RuntimeError("Neon did not become available after 10 startup attempts.")
         if bot.is_closed():
@@ -5215,7 +5222,9 @@ async def main():
                     "(Message Content Intent) у Discord Developer Portal. "
                     f"Наступна спроба через {delay} секунд."
                 )
-                await asyncio.sleep(delay)
+                if await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during Discord retry delay.")
+                    break
 
             except discord.HTTPException as error:
                 discord_ready = False
@@ -5227,7 +5236,9 @@ async def main():
                     f"{type(error).__name__}."
                 )
                 print(f"[DISCORD] {reason}. Наступна спроба через {delay} секунд.")
-                await asyncio.sleep(delay)
+                if await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during Discord retry delay.")
+                    break
 
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as error:
                 discord_ready = False
@@ -5236,7 +5247,9 @@ async def main():
                     f"[DISCORD] Мережева помилка {type(error).__name__}: "
                     f"{safe_exception(error)}. Повтор через {delay} секунд."
                 )
-                await asyncio.sleep(delay)
+                if await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during Discord retry delay.")
+                    break
 
             except Exception as error:
                 discord_ready = False
@@ -5246,7 +5259,9 @@ async def main():
                     f"{safe_exception(error)}. Повтор через {delay} секунд."
                 )
                 print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
-                await asyncio.sleep(delay)
+                if await wait_or_shutdown(shutdown_event, delay):
+                    print("[SHUTDOWN] Stop requested during Discord retry delay.")
+                    break
 
     finally:
         discord_ready = False
