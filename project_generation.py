@@ -146,10 +146,50 @@ os.getenv("DISCORD_TOKEN").
             if attempt == 2:
                 raise RuntimeError("Groq не зміг згенерувати main.py після двох спроб. Проєкт не опубліковано.") from error
             continue
-        if result.get("finish_reason") == "length":
-            errors = ["Відповідь main.py обрізана лімітом токенів."]
-            continue
         source = _extract_python(result.get("content", ""))
+
+        # A length finish is recoverable: ask Groq for the missing suffix in
+        # bounded chunks instead of discarding the entire generated project.
+        continuation_round = 0
+        max_continuations = 4
+        while result.get("finish_reason") == "length" and continuation_round < max_continuations:
+            continuation_round += 1
+            previous_tail = source[-5000:]
+            continuation_prompt = (
+                "Ти продовжуєш генерувати один файл Python main.py для Discord-бота. "
+                "Попередня відповідь була обрізана лімітом токенів. "
+                "Продовжуй РІВНО з місця зупинки: не повторюй уже наявний код, "
+                "не починай файл заново, не додавай Markdown-огорож чи пояснень. "
+                "Збережи відступи Python і заверш усі незакриті блоки. "
+                "Поверни лише наступний фрагмент коду.\\n\\n"
+                "Останній фрагмент уже отриманого main.py:\\n"
+                + previous_tail
+            )
+            result = await groq_request(
+                continuation_prompt,
+                max_output_tokens=2200,
+                return_metadata=True,
+            )
+            continuation = (result.get("content") or "").strip()
+            if not continuation:
+                errors = ["Groq не повернув продовження обрізаного main.py."]
+                break
+            # Strip accidental Markdown fences without stripping Python lines.
+            continuation_lines = continuation.splitlines()
+            if continuation_lines and continuation_lines[0].strip().startswith(chr(96) * 3):
+                continuation_lines = continuation_lines[1:]
+            if continuation_lines and continuation_lines[-1].strip() == chr(96) * 3:
+                continuation_lines = continuation_lines[:-1]
+            source += "\\n" + "\\n".join(continuation_lines)
+
+        if result.get("finish_reason") == "length":
+            errors = [
+                "Groq продовжував обрізати main.py після "
+                f"{max_continuations} додаткових фрагментів."
+            ]
+            continue
+        if errors and errors[0] == "Groq не повернув продовження обрізаного main.py.":
+            continue
         try:
             ast.parse(source, filename="main.py")
         except SyntaxError as error:
