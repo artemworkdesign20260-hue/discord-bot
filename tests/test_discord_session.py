@@ -1,5 +1,4 @@
 import unittest
-from discord.utils import MISSING
 from discord_session import close_http_session
 
 class FakeConnector:
@@ -27,7 +26,7 @@ class DiscordSessionCleanupTests(unittest.IsolatedAsyncioTestCase):
         old_connector = client.http.connector
         self.assertTrue(await close_http_session(client))
         self.assertTrue(old_connector.closed)
-        self.assertIs(client.http.connector, MISSING)
+        self.assertIsNone(client.http.connector)
 
     async def test_missing_http_session_is_safe(self):
         self.assertFalse(await close_http_session(object()))
