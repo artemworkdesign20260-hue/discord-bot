@@ -365,7 +365,7 @@ async def initialize_database():
     interrupted = int(interrupted_result.rsplit(" ", 1)[-1])
 
     print(
-        f"[DATABASE] Neon connected; restored {restored} saved order(s); "
+        f"[DATABASE] Neon connected; found {restored} saved order(s); "
         f"marked {interrupted} interrupted order(s)."
     )
 
