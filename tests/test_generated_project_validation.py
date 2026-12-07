@@ -199,6 +199,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace("await site.start()", "site.start()")
         self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
 
+
+    def test_rejects_blocking_bot_run_inside_async_main(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'bot.run(os.getenv("DISCORD_TOKEN"))',
+        )
+        self.assertTrue(any("main() має запускати Discord Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unawaited_gateway_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'bot.start(os.getenv("DISCORD_TOKEN"))',
+        )
+        self.assertTrue(any("main() має запускати Discord Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_syntax_error(self):
         files = self.valid_files()
         files["main.py"] = "def broken(:\n"
