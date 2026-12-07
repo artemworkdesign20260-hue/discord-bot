@@ -3013,6 +3013,59 @@ def validate_generated_project(
                         "які справді потрібні завданню."
                     )
 
+                bot_intent_names = set()
+                for candidate in ast.walk(discord_tree):
+                    if not isinstance(candidate, ast.Call):
+                        continue
+                    function = candidate.func
+                    constructor_name = (
+                        function.id if isinstance(function, ast.Name)
+                        else function.attr if isinstance(function, ast.Attribute)
+                        else ""
+                    )
+                    if constructor_name not in bot_constructors:
+                        continue
+                    for keyword in candidate.keywords:
+                        if keyword.arg == "intents" and isinstance(keyword.value, ast.Name):
+                            bot_intent_names.add(keyword.value.id)
+
+                uses_message_content = any(
+                    isinstance(node, ast.Attribute)
+                    and node.attr == "content"
+                    and (
+                        isinstance(node.value, ast.Name)
+                        and node.value.id == "message"
+                        or isinstance(node.value, ast.Attribute)
+                        and node.value.attr == "message"
+                    )
+                    for node in ast.walk(discord_tree)
+                )
+                message_content_enabled = any(
+                    isinstance(node, (ast.Assign, ast.AnnAssign))
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is True
+                    and (
+                        any(
+                            isinstance(target, ast.Attribute)
+                            and target.attr == "message_content"
+                            and isinstance(target.value, ast.Name)
+                            and target.value.id in bot_intent_names
+                            for target in node.targets
+                        )
+                        if isinstance(node, ast.Assign)
+                        else isinstance(node.target, ast.Attribute)
+                        and node.target.attr == "message_content"
+                        and isinstance(node.target.value, ast.Name)
+                        and node.target.value.id in bot_intent_names
+                    )
+                    for node in ast.walk(discord_tree)
+                )
+                if uses_message_content and not message_content_enabled:
+                    errors.append(
+                        "Код читає message.content, але не вмикає intents.message_content "
+                        "на тому самому intents-об'єкті, який передається bot/client."
+                    )
+
                 bot_variable_names = set()
                 bot_constructors = {"Bot", "Client", "AutoShardedBot"}
                 for candidate in ast.walk(discord_tree):
@@ -3409,7 +3462,7 @@ async def generate_software_project(client_task: str):
 - Запускай health HTTP server з `async main()`: створи `web.TCPSite(runner, "0.0.0.0", PORT)`, виконай `await site.start()`, потім паралельно запускай Discord Gateway. Виклич `asyncio.run(main())` у entry point.
 - Не реєструй `setup_hook()` або `close()` через `@bot.event`: це методи життєвого циклу, а не Discord events.
 - Для Discord використовуй `discord.py==2.7.1` та `aiohttp==3.14.5` у requirements.txt (інші залежності також фіксуй сумісними версіями) і читай токен тільки з DISCORD_TOKEN.
-- Використовуй `discord.Intents.default()`; вмикай лише конкретні intents, потрібні функціям бота. Ніколи не використовуй `discord.Intents.all()`. Якщо потрібен privileged intent, вкажи його в README як обов'язкове налаштування Developer Portal.
+- Використовуй `discord.Intents.default()`; вмикай лише конкретні intents, потрібні функціям бота. Ніколи не використовуй `discord.Intents.all()`. Якщо код читає `message.content`, встанови `intents.message_content = True` на тому самому об'єкті intents, який передається bot/client. Якщо потрібен privileged intent, вкажи його в README як обов'язкове налаштування Developer Portal.
 - Не вставляй секрети в код, README, логи або GitHub.
 - Усі токени/API keys бери з environment variables; не вигадуй їх.
 - Створи requirements.txt з усіма залежностями та повний README.md.
