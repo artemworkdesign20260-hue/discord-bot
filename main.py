@@ -302,7 +302,7 @@ order_tasks: set[asyncio.Task] = set()
 # Suppress rapid repeats of the same owner request when Discord is rate-limiting
 # Grox's acknowledgement. This is intentionally in-memory and time-bounded.
 DUPLICATE_ORDER_WINDOW_SECONDS = 600
-recent_order_prompts: dict[tuple[int, str], float] = {}
+recent_order_prompts: dict[tuple[int, str], tuple[float, int]] = {}
 
 # Number of currently building orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
@@ -5116,13 +5116,17 @@ async def on_message(
     )
     now = time.monotonic()
     expired_keys = [
-        key for key, seen_at in recent_order_prompts.items()
-        if now - seen_at >= DUPLICATE_ORDER_WINDOW_SECONDS
+        key for key, (seen_at, original_message_id) in recent_order_prompts.items()
+        if original_message_id not in active_orders
+        and now - seen_at >= DUPLICATE_ORDER_WINDOW_SECONDS
     ]
     for key in expired_keys:
         recent_order_prompts.pop(key, None)
     previous_seen = recent_order_prompts.get(prompt_key)
-    if previous_seen is not None and now - previous_seen < DUPLICATE_ORDER_WINDOW_SECONDS:
+    if previous_seen is not None and (
+        previous_seen[1] in active_orders
+        or now - previous_seen[0] < DUPLICATE_ORDER_WINDOW_SECONDS
+    ):
         print(
             f"[DUPLICATE ORDER SUPPRESSED] user_id={message.author.id} "
             f"message_id={message.id}; same prompt repeated within "
@@ -5160,7 +5164,7 @@ async def on_message(
             pass
         return
 
-    recent_order_prompts[prompt_key] = now
+    recent_order_prompts[prompt_key] = (now, message.id)
 
     print(
         f"[ORDER DETECTED] user_id={message.author.id} "
