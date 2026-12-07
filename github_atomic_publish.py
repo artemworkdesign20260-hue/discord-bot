@@ -5,6 +5,7 @@ updated only after GitHub has accepted the complete commit.
 """
 from pathlib import PurePosixPath
 from urllib.parse import quote
+import re
 
 
 def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict[str, str]]:
@@ -48,6 +49,37 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
     return entries
 
 
+
+def generated_project_branch(root_dir: str, prefix: str = "generated-projects") -> str:
+    """Return a safe, isolated Git branch for one generated project directory."""
+    if not isinstance(root_dir, str) or not root_dir.strip():
+        raise ValueError("Каталог проєкту GitHub порожній.")
+    root = PurePosixPath(root_dir)
+    if (
+        not root.parts
+        or root.is_absolute()
+        or any(part in {"", ".", ".."} for part in root.parts)
+        or "\\" in root_dir
+    ):
+        raise ValueError("Некоректний кореневий каталог проєкту.")
+
+    if not isinstance(prefix, str) or not prefix.strip():
+        raise ValueError("Префікс гілки згенерованих проєктів порожній.")
+    prefix = prefix.strip().strip("/")
+    prefix_parts = prefix.split("/")
+    if any(
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", part)
+        or part.endswith(".lock")
+        for part in prefix_parts
+    ):
+        raise ValueError("Некоректний префікс гілки згенерованих проєктів.")
+
+    project_slug = root.parts[-1]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", project_slug):
+        raise ValueError("Некоректна назва каталогу згенерованого проєкту.")
+    return f"{prefix}/{project_slug}"
+
+
 async def publish_files_atomically(
     session,
     api_url: str,
@@ -57,9 +89,14 @@ async def publish_files_atomically(
     root_dir: str,
     files: dict[str, str],
     commit_message: str,
+    *,
+    create_branch_if_missing: bool = False,
+    base_branch: str | None = None,
 ) -> dict:
-    """Create one tree and one commit, then atomically advance the branch ref."""
+    """Create one tree and one commit, then atomically advance/create its branch ref."""
     entries = build_github_tree_entries(root_dir, files)
+    if not isinstance(branch, str) or not branch.strip() or branch.startswith("-"):
+        raise ValueError("Некоректна гілка GitHub.")
     branch_ref = quote(branch, safe="/")
     base_url = f"{api_url}/repos/{repo}/git"
 
@@ -87,9 +124,22 @@ async def publish_files_atomically(
                     "стан публікації потрібно перевірити в репозиторії."
                 ) from error
 
-    ref_data = await request_json(
-        "GET", f"{base_url}/ref/heads/{branch_ref}"
-    )
+    branch_exists = True
+    try:
+        ref_data = await request_json(
+            "GET", f"{base_url}/ref/heads/{branch_ref}"
+        )
+    except RuntimeError as error:
+        if not create_branch_if_missing or "(404)" not in str(error):
+            raise
+        if not isinstance(base_branch, str) or not base_branch.strip():
+            raise ValueError("Для нової гілки GitHub потрібно вказати base_branch.") from error
+        branch_exists = False
+        ref_data = await request_json(
+            "GET",
+            f"{base_url}/ref/heads/{quote(base_branch, safe='/')}",
+        )
+
     base_sha = (ref_data.get("object") or {}).get("sha")
     if not isinstance(base_sha, str) or not base_sha:
         raise RuntimeError("GitHub не повернув SHA поточного коміту гілки.")
@@ -123,17 +173,26 @@ async def publish_files_atomically(
     if not isinstance(new_commit_sha, str) or not new_commit_sha:
         raise RuntimeError("GitHub не повернув SHA нового коміту.")
 
-    # This is the only operation that changes the branch. force=False protects
-    # commits pushed by another writer since we read the base ref.
-    await request_json(
-        "PATCH",
-        f"{base_url}/refs/heads/{branch_ref}",
-        payload={"sha": new_commit_sha, "force": False},
-    )
+    # Publish only after the complete commit exists. Existing branches use a
+    # non-forced compare-and-swap update; new project branches are created at
+    # the finished commit, so no empty/partial branch becomes visible.
+    if branch_exists:
+        await request_json(
+            "PATCH",
+            f"{base_url}/refs/heads/{branch_ref}",
+            payload={"sha": new_commit_sha, "force": False},
+        )
+    else:
+        await request_json(
+            "POST",
+            f"{base_url}/refs",
+            payload={"ref": f"refs/heads/{branch}", "sha": new_commit_sha},
+        )
 
     return {
         "commit": new_commit_sha,
         "tree": tree_sha,
         "files": len(entries),
         "branch": branch,
+        "branch_created": not branch_exists,
     }
