@@ -175,6 +175,30 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace('"0.0.0.0"', '"127.0.0.1"')
         self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
 
+
+    def test_rejects_ready_handler_without_global_readiness_declaration(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def on_ready():" + newline + "    global discord_ready",
+            "async def on_ready():",
+        )
+        self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_disconnect_handler_without_global_readiness_declaration(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "async def on_disconnect():" + newline + "    global discord_ready",
+            "async def on_disconnect():",
+        )
+        self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_server_start_without_await(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("await site.start()", "site.start()")
+        self.assertTrue(any("Health HTTP server" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_syntax_error(self):
         files = self.valid_files()
         files["main.py"] = "def broken(:\n"
