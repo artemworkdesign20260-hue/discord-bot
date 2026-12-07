@@ -40,9 +40,14 @@ def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
 
     discord_requested = _has_positive_platform_mention(task, ("discord",))
     telegram_requested = _has_positive_platform_mention(task, ("telegram", "телеграм"))
+    whatsapp_requested = _has_positive_platform_mention(
+        task, ("whatsapp", "whats app", "ватсап", "вотсап")
+    )
 
-    # Mixed positive requests remain unsupported; an excluded Telegram mention
-    # must not override an explicit Discord-only request.
+    # Reject non-Discord platforms even when a mixed request also mentions
+    # Discord; WhatsApp is explicitly outside Grox's supported scope.
+    if whatsapp_requested:
+        return "WhatsApp"
     if telegram_requested:
         return "Telegram"
     if discord_requested:
