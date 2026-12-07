@@ -299,6 +299,11 @@ class Order:
 active_orders: set[int] = set()
 order_tasks: set[asyncio.Task] = set()
 
+# Suppress rapid repeats of the same owner request when Discord is rate-limiting
+# Grox's acknowledgement. This is intentionally in-memory and time-bounded.
+DUPLICATE_ORDER_WINDOW_SECONDS = 600
+recent_order_prompts: dict[tuple[int, str], float] = {}
+
 # Number of currently building orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
 
@@ -4580,6 +4585,29 @@ async def build_and_deploy_software_bot(
     return True
 
 
+async def create_order_thread_with_retry(message: discord.Message, order: Order):
+    """Create the order thread, patiently retrying Discord 429s without losing the order."""
+    attempt = 0
+    while True:
+        try:
+            return await message.create_thread(
+                name=f"Grox Order #{order.order_id}",
+                auto_archive_duration=1440,
+            )
+        except discord.HTTPException as error:
+            if error.status != 429:
+                raise
+            attempt += 1
+            delay, reason = discord_retry_delay(error, attempt)
+            print(
+                f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
+                f"retrying in {delay}s (attempt {attempt})."
+            )
+            # Keep the saved order and active slot. Do not mark it ERROR or
+            # create another order just because Discord temporarily blocks API calls.
+            await asyncio.sleep(delay)
+
+
 # ============================================================
 # PROCESS ONE ORDER
 # ============================================================
@@ -4625,13 +4653,7 @@ async def process_order(
         # ====================================================
 
         try:
-            thread = await message.create_thread(
-                name=(
-                    f"Grox Order #"
-                    f"{order.order_id}"
-                ),
-                auto_archive_duration=1440
-            )
+            thread = await create_order_thread_with_retry(message, order)
 
         except discord.Forbidden:
             await message.channel.send(
@@ -5086,6 +5108,35 @@ async def on_message(
     ):
         return
 
+    # Suppress rapid identical prompts. If Discord rate-limits the acknowledgement,
+    # users often resend the same request; creating another order would make duplicates.
+    prompt_key = (
+        message.author.id,
+        hashlib.sha256(normalize_user_text(message.content).encode("utf-8")).hexdigest(),
+    )
+    now = time.monotonic()
+    expired_keys = [
+        key for key, seen_at in recent_order_prompts.items()
+        if now - seen_at >= DUPLICATE_ORDER_WINDOW_SECONDS
+    ]
+    for key in expired_keys:
+        recent_order_prompts.pop(key, None)
+    previous_seen = recent_order_prompts.get(prompt_key)
+    if previous_seen is not None and now - previous_seen < DUPLICATE_ORDER_WINDOW_SECONDS:
+        print(
+            f"[DUPLICATE ORDER SUPPRESSED] user_id={message.author.id} "
+            f"message_id={message.id}; same prompt repeated within "
+            f"{DUPLICATE_ORDER_WINDOW_SECONDS}s."
+        )
+        try:
+            await message.reply(
+                "Я вже отримав такий самий запит і обробляю його. "
+                "Не надсилай його повторно — це створить дублікати."
+            )
+        except Exception:
+            pass
+        return
+
     # Reserve synchronously before scheduling process_order. This helper
     # performs the duplicate and capacity checks without yielding to another
     # event-loop task, preventing simultaneous messages from overbooking.
@@ -5108,6 +5159,8 @@ async def on_message(
         except Exception:
             pass
         return
+
+    recent_order_prompts[prompt_key] = now
 
     print(
         f"[ORDER DETECTED] user_id={message.author.id} "
