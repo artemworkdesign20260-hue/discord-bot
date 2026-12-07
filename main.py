@@ -1110,10 +1110,10 @@ async def analyze_requirements(conversation: str):
 - Наявність або відсутність секретів НЕ є уточненням до технічного завдання клієнта.
 
 Якщо інформації достатньо:
-- сформуй повне фінальне ТЗ;
-- використовуй ТІЛЬКИ інформацію з розмови;
-- не вигадуй функцій, дизайну, текстів або вимог;
-- об'єднай усі побажання клієнта в одне чітке ТЗ.
+- сформуй СТИСЛЕ фінальне ТЗ (ціль — до 8000 символів);
+- збережи всі функції, команди, обмеження, ролі та конкретні значення;
+- прибери повтори, вступи й необов'язкові пояснення;
+- використовуй ТІЛЬКИ інформацію з розмови, нічого не вигадуй.
 
 Поверни РІВНО такий формат:
 
@@ -1264,6 +1264,74 @@ def requirement_control_action(text: str) -> str | None:
     return None
 
 
+async def compact_final_requirements(conversation: str, draft: str) -> str:
+    """Create a concise final spec without dropping source requirements."""
+    target_limit = min(MAX_TASK_LENGTH - 1000, 9000)
+    prompt = f"""
+Ти — технічний редактор Grox. Склади КОРОТКЕ фінальне ТЗ для Discord-бота
+на основі повної розмови та чернетки нижче.
+
+ГОЛОВНЕ:
+- Розмова є першоджерелом вимог користувача; чернетка допомагає структурувати.
+- Збережи КОЖНУ окрему функцію, команду, роль, правило доступу,
+  інтеграцію, обмеження, сценарій, умову та конкретне значення.
+- Об'єднуй дублікати, прибирай повтори, вступи, пояснення й зайві прикметники.
+- Не вигадуй нових функцій і не змінюй значення.
+- Не включай запитання Grox або службові повідомлення як вимоги.
+- Пиши стисло пунктами, без довгих абзаців.
+- Максимум {target_limit} символів. Це жорстка межа.
+- Якщо не можна зберегти всі вимоги в цій межі, поверни рівно
+  NEEDS_MORE_SPACE і нічого не скорочуй навмання.
+
+РОЗМОВА (джерело правди):
+{conversation}
+
+ЧЕРНЕТКА ФІНАЛЬНОГО ТЗ:
+{draft}
+
+Поверни лише:
+FINAL_TZ:
+[стисле ТЗ]
+"""
+    last_error = None
+    for attempt in range(2):
+        try:
+            result = await groq_request(
+                prompt,
+                max_output_tokens=2200 if attempt == 0 else 2600,
+                return_metadata=True,
+            )
+            content = (result.get("content") or "").strip()
+            if result.get("finish_reason") == "length":
+                raise RuntimeError("Відповідь редактора обрізана.")
+            if content == "NEEDS_MORE_SPACE":
+                break
+            match = re.search(
+                r"(?is)^FINAL_TZ\\s*:\\s*(.+)$",
+                content,
+            )
+            compact = match.group(1).strip() if match else ""
+            if compact and compact != "NEEDS_MORE_SPACE" and len(compact) <= MAX_TASK_LENGTH:
+                print(
+                    f"[REQUIREMENTS] Final specification compacted: "
+                    f"{len(draft)} -> {len(compact)} characters."
+                )
+                return compact
+            last_error = "Редактор не повернув коректне ТЗ у межах ліміту."
+        except Exception as error:
+            last_error = type(error).__name__
+            print(f"[REQUIREMENTS] Compact attempt {attempt + 1} failed: {last_error}")
+
+    # Safe fallback: the complete conversation is the source of truth and
+    # already passed the input-size guard. Never truncate or silently drop it.
+    if conversation.strip() and len(conversation) <= MAX_TASK_LENGTH:
+        print("[REQUIREMENTS] Using complete conversation as safe fallback.")
+        return conversation.strip()
+    raise RuntimeError(
+        "Не вдалося безпечно стиснути фінальне ТЗ без втрати вимог."
+    ) from (last_error if isinstance(last_error, Exception) else None)
+
+
 async def discover_requirements(
     order: Order,
     thread: discord.Thread,
@@ -1287,7 +1355,9 @@ async def discover_requirements(
         )
 
         if analysis["ready"] and analysis["final_tz"]:
-            return analysis["final_tz"]
+            return await compact_final_requirements(
+                conversation, analysis["final_tz"]
+            )
 
         question = analysis["question"]
 
@@ -1392,7 +1462,9 @@ async def discover_requirements(
     )
 
     if final_analysis["ready"] and final_analysis["final_tz"]:
-        return final_analysis["final_tz"]
+        return await compact_final_requirements(
+            conversation, final_analysis["final_tz"]
+        )
 
     await thread.send(
         "⚠️ Не вдалося сформувати достатньо повне технічне завдання "
