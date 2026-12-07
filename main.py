@@ -4699,10 +4699,7 @@ async def process_order(
         # PROJECT TYPE DETECTION
         # ====================================================
 
-        website_project = (
-            is_website_project(order.task)
-            and not is_software_bot_project(order.task)
-        )
+        website_project = is_website_project(order.task)
 
         # ====================================================
         # WEBSITE
