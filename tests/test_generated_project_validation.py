@@ -131,7 +131,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_missing_root_health_route(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace('app.router.add_get("/", health_handler)\n', "")
+        files["main.py"] = files["main.py"].replace('app.router.add_get("/", health_handler)', "")
         self.assertTrue(any("кореневому шляху" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_health_payload_without_gateway_flag(self):
