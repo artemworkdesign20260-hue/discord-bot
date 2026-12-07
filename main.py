@@ -3085,8 +3085,8 @@ def validate_generated_project(
                 )
                 if not has_health_flag_payload:
                     errors.append(
-                        "Обробник кореневого health endpoint не повертає JSON зі status=ok "
-                        "та фактичним прапорцем discord_ready."
+                        "Health endpoint не повертає фактичний прапорець discord_ready зі status=ok "
+                        "у зареєстрованому обробнику кореневого маршруту."
                     )
 
     if not bot2 or not main_code:
