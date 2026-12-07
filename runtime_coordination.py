@@ -1,35 +1,7 @@
-"""PostgreSQL coordination helpers for the single Grox runtime."""
-
-import asyncio
-
-from shutdown_control import wait_or_shutdown
-
-
-# Stable advisory-lock key scoped to the Grox production runtime.
-GROX_INSTANCE_LOCK_ID = 0x47524F585F4D4149
-
-
-async def acquire_advisory_lock(
-    connection,
-    lock_id: int,
-    shutdown_event: asyncio.Event,
-    poll_interval: float = 5.0,
-) -> bool:
-    """Wait until this process owns the session-level PostgreSQL advisory lock."""
-    while not shutdown_event.is_set():
-        acquired = await connection.fetchval(
-            "SELECT pg_try_advisory_lock($1::bigint)",
-            lock_id,
-        )
-        if acquired:
-            return True
-        if await wait_or_shutdown(shutdown_event, poll_interval):
-            return False
-    return False
-
+"""Atomic PostgreSQL order-ID allocation helpers."""
 
 async def ensure_order_id_sequence(connection) -> None:
-    """Migrate existing order IDs to an atomic PostgreSQL sequence."""
+    """Create and safely synchronize the sequence with existing order rows."""
     await connection.execute(
         "CREATE SEQUENCE IF NOT EXISTS public.grox_orders_order_id_seq"
     )
@@ -46,18 +18,26 @@ async def ensure_order_id_sequence(connection) -> None:
         OWNED BY public.grox_orders.order_id
         """
     )
-    await connection.fetchval(
-        """
-        SELECT setval(
-            'public.grox_orders_order_id_seq'::regclass,
-            GREATEST(
-                COALESCE((SELECT MAX(order_id) FROM public.grox_orders), 1000),
-                1000
-            ),
-            true
-        )
-        """
+
+    sequence_state = await connection.fetchrow(
+        "SELECT last_value, is_called FROM public.grox_orders_order_id_seq"
     )
+    max_order_id = int(
+        await connection.fetchval(
+            "SELECT COALESCE(MAX(order_id), 1000) FROM public.grox_orders"
+        )
+        or 1000
+    )
+    last_value = int(sequence_state["last_value"])
+    is_called = bool(sequence_state["is_called"])
+
+    # Do not move an already-used sequence backwards: another process may
+    # have allocated an ID that has not yet been persisted to grox_orders.
+    if not is_called or last_value < max_order_id:
+        await connection.fetchval(
+            "SELECT setval('public.grox_orders_order_id_seq'::regclass, $1, true)",
+            max_order_id,
+        )
 
 
 async def allocate_order_id(pool) -> int:
