@@ -3443,16 +3443,30 @@ def validate_generated_project(
                         main_is_invoked = True
                         break
 
-                if (
-                    not health_server_functions
-                    or not starts_health_from_main
-                    or not async_main_functions
-                    or not gateway_starts_from_main
-                    or not main_is_invoked
-                ):
+                missing_runtime_checks = []
+                if not health_server_functions:
+                    missing_runtime_checks.append(
+                        "створи web.TCPSite(runner, \"0.0.0.0\", PORT) і виконай await site.start() в одній async-функції"
+                    )
+                if not starts_health_from_main:
+                    missing_runtime_checks.append(
+                        "у async main() виклич await start_health_server() (або назву функції, що створює TCPSite)"
+                    )
+                if not async_main_functions:
+                    missing_runtime_checks.append("оголоси async def main()")
+                if not gateway_starts_from_main:
+                    missing_runtime_checks.append(
+                        "у main() виклич await bot.start(token, reconnect=True), де token = os.getenv(\"DISCORD_TOKEN\")"
+                    )
+                if not main_is_invoked:
+                    missing_runtime_checks.append(
+                        "виклич asyncio.run(main()) під if __name__ == \"__main__\""
+                    )
+                if missing_runtime_checks:
                     errors.append(
-                        "main() має запускати Discord Gateway з DISCORD_TOKEN та Health HTTP server: "
-                        "web.TCPSite на 0.0.0.0:PORT з await site.start(), а сам main() має запускатися з entry point."
+                        "main() має запускати Discord Gateway; Health HTTP server. "
+                        "Не виконано вимоги каркаса запуску: "
+                        + "; ".join(missing_runtime_checks)
                     )
 
     if not bot2 or not main_code:

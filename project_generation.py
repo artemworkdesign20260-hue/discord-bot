@@ -84,9 +84,33 @@ async def generate_discord_project(client_task, groq_request, validate_project,
 async on_ready через @bot.event встановлює discord_ready=True після готовності.
 async on_disconnect через @bot.event скидає discord_ready=False.
 aiohttp health handler на "/" повертає JSON зі status="ok" і discord_ready.
-async main(): AppRunner, TCPSite(runner,"0.0.0.0",PORT), await site.start(),
-потім await bot.start(token,reconnect=True).
-Запусти main через asyncio.run(main()) під if __name__ == "__main__".
+ОБОВ'ЯЗКОВИЙ КАРКАС ЗАПУСКУ — відтвори саме цю структуру, не замінюй
+її альтернативними способами:
+PORT = int(os.getenv("PORT", "10000"))
+DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+async def start_health_server():
+    app = web.Application()
+    app.router.add_get("/", health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+    return runner
+async def main():
+    token = os.getenv("DISCORD_TOKEN")
+    if not token:
+        raise RuntimeError("DISCORD_TOKEN is required")
+    await start_health_server()
+    await bot.start(token, reconnect=True)
+if __name__ == "__main__":
+    asyncio.run(main())
+Функції health_handler, bot та on_ready/on_disconnect реалізуй окремо.
+Не використовуй bot.run(), create_task() для Gateway, Client.run(),
+або запуск Gateway поза main(). Не перенось створення TCPSite в іншу
+функцію, крім start_health_server. Не прибирай третій аргумент PORT.
+У main() мають бути саме await start_health_server() та
+await bot.start(token, reconnect=True), де token прочитаний через
+os.getenv("DISCORD_TOKEN").
 Реалізуй функції ТЗ, не вигадуй інтеграцій. Без TODO, placeholder, тестових
 даних, секретів, subprocess, eval або exec. HTTP лише для health.
 Не створюй сайти чи вебзастосунки. Для Bot 2 виконай спеціальні вимоги.
