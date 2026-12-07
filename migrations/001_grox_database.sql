@@ -40,6 +40,9 @@ SELECT setval(
     true
 );
 
+-- The runtime uses CREATE TABLE IF NOT EXISTS during startup.
+GRANT USAGE, CREATE ON SCHEMA public TO grox_runtime;
+
 GRANT SELECT, INSERT, UPDATE, DELETE
     ON TABLE public.grox_orders TO grox_runtime;
 
