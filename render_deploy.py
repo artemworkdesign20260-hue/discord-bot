@@ -12,6 +12,17 @@ _ALLOWED_GENERATED_ENV = {
 }
 
 
+
+def normalize_discord_token(value: str | None) -> str | None:
+    """Trim accidental whitespace and treat an empty Discord token as missing."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError("Discord token must be a string.")
+    normalized = value.strip()
+    return normalized or None
+
+
 def build_render_service_payload(
     *,
     service_name: str,
