@@ -149,11 +149,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         newline = chr(10)
         files["main.py"] = files["main.py"].replace(
-            "async def main():" + newline + "    await start_health_server()" + newline,
+            "async def main():",
             "@bot.event" + newline
             + "async def setup_hook():" + newline
             + "    await start_health_server()" + newline + newline
-            + "async def main():" + newline,
+            + "async def main():",
+        ).replace(
+            "async def main():" + newline + "    await start_health_server()",
+            "async def main():",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("setup_hook" in error for error in errors))
