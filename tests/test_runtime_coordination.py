@@ -1,29 +1,30 @@
-import asyncio
 import unittest
 
-from runtime_coordination import (
-    GROX_INSTANCE_LOCK_ID,
-    acquire_advisory_lock,
-    allocate_order_id,
-    ensure_order_id_sequence,
-)
+from runtime_coordination import allocate_order_id, ensure_order_id_sequence
 
 
 class FakeConnection:
-    def __init__(self, lock_results=()):
-        self.lock_results = list(lock_results)
-        self.fetch_calls = []
+    def __init__(self, last_value=1, is_called=False, max_order_id=1000):
+        self.last_value = last_value
+        self.is_called = is_called
+        self.max_order_id = max_order_id
         self.execute_calls = []
-
-    async def fetchval(self, query, *args):
-        self.fetch_calls.append((query, args))
-        if "pg_try_advisory_lock" in query:
-            return self.lock_results.pop(0)
-        return 1040
+        self.fetchval_calls = []
 
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
         return "OK"
+
+    async def fetchrow(self, query, *args):
+        return {"last_value": self.last_value, "is_called": self.is_called}
+
+    async def fetchval(self, query, *args):
+        self.fetchval_calls.append((query, args))
+        if "MAX(order_id)" in query:
+            return self.max_order_id
+        if "setval" in query:
+            return args[0]
+        raise AssertionError(f"Unexpected query: {query}")
 
 
 class FakePool:
@@ -36,54 +37,33 @@ class FakePool:
         return self.order_id
 
 
-class RuntimeCoordinationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_acquires_advisory_lock_after_another_instance_releases_it(self):
-        connection = FakeConnection([False, True])
-        event = asyncio.Event()
-
-        acquired = await acquire_advisory_lock(
-            connection,
-            GROX_INSTANCE_LOCK_ID,
-            event,
-            poll_interval=0,
-        )
-
-        self.assertTrue(acquired)
-        self.assertEqual(len(connection.fetch_calls), 2)
-        self.assertEqual(connection.fetch_calls[0][1], (GROX_INSTANCE_LOCK_ID,))
-
-    async def test_stops_waiting_for_lock_when_shutdown_is_requested(self):
-        connection = FakeConnection([False] * 5)
-        event = asyncio.Event()
-        waiter = asyncio.create_task(
-            acquire_advisory_lock(connection, GROX_INSTANCE_LOCK_ID, event, 0.1)
-        )
-        await asyncio.sleep(0)
-        event.set()
-
-        self.assertFalse(await waiter)
-        self.assertEqual(len(connection.fetch_calls), 1)
-
-    async def test_does_not_query_lock_after_shutdown_is_already_set(self):
-        connection = FakeConnection([True])
-        event = asyncio.Event()
-        event.set()
-
-        self.assertFalse(
-            await acquire_advisory_lock(connection, GROX_INSTANCE_LOCK_ID, event)
-        )
-        self.assertEqual(connection.fetch_calls, [])
-
-    async def test_migrates_existing_order_table_to_sequence(self):
-        connection = FakeConnection()
+class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_creates_sequence_and_sets_existing_maximum_on_first_migration(self):
+        connection = FakeConnection(last_value=1, is_called=False, max_order_id=1039)
         await ensure_order_id_sequence(connection)
 
         sql = "\n".join(query for query, _ in connection.execute_calls)
         self.assertIn("CREATE SEQUENCE IF NOT EXISTS", sql)
         self.assertIn("ALTER COLUMN order_id", sql)
         self.assertIn("OWNED BY public.grox_orders.order_id", sql)
-        self.assertEqual(len(connection.fetch_calls), 1)
-        self.assertIn("setval", connection.fetch_calls[0][0])
+        setval_calls = [call for call in connection.fetchval_calls if "setval" in call[0]]
+        self.assertEqual(len(setval_calls), 1)
+        self.assertEqual(setval_calls[0][1], (1039,))
+
+    async def test_does_not_reset_sequence_when_unpersisted_ids_may_exist(self):
+        connection = FakeConnection(last_value=1045, is_called=True, max_order_id=1039)
+        await ensure_order_id_sequence(connection)
+
+        setval_calls = [call for call in connection.fetchval_calls if "setval" in call[0]]
+        self.assertEqual(setval_calls, [])
+
+    async def test_advances_sequence_if_existing_value_is_behind_saved_orders(self):
+        connection = FakeConnection(last_value=1020, is_called=True, max_order_id=1039)
+        await ensure_order_id_sequence(connection)
+
+        setval_calls = [call for call in connection.fetchval_calls if "setval" in call[0]]
+        self.assertEqual(len(setval_calls), 1)
+        self.assertEqual(setval_calls[0][1], (1039,))
 
     async def test_allocates_order_id_using_postgres_sequence(self):
         pool = FakePool(1040)
