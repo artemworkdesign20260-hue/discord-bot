@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
 import aiohttp
-from github_atomic_publish import publish_files_atomically
+from github_atomic_publish import publish_files_atomically, generated_project_branch
 from render_deploy import build_render_service_payload, normalize_render_service_response, requires_groq_api_key
 from grox_platform import detect_bot_platform
 from order_limits import reserve_order_slot, release_order_slot
@@ -40,7 +40,13 @@ VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 RENDER_API_KEY = os.getenv("RENDER_API_KEY")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
-GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
+GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip() or "main"
+# Each generated bot gets its own Git branch so a new project cannot redeploy
+# every other Render service watching the generated-projects repository.
+GROX_PROJECTS_BRANCH = (
+    os.getenv("GROX_PROJECTS_BRANCH", "generated-projects").strip().strip("/")
+    or "generated-projects"
+)
 
 # Optional Telegram credentials passed to generated Telegram projects.
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -53,6 +59,8 @@ GENERATED_DISCORD_TOKEN = (
     os.getenv("GROX_BUILDER_DISCORD_TOKEN")
     or os.getenv("BUILDER_DISCORD_TOKEN")
 )
+if GENERATED_DISCORD_TOKEN is not None:
+    GENERATED_DISCORD_TOKEN = GENERATED_DISCORD_TOKEN.strip() or None
 
 # Dedicated database for Grox's own persistent order history.
 # This is deliberately separate from Bot 2's DATABASE_URL.
@@ -276,6 +284,7 @@ class Order:
 
     # Generated software-bot deployment information.
     project_repo_path: str | None = None
+    project_branch: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
 
@@ -3813,7 +3822,8 @@ async def deploy_project_to_render(
     service_name: str,
     root_dir: str,
     extra_env: dict[str, str] | None = None,
-    is_bot2_service: bool = False
+    is_bot2_service: bool = False,
+    project_branch: str | None = None,
 ):
     if not RENDER_API_KEY:
         raise RuntimeError(
@@ -3894,7 +3904,7 @@ async def deploy_project_to_render(
             service_name=service_name,
             owner_id=owner_id,
             repo=repo,
-            branch=GITHUB_BRANCH,
+            branch=project_branch or GITHUB_BRANCH,
             root_dir=root_dir,
             extra_env=extra_env,
             is_bot2_service=is_bot2_service,
@@ -4022,6 +4032,7 @@ async def build_and_deploy_software_bot(
     suffix = uuid.uuid4().hex[:6]
     root_dir = f"generated_projects/order_{order.order_id}_{suffix}"
     service_name = f"grox-order-{order.order_id}-{suffix}"
+    project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
 
     await thread.send("📦 **Публікую перевірені файли в GitHub...**")
 
@@ -4039,10 +4050,12 @@ async def build_and_deploy_software_bot(
                         "X-GitHub-Api-Version": "2022-11-28",
                     },
                     repo,
-                    GITHUB_BRANCH,
+                    project_branch,
                     root_dir,
                     files,
                     f"Grox: publish complete project for order #{order.order_id}",
+                    create_branch_if_missing=True,
+                    base_branch=GITHUB_BRANCH,
                 )
     except Exception as error:
         print(
@@ -4061,6 +4074,7 @@ async def build_and_deploy_software_bot(
     )
 
     order.project_repo_path = root_dir
+    order.project_branch = project_branch
     await save_order(order)
     await thread.send("☁️ **Створюю окремий Render-сервіс...**")
 
@@ -4083,7 +4097,8 @@ async def build_and_deploy_software_bot(
         service_name,
         root_dir,
         extra_env=render_env,
-        is_bot2_service=bot2
+        is_bot2_service=bot2,
+        project_branch=project_branch,
     )
 
     order.render_service_id = render_info.get("id")
