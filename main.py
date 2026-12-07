@@ -2718,9 +2718,14 @@ def validate_generated_project(
                 function = node.func
                 if (
                     isinstance(function, ast.Name)
-                    and function.id in (dangerous_builtin_functions | dangerous_builtin_aliases)
+                    and function.id in dangerous_builtin_functions
                 ):
-                    errors.append(f"У {filename} заборонено виклик небезпечної функції виконання коду.")
+                    errors.append(f"У {filename} заборонено виклик {function.id}().")
+                elif (
+                    isinstance(function, ast.Name)
+                    and function.id in dangerous_builtin_aliases
+                ):
+                    errors.append(f"У {filename} заборонено виклик імпортованої функції виконання коду.")
                 if (
                     isinstance(function, ast.Attribute)
                     and isinstance(function.value, ast.Name)
