@@ -20,7 +20,7 @@ from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
-from runtime_coordination import allocate_order_id, ensure_order_id_sequence
+from runtime_coordination import allocate_order_id
 import asyncpg
 from aiohttp import web
 
@@ -349,7 +349,6 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        await ensure_order_id_sequence(connection)
         restored = await connection.fetchval(
             "SELECT COUNT(*) FROM grox_orders"
         )
