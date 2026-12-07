@@ -275,6 +275,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = "import os\nos.popen('id')\n"
         self.assertTrue(any("os.popen()" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_os_process_function_imported_as_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = "from os import system as run_command\nrun_command('id')\n"
+        self.assertTrue(any("небезпечних функцій запуску процесів" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_os_exec_function_imported_as_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = "from os import execv as replace_process\nreplace_process('/bin/sh', ['sh'])\n"
+        self.assertTrue(any("небезпечних функцій запуску процесів" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_builtins_eval_imported_as_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = "from builtins import eval as evaluate\nevaluate('1 + 1')\n"
+        self.assertTrue(any("небезпечних builtins" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_builtins_exec_through_module_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import builtins as runtime\nruntime.exec('print(1)')\n"
+        self.assertTrue(any("builtins.exec()" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_syntax_error_in_helper_module(self):
         files = self.valid_files()
         files["helpers.py"] = "def broken(:\n"

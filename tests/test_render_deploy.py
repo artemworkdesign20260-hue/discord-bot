@@ -3,6 +3,27 @@ import unittest
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage
 
 
+class RenderCreationOutcomeTests(unittest.TestCase):
+    def test_definitive_client_errors_are_not_ambiguous(self):
+        from render_deploy import render_creation_outcome_uncertain
+        for status in (400, 401, 403, 404, 422):
+            with self.subTest(status=status):
+                self.assertFalse(render_creation_outcome_uncertain(status))
+
+    def test_timeout_rate_limit_and_server_errors_are_ambiguous(self):
+        from render_deploy import render_creation_outcome_uncertain
+        for status in (408, 429, 500, 502, 503):
+            with self.subTest(status=status):
+                self.assertTrue(render_creation_outcome_uncertain(status))
+
+    def test_creation_error_preserves_certainty_flag(self):
+        from render_deploy import RenderServiceCreationError
+        definitive = RenderServiceCreationError("rejected", creation_uncertain=False)
+        ambiguous = RenderServiceCreationError("timeout", creation_uncertain=True)
+        self.assertFalse(definitive.creation_uncertain)
+        self.assertTrue(ambiguous.creation_uncertain)
+
+
 class RenderPayloadTests(unittest.TestCase):
     def valid_args(self):
         return {
