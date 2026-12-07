@@ -1,6 +1,27 @@
 import unittest
 
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage
+
+
+class RenderCreationOutcomeTests(unittest.TestCase):
+    def test_definitive_client_errors_are_not_ambiguous(self):
+        from render_deploy import render_creation_outcome_uncertain
+        for status in (400, 401, 403, 404, 422):
+            with self.subTest(status=status):
+                self.assertFalse(render_creation_outcome_uncertain(status))
+
+    def test_timeout_rate_limit_and_server_errors_are_ambiguous(self):
+        from render_deploy import render_creation_outcome_uncertain
+        for status in (408, 429, 500, 502, 503):
+            with self.subTest(status=status):
+                self.assertTrue(render_creation_outcome_uncertain(status))
+
+    def test_creation_error_preserves_certainty_flag(self):
+        from render_deploy import RenderServiceCreationError
+        definitive = RenderServiceCreationError("rejected", creation_uncertain=False)
+        ambiguous = RenderServiceCreationError("timeout", creation_uncertain=True)
+        self.assertFalse(definitive.creation_uncertain)
+        self.assertTrue(ambiguous.creation_uncertain)
 
 
 class RenderPayloadTests(unittest.TestCase):
@@ -43,7 +64,24 @@ class RenderPayloadTests(unittest.TestCase):
     def test_bot2_uses_health_path(self):
         args = self.valid_args()
         args["is_bot2_service"] = True
+        args["extra_env"]["DATABASE_URL"] = "postgresql://user:password@example/db"
         self.assertEqual(build_render_service_payload(**args)["serviceDetails"]["healthCheckPath"], "/health")
+
+    def test_bot2_requires_dedicated_database_url_in_payload(self):
+        args = self.valid_args()
+        args["is_bot2_service"] = True
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_bot2_storage_validation_requires_persistent_database(self):
+        with self.assertRaises(ValueError):
+            validate_bot2_storage(True, None)
+        with self.assertRaises(ValueError):
+            validate_bot2_storage(True, "   ")
+        validate_bot2_storage(True, "postgresql://user:password@example/db")
+
+    def test_other_discord_bots_do_not_require_database(self):
+        validate_bot2_storage(False, None)
 
     def test_rejects_parent_path(self):
         args = self.valid_args()

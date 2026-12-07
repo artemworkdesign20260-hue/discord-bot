@@ -13,6 +13,19 @@ _ALLOWED_GENERATED_ENV = {
 
 
 
+class RenderServiceCreationError(RuntimeError):
+    """Render creation failure with an explicit service-creation certainty flag."""
+
+    def __init__(self, message: str, *, creation_uncertain: bool):
+        super().__init__(message)
+        self.creation_uncertain = bool(creation_uncertain)
+
+
+def render_creation_outcome_uncertain(status: int) -> bool:
+    """Treat timeouts, rate limits, and server errors as potentially ambiguous."""
+    return status in {408, 429} or status >= 500
+
+
 def normalize_discord_token(value: str | None) -> str | None:
     """Trim accidental whitespace and treat an empty Discord token as missing."""
     if value is None:
@@ -21,6 +34,16 @@ def normalize_discord_token(value: str | None) -> str | None:
         raise TypeError("Discord token must be a string.")
     normalized = value.strip()
     return normalized or None
+
+
+def validate_bot2_storage(is_bot2_service: bool, database_url: str | None) -> None:
+    """Prevent Bot 2 from deploying with ephemeral local-only storage."""
+    if not is_bot2_service:
+        return
+    if not isinstance(database_url, str) or not database_url.strip():
+        raise ValueError(
+            "Bot 2 requires a dedicated persistent PostgreSQL DATABASE_URL."
+        )
 
 
 def build_render_service_payload(
@@ -58,6 +81,8 @@ def build_render_service_payload(
         raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
     if any(not isinstance(value, str) for value in supplied.values()):
         raise ValueError("Усі значення Render env мають бути рядками.")
+    if is_bot2_service and not supplied.get("DATABASE_URL", "").strip():
+        raise ValueError("Для Bot 2 обов'язково потрібна окрема постійна DATABASE_URL.")
 
     env_vars = [{"key": "PORT", "value": "10000"}]
     env_vars.extend(

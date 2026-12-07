@@ -60,5 +60,9 @@ def is_website_project(task: str) -> bool:
     """Identify explicit website requests so Grox can keep its Discord-bot-only scope."""
     return _has_positive_platform_mention(
         task,
-        ("website", "web site", "landing page", "landing", "сайт", "вебсайт", "лендинг"),
+        (
+            "website", "web site", "web app", "web-app", "web application",
+            "web dashboard", "landing page", "landing", "сайт", "вебсайт",
+            "вебзастосунок", "вебдодаток", "веб-додаток", "лендинг",
+        ),
     )

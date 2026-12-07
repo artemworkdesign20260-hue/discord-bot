@@ -106,6 +106,15 @@ class PlatformDetectionTests(unittest.TestCase):
         self.assertFalse(is_website_project("Не роби сайт, потрібен Discord бот"))
         self.assertFalse(is_website_project("Do not create a website"))
 
+    def test_detects_web_application_requests(self):
+        self.assertTrue(is_website_project("Build a web app"))
+        self.assertTrue(is_website_project("Create a вебзастосунок"))
+
+    def test_detects_website_even_when_discord_bot_is_also_requested(self):
+        self.assertTrue(
+            is_website_project("Create a Discord bot and a website dashboard")
+        )
+
     def test_does_not_misclassify_bot_health_endpoint_as_website(self):
         self.assertFalse(is_website_project("Create a Discord bot with an HTTP health endpoint"))
 

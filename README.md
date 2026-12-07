@@ -38,6 +38,7 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | `RENDER_API_KEY` | Create Render services for generated bots |
 | `GROX_BUILDER_DISCORD_TOKEN` | Token for the next generated Discord bot. Each bot must have its own token. After one token is used for a deployment, change this value to the next bot's token in Render Environment and restart Grox before creating another bot. Grox stores only a SHA-256 fingerprint in Neon; the raw token is passed to the generated Render service as an environment variable. |
 | `GROX_BUILDER_GROQ_API_KEY` | Optional separate Groq key for generated bots that explicitly need `GROQ_API_KEY`. Grox never forwards its own `GROQ_API_KEY`; generation stops if a generated project requests this variable and the separate key is missing. |
+| `BOT2_DATABASE_URL` | Dedicated persistent PostgreSQL connection string required only when deploying the special Bot 2. Bot 2 deployment is blocked if this is missing; it is passed to the generated service as `DATABASE_URL`. Do not reuse `GROX_DATABASE_URL`. |
 | `BUILDER_DISCORD_TOKEN` | Legacy fallback for the generated Discord bot token. Avoid this fallback when rotating tokens between generated bots. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Legacy variables only. The current builder rejects Telegram projects and does not pass these credentials to generated services. |
 
@@ -59,7 +60,7 @@ If a required integration is not configured, the corresponding publishing step c
 - `BOT2_DEPLOY_WAIT_SECONDS` — maximum time to verify a generated service's Render deploy and health endpoint (default 600).
 - `BOT2_HEALTH_POLL_INTERVAL` — seconds between Render deploy/health checks (default 15).
 
-The `BOT2_*` and `DATABASE_URL` settings are legacy options for the separate Bot 2 deployment flow; they are not Grox's own order database. The Render deployment helper also rejects unapproved environment-variable names and unsafe project root paths.
+`BOT2_DATABASE_URL` is required for the separate Bot 2 lead-finding project because Render Free local storage is ephemeral. `BOT2_DEPLOY_WAIT_SECONDS` and `BOT2_HEALTH_POLL_INTERVAL` are optional verification settings. These settings are not Grox's own order database. The Render deployment helper also rejects unapproved environment-variable names and unsafe project root paths.
 
 ## Discord setup
 
@@ -83,11 +84,15 @@ Grox ignores messages from every Discord account except the configured owner ID.
 
 ## Grox data persistence
 
-Grox requires a dedicated `GROX_DATABASE_URL` connection string. The application creates its own `grox_orders` table in that database and saves task details, requirement conversations, status, thread IDs, and deployment metadata. Saved records are restored when Grox starts.
+Grox requires a dedicated `GROX_DATABASE_URL` connection string. The database stores task details, requirement conversations, statuses, thread IDs, deployment metadata, and SHA-256 fingerprints of reserved Discord bot tokens. Raw bot tokens are never stored in Neon.
 
-Use a Neon PostgreSQL connection string from the Neon Console. Keep it private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
+**Before connecting a new Neon database**, run `migrations/001_grox_database.sql` in the Neon SQL Editor as the database owner. The migration creates the required tables and order-ID sequence, sets the sequence default, and grants the runtime role its required table/sequence permissions. It is safe to rerun: it never moves an already-used sequence backwards. The script grants access to the production role `grox_runtime`; change that role name in the GRANT statements if your runtime connection uses a different role.
 
-The database preserves task records across restarts. Grox reads the latest order ID without loading the full history into memory, and marks unfinished orders as INTERRUPTED after a restart; it does not automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
+The runtime allocates IDs with PostgreSQL `nextval()` and does not run privileged ALTER TABLE or ALTER SEQUENCE commands during startup. Set `GROX_DATABASE_URL` to the connection string for the runtime role, not the database owner.
+
+Keep the connection string private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
+
+On startup, Grox counts saved records and marks unfinished orders as INTERRUPTED; it does not reload them into active tasks or automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
 
 ## Local syntax check
 

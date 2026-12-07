@@ -1,9 +1,16 @@
 import unittest
 from discord_session import close_http_session
 
-class FakeHTTP:
+class FakeConnector:
     def __init__(self): self.closed = False
-    async def close(self): self.closed = True
+
+class FakeHTTP:
+    def __init__(self):
+        self.closed = False
+        self.connector = FakeConnector()
+    async def close(self):
+        self.closed = True
+        self.connector.closed = True
 
 class FakeClient:
     def __init__(self): self.http = FakeHTTP()
@@ -13,6 +20,13 @@ class DiscordSessionCleanupTests(unittest.IsolatedAsyncioTestCase):
         client = FakeClient()
         self.assertTrue(await close_http_session(client))
         self.assertTrue(client.http.closed)
+
+    async def test_resets_closed_connector_so_next_login_can_recreate_it(self):
+        client = FakeClient()
+        old_connector = client.http.connector
+        self.assertTrue(await close_http_session(client))
+        self.assertTrue(old_connector.closed)
+        self.assertIsNone(client.http.connector)
 
     async def test_missing_http_session_is_safe(self):
         self.assertFalse(await close_http_session(object()))

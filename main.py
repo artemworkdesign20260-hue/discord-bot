@@ -15,7 +15,7 @@ from urllib.parse import quote
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, parse_retry_delay_seconds
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from shutdown_control import wait_or_shutdown
@@ -365,7 +365,7 @@ async def initialize_database():
     interrupted = int(interrupted_result.rsplit(" ", 1)[-1])
 
     print(
-        f"[DATABASE] Neon connected; restored {restored} saved order(s); "
+        f"[DATABASE] Neon connected; found {restored} saved order(s); "
         f"marked {interrupted} interrupted order(s)."
     )
 
@@ -2665,17 +2665,36 @@ def validate_generated_project(
         os_aliases = {"os"}
         getenv_aliases = set()
         environ_aliases = set()
+        dangerous_os_functions = {
+            "system", "popen", "popen2", "popen3", "popen4",
+            "execl", "execle", "execlp", "execlpe", "execv", "execve",
+            "execvp", "execvpe", "spawnl", "spawnle", "spawnlp",
+            "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+            "posix_spawn", "posix_spawnp", "startfile", "fork", "forkpty",
+        }
+        dangerous_builtin_functions = {"eval", "exec", "compile", "__import__"}
+        dangerous_os_aliases = set()
+        dangerous_builtin_aliases = set()
+        builtins_aliases = {"builtins"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "os":
                         os_aliases.add(alias.asname or "os")
+                    elif alias.name == "builtins":
+                        builtins_aliases.add(alias.asname or "builtins")
             elif isinstance(node, ast.ImportFrom) and node.module == "os":
                 for alias in node.names:
                     if alias.name == "getenv":
                         getenv_aliases.add(alias.asname or "getenv")
                     elif alias.name == "environ":
                         environ_aliases.add(alias.asname or "environ")
+                    elif alias.name in dangerous_os_functions:
+                        dangerous_os_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
+                for alias in node.names:
+                    if alias.name in dangerous_builtin_functions:
+                        dangerous_builtin_aliases.add(alias.asname or alias.name)
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -2690,16 +2709,40 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if module == "pickle":
                     errors.append(f"У {filename} заборонено імпорт pickle.")
+                if module == "os" and any(alias.name in dangerous_os_functions for alias in node.names):
+                    errors.append(f"У {filename} заборонено імпорт небезпечних функцій запуску процесів з os.")
+                if module == "builtins" and any(alias.name in dangerous_builtin_functions for alias in node.names):
+                    errors.append(f"У {filename} заборонено імпорт небезпечних builtins для виконання коду.")
 
             if isinstance(node, ast.Call):
                 function = node.func
-                if isinstance(function, ast.Name) and function.id in {"eval", "exec", "__import__"}:
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in dangerous_builtin_functions
+                ):
                     errors.append(f"У {filename} заборонено виклик {function.id}().")
+                elif (
+                    isinstance(function, ast.Name)
+                    and function.id in dangerous_builtin_aliases
+                ):
+                    errors.append(f"У {filename} заборонено виклик імпортованої функції виконання коду.")
+                if (
+                    isinstance(function, ast.Attribute)
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in builtins_aliases
+                    and function.attr in dangerous_builtin_functions
+                ):
+                    errors.append(f"У {filename} заборонено виклик builtins.{function.attr}().")
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in dangerous_os_aliases
+                ):
+                    errors.append(f"У {filename} заборонено виклик імпортованої функції запуску процесів.")
                 if (
                     isinstance(function, ast.Attribute)
                     and isinstance(function.value, ast.Name)
                     and function.value.id in os_aliases
-                    and function.attr in {"system", "popen"}
+                    and function.attr in dangerous_os_functions
                 ):
                     errors.append(
                         f"У {filename} заборонено виклик os.{function.attr}()."
@@ -4138,13 +4181,13 @@ async def deploy_project_to_render(
     project_branch: str | None = None,
 ):
     if not RENDER_API_KEY:
-        raise RuntimeError(
-            "RENDER_API_KEY не налаштований."
+        raise RenderServiceCreationError(
+            "RENDER_API_KEY не налаштований.", creation_uncertain=False
         )
 
     if not GITHUB_REPO:
-        raise RuntimeError(
-            "GITHUB_REPO не налаштований."
+        raise RenderServiceCreationError(
+            "GITHUB_REPO не налаштований.", creation_uncertain=False
         )
 
     repo = validate_github_repo(GITHUB_REPO)
@@ -4156,34 +4199,38 @@ async def deploy_project_to_render(
     }
 
     api_url = "https://api.render.com/v1"
-
     timeout = aiohttp.ClientTimeout(total=120)
 
-    async with aiohttp.ClientSession(
-        timeout=timeout
-    ) as session:
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        # Owner lookup and payload validation happen before the POST, so
+        # failures here are certain: no Render service could have been created.
+        try:
+            async with session.get(
+                f"{api_url}/owners",
+                headers=headers
+            ) as response:
+                owners_body = await response.text()
+                if response.status != 200:
+                    raise RenderServiceCreationError(
+                        f"Render owners request failed HTTP {response.status}; response body omitted.",
+                        creation_uncertain=False,
+                    )
+        except RenderServiceCreationError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            raise RenderServiceCreationError(
+                "Render owners request failed before service creation.",
+                creation_uncertain=False,
+            ) from error
 
-        # Render requires ownerId when creating a service.
-        async with session.get(
-            f"{api_url}/owners",
-            headers=headers
-        ) as response:
-            owners_body = await response.text()
+        try:
+            owners_data = json.loads(owners_body)
+        except json.JSONDecodeError as error:
+            raise RenderServiceCreationError(
+                "Render owners повернув некоректний JSON; відповідь API приховано.",
+                creation_uncertain=False,
+            ) from error
 
-            if response.status != 200:
-                raise RuntimeError(
-                    f"Render owners request failed HTTP {response.status}; response body omitted."
-                )
-
-            try:
-                owners_data = json.loads(owners_body)
-            except json.JSONDecodeError as error:
-                raise RuntimeError(
-                    "Render owners повернув некоректний JSON; відповідь API приховано."
-                ) from error
-
-        # Render API versions/proxies may return either a list directly or
-        # an object containing an owners list. Handle both shapes explicitly.
         if isinstance(owners_data, list):
             owners = owners_data
         elif isinstance(owners_data, dict):
@@ -4192,8 +4239,9 @@ async def deploy_project_to_render(
             owners = []
 
         if not owners or not isinstance(owners[0], dict):
-            raise RuntimeError(
-                "Render API не повернув коректний список owner; відповідь API приховано."
+            raise RenderServiceCreationError(
+                "Render API не повернув коректний список owner; відповідь API приховано.",
+                creation_uncertain=False,
             )
 
         first_owner = owners[0]
@@ -4204,44 +4252,66 @@ async def deploy_project_to_render(
             owner_id = first_owner.get("id")
 
         if not owner_id:
-            raise RuntimeError(
-                "Не вдалося визначити ownerId Render."
+            raise RenderServiceCreationError(
+                "Не вдалося визначити ownerId Render.",
+                creation_uncertain=False,
             )
 
-        repo_url = (
-            f"https://github.com/{repo}.git"
-        )
+        try:
+            payload = build_render_service_payload(
+                service_name=service_name,
+                owner_id=owner_id,
+                repo=repo,
+                branch=project_branch or GITHUB_BRANCH,
+                root_dir=root_dir,
+                extra_env=extra_env,
+                is_bot2_service=is_bot2_service,
+            )
+        except (TypeError, ValueError) as error:
+            raise RenderServiceCreationError(
+                f"Render payload validation failed: {error}",
+                creation_uncertain=False,
+            ) from error
 
-        payload = build_render_service_payload(
-            service_name=service_name,
-            owner_id=owner_id,
-            repo=repo,
-            branch=project_branch or GITHUB_BRANCH,
-            root_dir=root_dir,
-            extra_env=extra_env,
-            is_bot2_service=is_bot2_service,
-        )
+        try:
+            async with session.post(
+                f"{api_url}/services",
+                headers=headers,
+                json=payload
+            ) as response:
+                body = await response.text()
 
-        async with session.post(
-            f"{api_url}/services",
-            headers=headers,
-            json=payload
-        ) as response:
-            body = await response.text()
+                if response.status not in (200, 201):
+                    raise RenderServiceCreationError(
+                        f"Render service creation failed HTTP {response.status}; відповідь API приховано.",
+                        creation_uncertain=render_creation_outcome_uncertain(response.status),
+                    )
 
-            if response.status not in (200, 201):
-                raise RuntimeError(
-                    f"Render service creation failed HTTP {response.status}; відповідь API приховано."
-                )
+                try:
+                    data = json.loads(body)
+                except json.JSONDecodeError as error:
+                    raise RenderServiceCreationError(
+                        "Render service creation повернув некоректний JSON; відповідь API приховано.",
+                        creation_uncertain=True,
+                    ) from error
+        except RenderServiceCreationError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            # The request may have reached Render even if the client did not
+            # receive its response. Keep the token reserved until reconciled.
+            raise RenderServiceCreationError(
+                "Render service creation request ended without a definitive response.",
+                creation_uncertain=True,
+            ) from error
 
-            try:
-                data = json.loads(body)
-            except json.JSONDecodeError as error:
-                raise RuntimeError(
-                    "Render service creation повернув некоректний JSON; відповідь API приховано."
-                ) from error
-
-    return normalize_render_service_response(data, service_name)
+    try:
+        return normalize_render_service_response(data, service_name)
+    except RuntimeError as error:
+        # A successful POST with an unusable response may still have created
+        # a live service; do not release its Discord token automatically.
+        raise RenderServiceCreationError(
+            str(error), creation_uncertain=True
+        ) from error
 
 
 async def build_and_deploy_software_bot(
@@ -4275,6 +4345,18 @@ async def build_and_deploy_software_bot(
 
     bot2 = is_bot2_project(order.task)
     generated_platform = "Discord" if bot2 else detect_bot_platform(order.task)
+
+    try:
+        validate_bot2_storage(bot2, BOT2_DATABASE_URL)
+    except ValueError:
+        await thread.send(
+            "🔒 **Bot 2 потребує окрему постійну базу PostgreSQL.**\n\n"
+            "Зараз BOT2_DATABASE_URL не налаштований. Я зупинив створення до "
+            "генерації, публікації в GitHub і запуску Render, щоб дані бота "
+            "не зникали після перезапуску безкоштовного сервісу. "
+            "Налаштуй окремий BOT2_DATABASE_URL у Render Environment Grox."
+        )
+        return False
 
     if generated_platform != "Discord":
         await thread.send(
@@ -4426,13 +4508,31 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
-    render_info = await deploy_project_to_render(
-        service_name,
-        root_dir,
-        extra_env=render_env,
-        is_bot2_service=bot2,
-        project_branch=project_branch,
-    )
+    try:
+        render_info = await deploy_project_to_render(
+            service_name,
+            root_dir,
+            extra_env=render_env,
+            is_bot2_service=bot2,
+            project_branch=project_branch,
+        )
+    except RenderServiceCreationError as error:
+        if not error.creation_uncertain:
+            try:
+                await release_generated_discord_token(
+                    order.order_id, GENERATED_DISCORD_TOKEN
+                )
+            except Exception as release_error:
+                print(
+                    f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                    "reservation retained for manual review."
+                )
+        else:
+            print(
+                "[RENDER CREATE OUTCOME UNCERTAIN] Discord token reservation retained; "
+                "Render may have created the service."
+            )
+        raise
 
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
@@ -4699,10 +4799,7 @@ async def process_order(
         # PROJECT TYPE DETECTION
         # ====================================================
 
-        website_project = (
-            is_website_project(order.task)
-            and not is_software_bot_project(order.task)
-        )
+        website_project = is_website_project(order.task)
 
         # ====================================================
         # WEBSITE
