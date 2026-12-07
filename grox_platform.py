@@ -1,0 +1,50 @@
+"""Negation-aware platform intent detection for generated software bots."""
+import re
+
+
+def _has_positive_platform_mention(task: str, aliases: tuple[str, ...]) -> bool:
+    """Ignore platform names explicitly negated or excluded in nearby wording."""
+    text = (task or "").casefold()
+    negative_prefix = re.compile(
+        r"(?:\bnot\b|\bno\b|\bwithout\b|\bexclude\w*\b|\bavoid\w*\b|"
+        r"\bне\b|\bбез\b|\bне\s+потріб\w*\b|\bне\s+використов\w*\b)"
+    )
+    negative_suffix = re.compile(
+        r"^(?:\s|[,;:!?-]){0,8}(?:not\b|не\b|не\s+потріб\w*|"
+        r"не\s+використов\w*|не\s+підтримув\w*)"
+    )
+    for alias in aliases:
+        for match in re.finditer(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", text):
+            before = text[max(0, match.start() - 48):match.start()]
+            after = text[match.end():match.end() + 40]
+            if negative_prefix.search(re.split(r"[.;,!?]\s*", before)[-1]):
+                continue
+            if negative_suffix.search(after):
+                continue
+            return True
+    return False
+
+
+def detect_bot_platform(task: str, *, bot2: bool = False) -> str:
+    """Return Discord, Telegram, or generic software intent without negation false positives."""
+    if bot2 or any(
+        re.search(pattern, (task or "").casefold())
+        for pattern in (
+            r"\bbot\s*[-#]?\s*2\b",
+            r"\bбот\s*[-#]?\s*2\b",
+            r"\bsecond\s+discord\s+bot\b",
+            r"\bдругий\s+discord\s+бот\b",
+        )
+    ):
+        return "Discord"
+
+    discord_requested = _has_positive_platform_mention(task, ("discord",))
+    telegram_requested = _has_positive_platform_mention(task, ("telegram", "телеграм"))
+
+    # Mixed positive requests remain unsupported; an excluded Telegram mention
+    # must not override an explicit Discord-only request.
+    if telegram_requested:
+        return "Telegram"
+    if discord_requested:
+        return "Discord"
+    return "Software bot"

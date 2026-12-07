@@ -7,12 +7,16 @@ import random
 import base64
 import json
 import hashlib
+import time
+import signal
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
 import aiohttp
 from github_atomic_publish import publish_files_atomically
 from render_deploy import build_render_service_payload, normalize_render_service_response, requires_groq_api_key
+from grox_platform import detect_bot_platform
+from order_limits import reserve_order_slot, release_order_slot
 import asyncpg
 from aiohttp import web
 
@@ -281,10 +285,10 @@ class Order:
     approval_message_id: int = 0
 
 
-orders: dict[int, Order] = {}
 active_orders: set[int] = set()
+order_tasks: set[asyncio.Task] = set()
 
-# Number of currently open orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
+# Number of currently building orders per client (see MAX_ACTIVE_ORDERS_PER_USER).
 active_clients: dict[int, int] = {}
 
 # Discord bot tokens are reserved by SHA-256 fingerprint in Neon.
@@ -303,6 +307,10 @@ async def initialize_database():
 
     # Neon connection strings include libpq query parameters such as
     # sslmode/channel_binding. asyncpg uses ssl=True instead.
+    if db_pool is not None:
+        await db_pool.close()
+        db_pool = None
+
     database_dsn = GROX_DATABASE_URL.split("?", 1)[0]
     db_pool = await asyncpg.create_pool(
         dsn=database_dsn,
@@ -331,31 +339,24 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        rows = await connection.fetch(
-            "SELECT payload FROM grox_orders ORDER BY order_id"
+        next_order_id = await connection.fetchval(
+            "SELECT COALESCE(MAX(order_id), 1000) FROM grox_orders"
+        )
+        restored = await connection.fetchval(
+            "SELECT COUNT(*) FROM grox_orders"
+        )
+        interrupted_result = await connection.execute(
+            """
+            UPDATE grox_orders
+            SET status = 'INTERRUPTED',
+                payload = jsonb_set(payload, '{status}', to_jsonb('INTERRUPTED'::text), true),
+                updated_at = NOW()
+            WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
+            """
         )
 
-    restored = 0
-    for row in rows:
-        payload = row["payload"]
-        if isinstance(payload, str):
-            payload = json.loads(payload)
-        order = Order(**payload)
-        orders[order.order_id] = order
-        restored += 1
-
-    if orders:
-        next_order_id = max(orders)
-
-    # In-memory Discord listeners/tasks cannot survive a Render restart.
-    # Mark unfinished orders as interrupted instead of leaving them falsely
-    # looking active forever after the process comes back online.
-    interrupted = 0
-    for order in orders.values():
-        if order.status in {"WAITING_TZ", "IN_PROGRESS"}:
-            order.status = "INTERRUPTED"
-            await save_order(order)
-            interrupted += 1
+    next_order_id = int(next_order_id or 1000)
+    interrupted = int(interrupted_result.rsplit(" ", 1)[-1])
 
     print(
         f"[DATABASE] Neon connected; restored {restored} saved order(s); "
@@ -368,6 +369,18 @@ async def close_database():
     if db_pool is not None:
         await db_pool.close()
         db_pool = None
+
+
+async def cancel_order_tasks():
+    """Stop tracked order/follow-up tasks and let their finally blocks persist state."""
+    pending = [task for task in order_tasks if not task.done()]
+    if not pending:
+        return
+    print(f"[SHUTDOWN] Cancelling {len(pending)} active order task(s).")
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    order_tasks.difference_update(pending)
 
 
 async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bool, str]:
@@ -404,26 +417,46 @@ async def save_order(order: Order):
         raise RuntimeError("Grox database is not initialized.")
 
     payload = json.dumps(asdict(order), ensure_ascii=False)
-    async with db_pool.acquire() as connection:
-        await connection.execute(
-            """
-            INSERT INTO grox_orders (
-                order_id, discord_message_id, client_id, status, payload, updated_at
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            async with db_pool.acquire() as connection:
+                await connection.execute(
+                    """
+                    INSERT INTO grox_orders (
+                        order_id, discord_message_id, client_id, status, payload, updated_at
+                    )
+                    VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
+                    ON CONFLICT (order_id) DO UPDATE SET
+                        discord_message_id = EXCLUDED.discord_message_id,
+                        client_id = EXCLUDED.client_id,
+                        status = EXCLUDED.status,
+                        payload = EXCLUDED.payload,
+                        updated_at = NOW()
+                    """,
+                    order.order_id,
+                    order.discord_message_id,
+                    order.client_id,
+                    order.status,
+                    payload,
+                )
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            last_error = error
+            if attempt >= 3:
+                break
+            delay = attempt * 2
+            print(
+                f"[DATABASE] Order save attempt {attempt}/3 failed "
+                f"({type(error).__name__}); retrying in {delay}s."
             )
-            VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
-            ON CONFLICT (order_id) DO UPDATE SET
-                discord_message_id = EXCLUDED.discord_message_id,
-                client_id = EXCLUDED.client_id,
-                status = EXCLUDED.status,
-                payload = EXCLUDED.payload,
-                updated_at = NOW()
-            """,
-            order.order_id,
-            order.discord_message_id,
-            order.client_id,
-            order.status,
-            payload,
-        )
+            await asyncio.sleep(delay)
+
+    raise RuntimeError(
+        f"Не вдалося зберегти замовлення після 3 спроб: {type(last_error).__name__}"
+    )
 
 
 # ============================================================
@@ -441,8 +474,6 @@ def create_order(message: discord.Message):
         client_id=message.author.id,
         client_name=message.author.name,
     )
-
-    orders[order.order_id] = order
 
     print(
         f"[ORDER CREATED] #{order.order_id} "
@@ -734,6 +765,38 @@ def extract_budget(text: str):
 # ============================================================
 
 GROQ_REQUEST_LOCK = asyncio.Lock()
+GROQ_TPM_RESERVATIONS: list[tuple[float, int]] = []
+GROQ_TPM_WINDOW_SECONDS = 60
+
+
+async def reserve_groq_tpm_capacity(tokens: int):
+    """Reserve a conservative rolling 60-second TPM budget before each API attempt."""
+    capacity = max(1, GROQ_TPM_LIMIT - GROQ_TPM_RESERVE)
+    if tokens > capacity:
+        raise RuntimeError(
+            "Один запит до Groq перевищує доступний бюджет TPM навіть без інших запитів."
+        )
+
+    while True:
+        now = time.monotonic()
+        cutoff = now - GROQ_TPM_WINDOW_SECONDS
+        GROQ_TPM_RESERVATIONS[:] = [
+            (timestamp, amount)
+            for timestamp, amount in GROQ_TPM_RESERVATIONS
+            if timestamp > cutoff
+        ]
+        used = sum(amount for _, amount in GROQ_TPM_RESERVATIONS)
+        if used + tokens <= capacity:
+            GROQ_TPM_RESERVATIONS.append((now, tokens))
+            return
+
+        oldest_timestamp = GROQ_TPM_RESERVATIONS[0][0]
+        delay = max(0.1, oldest_timestamp + GROQ_TPM_WINDOW_SECONDS - now + 0.1)
+        print(
+            f"[GROQ] Rolling TPM budget full ({used}/{capacity}); "
+            f"waiting {delay:.1f}s before next request."
+        )
+        await asyncio.sleep(delay)
 
 
 def estimate_groq_prompt_tokens(prompt: str) -> int:
@@ -800,6 +863,11 @@ async def _groq_request_unlocked(
 
     for attempt in range(1, total_attempts + 1):
         try:
+            # Count every retry attempt: failed/413 requests can still consume
+            # provider-side rate budget. Leave the configured reserve for other usage.
+            await reserve_groq_tpm_capacity(
+                estimated_input_tokens + int(payload["max_completion_tokens"])
+            )
             print(
                 f"[GROQ] Attempt {attempt}/{total_attempts} "
                 f"model={GROQ_MODEL} "
@@ -1033,20 +1101,22 @@ FINAL_TZ: ...
     max_continuations = 3
     while generation.get("finish_reason") == "length" and continuation_round < max_continuations:
         continuation_round += 1
-        # Keep the follow-up prompt bounded so continuation calls still fit
-        # within the shared TPM budget, even after several chunks.
-        previous_tail = result[-6000:]
+        # Reuse only a short task excerpt and the end of the partial answer.
+        # Repeating the entire original prompt here doubled the context and
+        # could exhaust the TPM budget before Groq could continue.
+        previous_tail = result[-3500:]
+        task_context = conversation[-2000:]
         continuation_prompt = f"""
-Початкове завдання та правила:
-{prompt}
+Ти продовжуєш відповідь Grox для цього завдання:
+{task_context}
 
-Попередня відповідь була обрізана лімітом токенів.
-Продовж її РІВНО з того місця, де вона обірвалася.
-Не повторюй жодного вже наявного тексту, не починай відповідь заново,
-не додавай пояснень або Markdown-огорож.
-Поверни лише відсутнє продовження, зберігаючи початковий формат READY / QUESTION / FINAL_TZ.
+Попередню відповідь обрізало обмеження токенів.
+Продовж її точно з місця зупинки. Не повторюй уже наявний текст.
+Не починай відповідь заново й не додавай пояснень або Markdown-огорож.
+Зберігай формат READY: YES/NO, QUESTION і FINAL_TZ.
+Поверни лише відсутнє продовження.
 
-КІНЕЦЬ ПОПЕРЕДНЬОЇ ВІДПОВІДІ (її початок уже збережено Grox):
+КІНЕЦЬ ПОПЕРЕДНЬОЇ ВІДПОВІДІ:
 {previous_tail}
 """
         generation = await groq_request(
@@ -1206,9 +1276,11 @@ async def discover_requirements(
                 timeout=CLIENT_TIMEOUT
             )
         except asyncio.TimeoutError:
+            order.status = "EXPIRED"
+            await save_order(order)
             await thread.send(
                 "⏰ Час очікування відповіді минув.\n\n"
-                "Якщо хочете продовжити — створіть нове замовлення."
+                "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове."
             )
             return None
 
@@ -1216,6 +1288,8 @@ async def discover_requirements(
 
         control_action = requirement_control_action(answer)
         if control_action == "cancel":
+            order.status = "CANCELLED"
+            await save_order(order)
             await thread.send(
                 "🛑 **Уточнення зупинено.** Замовлення скасовано; "
                 "це повідомлення не було додане до технічного завдання."
@@ -1250,9 +1324,19 @@ async def discover_requirements(
             )
             continue
 
-        conversation += (
-            f"\n\nКлієнт: {answer}"
+        updated_conversation = (
+            conversation
+            + f"\n\nGrox: {question}"
+            + f"\n\nКлієнт: {answer}"
         )
+        if len(updated_conversation) > MAX_TASK_LENGTH:
+            await thread.send(
+                "❌ Загальний обсяг ТЗ разом з уточненнями перевищив ліміт "
+                f"{MAX_TASK_LENGTH} символів. Скороти відповідь і надішли її ще раз."
+            )
+            continue
+
+        conversation = updated_conversation
         order.task = conversation
         await save_order(order)
 
@@ -2434,23 +2518,6 @@ def is_software_bot_project(task: str) -> bool:
     return is_bot2_project(task) or has_keyword(task, bot_words)
 
 
-def detect_bot_platform(task: str) -> str:
-    # Bot 2 is explicitly Discord-only, even if the description mentions
-    # other platforms while explaining what must NOT be supported.
-    if is_bot2_project(task):
-        return "Discord"
-
-    normalized = task.casefold()
-
-    if any(word in normalized for word in ("telegram", "телеграм")):
-        return "Telegram"
-
-    if "discord" in normalized:
-        return "Discord"
-
-    return "Software bot"
-
-
 def bot2_project_spec() -> str:
     return f"""
 SPECIAL PROJECT: BOT 2 — DISCORD-ONLY LEAD-FINDING BOT
@@ -2504,22 +2571,6 @@ from DISCORD_TOKEN, and never print or commit secrets.
 """
 
 
-# Constructs that a generated customer bot has no legitimate need for.
-# Best-effort static screening: it cannot make LLM-written code "safe",
-# it only blocks the most obvious dangerous patterns before publishing.
-DANGEROUS_CODE_PATTERNS = (
-    (r"\bos\s*\.\s*system\s*\(", "os.system()"),
-    (r"\bsubprocess\b", "subprocess"),
-    (r"(?<![\w.])(?:eval|exec)\s*\(", "eval()/exec()"),
-    (r"__import__\s*\(", "__import__()"),
-    (r"\bpickle\s*\.\s*loads?\s*\(", "pickle.load()"),
-    (
-        r"GITHUB_TOKEN|RENDER_API_KEY|VERCEL_TOKEN",
-        "доступ до секретів Grox",
-    ),
-)
-
-
 def validate_generated_project(
     files: dict[str, str],
     bot2: bool = False,
@@ -2533,71 +2584,213 @@ def validate_generated_project(
             errors.append(f"Відсутній або порожній файл {required}.")
 
     main_code = files.get("main.py", "")
-    if main_code:
+    python_trees = {}
+    forbidden_secrets = {
+        "GITHUB_TOKEN", "RENDER_API_KEY",
+        "VERCEL_TOKEN", "GROX_DATABASE_URL",
+    }
+    secret_literal_patterns = (
+        re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
+        re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}", re.IGNORECASE),
+        re.compile(r"gsk_[A-Za-z0-9]{20,}", re.IGNORECASE),
+        re.compile(r"sk-[A-Za-z0-9]{20,}", re.IGNORECASE),
+        re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}", re.IGNORECASE),
+        re.compile(r"AKIA[0-9A-Z]{16}"),
+        re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9])"),
+        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    )
+
+    # Scan every generated text file, including .env, JSON, and configuration
+    # files, rather than looking for credential literals only in Python.
+    for filename, source in files.items():
+        if isinstance(source, str) and any(
+            pattern.search(source) for pattern in secret_literal_patterns
+        ):
+            errors.append(
+                f"У {filename} знайдено рядок, схожий на секрет або приватний ключ. "
+                "Видали його та використовуй Environment Variables."
+            )
+
+    # Validate every Python file, not just main.py. A syntax error in a helper
+    # module or an obvious committed credential can break/leak the whole app.
+    for filename, source in files.items():
+        if not filename.lower().endswith(".py") or not isinstance(source, str):
+            continue
         try:
-            tree = ast.parse(main_code, filename="generated_main.py")
+            tree = ast.parse(source, filename=filename)
         except SyntaxError as error:
             errors.append(
-                f"Синтаксична помилка main.py: рядок {error.lineno}: {error.msg}."
+                f"Синтаксична помилка {filename}: рядок {error.lineno}: {error.msg}."
             )
-            tree = None
+            continue
+        python_trees[filename] = tree
 
-        # Inspect executable syntax rather than comments or string literals.
-        if tree is not None:
-            forbidden_secrets = {
-                "GITHUB_TOKEN", "RENDER_API_KEY",
-                "VERCEL_TOKEN", "GROX_DATABASE_URL",
-            }
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    modules = {alias.name.split(".", 1)[0] for alias in node.names}
-                    if "subprocess" in modules:
-                        errors.append("У main.py заборонено імпорт subprocess.")
-                    if "pickle" in modules:
-                        errors.append("У main.py заборонено імпорт pickle.")
-                elif isinstance(node, ast.ImportFrom):
-                    module = (node.module or "").split(".", 1)[0]
-                    if module == "subprocess":
-                        errors.append("У main.py заборонено імпорт subprocess.")
-                    if module == "pickle":
-                        errors.append("У main.py заборонено імпорт pickle.")
+        os_aliases = {"os"}
+        getenv_aliases = set()
+        environ_aliases = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "os":
+                        os_aliases.add(alias.asname or "os")
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                for alias in node.names:
+                    if alias.name == "getenv":
+                        getenv_aliases.add(alias.asname or "getenv")
+                    elif alias.name == "environ":
+                        environ_aliases.add(alias.asname or "environ")
 
-                if isinstance(node, ast.Call):
-                    function = node.func
-                    if isinstance(function, ast.Name) and function.id in {"eval", "exec", "__import__"}:
-                        errors.append(f"У main.py заборонено виклик {function.id}().")
-                    if (
-                        isinstance(function, ast.Attribute)
-                        and isinstance(function.value, ast.Name)
-                        and function.value.id == "os"
-                        and function.attr == "system"
-                    ):
-                        errors.append("У main.py заборонено виклик os.system().")
-                    if (
-                        isinstance(function, ast.Attribute)
-                        and isinstance(function.value, ast.Name)
-                        and function.value.id == "subprocess"
-                    ):
-                        errors.append("У main.py заборонено виклики subprocess.")
-                    if (
-                        isinstance(function, ast.Attribute)
-                        and isinstance(function.value, ast.Name)
-                        and function.value.id == "pickle"
-                        and function.attr in {"load", "loads"}
-                    ):
-                        errors.append("У main.py заборонено десеріалізацію через pickle.")
-                    if (
-                        isinstance(function, ast.Attribute)
-                        and isinstance(function.value, ast.Name)
-                        and function.value.id == "os"
-                        and function.attr == "getenv"
-                        and node.args
-                        and isinstance(node.args[0], ast.Constant)
-                        and node.args[0].value in forbidden_secrets
-                    ):
-                        errors.append(
-                            f"У main.py заборонено читати захищену змінну {node.args[0].value}."
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = {alias.name.split(".", 1)[0] for alias in node.names}
+                if "subprocess" in modules:
+                    errors.append(f"У {filename} заборонено імпорт subprocess.")
+                if "pickle" in modules:
+                    errors.append(f"У {filename} заборонено імпорт pickle.")
+            elif isinstance(node, ast.ImportFrom):
+                module = (node.module or "").split(".", 1)[0]
+                if module == "subprocess":
+                    errors.append(f"У {filename} заборонено імпорт subprocess.")
+                if module == "pickle":
+                    errors.append(f"У {filename} заборонено імпорт pickle.")
+
+            if isinstance(node, ast.Call):
+                function = node.func
+                if isinstance(function, ast.Name) and function.id in {"eval", "exec", "__import__"}:
+                    errors.append(f"У {filename} заборонено виклик {function.id}().")
+                if (
+                    isinstance(function, ast.Attribute)
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in os_aliases
+                    and function.attr in {"system", "popen"}
+                ):
+                    errors.append(
+                        f"У {filename} заборонено виклик os.{function.attr}()."
+                    )
+                if (
+                    isinstance(function, ast.Attribute)
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id == "pickle"
+                    and function.attr in {"load", "loads"}
+                ):
+                    errors.append(f"У {filename} заборонено десеріалізацію через pickle.")
+
+                env_key = None
+                if node.args and isinstance(node.args[0], ast.Constant):
+                    env_key = node.args[0].value
+                is_getenv = (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "getenv"
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in os_aliases
+                ) or (
+                    isinstance(function, ast.Name)
+                    and function.id in getenv_aliases
+                )
+                is_environ_get = (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "get"
+                    and (
+                        (
+                            isinstance(function.value, ast.Attribute)
+                            and function.value.attr == "environ"
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id in os_aliases
                         )
+                        or (
+                            isinstance(function.value, ast.Name)
+                            and function.value.id in environ_aliases
+                        )
+                    )
+                )
+                if (is_getenv or is_environ_get) and env_key in forbidden_secrets:
+                    errors.append(
+                        f"У {filename} заборонено читати захищену змінну {env_key}."
+                    )
+
+            if isinstance(node, ast.Subscript):
+                value = node.value
+                is_os_environ = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "environ"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in os_aliases
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in environ_aliases
+                )
+                key = node.slice
+                if (
+                    is_os_environ
+                    and isinstance(key, ast.Constant)
+                    and key.value in forbidden_secrets
+                ):
+                    errors.append(
+                        f"У {filename} заборонено читати захищену змінну {key.value}."
+                    )
+
+    # Check common third-party imports against requirements.txt. This catches
+    # the most frequent "works locally, crashes on Render" missing-package bug.
+    requirement_lines = [
+        line.split("#", 1)[0].strip()
+        for line in files.get("requirements.txt", "").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    declared_distributions = {
+        re.split(r"[<>=!~;\[]", line, maxsplit=1)[0].strip().lower().replace("_", "-")
+        for line in requirement_lines
+    }
+    import_to_distributions = {
+        "aiohttp": {"aiohttp"},
+        "asyncpg": {"asyncpg"},
+        "discord": {"discord.py", "py-cord"},
+        "playwright": {"playwright"},
+        "requests": {"requests"},
+        "httpx": {"httpx"},
+        "PIL": {"pillow"},
+        "yaml": {"pyyaml"},
+        "dotenv": {"python-dotenv"},
+        "bs4": {"beautifulsoup4"},
+        "cv2": {"opencv-python", "opencv-python-headless"},
+        "numpy": {"numpy"},
+        "pandas": {"pandas"},
+        "sqlalchemy": {"sqlalchemy"},
+        "openai": {"openai"},
+        "groq": {"groq"},
+        "fastapi": {"fastapi"},
+        "flask": {"flask"},
+        "aiogram": {"aiogram"},
+        "telethon": {"telethon"},
+        "tweepy": {"tweepy"},
+        "websockets": {"websockets"},
+        "redis": {"redis"},
+        "psycopg": {"psycopg", "psycopg2", "psycopg2-binary"},
+        "psycopg2": {"psycopg2", "psycopg2-binary"},
+        "pymongo": {"pymongo"},
+        "motor": {"motor"},
+        "cryptography": {"cryptography"},
+        "jwt": {"pyjwt"},
+        "apscheduler": {"apscheduler"},
+        "dateutil": {"python-dateutil"},
+        "lxml": {"lxml"},
+        "serial": {"pyserial"},
+        "Crypto": {"pycryptodome"},
+        "sklearn": {"scikit-learn"},
+    }
+    imported_roots = set()
+    for tree in python_trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported_roots.update(alias.name.split(".", 1)[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported_roots.add(node.module.split(".", 1)[0])
+
+    for module_name, distributions in import_to_distributions.items():
+        if module_name in imported_roots and not (distributions & declared_distributions):
+            errors.append(
+                f"Імпорт {module_name} використовується в Python-коді, "
+                "але відповідну залежність не вказано в requirements.txt."
+            )
 
     # Require the Discord runtime dependency only for projects routed to
     # Discord. Telegram and other software projects must not be rejected for
@@ -2645,39 +2838,73 @@ def validate_generated_project(
                 if not imported_discord:
                     errors.append("Discord-проєкт не імпортує бібліотеку discord.py.")
 
+                token_os_aliases = {"os"}
+                token_getenv_aliases = set()
+                token_environ_aliases = set()
+                for candidate in ast.walk(discord_tree):
+                    if isinstance(candidate, ast.Import):
+                        for alias in candidate.names:
+                            if alias.name == "os":
+                                token_os_aliases.add(alias.asname or "os")
+                    elif isinstance(candidate, ast.ImportFrom) and candidate.module == "os":
+                        for alias in candidate.names:
+                            if alias.name == "getenv":
+                                token_getenv_aliases.add(alias.asname or "getenv")
+                            elif alias.name == "environ":
+                                token_environ_aliases.add(alias.asname or "environ")
+
                 def is_discord_token_lookup(node):
                     if isinstance(node, ast.Call) and node.args:
                         function = node.func
-                        if (
+                        first = node.args[0]
+                        is_getenv = (
                             isinstance(function, ast.Attribute)
-                            and isinstance(function.value, ast.Name)
-                            and function.value.id == "os"
                             and function.attr == "getenv"
-                            and isinstance(node.args[0], ast.Constant)
-                            and node.args[0].value == "DISCORD_TOKEN"
-                        ):
-                            return True
-                        if (
+                            and isinstance(function.value, ast.Name)
+                            and function.value.id in token_os_aliases
+                        ) or (
+                            isinstance(function, ast.Name)
+                            and function.id in token_getenv_aliases
+                        )
+                        is_environ_get = (
                             isinstance(function, ast.Attribute)
-                            and isinstance(function.value, ast.Attribute)
-                            and isinstance(function.value.value, ast.Name)
-                            and function.value.value.id == "os"
-                            and function.value.attr == "environ"
                             and function.attr == "get"
-                            and isinstance(node.args[0], ast.Constant)
-                            and node.args[0].value == "DISCORD_TOKEN"
+                            and (
+                                (
+                                    isinstance(function.value, ast.Attribute)
+                                    and function.value.attr == "environ"
+                                    and isinstance(function.value.value, ast.Name)
+                                    and function.value.value.id in token_os_aliases
+                                )
+                                or (
+                                    isinstance(function.value, ast.Name)
+                                    and function.value.id in token_environ_aliases
+                                )
+                            )
+                        )
+                        if (
+                            (is_getenv or is_environ_get)
+                            and isinstance(first, ast.Constant)
+                            and first.value == "DISCORD_TOKEN"
                         ):
                             return True
-                    if (
-                        isinstance(node, ast.Subscript)
-                        and isinstance(node.value, ast.Attribute)
-                        and isinstance(node.value.value, ast.Name)
-                        and node.value.value.id == "os"
-                        and node.value.attr == "environ"
-                        and isinstance(node.slice, ast.Constant)
-                        and node.slice.value == "DISCORD_TOKEN"
-                    ):
-                        return True
+                    if isinstance(node, ast.Subscript):
+                        value = node.value
+                        is_os_environ = (
+                            isinstance(value, ast.Attribute)
+                            and value.attr == "environ"
+                            and isinstance(value.value, ast.Name)
+                            and value.value.id in token_os_aliases
+                        ) or (
+                            isinstance(value, ast.Name)
+                            and value.id in token_environ_aliases
+                        )
+                        if (
+                            is_os_environ
+                            and isinstance(node.slice, ast.Constant)
+                            and node.slice.value == "DISCORD_TOKEN"
+                        ):
+                            return True
                     return False
 
                 if not any(is_discord_token_lookup(node) for node in ast.walk(discord_tree)):
@@ -2722,6 +2949,34 @@ def validate_generated_project(
                 )
                 if not ready_functions or not ready_sets_flag:
                     errors.append("on_ready() не встановлює discord_ready = True після підключення до Gateway.")
+
+                disconnect_functions = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == "on_disconnect"
+                ]
+                disconnect_resets_flag = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is False
+                    for handler in disconnect_functions
+                    for node in ast.walk(handler)
+                )
+                if not disconnect_functions or not disconnect_resets_flag:
+                    errors.append(
+                        "on_disconnect() не скидає discord_ready = False; health endpoint може показувати застарілу готовність."
+                    )
+
+                has_initial_not_ready = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is False
+                    for node in discord_tree.body
+                )
+                if not has_initial_not_ready:
+                    errors.append("discord_ready має початково дорівнювати False до підключення до Gateway.")
 
                 has_root_route = any(
                     isinstance(node, ast.Call)
@@ -2799,6 +3054,7 @@ async def generate_software_project(client_task: str):
 - Не залишай TODO, pass як заміну функціональності або фальшиві кнопки.
 - Проєкт повинен запускатися командою `python main.py`.
 - Створи health HTTP endpoint на `/`, який слухає PORT з environment variable та повертає JSON `{{"status":"ok","discord_ready":true}}` після підключення Discord та `false` до підключення; для Discord true дозволено лише після успішного підключення до Gateway.
+- Для Discord обов'язково ініціалізуй `discord_ready = False` на рівні модуля; у `on_ready()` встановлюй True, а в `on_disconnect()` негайно скидай назад у False, щоб health endpoint не показував застарілу готовність.
 - Для Discord використовуй discord.py та читай токен тільки з DISCORD_TOKEN.
 - Не вставляй секрети в код, README, логи або GitHub.
 - Усі токени/API keys бери з environment variables; не вигадуй їх.
@@ -3084,82 +3340,73 @@ async def generate_software_project(client_task: str):
     return files
 
 
-async def wait_for_bot2_ready(service_url: str, thread: discord.Thread) -> bool:
-    """Wait for the deployed Bot 2 to report that its Discord client is ready."""
-    if not service_url:
-        await thread.send(
-            "⚠️ Render створив сервіс, але не повернув URL. "
-            "Не можу підтвердити готовність Bot 2. Перевір сервіс у Render."
-        )
-        return False
-
-    health_url = service_url.rstrip("/") + "/health"
-    deadline = asyncio.get_running_loop().time() + BOT2_DEPLOY_WAIT_SECONDS
-    last_problem = "Render ще запускає сервіс."
-
-    await thread.send(
-        "⏳ **Очікую запуск Bot 2 у Render та перевіряю підключення до Discord...**"
-    )
-
-    timeout = aiohttp.ClientTimeout(total=25)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        while asyncio.get_running_loop().time() < deadline:
-            try:
-                async with session.get(health_url) as response:
-                    body = await response.text()
-                    if response.status == 200:
-                        try:
-                            payload = json.loads(body)
-                        except json.JSONDecodeError:
-                            payload = {}
-                        if (
-                            isinstance(payload, dict)
-                            and payload.get("status") == "ok"
-                            and payload.get("discord_ready") is True
-                        ):
-                            await thread.send(
-                                "✅ **Bot 2 запущений!** Render health-check підтвердив, "
-                                "що бот підключений і готовий у Discord."
-                            )
-                            return True
-                        last_problem = (
-                            "Health endpoint відповідає, але Discord ще не підтвердив готовність."
-                        )
-                    else:
-                        last_problem = f"Health endpoint повернув HTTP {response.status}."
-            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-                last_problem = f"Очікування Render: {type(error).__name__}."
-
-            await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
-
-    await thread.send(
-        "❌ **Не вдалося підтвердити запуск Bot 2.**\n\n"
-        f"Останній стан: {last_problem}\n"
-        "Код збережений у GitHub, але я НЕ позначаю Bot 2 як готовий. "
-        "Перевір Build/Deploy Logs у Render."
-    )
-    return False
-
-
-
 async def wait_for_generated_service_ready(
     service_url: str,
     thread: discord.Thread,
+    service_id: str | None = None,
     require_discord_ready: bool = False,
+    health_path: str = "/",
 ) -> bool:
-    """Do not report a generated service as complete until its health endpoint responds."""
-    if not service_url:
-        await thread.send("⚠️ Render створив сервіс, але не повернув URL; готовність не підтверджена.")
+    """Require a live Render deploy and a healthy application endpoint."""
+    if health_path not in {"/", "/health"}:
+        raise ValueError("Unsupported generated-service health path.")
+    if not service_url or not service_id or not RENDER_API_KEY:
+        await thread.send(
+            "⚠️ Render створив сервіс без повного набору даних для перевірки "
+            "(service ID, URL або API key). Готовність не підтверджена."
+        )
         return False
 
-    health_url = service_url.rstrip("/") + "/"
+    health_url = service_url.rstrip("/") + health_path
+    deploys_url = (
+        "https://api.render.com/v1/services/"
+        + quote(service_id, safe="")
+        + "/deploys?limit=1"
+    )
+    render_headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
     deadline = asyncio.get_running_loop().time() + BOT2_DEPLOY_WAIT_SECONDS
     last_problem = "Render ще запускає сервіс."
     timeout = aiohttp.ClientTimeout(total=25)
+    terminal_failures = {
+        "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
+    }
 
-    await thread.send("⏳ **Перевіряю запуск створеного сервісу в Render...**")
+    await thread.send("⏳ **Перевіряю статус деплою та запуск створеного сервісу в Render...**")
     async with aiohttp.ClientSession(timeout=timeout) as session:
         while asyncio.get_running_loop().time() < deadline:
+            try:
+                async with session.get(deploys_url, headers=render_headers) as response:
+                    if response.status != 200:
+                        last_problem = f"Render Deploy API повернув HTTP {response.status}."
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
+                    deploy_data = await response.json(content_type=None)
+                    if isinstance(deploy_data, list) and deploy_data:
+                        first = deploy_data[0]
+                        deploy = first.get("deploy", first) if isinstance(first, dict) else {}
+                    elif isinstance(deploy_data, dict):
+                        deploy = deploy_data.get("deploy", deploy_data)
+                    else:
+                        deploy = {}
+                    deploy_status = deploy.get("status") if isinstance(deploy, dict) else None
+                    if deploy_status in terminal_failures:
+                        await thread.send(
+                            "❌ **Render повідомив про невдалий деплой.**\n\n"
+                            f"Статус: {deploy_status}. Код проєкту збережено в GitHub; "
+                            "я не позначаю бота як готового. Сервіс автоматично не видаляю."
+                        )
+                        return False
+                    if deploy_status != "live":
+                        last_problem = (
+                            f"Render deploy status: {deploy_status or 'невідомий'}."
+                        )
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
+            except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
+                last_problem = f"Перевірка Render Deploy API: {type(error).__name__}."
+                await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                continue
+
             try:
                 async with session.get(health_url) as response:
                     body = await response.text()
@@ -3169,15 +3416,22 @@ async def wait_for_generated_service_ready(
                         except json.JSONDecodeError:
                             payload = {}
                         healthy = isinstance(payload, dict) and payload.get("status") == "ok"
-                        discord_ok = (not require_discord_ready) or (isinstance(payload, dict) and payload.get("discord_ready") is True)
+                        discord_ok = (
+                            not require_discord_ready
+                            or (isinstance(payload, dict) and payload.get("discord_ready") is True)
+                        )
                         if healthy and discord_ok:
-                            await thread.send("✅ **Render health-check успішний. Сервіс відповідає та готовий.**")
+                            await thread.send(
+                                "✅ **Render deploy має статус live, health-check успішний, "
+                                "Discord готовий.**"
+                            )
                             return True
-                        last_problem = "Health endpoint відповідає, але сервіс або Discord ще не готовий."
+                        last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
                     else:
                         last_problem = f"Health endpoint повернув HTTP {response.status}."
             except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-                last_problem = f"Очікування Render: {type(error).__name__}."
+                last_problem = f"Очікування health endpoint: {type(error).__name__}."
+
             await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
 
     await thread.send(
@@ -3752,9 +4006,15 @@ async def build_and_deploy_software_bot(
     await save_order(order)
 
     if bot2:
-        # A successful Render API response only means that the service was
-        # created. It does NOT prove the Discord bot is connected.
-        ready = await wait_for_bot2_ready(order.deployment_url, thread)
+        # Use the same Render deploy-state check as every other generated bot;
+        # Bot 2 exposes its health payload at /health rather than /.
+        ready = await wait_for_generated_service_ready(
+            order.deployment_url,
+            thread,
+            service_id=order.render_service_id,
+            require_discord_ready=True,
+            health_path="/health",
+        )
         if not ready:
             return False
         await thread.send(
@@ -3767,6 +4027,7 @@ async def build_and_deploy_software_bot(
     ready = await wait_for_generated_service_ready(
         order.deployment_url,
         thread,
+        service_id=order.render_service_id,
         require_discord_ready=(generated_platform == "Discord"),
     )
     if not ready:
@@ -3796,16 +4057,25 @@ async def process_order(
     if message.author.id != GROX_OWNER_ID:
         return
 
-    if message.id in active_orders:
-        return
+    # Capacity and duplicate checks were completed synchronously in
+    # on_message before this task was scheduled.
+    # Do not reject this message merely because its slot is already reserved.
+    # Capacity was reserved synchronously in on_message before this task
+    # was scheduled, so simultaneous Discord messages cannot overbook slots.
+    active_orders.add(message.id)
+    active_slot_released = False
 
-    active_orders.add(
-        message.id
-    )
-
-    active_clients[message.author.id] = (
-        active_clients.get(message.author.id, 0) + 1
-    )
+    def release_active_client_slot():
+        nonlocal active_slot_released
+        if active_slot_released:
+            return
+        release_order_slot(
+            message.id,
+            message.author.id,
+            active_orders,
+            active_clients,
+        )
+        active_slot_released = True
 
     try:
         # ====================================================
@@ -3943,12 +4213,20 @@ async def process_order(
         )
 
         if not final_task:
-            order.status = "ERROR"
+            if order.status not in {"CANCELLED", "EXPIRED"}:
+                order.status = "ERROR"
             await save_order(order)
             return
 
         if len(final_task) > MAX_TASK_LENGTH:
-            final_task = final_task[:MAX_TASK_LENGTH]
+            await thread.send(
+                "⚠️ Фінальне ТЗ перевищило дозволений обсяг. Я не обрізатиму його "
+                "автоматично, щоб не втратити важливі вимоги. Скороти початковий опис "
+                "і створи нове замовлення."
+            )
+            order.status = "ERROR"
+            await save_order(order)
+            return
 
         order.task = final_task
         await save_order(order)
@@ -4159,6 +4437,10 @@ async def process_order(
         # POST-DELIVERY CLIENT CONVERSATION
         # ====================================================
 
+        # Free capacity before the optional follow-up chat, which may wait 24h.
+        release_active_client_slot()
+        active_orders.discard(message.id)
+
         await post_delivery_conversation(
             order,
             thread
@@ -4168,7 +4450,7 @@ async def process_order(
         # Do not leave a failed order marked WAITING_TZ or IN_PROGRESS.
         # Completed/expired/unsupported orders keep their terminal status.
         if "order" in locals() and order.status not in {
-            "COMPLETED", "ERROR", "EXPIRED", "QA_FAILED",
+            "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED",
             "UNSUPPORTED", "INTERRUPTED",
         }:
             order.status = "ERROR"
@@ -4205,6 +4487,16 @@ async def process_order(
 
     finally:
         if "order" in locals():
+            current_task = asyncio.current_task()
+            if (
+                current_task is not None
+                and current_task.cancelling()
+                and order.status not in {
+                    "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
+                    "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
+                }
+            ):
+                order.status = "INTERRUPTED"
             try:
                 await save_order(order)
             except Exception as persist_error:
@@ -4217,12 +4509,7 @@ async def process_order(
             message.id
         )
 
-        remaining = active_clients.get(message.author.id, 1) - 1
-
-        if remaining > 0:
-            active_clients[message.author.id] = remaining
-        else:
-            active_clients.pop(message.author.id, None)
+        release_active_client_slot()
 
 
 # ============================================================
@@ -4327,13 +4614,19 @@ async def on_message(
     ):
         return
 
-    if message.id in active_orders:
+    # Reserve synchronously before scheduling process_order. This helper
+    # performs the duplicate and capacity checks without yielding to another
+    # event-loop task, preventing simultaneous messages from overbooking.
+    reservation = reserve_order_slot(
+        message.id,
+        message.author.id,
+        active_orders,
+        active_clients,
+        MAX_ACTIVE_ORDERS_PER_USER,
+    )
+    if reservation == "duplicate":
         return
-
-    if (
-        active_clients.get(message.author.id, 0)
-        >= MAX_ACTIVE_ORDERS_PER_USER
-    ):
+    if reservation == "limit":
         try:
             await message.reply(
                 f"⏳ У вас уже відкрито максимум замовлень "
@@ -4350,11 +4643,12 @@ async def on_message(
         f"message_length={len(message.content)}"
     )
 
-    asyncio.create_task(
-        process_order(
-            message
-        )
+    task = asyncio.create_task(
+        process_order(message),
+        name=f"grox-order-{message.id}",
     )
+    order_tasks.add(task)
+    task.add_done_callback(order_tasks.discard)
 
 
 # ============================================================
@@ -4375,13 +4669,29 @@ async def health_handler(request):
 
 
 async def readiness_handler(request):
-    payload = {
-        "status": "ok" if discord_ready else "starting",
-        "discord_ready": discord_ready,
-    }
+    database_ready = False
+    if db_pool is not None:
+        try:
+            async with db_pool.acquire() as connection:
+                await connection.fetchval("SELECT 1")
+            database_ready = True
+        except Exception as error:
+            print(f"[READINESS] Database check failed: {type(error).__name__}")
+
+    if not discord_ready or not database_ready:
+        status = "starting" if not discord_ready else "database_unavailable"
+        return web.json_response(
+            {
+                "status": status,
+                "discord_ready": discord_ready,
+                "database_ready": database_ready,
+            },
+            status=503,
+        )
+
     return web.json_response(
-        payload,
-        status=200 if discord_ready else 503,
+        {"status": "ok", "discord_ready": True, "database_ready": True},
+        status=200,
     )
 
 
@@ -4448,7 +4758,40 @@ async def main():
     attempt = 0
 
     try:
-        await initialize_database()
+        # Render sends SIGTERM during deploys. Close the Discord client so the
+        # normal finally block can clean up HTTP and database resources.
+        try:
+            asyncio.get_running_loop().add_signal_handler(
+                signal.SIGTERM,
+                lambda: asyncio.create_task(bot.close()),
+            )
+        except (NotImplementedError, RuntimeError):
+            pass
+
+        # Neon may be waking from autosuspend or briefly unavailable during
+        # maintenance. Retry startup instead of exiting on the first failure.
+        database_ready = False
+        for db_attempt in range(1, 11):
+            try:
+                await initialize_database()
+                database_ready = True
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                delay = min(60, 5 * (2 ** min(db_attempt - 1, 4)))
+                print(
+                    f"[DATABASE] Startup attempt {db_attempt}/10 failed "
+                    f"({type(error).__name__}). Retry in {delay}s."
+                )
+                if db_attempt < 10:
+                    await asyncio.sleep(delay)
+        if not database_ready:
+            raise RuntimeError("Neon did not become available after 10 startup attempts.")
+        if bot.is_closed():
+            print("[SHUTDOWN] Stop requested during database startup.")
+            return
+
         while True:
             attempt += 1
             discord_ready = False
@@ -4520,6 +4863,7 @@ async def main():
 
     finally:
         discord_ready = False
+        await cancel_order_tasks()
         if not bot.is_closed():
             await bot.close()
         await health_runner.cleanup()

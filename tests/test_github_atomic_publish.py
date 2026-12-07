@@ -43,6 +43,14 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("../outside", {"main.py": "bad"})
 
+    def test_rejects_dot_only_project_root(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries(".", {"main.py": "bad"})
+
+    def test_rejects_dot_only_filename(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries("generated/order_1_x", {".": "bad"})
+
 class FakeResponse:
     def __init__(self, status, payload):
         import json
