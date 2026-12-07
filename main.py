@@ -3483,6 +3483,8 @@ def validate_generated_project(
 
 async def generate_software_project(client_task: str):
     bot2 = is_bot2_project(client_task)
+    if is_website_project(client_task):
+        raise RuntimeError("Grox створює лише Discord-ботів; запит на сайт або вебзастосунок відхилено.")
     platform = "Discord" if bot2 else detect_bot_platform(client_task)
     if platform != "Discord":
         raise RuntimeError("Grox зараз підтримує автоматичне створення лише Discord-ботів.")

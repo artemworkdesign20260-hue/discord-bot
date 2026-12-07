@@ -75,7 +75,8 @@ async def generate_discord_project(client_task, groq_request, validate_project,
                                    bot2, special_requirements, max_task_length):
     rules = """
 Створи лише повний файл main.py для робочого Discord-бота на discord.py.
-Код завершений, самодостатній і компактний (до 220 рядків).
+Код завершений, самодостатній і компактний (орієнтир до 200 рядків).
+Імпортуй asyncio, os, discord та aiohttp.web лише за потреби.
 Токен лише через os.getenv("DISCORD_TOKEN"), не виводь секрети.
 Використовуй discord.Intents.default(); вмикай message_content=True лише
 коли читаєш message.content; передай intents у commands.Bot.
@@ -92,8 +93,8 @@ async main(): AppRunner, TCPSite(runner,"0.0.0.0",PORT), await site.start(),
 Поверни лише Python-код без пояснень і Markdown fences.
 """
     # Keep prompt + completion within the configured rolling TPM budget.
-    task_limit = min(int(max_task_length), 5000)
-    special_limit = 2500 if bot2 else 500
+    task_limit = min(int(max_task_length), 3500 if bot2 else 5000)
+    special_limit = 4500 if bot2 else 500
     prompt = (rules + "\nТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task[:task_limit]
               + "\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + (special_requirements or "")[:special_limit])
     errors = []
