@@ -4,7 +4,7 @@ on:
   push:
     branches: ["fix/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "fix/**"]
 
 jobs:
   generated-project-tests:

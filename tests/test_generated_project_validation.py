@@ -35,6 +35,11 @@ async def on_ready():
     global discord_ready
     discord_ready = True
 
+@bot.event
+async def on_disconnect():
+    global discord_ready
+    discord_ready = False
+
 async def health_handler(request):
     return {"status": "ok", "discord_ready": discord_ready}
 
@@ -72,6 +77,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace('os.getenv("DISCORD_TOKEN")', '"placeholder"')
         self.assertTrue(any("DISCORD_TOKEN" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_accepts_aliased_os_for_discord_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import os\n", "import os as operating_system\n").replace('os.getenv("DISCORD_TOKEN")', 'operating_system.getenv("DISCORD_TOKEN")')
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_accepts_imported_getenv_for_discord_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import os\n", "from os import getenv as read_env\n").replace('os.getenv("DISCORD_TOKEN")', 'read_env("DISCORD_TOKEN")')
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
     def test_rejects_project_without_gateway_start(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace('bot.run(os.getenv("DISCORD_TOKEN"))', 'print("not started")')
@@ -93,6 +108,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace("    discord_ready = True\n", "    print('connected')\n")
         self.assertTrue(any("on_ready()" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_on_disconnect_without_resetting_readiness(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("    discord_ready = False\n\nasync def health_handler", "    print('disconnected')\n\nasync def health_handler")
+        self.assertTrue(any("on_disconnect()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_readiness_flag_without_initial_false(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("discord_ready = False\n", "discord_ready = True\n", 1)
+        self.assertTrue(any("початково дорівнювати False" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_missing_root_health_route(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace('app.router.add_get("/", health_handler)\n', "")
@@ -107,6 +132,52 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = "def broken(:\n"
         self.assertTrue(any("Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_subprocess_import(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import subprocess\n"
+        self.assertTrue(any("subprocess" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_dynamic_eval(self):
+        files = self.valid_files()
+        files["helpers.py"] = "result = eval('1 + 1')\n"
+        self.assertTrue(any("eval()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_os_popen(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import os\nos.popen('id')\n"
+        self.assertTrue(any("os.popen()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_syntax_error_in_helper_module(self):
+        files = self.valid_files()
+        files["helpers.py"] = "def broken(:\n"
+        self.assertTrue(any("helpers.py" in error and "Синтаксична помилка" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_missing_common_import_dependency(self):
+        files = self.valid_files()
+        files["main.py"] += "\nimport requests\n"
+        files["requirements.txt"] = "discord.py\n"
+        self.assertTrue(any("requests" in error and "requirements.txt" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_accepts_version_pinned_dependencies(self):
+        files = self.valid_files()
+        files["requirements.txt"] = "discord.py==2.5.0\naiohttp>=3.9\n"
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_rejects_secret_access_through_environ_get_in_helper(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
+        self.assertTrue(any("GITHUB_TOKEN" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_hardcoded_groq_key_pattern(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
+        self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_hardcoded_secret_in_env_file(self):
+        files = self.valid_files()
+        files[".env"] = "GROQ_API_KEY=gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+        self.assertTrue(any("секрет" in error and ".env" in error for error in validate_generated_project(files, require_discord=True)))
 
 
 if __name__ == "__main__":

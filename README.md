@@ -1,6 +1,8 @@
 # Grox — private AI developer assistant
 
-Grox is a private Discord assistant for one configured owner. It is not a public client-order or freelance bot.
+Grox is an owner-only Discord assistant for one configured owner. It is not a public client-order or freelance bot.
+
+**Repository visibility is separate from runtime access:** the GitHub repositories may be public even though the running Grox bot ignores everyone except the configured owner. Do not store credentials, tokens, private data, or customer secrets in these repositories. Change repository visibility only after checking the Render GitHub integration and deployment access.
 
 ## What it does
 
@@ -38,7 +40,7 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | `GROX_BUILDER_DISCORD_TOKEN` | Token for the next generated Discord bot. Each bot must have its own token. After one token is used for a deployment, change this value to the next bot's token in Render Environment and restart Grox before creating another bot. Grox stores only a SHA-256 fingerprint in Neon; the raw token is passed to the generated Render service as an environment variable. |
 | `GROX_BUILDER_GROQ_API_KEY` | Optional separate Groq key for generated bots that explicitly need `GROQ_API_KEY`. Grox never forwards its own `GROQ_API_KEY`; generation stops if a generated project requests this variable and the separate key is missing. |
 | `BUILDER_DISCORD_TOKEN` | Legacy fallback for the generated Discord bot token. Avoid this fallback when rotating tokens between generated bots. |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Optional Telegram credentials passed only to generated Telegram projects |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Legacy variables only. The current builder rejects Telegram projects and does not pass these credentials to generated services. |
 
 If a required integration is not configured, the corresponding publishing step cannot run.
 
@@ -46,13 +48,18 @@ If a required integration is not configured, the corresponding publishing step c
 
 - `GROQ_MODEL` — defaults to `openai/gpt-oss-120b`.
 - `GROQ_RETRIES` — retry count for temporary Groq failures (default 4).
+- `GROQ_TPM_LIMIT` — conservative rolling 60-second token budget (default 8000).
+- `GROQ_TPM_RESERVE` — tokens kept free for other workspace usage (default 700).
+- `GROQ_MIN_COMPLETION_TOKENS` — minimum allowed completion reservation (default 256).
 - `CLIENT_TIMEOUT` — seconds to wait for an owner reply (default 600).
 - `MAX_REQUIREMENT_ROUNDS` — maximum clarification rounds (default 3).
 - `MAX_TASK_LENGTH` — maximum task/message size (default 12000).
-- `MAX_WEBSITE_FIX_ATTEMPTS` — website QA/fix attempts (default 4).
+- Website QA/fix attempts are currently fixed at 4 in code; `MAX_WEBSITE_FIX_ATTEMPTS` is not read from Environment.
 - `POST_DELIVERY_TIMEOUT` — follow-up window in seconds (default 86400).
 - `MAX_ACTIVE_ORDERS_PER_USER` — maximum simultaneous tasks (default 3).
 - `PORT` — health server port (default 10000).
+- `BOT2_DEPLOY_WAIT_SECONDS` — maximum time to verify a generated service's Render deploy and health endpoint (default 600).
+- `BOT2_HEALTH_POLL_INTERVAL` — seconds between Render deploy/health checks (default 15).
 
 The `BOT2_*` and `DATABASE_URL` settings are legacy options for the separate Bot 2 deployment flow; they are not Grox's own order database. The Render deployment helper also rejects unapproved environment-variable names and unsafe project root paths.
 
@@ -72,7 +79,8 @@ Grox ignores messages from every Discord account except the configured owner ID.
 - Build command: `pip install -r requirements.txt && playwright install chromium`
 - Start command: `python main.py`
 - Liveness endpoints: `/` and `/healthz`
-- Readiness endpoint: `/readyz`
+- Readiness endpoint: `/readyz` (requires both Discord Gateway readiness and a successful Neon `SELECT 1`).
+- Generated bot delivery requires Render's latest deploy status to be `live`, followed by a successful application health check and `discord_ready: true`.
 
 ## Grox data persistence
 
@@ -80,7 +88,7 @@ Grox requires a dedicated `GROX_DATABASE_URL` connection string. The application
 
 Use a Neon PostgreSQL connection string from the Neon Console. Keep it private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
 
-The database preserves the task record across restarts; it does not automatically resume a generation process that was interrupted while Grox was offline. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
+The database preserves task records across restarts. Grox reads the latest order ID without loading the full history into memory, and marks unfinished orders as INTERRUPTED after a restart; it does not automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
 
 ## Local syntax check
 
