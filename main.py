@@ -3464,6 +3464,7 @@ def validate_generated_project(
                     )
                 if missing_runtime_checks:
                     errors.append(
+                        "main() має запускати Discord Gateway; Health HTTP server. "
                         "Не виконано вимоги каркаса запуску: "
                         + "; ".join(missing_runtime_checks)
                     )
