@@ -287,7 +287,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_process_execution_through_aliased_os_module(self):
         files = self.valid_files()
-        files["helpers.py"] = "import os as runtime\\nruntime.execv('/bin/sh', ['sh'])\\n"
+        files["helpers.py"] = "import os as runtime\nruntime.execv('/bin/sh', ['sh'])\n"
         self.assertTrue(any("os.execv()" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_builtins_eval_imported_as_alias(self):
