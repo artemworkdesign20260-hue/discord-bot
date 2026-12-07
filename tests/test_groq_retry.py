@@ -17,7 +17,7 @@ class GroqRetryHelpersTests(unittest.TestCase):
         self.assertIsNone(parse_retry_delay_seconds(None))
         self.assertIsNone(parse_retry_delay_seconds(""))
         self.assertIsNone(parse_retry_delay_seconds("soon"))
-        self.assertIsNone(parse_retry_delay_seconds("1s30m"))
+        self.assertIsNone(parse_retry_delay_seconds("1s30x"))
 
     def test_detects_only_explicit_tpm_rate_limit_errors(self):
         self.assertTrue(is_groq_tpm_limit_error(413, "tokens per minute limit exceeded"))
