@@ -126,7 +126,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_health_payload_without_gateway_flag(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace('"discord_ready": discord_ready', '"connected": True')
-        self.assertTrue(any("прапорець discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
+        self.assertTrue(any("фактичний прапорець discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_syntax_error(self):
         files = self.valid_files()
@@ -202,7 +202,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'app.router.add_get("/", health_handler)',
             'app.router.add_get("/", other_handler)\n\ndef other_handler(request):\n    return {"status": "ok"}',
         )
-        self.assertTrue(any("кореневий health endpoint" in error for error in validate_generated_project(files, require_discord=True)))
+        self.assertTrue(any("кореневого маршруту" in error for error in validate_generated_project(files, require_discord=True)))
 
 if __name__ == "__main__":
     unittest.main()
