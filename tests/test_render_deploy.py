@@ -1,6 +1,6 @@
 import unittest
 
-from render_deploy import build_render_service_payload, normalize_render_service_response, requires_groq_api_key
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key
 
 
 class RenderPayloadTests(unittest.TestCase):
@@ -13,6 +13,19 @@ class RenderPayloadTests(unittest.TestCase):
             "root_dir": "generated_projects/order_1001_ab12cd",
             "extra_env": {"DISCORD_TOKEN": "unique-discord-token"},
         }
+
+
+    def test_normalizes_whitespace_around_discord_token(self):
+        self.assertEqual(normalize_discord_token("  token-value\\n"), "token-value")
+
+    def test_empty_or_whitespace_discord_token_is_missing(self):
+        self.assertIsNone(normalize_discord_token(None))
+        self.assertIsNone(normalize_discord_token(""))
+        self.assertIsNone(normalize_discord_token("  \\n  "))
+
+    def test_rejects_non_string_discord_token(self):
+        with self.assertRaises(TypeError):
+            normalize_discord_token(123)
 
     def test_builds_expected_python_web_service_payload(self):
         payload = build_render_service_payload(**self.valid_args())
