@@ -1,6 +1,6 @@
 import unittest
 
-from grox_platform import detect_bot_platform
+from grox_platform import detect_bot_platform, is_website_project
 
 
 class PlatformDetectionTests(unittest.TestCase):
@@ -39,6 +39,18 @@ class PlatformDetectionTests(unittest.TestCase):
             detect_bot_platform("Bot 2: Discord bot, do not add Telegram."),
             "Discord",
         )
+
+
+    def test_detects_website_requests(self):
+        self.assertTrue(is_website_project("Зроби мені сайт"))
+        self.assertTrue(is_website_project("Create a landing page"))
+
+    def test_ignores_negated_website_mentions(self):
+        self.assertFalse(is_website_project("Не роби сайт, потрібен Discord бот"))
+        self.assertFalse(is_website_project("Do not create a website"))
+
+    def test_does_not_misclassify_bot_health_endpoint_as_website(self):
+        self.assertFalse(is_website_project("Create a Discord bot with an HTTP health endpoint"))
 
     def test_generic_bot_without_platform(self):
         self.assertEqual(detect_bot_platform("Створи програмного бота."), "Software bot")
