@@ -3208,15 +3208,36 @@ def validate_generated_project(
                     for function in main_functions
                     for node in ast.walk(function)
                 )
+                def is_gateway_start_call(node):
+                    return (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "start"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in bot_variable_names
+                        and bool(node.args)
+                        and passes_discord_token(node.args[0])
+                    )
+
+                async_main_functions = [
+                    function for function in main_functions
+                    if isinstance(function, ast.AsyncFunctionDef)
+                ]
                 gateway_starts_from_main = any(
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in {"run", "start"}
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id in bot_variable_names
-                    and bool(node.args)
-                    and passes_discord_token(node.args[0])
-                    for function in main_functions
+                    (
+                        isinstance(node, ast.Await)
+                        and (
+                            is_gateway_start_call(node.value)
+                            or any(is_gateway_start_call(child) for child in ast.walk(node.value))
+                        )
+                    )
+                    or (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "create_task"
+                        and any(is_gateway_start_call(child) for child in ast.walk(node))
+                    )
+                    for function in async_main_functions
                     for node in ast.walk(function)
                 )
                 main_is_invoked = False
@@ -3235,6 +3256,7 @@ def validate_generated_project(
                 if (
                     not health_server_functions
                     or not starts_health_from_main
+                    or not async_main_functions
                     or not gateway_starts_from_main
                     or not main_is_invoked
                 ):
