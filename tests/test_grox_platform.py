@@ -52,6 +52,19 @@ class PlatformDetectionTests(unittest.TestCase):
     def test_does_not_misclassify_bot_health_endpoint_as_website(self):
         self.assertFalse(is_website_project("Create a Discord bot with an HTTP health endpoint"))
 
+
+    def test_whatsapp_is_rejected_even_when_discord_is_also_requested(self):
+        self.assertEqual(
+            detect_bot_platform("Create a Discord bot with WhatsApp integration"),
+            "WhatsApp",
+        )
+
+    def test_negated_whatsapp_does_not_override_discord(self):
+        self.assertEqual(
+            detect_bot_platform("Create a Discord bot without WhatsApp"),
+            "Discord",
+        )
+
     def test_generic_bot_without_platform(self):
         self.assertEqual(detect_bot_platform("Створи програмного бота."), "Software bot")
 
