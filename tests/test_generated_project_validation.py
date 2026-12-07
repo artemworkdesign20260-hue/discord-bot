@@ -100,7 +100,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_project_without_gateway_start(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace('bot.run(os.getenv("DISCORD_TOKEN"))', 'print("not started")')
+        files["main.py"] = files["main.py"].replace('await bot.start(os.getenv("DISCORD_TOKEN"))', 'print("not started")')
         self.assertTrue(any("Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_project_without_readiness_handler(self):
@@ -230,8 +230,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_gateway_start_with_a_different_token(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'bot.run(os.getenv("DISCORD_TOKEN"))',
-            'token = os.getenv("DISCORD_TOKEN")\nbot.run("another-token")',
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'token = os.getenv("DISCORD_TOKEN")' + chr(10) + '    await bot.start("another-token")',
         )
         self.assertTrue(any("саме з DISCORD_TOKEN" in error for error in validate_generated_project(files, require_discord=True)))
 
