@@ -34,6 +34,25 @@ class PlatformDetectionTests(unittest.TestCase):
             "Telegram",
         )
 
+    def test_telegram_is_rejected_even_for_bot_two_shortcut(self):
+        self.assertEqual(
+            detect_bot_platform("Bot 2: Discord bot with Telegram integration"),
+            "Telegram",
+        )
+        self.assertEqual(
+            detect_bot_platform(
+                "Bot 2: Discord bot with Telegram integration",
+                bot2=True,
+            ),
+            "Telegram",
+        )
+
+    def test_negated_telegram_does_not_override_bot_two(self):
+        self.assertEqual(
+            detect_bot_platform("Bot 2: Discord bot without Telegram", bot2=True),
+            "Discord",
+        )
+
     def test_bot_two_is_discord_only_even_with_telegram_mention(self):
         self.assertEqual(
             detect_bot_platform("Bot 2: Discord bot, do not add Telegram."),
