@@ -1,0 +1,91 @@
+"""Infer a least-privilege Discord OAuth permission integer from generated bot code."""
+
+import ast
+
+
+PERMISSION_BITS = {
+    "add_reactions": 1 << 6,
+    "kick_members": 1 << 1,
+    "ban_members": 1 << 2,
+    "manage_channels": 1 << 4,
+    "manage_guild": 1 << 5,
+    "view_audit_log": 1 << 7,
+    "view_channel": 1 << 10,
+    "send_messages": 1 << 11,
+    "manage_messages": 1 << 13,
+    "embed_links": 1 << 14,
+    "attach_files": 1 << 15,
+    "read_message_history": 1 << 16,
+    "manage_roles": 1 << 28,
+    "manage_webhooks": 1 << 29,
+    "create_public_threads": 1 << 36,
+    "send_messages_in_threads": 1 << 38,
+    "moderate_members": 1 << 40,
+}
+
+BASE_PERMISSION_NAMES = (
+    "view_channel",
+    "send_messages",
+    "read_message_history",
+)
+
+CALL_PERMISSION_MAP = {
+    "purge": ("manage_messages",),
+    "kick": ("kick_members",),
+    "ban": ("ban_members",),
+    "timeout": ("moderate_members",),
+    "add_roles": ("manage_roles",),
+    "remove_roles": ("manage_roles",),
+    "create_role": ("manage_roles",),
+    "create_text_channel": ("manage_channels",),
+    "create_voice_channel": ("manage_channels",),
+    "create_category": ("manage_channels",),
+    "create_webhook": ("manage_webhooks",),
+    "delete_webhook": ("manage_webhooks",),
+    "edit_webhook": ("manage_webhooks",),
+    "audit_logs": ("view_audit_log",),
+    "create_thread": ("create_public_threads", "send_messages_in_threads"),
+    "create_public_thread": ("create_public_threads", "send_messages_in_threads"),
+    "add_reaction": ("add_reactions",),
+}
+
+
+def infer_invite_permissions(files: dict[str, str]) -> int:
+    """Return baseline messaging rights plus only permissions evidenced by code."""
+    source = files.get("main.py", "")
+    try:
+        tree = ast.parse(source, filename="generated_main.py")
+    except (SyntaxError, TypeError):
+        return sum(PERMISSION_BITS[name] for name in BASE_PERMISSION_NAMES)
+
+    permission_names = set(BASE_PERMISSION_NAMES)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            function = node.func
+            function_name = (
+                function.attr if isinstance(function, ast.Attribute)
+                else function.id if isinstance(function, ast.Name)
+                else ""
+            )
+
+            permission_names.update(CALL_PERMISSION_MAP.get(function_name, ()))
+
+            if function_name in {"has_permissions", "has_guild_permissions", "default_permissions"}:
+                for keyword in node.keywords:
+                    if keyword.arg in PERMISSION_BITS and not (
+                        isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is False
+                    ):
+                        permission_names.add(keyword.arg)
+
+            if function_name == "send" and any(keyword.arg == "file" for keyword in node.keywords):
+                permission_names.add("attach_files")
+
+        if isinstance(node, ast.Attribute) and node.attr == "Embed":
+            permission_names.add("embed_links")
+        if isinstance(node, ast.Attribute) and node.attr == "File":
+            permission_names.add("attach_files")
+
+    # Never infer or grant Administrator automatically.
+    return sum(PERMISSION_BITS[name] for name in permission_names)
