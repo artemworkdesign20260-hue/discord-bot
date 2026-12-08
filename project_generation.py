@@ -66,7 +66,8 @@ def _readme(task, requirements):
         "- DISCORD_TOKEN — обов'язковий токен Discord-бота.\n"
         "- PORT — необов'язковий порт health endpoint, типово 10000.\n\n"
         "## Health check\n\n"
-        "GET / повертає JSON зі статусом процесу та discord_ready.\n\n"
+        "GET / повертає status, discord_ready, фактичний bot_id та guild_count.\n"
+        "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
         "## Залежності\n\n" + deps
         + "\n## Технічне завдання\n\n" + task[:4000] + "\n"
     )
@@ -93,7 +94,9 @@ async on_ready через @bot.event має виконувати саме так
 Прапорець commands_synced не скидай в on_disconnect: після reconnect не синхронізуй
 команди повторно в тому самому процесі.
 async on_disconnect через @bot.event скидає discord_ready=False.
-aiohttp health handler на "/" повертає JSON зі status="ok" і discord_ready.
+aiohttp health handler на "/" повертає JSON зі status="ok", discord_ready,
+bot_id (фактичний bot.user.id або None до Gateway-ready) та
+guild_count (len(bot.guilds)). Не підставляй вигадані ID чи кількість серверів.
 ОБОВ'ЯЗКОВИЙ КАРКАС ЗАПУСКУ — відтвори саме цю структуру, не замінюй
 її альтернативними способами:
 PORT = int(os.getenv("PORT", "10000"))

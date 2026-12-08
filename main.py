@@ -3428,6 +3428,45 @@ def validate_generated_project(
                         "у зареєстрованому обробнику кореневого маршруту."
                     )
 
+                health_handler_nodes = [
+                    node for handler in root_health_handlers for node in ast.walk(handler)
+                ]
+                has_bot_identity = any(
+                    isinstance(node, ast.Attribute)
+                    and node.attr == "id"
+                    and isinstance(node.value, ast.Attribute)
+                    and node.value.attr == "user"
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id in bot_variable_names
+                    for node in health_handler_nodes
+                ) and any(
+                    isinstance(node, ast.Constant) and node.value == "bot_id"
+                    for handler in root_health_handlers for node in ast.walk(handler)
+                )
+                has_guild_count = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "len"
+                    and node.args
+                    and isinstance(node.args[0], ast.Attribute)
+                    and node.args[0].attr == "guilds"
+                    and isinstance(node.args[0].value, ast.Name)
+                    and node.args[0].value.id in bot_variable_names
+                    for node in health_handler_nodes
+                ) and any(
+                    isinstance(node, ast.Constant) and node.value == "guild_count"
+                    for handler in root_health_handlers for node in ast.walk(handler)
+                )
+                if not has_bot_identity:
+                    errors.append(
+                        "Health endpoint має повертати bot_id з фактичного bot.user.id."
+                    )
+                if not has_guild_count:
+                    errors.append(
+                        "Health endpoint має повертати guild_count з len(bot.guilds), "
+                        "щоб перевірити фактичне встановлення бота на сервер."
+                    )
+
                 health_server_functions = set()
                 for function in ast.walk(discord_tree):
                     if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -3686,12 +3725,45 @@ async def wait_for_generated_service_ready(
                             or (isinstance(payload, dict) and payload.get("discord_ready") is True)
                         )
                         if healthy and discord_ok:
-                            await thread.send(
-                                "✅ **Render deploy має статус live, health-check успішний, "
-                                "Discord готовий.**"
-                            )
-                            return True
-                        last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
+                            bot_id = payload.get("bot_id") if isinstance(payload, dict) else None
+                            guild_count = payload.get("guild_count") if isinstance(payload, dict) else None
+                            if (
+                                require_discord_ready
+                                and (
+                                    not isinstance(bot_id, int)
+                                    or isinstance(bot_id, bool)
+                                    or not isinstance(guild_count, int)
+                                    or isinstance(guild_count, bool)
+                                    or guild_count < 0
+                                )
+                            ):
+                                last_problem = (
+                                    "Discord підключений, але health endpoint не повернув "
+                                    "коректні bot_id та guild_count. Готовність не підтверджена."
+                                )
+                            elif require_discord_ready and guild_count == 0:
+                                invite_url = (
+                                    "https://discord.com/oauth2/authorize?client_id="
+                                    + str(bot_id)
+                                    + "&scope=bot%20applications.commands&permissions=0"
+                                )
+                                await thread.send(
+                                    "⚠️ **Бот підключився до Discord, але ще не доданий "
+                                    "на жоден сервер.**\n"
+                                    + "ID бота: " + str(bot_id) + "\n"
+                                    + "Запроси його на свій сервер: " + invite_url + "\n"
+                                    + "Після запрошення Grox повторно перевірить guild_count. "
+                                    + "Поки що замовлення НЕ позначається повністю готовим."
+                                )
+                                last_problem = "Бот ще не доданий на Discord-сервер (guild_count=0)."
+                            else:
+                                await thread.send(
+                                    "✅ **Render deploy live, Discord Gateway готовий, "
+                                    "ідентичність бота підтверджена, бот є щонайменше на одному сервері.**"
+                                )
+                                return True
+                        else:
+                            last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
                     else:
                         last_problem = f"Health endpoint повернув HTTP {response.status}."
             except (aiohttp.ClientError, asyncio.TimeoutError) as error:
