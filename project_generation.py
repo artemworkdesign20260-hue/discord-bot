@@ -98,7 +98,7 @@ await sync_guild_commands(guild), щоб команди реєструвалис
 якщо синхронізація наявних серверів завершилася помилкою.
 async on_disconnect через @bot.event скидає discord_ready=False.
 aiohttp health handler на "/" повертає web.json_response(...) зі status="ok", discord_ready,
-bot_id (фактичний bot.user.id або None до Gateway-ready) та
+bot_id як числовий JSON integer (bot.user.id або None до Gateway-ready; не str) та
 guild_count (len(bot.guilds)). Не підставляй вигадані ID чи кількість серверів.
 ОБОВ'ЯЗКОВИЙ КАРКАС ЗАПУСКУ — відтвори саме цю структуру, не замінюй
 її альтернативними способами:
