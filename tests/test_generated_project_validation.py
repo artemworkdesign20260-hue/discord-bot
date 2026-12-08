@@ -193,8 +193,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "discord_ready = False",
             "discord_ready = False" + chr(10) + "commands_synced = False",
         ).replace(
-            "    global discord_ready" + chr(10) + "    discord_ready = True",
-            "    global discord_ready, commands_synced" + chr(10)
+            "    for guild in bot.guilds:" + chr(10)
+            + "        await sync_guild_commands(guild)" + chr(10)
+            + "    discord_ready = True",
+            "    for guild in bot.guilds:" + chr(10)
+            + "        await sync_guild_commands(guild)" + chr(10)
             + "    if not commands_synced:" + chr(10)
             + "        await bot.tree.sync()" + chr(10)
             + "        commands_synced = True" + chr(10)
