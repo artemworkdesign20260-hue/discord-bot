@@ -1,0 +1,53 @@
+import unittest
+
+from discord_invite_permissions import infer_invite_permissions
+
+
+class DiscordInvitePermissionTests(unittest.TestCase):
+    def test_minimal_bot_gets_only_basic_channel_permissions(self):
+        permissions = infer_invite_permissions({"main.py": "import discord\nbot = object()\n"})
+        self.assertEqual(permissions, 68608)
+        self.assertEqual(permissions & (1 << 3), 0)  # Administrator
+
+    def test_moderation_commands_get_only_the_permissions_they_use(self):
+        source = """
+import discord
+from discord import app_commands
+
+@bot.tree.command()
+@app_commands.checks.has_permissions(manage_messages=True)
+async def clear(interaction):
+    await interaction.channel.purge(limit=10)
+
+@bot.tree.command()
+@app_commands.checks.has_permissions(kick_members=True)
+async def kick(interaction, member):
+    await member.kick()
+
+@bot.tree.command()
+@app_commands.checks.has_permissions(ban_members=True)
+async def ban(interaction, member):
+    await member.ban()
+
+embed = discord.Embed(title="Info")
+"""
+        permissions = infer_invite_permissions({"main.py": source})
+        self.assertEqual(permissions, 93190)
+        self.assertEqual(permissions & (1 << 3), 0)  # Administrator
+
+    def test_add_reaction_permission_is_included_when_used(self):
+        permissions = infer_invite_permissions({"main.py": "await message.add_reaction('✅')"})
+        self.assertEqual(permissions, 68608 + 64)
+
+    def test_thread_and_role_operations_are_detected(self):
+        source = """
+await channel.create_thread(name="topic")
+await member.add_roles(role)
+"""
+        permissions = infer_invite_permissions({"main.py": source})
+        expected = 68608 + (1 << 28) + (1 << 36) + (1 << 38)
+        self.assertEqual(permissions, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
