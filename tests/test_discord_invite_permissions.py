@@ -49,5 +49,11 @@ await member.add_roles(role)
         self.assertEqual(permissions, expected)
 
 
+    
+    def test_manual_guild_permission_checks_are_detected(self):
+        source = "if not interaction.user.guild_permissions.manage_messages: pass"
+        permissions = infer_invite_permissions({"main.py": source})
+        self.assertEqual(permissions, 68608 + 8192)
+
 if __name__ == "__main__":
     unittest.main()
