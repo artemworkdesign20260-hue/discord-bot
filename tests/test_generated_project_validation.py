@@ -44,7 +44,12 @@ async def on_disconnect():
     discord_ready = False
 
 async def health_handler(request):
-    return {"status": "ok", "discord_ready": discord_ready}
+    return {
+        "status": "ok",
+        "discord_ready": discord_ready,
+        "bot_id": bot.user.id if bot.user else None,
+        "guild_count": len(bot.guilds),
+    }
 
 async def start_health_server():
     app = web.Application()
@@ -185,6 +190,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             + "    discord_ready = True",
         )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_rejects_health_endpoint_without_bot_identity(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '"bot_id": bot.user.id if bot.user else None,',
+            "",
+        )
+        self.assertTrue(any("bot_id" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_health_endpoint_without_guild_count(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '"guild_count": len(bot.guilds),',
+            "",
+        )
+        self.assertTrue(any("guild_count" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_health_server_bound_to_localhost(self):
         files = self.valid_files()
