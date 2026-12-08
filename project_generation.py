@@ -2,18 +2,37 @@
 import ast
 
 def _extract_python(raw):
+    """Extract Python without dropping valid module-level code before imports."""
     value = (raw or "").strip()
     if value.startswith(chr(96) * 3):
         lines = value.splitlines()[1:]
         if lines and lines[-1].strip() == chr(96) * 3:
             lines = lines[:-1]
         value = "\n".join(lines).strip()
-    if not value.startswith(("import ", "from ")):
-        lines = value.splitlines()
-        for index, line in enumerate(lines):
-            if line.startswith(("import ", "from ")):
-                value = "\n".join(lines[index:]).strip()
-                break
+
+    # Generated modules may legitimately begin with constants, assignments,
+    # docstrings, or comments before their imports. Preserve the whole source
+    # whenever it is already valid Python.
+    try:
+        ast.parse(value, filename="main.py")
+        return value
+    except SyntaxError:
+        pass
+
+    # Recover from a short natural-language preamble only when the suffix
+    # beginning at an import is itself a complete, parseable Python module.
+    lines = value.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(("import ", "from ")):
+            candidate = "\n".join(lines[index:]).strip()
+            try:
+                ast.parse(candidate, filename="main.py")
+            except SyntaxError:
+                continue
+            return candidate
+
+    # Let the normal validation path report the actual syntax error. Never
+    # silently discard a valid prefix or return a guessed/truncated program.
     return value
 
 def _requirements(source):
