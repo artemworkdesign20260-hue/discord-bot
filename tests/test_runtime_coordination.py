@@ -2,7 +2,7 @@ import ast
 import unittest
 from pathlib import Path
 
-from runtime_coordination import allocate_order_id, ensure_order_id_sequence
+from runtime_coordination import allocate_order_id, ensure_order_id_sequence, validate_order_id_sequence
 
 
 class FakeConnection:
@@ -78,7 +78,18 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
 
 
     
-    async def test_main_database_startup_ensures_order_sequence(self):
+    
+    async def test_validates_migrated_sequence_without_ddl(self):
+        connection = FakeConnection(last_value=1049, is_called=True, max_order_id=1049)
+        await validate_order_id_sequence(connection)
+        self.assertEqual(connection.execute_calls, [])
+
+    async def test_rejects_sequence_behind_saved_orders(self):
+        connection = FakeConnection(last_value=1040, is_called=True, max_order_id=1049)
+        with self.assertRaisesRegex(RuntimeError, "sequence is behind"):
+            await validate_order_id_sequence(connection)
+
+    async def test_main_database_startup_validates_order_sequence(self):
         main_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(main_path.read_text(encoding="utf-8"))
         initializer = next(
@@ -90,7 +101,7 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
             isinstance(node, ast.Await)
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Name)
-            and node.value.func.id == "ensure_order_id_sequence"
+            and node.value.func.id == "validate_order_id_sequence"
             for node in ast.walk(initializer)
         ))
 
