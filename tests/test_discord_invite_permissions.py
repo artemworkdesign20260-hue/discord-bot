@@ -29,10 +29,10 @@ async def kick(interaction, member):
 async def ban(interaction, member):
     await member.ban()
 
+await message.add_reaction("✅")
 embed = discord.Embed(title="Info")
 """
         permissions = infer_invite_permissions({"main.py": source})
-        await message.add_reaction("✅")
         self.assertEqual(permissions, 93254)
         self.assertEqual(permissions & (1 << 3), 0)  # Administrator
 
