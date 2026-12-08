@@ -32,7 +32,8 @@ async def ban(interaction, member):
 embed = discord.Embed(title="Info")
 """
         permissions = infer_invite_permissions({"main.py": source})
-        self.assertEqual(permissions, 93190)
+        await message.add_reaction("✅")
+        self.assertEqual(permissions, 93254)
         self.assertEqual(permissions & (1 << 3), 0)  # Administrator
 
     def test_add_reaction_permission_is_included_when_used(self):
