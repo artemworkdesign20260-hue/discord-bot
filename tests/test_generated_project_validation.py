@@ -465,5 +465,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
 
+    
+    def test_rejects_stringified_bot_identity(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "bot.user.id if bot.user else None",
+            "str(bot.user.id) if bot.user else None",
+        )
+        self.assertTrue(any("JSON integer" in error for error in validate_generated_project(files, require_discord=True)))
+
 if __name__ == "__main__":
     unittest.main()
