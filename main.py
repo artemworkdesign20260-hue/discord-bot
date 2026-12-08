@@ -3670,6 +3670,7 @@ async def wait_for_generated_service_ready(
     render_headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
     deadline = asyncio.get_running_loop().time() + BOT2_DEPLOY_WAIT_SECONDS
     last_problem = "Render ще запускає сервіс."
+    invite_prompt_sent = False
     timeout = aiohttp.ClientTimeout(total=25)
     terminal_failures = {
         "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
@@ -3747,14 +3748,16 @@ async def wait_for_generated_service_ready(
                                     + str(bot_id)
                                     + "&scope=bot%20applications.commands&permissions=0"
                                 )
-                                await thread.send(
-                                    "⚠️ **Бот підключився до Discord, але ще не доданий "
-                                    "на жоден сервер.**\n"
-                                    + "ID бота: " + str(bot_id) + "\n"
-                                    + "Запроси його на свій сервер: " + invite_url + "\n"
-                                    + "Після запрошення Grox повторно перевірить guild_count. "
-                                    + "Поки що замовлення НЕ позначається повністю готовим."
-                                )
+                                if not invite_prompt_sent:
+                                    await thread.send(
+                                        "⚠️ **Бот підключився до Discord, але ще не доданий "
+                                        "на жоден сервер.**\n"
+                                        + "ID бота: " + str(bot_id) + "\n"
+                                        + "Запроси його на свій сервер: " + invite_url + "\n"
+                                        + "Після запрошення Grox повторно перевірить guild_count. "
+                                        + "Поки що замовлення НЕ позначається повністю готовим."
+                                    )
+                                    invite_prompt_sent = True
                                 last_problem = "Бот ще не доданий на Discord-сервер (guild_count=0)."
                             else:
                                 await thread.send(
