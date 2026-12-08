@@ -92,7 +92,7 @@ The runtime allocates IDs with PostgreSQL `nextval()` and does not run privilege
 
 Keep the connection string private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
 
-On startup, Grox counts saved records and marks unfinished orders as INTERRUPTED; it does not reload them into active tasks or automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
+On startup, Grox validates that the owner-run migration created an order-ID sequence that is not behind saved records, counts saved records, and marks unfinished orders as INTERRUPTED. The runtime role performs no privileged ALTER operations; if the sequence is missing or behind, startup stops with instructions to rerun the migration. Grox does not reload interrupted orders into active tasks or automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
 
 ## Local syntax check
 
