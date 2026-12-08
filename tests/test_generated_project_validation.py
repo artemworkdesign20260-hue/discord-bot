@@ -33,10 +33,21 @@ intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
 discord_ready = False
 
+async def sync_guild_commands(guild):
+    bot.tree.copy_global_to(guild=guild)
+    synced = await bot.tree.sync(guild=guild)
+    return len(synced)
+
 @bot.event
 async def on_ready():
     global discord_ready
+    for guild in bot.guilds:
+        await sync_guild_commands(guild)
     discord_ready = True
+
+@bot.event
+async def on_guild_join(guild):
+    await sync_guild_commands(guild)
 
 @bot.event
 async def on_disconnect():
@@ -409,6 +420,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'app.router.add_get("/", other_handler)\n\ndef other_handler(request):\n    return {"status": "ok"}',
         )
         self.assertTrue(any("кореневого маршруту" in error for error in validate_generated_project(files, require_discord=True)))
+
+    
+    def test_rejects_global_only_slash_command_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "bot.tree.copy_global_to(guild=guild)",
+            "pass",
+        ).replace(
+            "synced = await bot.tree.sync(guild=guild)",
+            "synced = await bot.tree.sync()",
+        )
+        self.assertTrue(any("sync(guild=guild)" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_missing_guild_join_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "@bot.event\\nasync def on_guild_join(guild):\\n    await sync_guild_commands(guild)\\n",
+            "",
+        )
+        self.assertTrue(any("on_guild_join()" in error for error in validate_generated_project(files, require_discord=True)))
 
 if __name__ == "__main__":
     unittest.main()
