@@ -3358,27 +3358,35 @@ def validate_generated_project(
                         "і виконувати await bot.tree.sync(guild=guild)."
                     )
 
+                ready_handlers_for_sync = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, ast.AsyncFunctionDef)
+                    and node.name == "on_ready"
+                ]
                 ready_syncs_guilds = any(
                     isinstance(node, ast.For)
                     and isinstance(node.iter, ast.Attribute)
                     and node.iter.attr == "guilds"
-                    and isinstance(node.iter.value, ast.Name)
-                    and node.iter.value.id in bot_variable_names
                     and any(
                         isinstance(child, ast.Call)
                         and isinstance(child.func, ast.Name)
                         and child.func.id == "sync_guild_commands"
                         for child in ast.walk(node)
                     )
-                    for handler in ready_functions
+                    for handler in ready_handlers_for_sync
                     for node in ast.walk(handler)
                 )
                 guild_join_handlers = [
                     node for node in ast.walk(discord_tree)
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_guild_join"
-                    and is_registered_discord_event(node)
                 ]
+                guild_join_registered = any(
+                    isinstance(decorator, ast.Attribute)
+                    and decorator.attr == "event"
+                    for handler in guild_join_handlers
+                    for decorator in handler.decorator_list
+                )
                 guild_join_syncs = any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
@@ -3391,7 +3399,7 @@ def validate_generated_project(
                         "on_ready() має синхронізувати slash-команди для кожного "
                         "наявного Discord-сервера."
                     )
-                if not guild_join_handlers or not guild_join_syncs:
+                if not guild_join_handlers or not guild_join_registered or not guild_join_syncs:
                     errors.append(
                         "on_guild_join() має одразу синхронізувати slash-команди "
                         "на новому сервері."
