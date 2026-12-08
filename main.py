@@ -3388,9 +3388,10 @@ def validate_generated_project(
                     for decorator in handler.decorator_list
                 )
                 guild_join_syncs = any(
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == "sync_guild_commands"
+                    isinstance(node, ast.Await)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "sync_guild_commands"
                     for handler in guild_join_handlers
                     for node in ast.walk(handler)
                 )
@@ -3399,6 +3400,39 @@ def validate_generated_project(
                         "on_ready() має синхронізувати slash-команди для кожного "
                         "наявного Discord-сервера."
                     )
+                else:
+                    for handler in ready_handlers_for_sync:
+                        sync_loop_lines = [
+                            node.lineno for node in ast.walk(handler)
+                            if isinstance(node, ast.For)
+                            and isinstance(node.iter, ast.Attribute)
+                            and node.iter.attr == "guilds"
+                            and any(
+                                isinstance(child, ast.Call)
+                                and isinstance(child.func, ast.Name)
+                                and child.func.id == "sync_guild_commands"
+                                for child in ast.walk(node)
+                            )
+                        ]
+                        ready_true_lines = [
+                            node.lineno for node in ast.walk(handler)
+                            if isinstance(node, ast.Assign)
+                            and any(
+                                isinstance(target, ast.Name)
+                                and target.id == "discord_ready"
+                                for target in node.targets
+                            )
+                            and isinstance(node.value, ast.Constant)
+                            and node.value.value is True
+                        ]
+                        if sync_loop_lines and ready_true_lines and not all(
+                            line > max(sync_loop_lines) for line in ready_true_lines
+                        ):
+                            errors.append(
+                                "on_ready() не може встановлювати discord_ready=True "
+                                "до завершення синхронізації команд у всіх серверах."
+                            )
+                            break
                 if not guild_join_handlers or not guild_join_registered or not guild_join_syncs:
                     errors.append(
                         "on_guild_join() має одразу синхронізувати slash-команди "
@@ -3504,6 +3538,23 @@ def validate_generated_project(
                     errors.append(
                         "Health endpoint не повертає фактичний прапорець discord_ready зі status=ok "
                         "у зареєстрованому обробнику кореневого маршруту."
+                    )
+
+                has_json_response = any(
+                    isinstance(node, ast.Call)
+                    and (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id == "json_response"
+                        or isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "json_response"
+                    )
+                    for handler in root_health_handlers
+                    for node in ast.walk(handler)
+                )
+                if not has_json_response:
+                    errors.append(
+                        "Health handler має повертати web.json_response(...), "
+                        "а не звичайний dict, щоб aiohttp віддав коректний HTTP JSON."
                     )
 
                 health_handler_nodes = [
