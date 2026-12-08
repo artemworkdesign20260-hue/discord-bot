@@ -8,19 +8,19 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         responses = [
             {
                 "content": (
-                    "import os\\n"
-                    "import asyncio\\n"
-                    "import discord\\n"
-                    "from discord.ext import commands\\n"
-                    "from aiohttp import web\\n"
+                    "import os\n"
+                    "import asyncio\n"
+                    "import discord\n"
+                    "from discord.ext import commands\n"
+                    "from aiohttp import web\n"
                     "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
                 ),
                 "finish_reason": "length",
             },
             {
                 "content": (
-                    "@bot.event\\n"
-                    "async def on_ready():\\n"
+                    "@bot.event\n"
+                    "async def on_ready():\n"
                     "    print('ready')"
                 ),
                 "finish_reason": "stop",
@@ -42,8 +42,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(len(calls), 2)
-        self.assertIn("\\n@bot.event", files["main.py"])
-        self.assertNotIn("\\\\n@bot.event", files["main.py"])
+        self.assertIn("\n@bot.event", files["main.py"])
+        self.assertNotIn("\\\n@bot.event", files["main.py"])
 
 
 if __name__ == "__main__":
