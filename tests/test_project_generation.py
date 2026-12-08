@@ -43,7 +43,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(calls), 2)
         self.assertIn("\n@bot.event", files["main.py"])
-        self.assertNotIn("\\\n@bot.event", files["main.py"])
+        self.assertNotIn("\\n@bot.event", files["main.py"])
 
 
 if __name__ == "__main__":
