@@ -439,7 +439,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_missing_guild_join_sync(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "@bot.event\\nasync def on_guild_join(guild):\\n    await sync_guild_commands(guild)\\n",
+            "@bot.event\nasync def on_guild_join(guild):\n    await sync_guild_commands(guild)\n",
             "",
         )
         self.assertTrue(any("on_guild_join()" in error for error in validate_generated_project(files, require_discord=True)))
