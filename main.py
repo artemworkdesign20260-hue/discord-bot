@@ -3327,6 +3327,76 @@ def validate_generated_project(
                         "оголошувати global discord_ready і скидати його в False."
                     )
 
+                # Slash commands must be copied and synchronized per guild.
+                # A global-only sync can leave commands unavailable immediately
+                # after installation, and on_ready alone misses later guild joins.
+                guild_sync_helpers = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, ast.AsyncFunctionDef)
+                    and node.name == "sync_guild_commands"
+                ]
+                helper_has_copy = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "copy_global_to"
+                    and any(keyword.arg == "guild" for keyword in node.keywords)
+                    for helper in guild_sync_helpers
+                    for node in ast.walk(helper)
+                )
+                helper_has_guild_sync = any(
+                    isinstance(node, ast.Await)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Attribute)
+                    and node.value.func.attr == "sync"
+                    and any(keyword.arg == "guild" for keyword in node.value.keywords)
+                    for helper in guild_sync_helpers
+                    for node in ast.walk(helper)
+                )
+                if not guild_sync_helpers or not helper_has_copy or not helper_has_guild_sync:
+                    errors.append(
+                        "Discord-бот має копіювати глобальні slash-команди в guild "
+                        "і виконувати await bot.tree.sync(guild=guild)."
+                    )
+
+                ready_syncs_guilds = any(
+                    isinstance(node, ast.For)
+                    and isinstance(node.iter, ast.Attribute)
+                    and node.iter.attr == "guilds"
+                    and isinstance(node.iter.value, ast.Name)
+                    and node.iter.value.id in bot_variable_names
+                    and any(
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Name)
+                        and child.func.id == "sync_guild_commands"
+                        for child in ast.walk(node)
+                    )
+                    for handler in ready_functions
+                    for node in ast.walk(handler)
+                )
+                guild_join_handlers = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, ast.AsyncFunctionDef)
+                    and node.name == "on_guild_join"
+                    and is_registered_discord_event(node)
+                ]
+                guild_join_syncs = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "sync_guild_commands"
+                    for handler in guild_join_handlers
+                    for node in ast.walk(handler)
+                )
+                if not ready_syncs_guilds:
+                    errors.append(
+                        "on_ready() має синхронізувати slash-команди для кожного "
+                        "наявного Discord-сервера."
+                    )
+                if not guild_join_handlers or not guild_join_syncs:
+                    errors.append(
+                        "on_guild_join() має одразу синхронізувати slash-команди "
+                        "на новому сервері."
+                    )
+
                 invalid_event_callbacks = [
                     node for node in ast.walk(discord_tree)
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
