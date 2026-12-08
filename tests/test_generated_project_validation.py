@@ -55,12 +55,12 @@ async def on_disconnect():
     discord_ready = False
 
 async def health_handler(request):
-    return {
+    return web.json_response({
         "status": "ok",
         "discord_ready": discord_ready,
         "bot_id": bot.user.id if bot.user else None,
         "guild_count": len(bot.guilds),
-    }
+    })
 
 async def start_health_server():
     app = web.Application()
@@ -443,6 +443,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "",
         )
         self.assertTrue(any("on_guild_join()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    
+    def test_rejects_health_handler_without_json_response(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "return web.json_response(",
+            "return dict(",
+        )
+        self.assertTrue(any("web.json_response" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_ready_flag_before_guild_command_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    for guild in bot.guilds:" + chr(10)
+            + "        await sync_guild_commands(guild)" + chr(10)
+            + "    discord_ready = True",
+            "    discord_ready = True" + chr(10)
+            + "    for guild in bot.guilds:" + chr(10)
+            + "        await sync_guild_commands(guild)",
+        )
+        self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
 
 if __name__ == "__main__":
     unittest.main()
