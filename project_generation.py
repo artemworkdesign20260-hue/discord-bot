@@ -132,19 +132,26 @@ os.getenv("DISCORD_TOKEN").
     prompt = (rules + "\nТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task[:task_limit]
               + "\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + (special_requirements or "")[:special_limit])
     errors = []
-    for attempt in range(1, 3):
+    max_generation_attempts = 10
+    for attempt in range(1, max_generation_attempts + 1):
         current_prompt = prompt
         if errors:
-            current_prompt += ("\nПопередня версія не пройшла перевірку. "
-                               "Згенеруй повний main.py заново:\n- "
-                               + "\n- ".join(errors[:10]))
+            current_prompt += (
+                f"\nЦЕ СПРОБА ВИПРАВЛЕННЯ {attempt}/{max_generation_attempts}. "
+                "Попередня версія не пройшла сувору статичну перевірку. "
+                "Усунь КОЖНУ наведену помилку, зберігаючи функціональність ТЗ. "
+                "Поверни повний main.py з нуля, не фрагмент. "
+                "Перед відповіддю перевір синтаксис, порядок ініціалізації, "
+                "обробники подій, синхронізацію команд і запуск Gateway:\\n- "
+                + "\n- ".join(errors[:20])
+            )
         try:
             result = await groq_request(current_prompt, max_output_tokens=3000,
                                         return_metadata=True)
         except Exception as error:
             errors = ["Groq API тимчасово відхилив запит або вичерпано TPM."]
-            if attempt == 2:
-                raise RuntimeError("Groq не зміг згенерувати main.py після двох спроб. Проєкт не опубліковано.") from error
+            if attempt == max_generation_attempts:
+                raise RuntimeError("Groq не зміг згенерувати main.py після десяти спроб. Проєкт не опубліковано.") from error
             continue
         source = _extract_python(result.get("content", ""))
 
@@ -200,4 +207,4 @@ os.getenv("DISCORD_TOKEN").
         errors = validate_project(files, bot2=bot2, require_discord=True)
         if not errors:
             return files
-    raise RuntimeError("Проєкт не пройшов перевірку; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))
+    raise RuntimeError(f"Проєкт не пройшов перевірку після {max_generation_attempts} спроб; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))

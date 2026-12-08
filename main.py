@@ -3339,15 +3339,41 @@ def validate_generated_project(
                         "це методи життєвого циклу, а не Discord events."
                     )
 
-                has_initial_not_ready = any(
-                    isinstance(node, ast.Assign)
-                    and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
-                    and isinstance(node.value, ast.Constant)
-                    and node.value.value is False
-                    for node in discord_tree.body
-                )
-                if not has_initial_not_ready:
-                    errors.append("discord_ready має початково дорівнювати False до підключення до Gateway.")
+                # Require a module-level False initialization before Gateway startup.
+                # Accept both ordinary and annotated assignments.
+                initial_ready_assignments = []
+                for node in discord_tree.body:
+                    is_target = (
+                        isinstance(node, ast.Assign)
+                        and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
+                    ) or (
+                        isinstance(node, ast.AnnAssign)
+                        and isinstance(node.target, ast.Name)
+                        and node.target.id == "discord_ready"
+                    )
+                    if is_target and isinstance(node.value, ast.Constant) and node.value.value is False:
+                        initial_ready_assignments.append(node)
+
+                gateway_start_lines = [
+                    node.lineno for node in ast.walk(discord_tree)
+                    if isinstance(node, ast.Call) and (
+                        (isinstance(node.func, ast.Attribute)
+                         and node.func.attr in {"start", "run"}
+                         and isinstance(node.func.value, ast.Name)
+                         and node.func.value.id in bot_variable_names)
+                        or (isinstance(node.func, ast.Name)
+                            and node.func.id in {"run_discord_bot", "start_discord_bot"})
+                    )
+                ]
+                if not initial_ready_assignments:
+                    errors.append(
+                        "discord_ready має бути явно ініціалізований False на рівні модуля "
+                        "(дозволено discord_ready: bool = False) до підключення до Gateway."
+                    )
+                elif gateway_start_lines and min(node.lineno for node in initial_ready_assignments) >= min(gateway_start_lines):
+                    errors.append(
+                        "discord_ready = False має виконуватися на рівні модуля раніше за запуск Discord Gateway."
+                    )
 
                 root_health_handler_names = set()
                 for candidate in ast.walk(discord_tree):
