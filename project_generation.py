@@ -81,18 +81,21 @@ async def generate_discord_project(client_task, groq_request, validate_project,
 Токен лише через os.getenv("DISCORD_TOKEN"), не виводь секрети.
 Використовуй discord.Intents.default(); вмикай message_content=True лише
 коли читаєш message.content; передай intents у commands.Bot.
-На рівні модуля discord_ready = False і commands_synced = False.
-async on_ready через @bot.event має виконувати саме такий порядок:
-    global discord_ready, commands_synced
-    if not commands_synced:
-        await bot.tree.sync()
-        commands_synced = True
-    discord_ready = True
-Синхронізація команд ОБОВ'ЯЗКОВО завершується до discord_ready=True.
-Не став discord_ready=True раніше за await bot.tree.sync().
-Якщо синхронізація завершується помилкою, не ковтай її і не позначай бота готовим.
-Прапорець commands_synced не скидай в on_disconnect: після reconnect не синхронізуй
-команди повторно в тому самому процесі.
+На рівні модуля discord_ready = False.
+Створи async helper sync_guild_commands(guild), який:
+    bot.tree.copy_global_to(guild=guild)
+    synced = await bot.tree.sync(guild=guild)
+    повертає len(synced)
+Не використовуй лише глобальний await bot.tree.sync(): він може затримувати
+появу slash-команд у серверах.
+async on_ready через @bot.event має послідовно викликати
+await sync_guild_commands(guild) для кожного guild у bot.guilds, і лише
+після успішної синхронізації встановлювати discord_ready=True.
+Створи @bot.event async on_guild_join(guild), який одразу викликає
+await sync_guild_commands(guild), щоб команди реєструвалися і тоді,
+коли бота запросили на сервер уже після запуску процесу.
+Не ковтай помилки синхронізації. Не встановлюй discord_ready=True,
+якщо синхронізація наявних серверів завершилася помилкою.
 async on_disconnect через @bot.event скидає discord_ready=False.
 aiohttp health handler на "/" повертає JSON зі status="ok", discord_ready,
 bot_id (фактичний bot.user.id або None до Gateway-ready) та
@@ -145,7 +148,7 @@ os.getenv("DISCORD_TOKEN").
                 "Усунь КОЖНУ наведену помилку, зберігаючи функціональність ТЗ. "
                 "Поверни повний main.py з нуля, не фрагмент. "
                 "Перед відповіддю перевір синтаксис, порядок ініціалізації, "
-                "обробники подій, синхронізацію команд і запуск Gateway:\\n- "
+                "обробники подій, синхронізацію команд і запуск Gateway:\n- "
                 + "\n- ".join(errors[:20])
             )
         try:
@@ -171,8 +174,8 @@ os.getenv("DISCORD_TOKEN").
                 "Продовжуй РІВНО з місця зупинки: не повторюй уже наявний код, "
                 "не починай файл заново, не додавай Markdown-огорож чи пояснень. "
                 "Збережи відступи Python і заверш усі незакриті блоки. "
-                "Поверни лише наступний фрагмент коду.\\n\\n"
-                "Останній фрагмент уже отриманого main.py:\\n"
+                "Поверни лише наступний фрагмент коду.\n\n"
+                "Останній фрагмент уже отриманого main.py:\n"
                 + previous_tail
             )
             result = await groq_request(
@@ -190,7 +193,7 @@ os.getenv("DISCORD_TOKEN").
                 continuation_lines = continuation_lines[1:]
             if continuation_lines and continuation_lines[-1].strip() == chr(96) * 3:
                 continuation_lines = continuation_lines[:-1]
-            source += "\\n" + "\\n".join(continuation_lines)
+            source += "\n" + "\n".join(continuation_lines)
 
         if result.get("finish_reason") == "length":
             errors = [
