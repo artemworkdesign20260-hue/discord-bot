@@ -128,7 +128,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_readiness_flag_without_initial_false(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace("discord_ready = False\n", "discord_ready = True\n", 1)
-        self.assertTrue(any("початково дорівнювати False" in error for error in validate_generated_project(files, require_discord=True)))
+        self.assertTrue(any("явно ініціалізований False" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_missing_root_health_route(self):
         files = self.valid_files()
