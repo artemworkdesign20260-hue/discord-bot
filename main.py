@@ -19,6 +19,7 @@ from project_generation import generate_discord_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
+from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
 from runtime_coordination import allocate_order_id
@@ -3590,6 +3591,25 @@ def validate_generated_project(
                     errors.append(
                         "Health endpoint має повертати bot_id з фактичного bot.user.id."
                     )
+                stringified_bot_id = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "str"
+                    and any(
+                        isinstance(child, ast.Attribute)
+                        and child.attr == "id"
+                        and isinstance(child.value, ast.Attribute)
+                        and child.value.attr == "user"
+                        for child in ast.walk(node)
+                    )
+                    for handler in root_health_handlers
+                    for node in ast.walk(handler)
+                )
+                if stringified_bot_id:
+                    errors.append(
+                        "Health endpoint має повертати bot_id як JSON integer "
+                        "(bot.user.id), не перетворювати його на str."
+                    )
                 if not has_guild_count:
                     errors.append(
                         "Health endpoint має повертати guild_count з len(bot.guilds), "
@@ -3779,6 +3799,7 @@ async def wait_for_generated_service_ready(
     service_id: str | None = None,
     require_discord_ready: bool = False,
     health_path: str = "/",
+    invite_permissions: int = 68608,
 ) -> bool:
     """Require a live Render deploy and a healthy application endpoint."""
     if health_path not in {"/", "/health"}:
@@ -3875,7 +3896,8 @@ async def wait_for_generated_service_ready(
                                 invite_url = (
                                     "https://discord.com/oauth2/authorize?client_id="
                                     + str(bot_id)
-                                    + "&scope=bot%20applications.commands&permissions=0"
+                                    + "&scope=bot%20applications.commands&permissions="
+                                    + str(max(0, int(invite_permissions)))
                                 )
                                 if not invite_prompt_sent:
                                     await thread.send(
@@ -4567,6 +4589,7 @@ async def build_and_deploy_software_bot(
             service_id=order.render_service_id,
             require_discord_ready=True,
             health_path="/health",
+            invite_permissions=infer_invite_permissions(files),
         )
         if not ready:
             return False
@@ -4582,6 +4605,7 @@ async def build_and_deploy_software_bot(
         thread,
         service_id=order.render_service_id,
         require_discord_ready=(generated_platform == "Discord"),
+        invite_permissions=infer_invite_permissions(files),
     )
     if not ready:
         return False
