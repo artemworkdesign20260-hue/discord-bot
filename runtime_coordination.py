@@ -40,6 +40,33 @@ async def ensure_order_id_sequence(connection) -> None:
         )
 
 
+async def validate_order_id_sequence(connection) -> None:
+    """Check the migrated sequence without requiring runtime ALTER privileges."""
+    try:
+        sequence_state = await connection.fetchrow(
+            "SELECT last_value, is_called FROM public.grox_orders_order_id_seq"
+        )
+        max_order_id = int(
+            await connection.fetchval(
+                "SELECT COALESCE(MAX(order_id), 1000) FROM public.grox_orders"
+            )
+            or 1000
+        )
+    except Exception as error:
+        raise RuntimeError(
+            "Grox order-ID sequence is missing or inaccessible. "
+            "Run migrations/001_grox_database.sql as the database owner."
+        ) from error
+
+    last_value = int(sequence_state["last_value"])
+    is_called = bool(sequence_state["is_called"])
+    if not is_called or last_value < max_order_id:
+        raise RuntimeError(
+            "Grox order-ID sequence is behind saved orders. "
+            "Run migrations/001_grox_database.sql as the database owner."
+        )
+
+
 async def allocate_order_id(pool) -> int:
     """Allocate a unique order ID atomically in PostgreSQL."""
     if pool is None:
