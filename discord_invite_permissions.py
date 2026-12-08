@@ -86,6 +86,13 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
             permission_names.add("embed_links")
         if isinstance(node, ast.Attribute) and node.attr == "File":
             permission_names.add("attach_files")
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr in PERMISSION_BITS
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr in {"guild_permissions", "permissions"}
+        ):
+            permission_names.add(node.attr)
 
     # Never infer or grant Administrator automatically.
     return sum(PERMISSION_BITS[name] for name in permission_names)
