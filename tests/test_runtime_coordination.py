@@ -1,4 +1,6 @@
+import ast
 import unittest
+from pathlib import Path
 
 from runtime_coordination import allocate_order_id, ensure_order_id_sequence
 
@@ -74,6 +76,23 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await allocate_order_id(None)
 
+
+    
+    async def test_main_database_startup_ensures_order_sequence(self):
+        main_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(main_path.read_text(encoding="utf-8"))
+        initializer = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "initialize_database"
+        )
+        self.assertTrue(any(
+            isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "ensure_order_id_sequence"
+            for node in ast.walk(initializer)
+        ))
 
 if __name__ == "__main__":
     unittest.main()
