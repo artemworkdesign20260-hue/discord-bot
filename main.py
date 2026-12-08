@@ -22,7 +22,7 @@ from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
-from runtime_coordination import allocate_order_id, ensure_order_id_sequence
+from runtime_coordination import allocate_order_id, validate_order_id_sequence
 import asyncpg
 from aiohttp import web
 
@@ -356,9 +356,9 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        # Keep fresh and restored databases safe even if the migration script
-        # was not run separately; the helper never moves an active sequence back.
-        await ensure_order_id_sequence(connection)
+        # Verify the owner-run migration has prepared the sequence. The runtime
+        # role is intentionally not granted privileged ALTER permissions.
+        await validate_order_id_sequence(connection)
         restored = await connection.fetchval(
             "SELECT COUNT(*) FROM grox_orders"
         )
