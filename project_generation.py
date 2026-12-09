@@ -174,10 +174,13 @@ os.getenv("DISCORD_TOKEN").
             result = await groq_request(current_prompt, max_output_tokens=3000,
                                         return_metadata=True)
         except Exception as error:
-            errors = ["Groq API тимчасово відхилив запит або вичерпано TPM."]
-            if attempt == max_generation_attempts:
-                raise RuntimeError("Groq не зміг згенерувати main.py після десяти спроб. Проєкт не опубліковано.") from error
-            continue
+            # groq_request() already performs bounded provider/network retries.
+            # Repeating the same failed API call up to ten more times here can
+            # multiply TPM/rate-limit pressure without changing the prompt.
+            raise RuntimeError(
+                "Groq не зміг згенерувати main.py після вбудованих повторних спроб. "
+                "Проєкт не опубліковано."
+            ) from error
         source = _extract_python(result.get("content", ""))
 
         # A length finish is recoverable: ask Groq for the missing suffix in
@@ -197,11 +200,19 @@ os.getenv("DISCORD_TOKEN").
                 "Останній фрагмент уже отриманого main.py:\n"
                 + previous_tail
             )
-            result = await groq_request(
-                continuation_prompt,
-                max_output_tokens=2200,
-                return_metadata=True,
-            )
+            try:
+                result = await groq_request(
+                    continuation_prompt,
+                    max_output_tokens=2200,
+                    return_metadata=True,
+                )
+            except Exception as error:
+                # The shared Groq client has already exhausted its bounded
+                # retries; do not silently start another full generation loop.
+                raise RuntimeError(
+                    "Groq не зміг продовжити обрізаний main.py після "
+                    "вбудованих повторних спроб. Проєкт не опубліковано."
+                ) from error
             continuation = (result.get("content") or "").strip()
             if not continuation:
                 errors = ["Groq не повернув продовження обрізаного main.py."]
