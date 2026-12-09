@@ -30,7 +30,11 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             calls.append(prompt)
             if len(calls) == 1:
                 return {
-                    "content": "import discord\nfrom discord.ext import commands\nbot = commands.Bot(command_prefix='!', intents=discord.Intents.default())",
+                    "content": (
+                        "import discord\n"
+                        "from discord.ext import commands\n"
+                        "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
+                    ),
                     "finish_reason": "length",
                 }
             raise RuntimeError("temporary Groq continuation failure")
