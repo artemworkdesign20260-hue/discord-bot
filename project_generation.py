@@ -153,8 +153,14 @@ os.getenv("DISCORD_TOKEN").
 """
     # Keep prompt + completion within the configured rolling TPM budget.
     task_limit = min(int(max_task_length), 3500 if bot2 else 5000)
+    if len(client_task) > task_limit:
+        raise ValueError(
+            "Фінальне ТЗ довше за безпечний ліміт генератора "
+            f"({len(client_task)} > {task_limit} символів). "
+            "Grox не обрізатиме вимоги мовчки; потрібно безпечно скоротити ТЗ."
+        )
     special_limit = 4500 if bot2 else 500
-    prompt = (rules + "\nТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task[:task_limit]
+    prompt = (rules + "\nТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task
               + "\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + (special_requirements or "")[:special_limit])
     errors = []
     max_generation_attempts = 10
