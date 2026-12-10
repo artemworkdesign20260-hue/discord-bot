@@ -4,6 +4,42 @@ from project_generation import generate_discord_project
 
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_long_task_is_rejected_without_silent_truncation(self):
+        calls = []
+
+        async def fake_groq_request(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            return {"content": "unused", "finish_reason": "stop"}
+
+        with self.assertRaisesRegex(ValueError, "не обрізатиме вимоги мовчки"):
+            await generate_discord_project(
+                client_task="x" * 5001,
+                groq_request=fake_groq_request,
+                validate_project=lambda files, bot2, require_discord: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=12000,
+            )
+        self.assertEqual(calls, [])
+
+    async def test_bot2_long_task_is_rejected_at_its_lower_context_limit(self):
+        calls = []
+
+        async def fake_groq_request(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            return {"content": "unused", "finish_reason": "stop"}
+
+        with self.assertRaisesRegex(ValueError, r"3501 > 3500"):
+            await generate_discord_project(
+                client_task="x" * 3501,
+                groq_request=fake_groq_request,
+                validate_project=lambda files, bot2, require_discord: [],
+                bot2=True,
+                special_requirements="",
+                max_task_length=12000,
+            )
+        self.assertEqual(calls, [])
+
     async def test_failed_groq_request_is_not_repeated_by_generation_loop(self):
         calls = []
 
