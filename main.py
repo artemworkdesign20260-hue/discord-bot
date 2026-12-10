@@ -294,6 +294,10 @@ class Order:
 
     status: str = "WAITING_TZ"
 
+    # Safe diagnostic metadata for future failed orders (no raw exception text).
+    error_type: str | None = None
+    error_stage: str | None = None
+
     # Used to prevent stale/duplicate approval handling.
     approval_message_id: int = 0
 
@@ -4810,6 +4814,7 @@ async def process_order(
     # was scheduled, so simultaneous Discord messages cannot overbook slots.
     active_orders.add(message.id)
     active_slot_released = False
+    current_stage = "create_order"
 
     def release_active_client_slot():
         nonlocal active_slot_released
@@ -4828,6 +4833,7 @@ async def process_order(
         # CREATE ORDER
         # ====================================================
 
+        current_stage = "create_order"
         order = await create_order(
             message
         )
@@ -4837,6 +4843,7 @@ async def process_order(
         # CREATE THREAD
         # ====================================================
 
+        current_stage = "create_thread"
         try:
             thread = await create_order_thread_with_retry(message, order)
 
@@ -4905,6 +4912,7 @@ async def process_order(
                 and not msg.author.bot
             )
 
+        current_stage = "wait_initial_task"
         try:
             initial_message = await bot.wait_for(
                 "message",
@@ -4946,6 +4954,7 @@ async def process_order(
         # CONVERSATIONAL REQUIREMENT DISCOVERY
         # ====================================================
 
+        current_stage = "discover_requirements"
         final_task = await discover_requirements(
             order,
             thread,
@@ -5023,6 +5032,7 @@ async def process_order(
             return
 
         if is_software_bot_project(order.task):
+            current_stage = "software_bot_build_and_deploy"
             try:
                 success = await build_and_deploy_software_bot(
                     order,
@@ -5054,10 +5064,14 @@ async def process_order(
                 )
 
                 order.status = "ERROR"
+                order.error_type = type(error).__name__
+                order.error_stage = current_stage
                 return
 
             if not success:
                 order.status = "ERROR"
+                order.error_type = "BuildOrDeployReturnedFalse"
+                order.error_stage = current_stage
                 return
 
         # ====================================================
@@ -5141,6 +5155,9 @@ async def process_order(
             "UNSUPPORTED", "INTERRUPTED",
         }:
             order.status = "ERROR"
+        if "order" in locals() and order.status == "ERROR":
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
 
         print(
             "========================================"
