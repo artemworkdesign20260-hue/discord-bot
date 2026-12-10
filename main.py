@@ -4847,7 +4847,7 @@ async def process_order(
         try:
             thread = await create_order_thread_with_retry(message, order)
 
-        except discord.Forbidden:
+        except discord.Forbidden as error:
             await retry_discord_request(message.channel.send,
                 f"{message.author.mention}, "
                 f"я знайшов ваше замовлення, "
@@ -4856,6 +4856,8 @@ async def process_order(
             )
 
             order.status = "ERROR"
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
             await save_order(order)
             return
 
@@ -4872,6 +4874,8 @@ async def process_order(
             )
 
             order.status = "ERROR"
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
             await save_order(order)
             return
 
@@ -4938,6 +4942,8 @@ async def process_order(
                 "❌ ТЗ не може бути порожнім."
             )
             order.status = "ERROR"
+            order.error_type = "EmptyTask"
+            order.error_stage = "validate_initial_task"
             await save_order(order)
             return
 
@@ -4947,6 +4953,8 @@ async def process_order(
                 f"Максимум: {MAX_TASK_LENGTH} символів."
             )
             order.status = "ERROR"
+            order.error_type = "InitialTaskTooLong"
+            order.error_stage = "validate_initial_task"
             await save_order(order)
             return
 
@@ -4964,6 +4972,8 @@ async def process_order(
         if not final_task:
             if order.status not in {"CANCELLED", "EXPIRED"}:
                 order.status = "ERROR"
+                order.error_type = "RequirementsNotCompleted"
+                order.error_stage = "discover_requirements"
             await save_order(order)
             return
 
@@ -4974,6 +4984,8 @@ async def process_order(
                 "і створи нове замовлення."
             )
             order.status = "ERROR"
+            order.error_type = "FinalTaskTooLong"
+            order.error_stage = "validate_final_task"
             await save_order(order)
             return
 
