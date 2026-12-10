@@ -13,7 +13,8 @@ def load_validator():
         and node.name == "validate_generated_project"
     )
     isolated = ast.Module(body=[function], type_ignores=[])
-    namespace = {"ast": ast, "re": re}
+    import sys
+    namespace = {"ast": ast, "re": re, "sys": sys}
     exec(compile(isolated, "main.py", "exec"), namespace)
     return namespace["validate_generated_project"]
 
@@ -89,6 +90,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
+
+    def test_accepts_standard_library_import_without_requirement(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import asyncio\\n", "import asyncio\\nimport zoneinfo\\n")
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_rejects_unknown_third_party_import_without_requirement(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import asyncio\\n", "import asyncio\\nimport unknown_unlisted_package\\n")
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("unknown_unlisted_package" in error for error in errors))
+
+    def test_accepts_known_third_party_import_when_declared(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("import asyncio\\n", "import asyncio\\nimport requests\\n")
+        files["requirements.txt"] += "requests==2.32.5\\n"
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
     def test_rejects_missing_discord_dependency(self):
         files = self.valid_files()
