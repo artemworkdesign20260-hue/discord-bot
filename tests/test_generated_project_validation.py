@@ -474,5 +474,35 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("JSON integer" in error for error in validate_generated_project(files, require_discord=True)))
 
+
+    def test_rejects_kick_without_role_and_self_protection(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def kick(interaction, member, guild, bot_member):\\n"
+            "    await member.kick()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
+
+    def test_rejects_clear_without_old_message_specific_fallback(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def clear(interaction, count):\\n"
+            "    if count < 1 or count > 100: return\\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\\n"
+            "    await interaction.channel.purge(limit=count, bulk=True)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("50034" in error for error in errors))
+
+    def test_rejects_unban_without_checking_existing_ban(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def unban(interaction, user):\\n"
+            "    await interaction.guild.unban(user)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "fetch_ban" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
