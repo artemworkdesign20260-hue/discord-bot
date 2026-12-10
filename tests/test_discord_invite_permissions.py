@@ -46,8 +46,9 @@ await channel.create_thread(name="topic")
 await member.add_roles(role)
 """
         permissions = infer_invite_permissions({"main.py": source})
-        expected = 68608 + (1 << 28) + (1 << 36) + (1 << 38)
+        expected = 68608 + (1 << 28) + (1 << 35) + (1 << 38)
         self.assertEqual(permissions, expected)
+        self.assertNotEqual(permissions & (1 << 36), 1 << 36)  # private threads are not substituted
 
 
     
