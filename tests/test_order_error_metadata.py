@@ -52,6 +52,19 @@ class OrderErrorMetadataTests(unittest.TestCase):
         self.assertEqual(body.count("order.error_type ="), error_transitions)
         self.assertEqual(body.count("order.error_stage ="), error_transitions)
 
+    def test_unsupported_platform_is_not_mislabeled_as_runtime_error(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        process_order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        body = ast.get_source_segment(source, process_order)
+        self.assertIn('if detect_bot_platform(order.task) != "Discord":', body)
+        self.assertIn('order.status = "UNSUPPORTED"', body)
+        self.assertIn('order.error_stage = "platform_routing"', body)
+
     def test_false_build_result_is_not_saved_without_a_reason_code(self):
         process_order = next(
             node for node in self.tree.body
