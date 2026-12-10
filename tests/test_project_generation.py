@@ -134,9 +134,9 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("\n@bot.event", files["main.py"])
         self.assertNotIn("\\n@bot.event", files["main.py"])
-        self.assertIn(".env\\n", files[".gitignore"])
-        self.assertIn("__pycache__/\\n", files[".gitignore"])
-        self.assertNotIn("\\\\n", files[".gitignore"])
+        self.assertIn(".env\n", files[".gitignore"])
+        self.assertIn("__pycache__/\n", files[".gitignore"])
+        self.assertNotIn("\\n", files[".gitignore"])
 
 
 if __name__ == "__main__":
