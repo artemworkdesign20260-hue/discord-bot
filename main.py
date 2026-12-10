@@ -530,6 +530,28 @@ def get_order_thread(order: Order):
     return None
 
 
+async def retry_discord_request(request, *args, **kwargs):
+    """Retry Discord message sends after transient global rate limits."""
+    max_attempts = 4
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return await request(*args, **kwargs)
+        except discord.HTTPException as error:
+            retryable = (
+                getattr(error, "status", None) == 429
+                or "1015" in str(error)
+            )
+            if not retryable or attempt >= max_attempts:
+                raise
+            delay, reason = discord_retry_delay(error, attempt)
+            print(
+                f"[DISCORD SEND RETRY] {reason}; "
+                f"retrying in {delay}s (attempt {attempt}/{max_attempts - 1})."
+            )
+            await asyncio.sleep(delay)
+    raise RuntimeError("Discord send retries exhausted.")
+
+
 async def send_chunks(channel, text: str, limit: int = 1900):
     """
     Discord rejects messages longer than 2000 characters.
@@ -539,7 +561,7 @@ async def send_chunks(channel, text: str, limit: int = 1900):
 
     while text:
         if len(text) <= limit:
-            await channel.send(text)
+            await retry_discord_request(channel.send,text)
             break
 
         cut = text.rfind("\n", 0, limit)
@@ -550,7 +572,7 @@ async def send_chunks(channel, text: str, limit: int = 1900):
         if cut < limit // 2:
             cut = limit
 
-        await channel.send(text[:cut].rstrip())
+        await retry_discord_request(channel.send,text[:cut].rstrip())
         text = text[cut:].lstrip()
 
 
@@ -1349,7 +1371,7 @@ async def discover_requirements(
     order.task = conversation
     await save_order(order)
 
-    await thread.send(
+    await retry_discord_request(thread.send,
         "🧠 **Добре, спочатку розберімося із завданням.**\n\n"
         "Я поставлю кілька коротких уточнень, якщо вони будуть потрібні. "
         "Після цього сформую фінальне ТЗ і перевірю, чи достатньо даних для виконання."
@@ -1397,7 +1419,7 @@ async def discover_requirements(
         except asyncio.TimeoutError:
             order.status = "EXPIRED"
             await save_order(order)
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "⏰ Час очікування відповіді минув.\n\n"
                 "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове."
             )
@@ -1409,21 +1431,21 @@ async def discover_requirements(
         if control_action == "cancel":
             order.status = "CANCELLED"
             await save_order(order)
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "🛑 **Уточнення зупинено.** Замовлення скасовано; "
                 "це повідомлення не було додане до технічного завдання."
             )
             return None
 
         if control_action == "skip":
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "⏭️ **Уточнення пропущено.** Продовжую роботу "
                 "з інформацією, яку ви вже надали."
             )
             return conversation
 
         if control_action == "unknown":
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "⚙️ Це схоже на команду, а не на відповідь. "
                 "Доступні команди: !cancel — зупинити замовлення; "
                 "!skip — продовжити без наступних уточнень."
@@ -1431,13 +1453,13 @@ async def discover_requirements(
             continue
 
         if not answer:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ Будь ласка, напишіть відповідь текстом."
             )
             continue
 
         if len(answer) > MAX_TASK_LENGTH:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ Повідомлення занадто велике.\n"
                 f"Максимум: {MAX_TASK_LENGTH} символів."
             )
@@ -1449,7 +1471,7 @@ async def discover_requirements(
             + f"\n\nКлієнт: {answer}"
         )
         if len(updated_conversation) > MAX_TASK_LENGTH:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ Загальний обсяг ТЗ разом з уточненнями перевищив ліміт "
                 f"{MAX_TASK_LENGTH} символів. Скороти відповідь і надішли її ще раз."
             )
@@ -1459,7 +1481,7 @@ async def discover_requirements(
         order.task = conversation
         await save_order(order)
 
-        await thread.send(
+        await retry_discord_request(thread.send,
             "✅ **Зрозумів.**"
         )
 
@@ -1476,7 +1498,7 @@ async def discover_requirements(
             bot2=is_bot2_project(conversation),
         )
 
-    await thread.send(
+    await retry_discord_request(thread.send,
         "⚠️ Не вдалося сформувати достатньо повне технічне завдання "
         "після всіх уточнень. Я не починатиму створення навмання.\n\n"
         "Будь ласка, створіть нове замовлення та опишіть бажаний результат детальніше."
@@ -1740,7 +1762,7 @@ async def revise_and_test_website(
         1,
         MAX_WEBSITE_FIX_ATTEMPTS + 1
     ):
-        await thread.send(
+        await retry_discord_request(thread.send,
             f"🧪 **Перевіряю оновлений сайт "
             f"{attempt}/{MAX_WEBSITE_FIX_ATTEMPTS}...**\n\n"
             "🔍 Перевіряю завантаження, JavaScript, "
@@ -1760,7 +1782,7 @@ async def revise_and_test_website(
         if not live_url:
             if attempt >= MAX_WEBSITE_FIX_ATTEMPTS:
                 return False
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "⚠️ Оновлений сайт не вдалося розгорнути. "
                 "Повторюю спробу."
             )
@@ -1772,20 +1794,20 @@ async def revise_and_test_website(
             order.site_url = live_url
             order.site_code = html_code
             await save_order(order)
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "✅ **Правку внесено та перевірено!**\n\n"
                 f"🌐 **Оновлений сайт:**\n{live_url}"
             )
             return True
 
-        await thread.send(
+        await retry_discord_request(thread.send,
             f"❌ **Після правки QA знайшов проблему.**\n\n"
             f"🔧 Grox автоматично виправляє її.\n"
             f"Спроба: **{attempt}/{MAX_WEBSITE_FIX_ATTEMPTS}**"
         )
 
         if attempt >= MAX_WEBSITE_FIX_ATTEMPTS:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ **Не вдалося стабільно завершити правку "
                 "після максимальної кількості спроб.**\n\n"
                 "Я не передаю цей варіант як готовий."
@@ -1804,7 +1826,7 @@ async def revise_and_test_website(
                 f"{safe_exception(error)}"
             )
             print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ Не вдалося автоматично виправити "
                 "сайт після правки."
             )
@@ -1853,7 +1875,7 @@ async def post_delivery_conversation(
     order: Order,
     thread: discord.Thread
 ):
-    await thread.send(
+    await retry_discord_request(thread.send,
         "💬 **Grox залишається на зв'язку.**\n\n"
         "Можете поставити питання або написати, що потрібно змінити "
         "у проєкті. Якщо це правка сайту — я внесу її, перевірю "
@@ -1895,7 +1917,7 @@ async def post_delivery_conversation(
             continue
 
         if len(text) > MAX_TASK_LENGTH:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ Повідомлення занадто велике. "
                 f"Максимум: {MAX_TASK_LENGTH} символів."
             )
@@ -1908,7 +1930,7 @@ async def post_delivery_conversation(
         )
 
         if order.site_code and is_revision_request(text):
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "🛠️ **Зрозумів правку.**\n\n"
                 "🧠 Аналізую, що саме потрібно змінити, "
                 "і внесу це в поточну версію сайту."
@@ -1938,7 +1960,7 @@ async def post_delivery_conversation(
                 )
 
                 if not success:
-                    await thread.send(
+                    await retry_discord_request(thread.send,
                         "⚠️ Правку я зрозумів, але не буду "
                         "вважати її готовою, поки сайт не пройде "
                         "перевірку."
@@ -1950,7 +1972,7 @@ async def post_delivery_conversation(
                     f"{safe_exception(error)}"
                 )
                 print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
-                await thread.send(
+                await retry_discord_request(thread.send,
                     "❌ Сталася технічна помилка під час внесення правки. "
                     "Можете описати її ще раз."
                 )
@@ -1971,7 +1993,7 @@ async def post_delivery_conversation(
                 f"{safe_exception(error)}"
             )
             print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "🤖 Я тут. Уточніть, будь ласка, "
                 "що саме потрібно зробити або змінити."
             )
@@ -2469,7 +2491,7 @@ async def generate_test_and_fix_website(
     # FIRST GENERATION
     # --------------------------------------------------------
 
-    await thread.send(
+    await retry_discord_request(thread.send,
         "💻 **Генерую сайт...**"
     )
 
@@ -2485,7 +2507,7 @@ async def generate_test_and_fix_website(
         1,
         MAX_WEBSITE_FIX_ATTEMPTS + 1
     ):
-        await thread.send(
+        await retry_discord_request(thread.send,
             f"🧪 **Перевірка сайту "
             f"{attempt}/{MAX_WEBSITE_FIX_ATTEMPTS}...**\n\n"
             "🔍 Перевіряю завантаження, "
@@ -2514,7 +2536,7 @@ async def generate_test_and_fix_website(
                     "тестовий деплой."
                 )
 
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "⚠️ Тестовий деплой не вдався. "
                 "Повторюю."
             )
@@ -2530,7 +2552,7 @@ async def generate_test_and_fix_website(
         )
 
         if qa_result["success"]:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "✅ **Базову QA-перевірку пройдено!**\n\n"
                 "Сайт відкривається, критичних JavaScript-помилок "
                 "не знайдено.\n\n"
@@ -2548,7 +2570,7 @@ async def generate_test_and_fix_website(
         # FAILED
         # ----------------------------------------------------
 
-        await thread.send(
+        await retry_discord_request(thread.send,
             f"❌ **QA знайшов проблеми.**\n\n"
             f"🔧 Grox автоматично виправляє "
             f"сайт через Groq.\n\n"
@@ -2557,7 +2579,7 @@ async def generate_test_and_fix_website(
         )
 
         if attempt >= MAX_WEBSITE_FIX_ATTEMPTS:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ **Сайт не пройшов автоматичну "
                 "перевірку після максимальної "
                 "кількості спроб.**\n\n"
@@ -2589,7 +2611,7 @@ async def generate_test_and_fix_website(
             print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
 
             if attempt >= MAX_WEBSITE_FIX_ATTEMPTS:
-                await thread.send(
+                await retry_discord_request(thread.send,
                     "❌ Groq не зміг виправити "
                     "сайт після максимальної "
                     "кількості спроб.\n\n"
@@ -2597,7 +2619,7 @@ async def generate_test_and_fix_website(
                 )
                 return False
 
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "⚠️ Groq не зміг виконати "
                 "виправлення на цій спробі.\n\n"
                 f"🔄 Повторюю. Наступна спроба: "
@@ -3817,7 +3839,7 @@ async def wait_for_generated_service_ready(
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
-        await thread.send(
+        await retry_discord_request(thread.send,
             "⚠️ Render створив сервіс без повного набору даних для перевірки "
             "(service ID, URL або API key). Готовність не підтверджена."
         )
@@ -3838,7 +3860,7 @@ async def wait_for_generated_service_ready(
         "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
     }
 
-    await thread.send("⏳ **Перевіряю статус деплою та запуск створеного сервісу в Render...**")
+    await retry_discord_request(thread.send,"⏳ **Перевіряю статус деплою та запуск створеного сервісу в Render...**")
     async with aiohttp.ClientSession(timeout=timeout) as session:
         while asyncio.get_running_loop().time() < deadline:
             try:
@@ -3857,7 +3879,7 @@ async def wait_for_generated_service_ready(
                         deploy = {}
                     deploy_status = deploy.get("status") if isinstance(deploy, dict) else None
                     if deploy_status in terminal_failures:
-                        await thread.send(
+                        await retry_discord_request(thread.send,
                             "❌ **Render повідомив про невдалий деплой.**\n\n"
                             f"Статус: {deploy_status}. Код проєкту збережено в GitHub; "
                             "я не позначаю бота як готового. Сервіс автоматично не видаляю."
@@ -3912,7 +3934,7 @@ async def wait_for_generated_service_ready(
                                     + str(max(0, int(invite_permissions)))
                                 )
                                 if not invite_prompt_sent:
-                                    await thread.send(
+                                    await retry_discord_request(thread.send,
                                         "⚠️ **Бот підключився до Discord, але ще не доданий "
                                         "на жоден сервер.**\n"
                                         + "ID бота: " + str(bot_id) + "\n"
@@ -3923,7 +3945,7 @@ async def wait_for_generated_service_ready(
                                     invite_prompt_sent = True
                                 last_problem = "Бот ще не доданий на Discord-сервер (guild_count=0)."
                             else:
-                                await thread.send(
+                                await retry_discord_request(thread.send,
                                     "✅ **Render deploy live, Discord Gateway готовий, "
                                     "ідентичність бота підтверджена, бот є щонайменше на одному сервері.**"
                                 )
@@ -3937,7 +3959,7 @@ async def wait_for_generated_service_ready(
 
             await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
 
-    await thread.send(
+    await retry_discord_request(thread.send,
         "❌ **Не вдалося підтвердити готовність сервісу.**\n\n"
         f"Останній стан: {last_problem}\n"
         "Проєкт збережено в GitHub, але я не позначаю його як готовий. Перевір Render Logs."
@@ -4373,7 +4395,7 @@ async def build_and_deploy_software_bot(
     thread: discord.Thread
 ):
     if not GITHUB_TOKEN or not GITHUB_REPO:
-        await thread.send(
+        await retry_discord_request(thread.send,
             "⚠️ **Не можу опублікувати проєкт у GitHub.**\n\n"
             "Потрібні GITHUB_TOKEN та GITHUB_REPO у Render Environment."
         )
@@ -4384,14 +4406,14 @@ async def build_and_deploy_software_bot(
     repo = validate_github_repo(GITHUB_REPO)
 
     if not RENDER_API_KEY:
-        await thread.send(
+        await retry_discord_request(thread.send,
             "⚠️ **Не можу створити сервіс у Render.**\n\n"
             "Потрібен RENDER_API_KEY у Render Environment."
         )
         return False
 
     if order.client_id != GROX_OWNER_ID:
-        await thread.send(
+        await retry_discord_request(thread.send,
             "🔒 Розгортання дозволене лише власнику Grox. "
             "GitHub і Render не змінювалися."
         )
@@ -4403,7 +4425,7 @@ async def build_and_deploy_software_bot(
     try:
         validate_bot2_storage(bot2, BOT2_DATABASE_URL)
     except ValueError:
-        await thread.send(
+        await retry_discord_request(thread.send,
             "🔒 **Bot 2 потребує окрему постійну базу PostgreSQL.**\n\n"
             "Зараз BOT2_DATABASE_URL не налаштований. Я зупинив створення до "
             "генерації, публікації в GitHub і запуску Render, щоб дані бота "
@@ -4413,14 +4435,14 @@ async def build_and_deploy_software_bot(
         return False
 
     if generated_platform != "Discord":
-        await thread.send(
+        await retry_discord_request(thread.send,
             "⚠️ **Зараз Grox автоматично створює лише Discord-ботів.**\n\n"
             "Інші платформи не розгортатиму, щоб не передавати зайві облікові дані."
         )
         return False
 
     if GENERATED_DISCORD_TOKEN and GENERATED_DISCORD_TOKEN == DISCORD_TOKEN:
-        await thread.send(
+        await retry_discord_request(thread.send,
             "🔒 **Токен нового бота збігається з токеном самого Grox.**\n\n"
             "Створи окремий Discord application/bot і налаштуй його токен "
             "у GROX_BUILDER_DISCORD_TOKEN. Не використовуй токен Grox."
@@ -4428,7 +4450,7 @@ async def build_and_deploy_software_bot(
         return False
 
     if generated_platform == "Discord" and not GENERATED_DISCORD_TOKEN:
-        await thread.send(
+        await retry_discord_request(thread.send,
             "⚠️ **Не можу запустити Discord-бота без його токена.**\n\n"
             "Додай токен створеного Discord-бота в Render Environment "
             "Grox під назвою `GROX_BUILDER_DISCORD_TOKEN`.\n"
@@ -4436,7 +4458,7 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    await thread.send(
+    await retry_discord_request(thread.send,
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
            if bot2 else "Створюю код, залежності та інструкції.")
@@ -4453,7 +4475,7 @@ async def build_and_deploy_software_bot(
     if requires_groq_api_key(files):
         generated_groq_key = os.getenv("GROX_BUILDER_GROQ_API_KEY")
         if not generated_groq_key:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "🔒 **Проєкт запитує GROQ_API_KEY, але окремий ключ для створених ботів не налаштований.**\n\n"
                 "Я зупинив створення до публікації. Ключ самого Grox не передаватиму іншому проєкту. "
                 "За потреби налаштуй окремий GROX_BUILDER_GROQ_API_KEY у Render Environment."
@@ -4473,7 +4495,7 @@ async def build_and_deploy_software_bot(
         order.order_id, GENERATED_DISCORD_TOKEN
     )
     if not token_reserved:
-        await thread.send(
+        await retry_discord_request(thread.send,
             "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
             "Я зупинив створення до публікації в GitHub і запуску в Render. "
             "Для нового бота потрібен окремий токен його Discord-застосунку. "
@@ -4482,7 +4504,7 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    await thread.send("📦 **Публікую перевірені файли в GitHub...**")
+    await retry_discord_request(thread.send,"📦 **Публікую перевірені файли в GitHub...**")
 
     try:
         async with GITHUB_WRITE_LOCK:
@@ -4519,14 +4541,14 @@ async def build_and_deploy_software_bot(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
                 "reservation retained for manual review."
             )
-        await thread.send(
+        await retry_discord_request(thread.send,
             "❌ **Не вдалося цілісно опублікувати проєкт у GitHub.**\n\n"
             "Я не створював Render-сервіс. Перевір GitHub та повтори спробу "
             "лише після з'ясування стану гілки."
         )
         return False
 
-    await thread.send(
+    await retry_discord_request(thread.send,
         f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
     )
 
@@ -4545,7 +4567,7 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
-    await thread.send("☁️ **Створюю окремий Render-сервіс...**")
+    await retry_discord_request(thread.send,"☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
 
@@ -4605,7 +4627,7 @@ async def build_and_deploy_software_bot(
         )
         if not ready:
             return False
-        await thread.send(
+        await retry_discord_request(thread.send,
             "📁 GitHub: `" + repo + "/" + root_dir + "`\n"
             + (f"🌐 Render: {order.deployment_url}" if order.deployment_url else "")
         )
@@ -4632,7 +4654,7 @@ async def build_and_deploy_software_bot(
         "\n⚠️ Відповідь API підтверджує створення сервісу, "
         "але не є повним тестом функціональності проєкту."
     )
-    await thread.send(message)
+    await retry_discord_request(thread.send,message)
     return True
 
 
@@ -4707,7 +4729,7 @@ async def process_order(
             thread = await create_order_thread_with_retry(message, order)
 
         except discord.Forbidden:
-            await message.channel.send(
+            await retry_discord_request(message.channel.send,
                 f"{message.author.mention}, "
                 f"я знайшов ваше замовлення, "
                 f"але мені не вистачає прав "
@@ -4725,7 +4747,7 @@ async def process_order(
 
             print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
 
-            await message.channel.send(
+            await retry_discord_request(message.channel.send,
                 f"{message.author.mention}, "
                 f"виникла технічна помилка."
             )
@@ -4747,7 +4769,7 @@ async def process_order(
         # GREETING
         # ====================================================
 
-        await thread.send(
+        await retry_discord_request(thread.send,
             f"👋 Вітаю, "
             f"{message.author.mention}!\n\n"
             f"🤖 **Grox прийняв ваше замовлення.**\n\n"
@@ -4778,7 +4800,7 @@ async def process_order(
                 timeout=CLIENT_TIMEOUT
             )
         except asyncio.TimeoutError:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "⏰ Час очікування ТЗ минув.\n\n"
                 "Якщо ви все ще хочете "
                 "продовжити замовлення — "
@@ -4792,7 +4814,7 @@ async def process_order(
         first_task = initial_message.content.strip()
 
         if not first_task:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ ТЗ не може бути порожнім."
             )
             order.status = "ERROR"
@@ -4800,7 +4822,7 @@ async def process_order(
             return
 
         if len(first_task) > MAX_TASK_LENGTH:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "❌ ТЗ занадто велике.\n"
                 f"Максимум: {MAX_TASK_LENGTH} символів."
             )
@@ -4825,7 +4847,7 @@ async def process_order(
             return
 
         if len(final_task) > MAX_TASK_LENGTH:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "⚠️ Фінальне ТЗ перевищило дозволений обсяг. Я не обрізатиму його "
                 "автоматично, щоб не втратити важливі вимоги. Скороти початковий опис "
                 "і створи нове замовлення."
@@ -4837,7 +4859,7 @@ async def process_order(
         order.task = final_task
         await save_order(order)
 
-        await thread.send(
+        await retry_discord_request(thread.send,
             "📋 **Фінальне ТЗ сформовано.**\n\n"
             "🧠 Тепер перевірю тип проєкту та підготую його виконання."
         )
@@ -4862,7 +4884,7 @@ async def process_order(
         order.status = "IN_PROGRESS"
         await save_order(order)
 
-        await thread.send(
+        await retry_discord_request(thread.send,
             "✅ **Технічне завдання прийнято!**\n\n"
             "💰 Grox не оцінює вартість і не запитує погодження ціни.\n"
             "🤖 Починаю виконання проєкту..."
@@ -4879,7 +4901,7 @@ async def process_order(
         # ====================================================
 
         if website_project:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "ℹ️ Grox зараз працює лише над створенням Discord-ботів. "
                 "Створення сайтів і вебзастосунків вимкнено. "
                 "Переформулюй ТЗ як завдання для Discord-бота."
@@ -4912,7 +4934,7 @@ async def process_order(
                     "========================================"
                 )
 
-                await thread.send(
+                await retry_discord_request(thread.send,
                     "❌ **Не вдалося завершити створення "
                     "програмного бота.**\n\n"
                     "🔒 Фінальна передача заблокована.\n\n"
@@ -4933,7 +4955,7 @@ async def process_order(
         else:
             # Previously Grox said "Проєкт виконано" here although nothing
             # was built. It must not claim a delivery that did not happen.
-            await thread.send(
+            await retry_discord_request(thread.send,
                 "ℹ️ **Цей тип проєкту Grox поки не створює автоматично.**\n\n"
                 "Зараз Grox автоматично створює лише Discord-ботів. "
                 "Ваше ТЗ збережено, замовлення "
@@ -4956,7 +4978,7 @@ async def process_order(
         # ====================================================
 
         if order.site_url:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 f"🌐 **Готовий результат:**\n"
                 f"{order.site_url}"
             )
@@ -4974,14 +4996,14 @@ async def process_order(
         order.status = "COMPLETED"
         await save_order(order)
 
-        await thread.send(
+        await retry_discord_request(thread.send,
             completed_message(
                 order
             )
         )
 
         if order.site_url:
-            await thread.send(
+            await retry_discord_request(thread.send,
                 f"🔗 **Фінальний сайт:**\n"
                 f"{order.site_url}"
             )
@@ -5029,7 +5051,7 @@ async def process_order(
         )
 
         try:
-            await message.channel.send(
+            await retry_discord_request(message.channel.send,
                 f"{message.author.mention}, "
                 f"під час обробки замовлення сталася технічна помилка.\n"
                 f"Безпечна причина: `{safe_error}`"
@@ -5184,7 +5206,7 @@ async def on_message(
             f"{DUPLICATE_ORDER_WINDOW_SECONDS}s."
         )
         try:
-            await message.reply(
+            await retry_discord_request(message.reply,
                 "Я вже отримав такий самий запит і обробляю його. "
                 "Не надсилай його повторно — це створить дублікати."
             )
@@ -5206,7 +5228,7 @@ async def on_message(
         return
     if reservation == "limit":
         try:
-            await message.reply(
+            await retry_discord_request(message.reply,
                 f"⏳ У вас уже відкрито максимум замовлень "
                 f"({MAX_ACTIVE_ORDERS_PER_USER}). Завершіть або "
                 f"дочекайтеся закінчення поточних і спробуйте ще раз."
