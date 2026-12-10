@@ -5103,8 +5103,6 @@ async def process_order(
                 # Keep the order history accurate instead of inflating ERROR counts.
                 if detect_bot_platform(order.task) != "Discord":
                     order.status = "UNSUPPORTED"
-                    order.error_type = None
-                    order.error_stage = "platform_routing"
                 else:
                     order.status = "ERROR"
                     order.error_type = "BuildOrDeployReturnedFalse"
