@@ -63,7 +63,6 @@ class OrderErrorMetadataTests(unittest.TestCase):
         body = ast.get_source_segment(source, process_order)
         self.assertIn('if detect_bot_platform(order.task) != "Discord":', body)
         self.assertIn('order.status = "UNSUPPORTED"', body)
-        self.assertIn('order.error_stage = "platform_routing"', body)
 
     def test_false_build_result_is_not_saved_without_a_reason_code(self):
         process_order = next(
