@@ -3786,6 +3786,31 @@ def validate_generated_project(
                         + "; ".join(missing_runtime_checks)
                     )
 
+    # AI chat history is mutable shared state. Require a bounded async lock
+    # around generation whenever a bot keeps per-conversation chat history.
+    if "CHAT_HISTORY" in main_code and "generate_chat_reply" in main_code:
+        on_message_handler = next(
+            (
+                node for node in ast.walk(python_trees.get("main.py", ast.Module(body=[], type_ignores=[])))
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == "on_message"
+            ),
+            None,
+        )
+        on_message_source = (
+            ast.get_source_segment(main_code, on_message_handler) or ""
+            if on_message_handler is not None else ""
+        )
+        if (
+            "asyncio.Lock" not in main_code
+            or "async with" not in on_message_source
+            or "generate_chat_reply" not in on_message_source
+        ):
+            errors.append(
+                "Бот з CHAT_HISTORY має серіалізувати оновлення історії "
+                "через asyncio.Lock та async with навколо generate_chat_reply()."
+            )
+
     # Add semantic safety checks for generated moderation commands. These
     # checks are intentionally conditional: bots without moderation features
     # are not forced to implement unrelated commands.
