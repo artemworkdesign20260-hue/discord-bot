@@ -268,6 +268,16 @@ os.getenv("DISCORD_TOKEN").
             continue
         files = {"main.py": source, "requirements.txt": _requirements(source)}
         files["README.md"] = _readme(files["requirements.txt"])
+        # Generated repositories are public by default; keep local credentials
+        # and development artifacts out of accidental commits.
+        files[".gitignore"] = (
+            ".env\\n.env.*\\n!.env.example\\n"
+            "*.pem\\n*.key\\n*.p12\\n*.pfx\\n"
+            "__pycache__/\\n*.py[cod]\\n.venv/\\nvenv/\\n"
+            ".pytest_cache/\\n.mypy_cache/\\n.ruff_cache/\\n"
+            ".coverage\\n.coverage.*\\nhtmlcov/\\n"
+            "playwright/.cache/\\ntest-results/\\n"
+        )
         errors = validate_project(files, bot2=bot2, require_discord=True)
         if not errors:
             return files
