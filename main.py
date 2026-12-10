@@ -3837,18 +3837,21 @@ def validate_generated_project(
             if not performs_action:
                 continue
             required_guards = {
-                "actor permission": f"guild_permissions.{permission_name}",
-                "bot permission": f"guild_permissions.{permission_name}",
-                "bot role hierarchy": "bot_member.top_role",
-                "target role": "member.top_role",
-                "actor role hierarchy": "interaction.user.top_role",
-                "self/owner/bot protection": "interaction.user.id",
+                "actor permission": f"interaction.user.guild_permissions.{permission_name}",
+                "bot permission": f"bot_member.guild_permissions.{permission_name}",
+                "bot role hierarchy": "member.top_role >= bot_member.top_role",
+                "actor role hierarchy": "member.top_role >= interaction.user.top_role",
+                "self/owner/bot protection": "member.id in (",
             }
             missing = [
                 label for label, token in required_guards.items()
                 if token not in handler_source
             ]
-            if "guild.owner_id" not in handler_source or "bot.user.id" not in handler_source:
+            if (
+                "guild.owner_id" not in handler_source
+                or "bot.user.id" not in handler_source
+                or "interaction.user.id" not in handler_source
+            ):
                 missing.append("owner/bot protection")
             if missing:
                 errors.append(
