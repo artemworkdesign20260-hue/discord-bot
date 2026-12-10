@@ -1268,9 +1268,14 @@ def requirement_control_action(text: str) -> str | None:
     return None
 
 
-async def compact_final_requirements(conversation: str, draft: str) -> str:
+async def compact_final_requirements(
+    conversation: str,
+    draft: str,
+    bot2: bool = False,
+) -> str:
     """Create a concise final spec without dropping source requirements."""
-    target_limit = min(MAX_TASK_LENGTH - 1000, 9000)
+    generation_limit = 3500 if bot2 else 5000
+    target_limit = min(max(1000, MAX_TASK_LENGTH - 1000), generation_limit)
     prompt = f"""
 Ти — технічний редактор Grox. Склади КОРОТКЕ фінальне ТЗ для Discord-бота
 на основі повної розмови нижче.
@@ -1312,7 +1317,7 @@ FINAL_TZ:
                 content,
             )
             compact = match.group(1).strip() if match else ""
-            if compact and compact != "NEEDS_MORE_SPACE" and len(compact) <= MAX_TASK_LENGTH:
+            if compact and compact != "NEEDS_MORE_SPACE" and len(compact) <= target_limit:
                 print(
                     f"[REQUIREMENTS] Final specification compacted: "
                     f"{len(draft)} -> {len(compact)} characters."
@@ -1325,7 +1330,7 @@ FINAL_TZ:
 
     # Safe fallback: the complete conversation is the source of truth and
     # already passed the input-size guard. Never truncate or silently drop it.
-    if conversation.strip() and len(conversation) <= MAX_TASK_LENGTH:
+    if conversation.strip() and len(conversation) <= target_limit:
         print("[REQUIREMENTS] Using complete conversation as safe fallback.")
         return conversation.strip()
     raise RuntimeError(
@@ -1357,7 +1362,9 @@ async def discover_requirements(
 
         if analysis["ready"] and analysis["final_tz"]:
             return await compact_final_requirements(
-                conversation, analysis["final_tz"]
+                conversation,
+                analysis["final_tz"],
+                bot2=is_bot2_project(conversation),
             )
 
         question = analysis["question"]
@@ -1464,7 +1471,9 @@ async def discover_requirements(
 
     if final_analysis["ready"] and final_analysis["final_tz"]:
         return await compact_final_requirements(
-            conversation, final_analysis["final_tz"]
+            conversation,
+            final_analysis["final_tz"],
+            bot2=is_bot2_project(conversation),
         )
 
     await thread.send(
