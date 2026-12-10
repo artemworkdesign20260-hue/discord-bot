@@ -3786,6 +3786,90 @@ def validate_generated_project(
                         + "; ".join(missing_runtime_checks)
                     )
 
+    # Add semantic safety checks for generated moderation commands. These
+    # checks are intentionally conditional: bots without moderation features
+    # are not forced to implement unrelated commands.
+    main_tree = python_trees.get("main.py")
+    if main_tree is not None:
+        function_map = {
+            node.name: node for node in ast.walk(main_tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        for command_name, action_name, permission_name in (
+            ("kick", "kick", "kick_members"),
+            ("ban", "ban", "ban_members"),
+        ):
+            handler = function_map.get(command_name)
+            if handler is None:
+                continue
+            handler_source = ast.get_source_segment(main_code, handler) or ""
+            performs_action = any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == action_name
+                for node in ast.walk(handler)
+            )
+            if not performs_action:
+                continue
+            required_guards = {
+                "actor permission": f"guild_permissions.{permission_name}",
+                "bot permission": f"guild_permissions.{permission_name}",
+                "bot role hierarchy": "bot_member.top_role",
+                "target role": "member.top_role",
+                "actor role hierarchy": "interaction.user.top_role",
+                "self/owner/bot protection": "interaction.user.id",
+            }
+            missing = [
+                label for label, token in required_guards.items()
+                if token not in handler_source
+            ]
+            if "guild.owner_id" not in handler_source or "bot.user.id" not in handler_source:
+                missing.append("owner/bot protection")
+            if missing:
+                errors.append(
+                    f"Команда /{command_name} не має повного захисту: "
+                    + ", ".join(sorted(set(missing))) + "."
+                )
+
+        clear_handler = function_map.get("clear")
+        if clear_handler is not None:
+            clear_source = ast.get_source_segment(main_code, clear_handler) or ""
+            performs_purge = any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "purge"
+                for node in ast.walk(clear_handler)
+            )
+            if performs_purge:
+                for guard in ("count < 1", "count > 100", "manage_messages"):
+                    if guard not in clear_source:
+                        errors.append(
+                            "Команда /clear має перевіряти межі кількості 1–100 "
+                            "та право Manage Messages."
+                        )
+                        break
+                if "bulk=True" in clear_source and "50034" not in clear_source:
+                    errors.append(
+                        "Команда /clear має повторювати видалення по одному "
+                        "лише для Discord error 50034 (повідомлення старші за 14 днів)."
+                    )
+
+        unban_handler = function_map.get("unban")
+        if unban_handler is not None:
+            unban_source = ast.get_source_segment(main_code, unban_handler) or ""
+            performs_unban = any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "unban"
+                for node in ast.walk(unban_handler)
+            )
+            if performs_unban and not (
+                "fetch_ban" in unban_source or ".bans(" in unban_source
+            ):
+                errors.append(
+                    "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
+                )
+
     if not bot2 or not main_code:
         return errors
 
