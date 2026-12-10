@@ -4,10 +4,12 @@ from project_generation import generate_discord_project, _readme
 
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
-    def test_readme_preserves_the_complete_final_task(self):
-        task = "Вимога " * 650
-        readme = _readme(task, "discord.py==2.7.1\\n")
-        self.assertIn(task, readme)
+    def test_readme_does_not_disclose_the_client_task(self):
+        task = "ПРИВАТНЕ_ТЕХНІЧНЕ_ЗАВДАННЯ_" * 100
+        readme = _readme("discord.py==2.7.1\\n")
+        self.assertNotIn(task, readme)
+        self.assertNotIn("Технічне завдання", readme)
+        self.assertIn("discord.py==2.7.1", readme)
 
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
