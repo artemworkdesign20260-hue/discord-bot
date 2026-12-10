@@ -38,6 +38,20 @@ class OrderErrorMetadataTests(unittest.TestCase):
         self.assertIn('order.error_stage = current_stage', source)
         self.assertIn('current_stage = "software_bot_build_and_deploy"', source)
 
+    def test_every_error_transition_records_type_and_stage(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        process_order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        body = ast.get_source_segment(source, process_order)
+        error_transitions = body.count('order.status = "ERROR"')
+        self.assertGreater(error_transitions, 0)
+        self.assertEqual(body.count("order.error_type ="), error_transitions)
+        self.assertEqual(body.count("order.error_stage ="), error_transitions)
+
     def test_false_build_result_is_not_saved_without_a_reason_code(self):
         process_order = next(
             node for node in self.tree.body
