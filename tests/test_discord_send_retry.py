@@ -1,0 +1,90 @@
+import ast
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+
+class FakeHTTPException(Exception):
+    def __init__(self, status, message="rate limit"):
+        super().__init__(message)
+        self.status = status
+        self.response = SimpleNamespace(headers={"Retry-After": "0"})
+
+
+def load_retry_function():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "retry_discord_request"
+    )
+    module = ast.Module(body=[function], type_ignores=[])
+    namespace = {
+        "asyncio": asyncio,
+        "discord": SimpleNamespace(HTTPException=FakeHTTPException),
+        "discord_retry_delay": lambda error, attempt: (0, "test retry"),
+    }
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["retry_discord_request"]
+
+
+class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retries_global_429_and_sends_once(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise FakeHTTPException(429)
+            return "sent"
+
+        self.assertEqual(await retry(send), "sent")
+        self.assertEqual(calls, 2)
+
+    async def test_retries_cloudflare_1015(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise FakeHTTPException(403, "Cloudflare 1015 rate limited")
+            return "sent"
+
+        self.assertEqual(await retry(send), "sent")
+        self.assertEqual(calls, 2)
+
+    async def test_does_not_retry_permission_errors(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            raise FakeHTTPException(403, "Forbidden")
+
+        with self.assertRaises(FakeHTTPException):
+            await retry(send)
+        self.assertEqual(calls, 1)
+
+    async def test_stops_after_bounded_attempts(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            raise FakeHTTPException(429)
+
+        with self.assertRaises(FakeHTTPException):
+            await retry(send)
+        self.assertEqual(calls, 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
