@@ -508,10 +508,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_chat_history_without_async_lock(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nCHAT_HISTORY = {}\\n"
-            "async def generate_chat_reply(message): return 'ok'\\n"
-            "async def on_message(message):\\n"
-            "    await generate_chat_reply(message)\\n"
+            "\nCHAT_HISTORY = {}\n"
+            "async def generate_chat_reply(message): return 'ok'\n"
+            "async def on_message(message):\n"
+            "    await generate_chat_reply(message)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("asyncio.Lock" in error for error in errors))
@@ -519,13 +519,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_chat_history_with_lock(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nCHAT_HISTORY = {}\\n"
-            "CHAT_LOCKS = [asyncio.Lock() for _ in range(8)]\\n"
-            "async def generate_chat_reply(message): return 'ok'\\n"
-            "async def on_message(message):\\n"
-            "    lock = CHAT_LOCKS[0]\\n"
-            "    async with lock:\\n"
-            "        await generate_chat_reply(message)\\n"
+            "\nCHAT_HISTORY = {}\n"
+            "CHAT_LOCKS = [asyncio.Lock() for _ in range(8)]\n"
+            "async def generate_chat_reply(message): return 'ok'\n"
+            "async def on_message(message):\n"
+            "    lock = CHAT_LOCKS[0]\n"
+            "    async with lock:\n"
+            "        await generate_chat_reply(message)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("asyncio.Lock" in error for error in errors))
