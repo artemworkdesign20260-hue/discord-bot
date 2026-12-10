@@ -88,7 +88,7 @@ def _readme(task, requirements):
         "GET / повертає status, discord_ready, фактичний bot_id та guild_count.\n"
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
         "## Залежності\n\n" + deps
-        + "\n## Технічне завдання\n\n" + task[:4000] + "\n"
+        + "\n## Технічне завдання\n\n" + task + "\n"
     )
 
 async def generate_discord_project(client_task, groq_request, validate_project,
