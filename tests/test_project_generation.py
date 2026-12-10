@@ -1,9 +1,14 @@
 import unittest
 
-from project_generation import generate_discord_project
+from project_generation import generate_discord_project, _readme
 
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
+    def test_readme_preserves_the_complete_final_task(self):
+        task = "Вимога " * 650
+        readme = _readme(task, "discord.py==2.7.1\\n")
+        self.assertIn(task, readme)
+
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
 
