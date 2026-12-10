@@ -1,0 +1,53 @@
+import ast
+from pathlib import Path
+import unittest
+
+
+class OrderErrorMetadataTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        cls.tree = ast.parse(source_path.read_text(encoding="utf-8"))
+
+    def test_order_dataclass_persists_safe_error_fields(self):
+        order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "Order"
+        )
+        fields = {
+            target.id
+            for node in order.body
+            if isinstance(node, ast.AnnAssign)
+            for target in [node.target]
+            if isinstance(target, ast.Name)
+        }
+        self.assertIn("error_type", fields)
+        self.assertIn("error_stage", fields)
+
+    def test_order_processing_records_exception_type_and_stage(self):
+        process_order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        source = ast.get_source_segment(
+            Path(__file__).resolve().parents[1].joinpath("main.py").read_text(encoding="utf-8"),
+            process_order,
+        )
+        self.assertIn('order.error_type = type(error).__name__', source)
+        self.assertIn('order.error_stage = current_stage', source)
+        self.assertIn('current_stage = "software_bot_build_and_deploy"', source)
+
+    def test_false_build_result_is_not_saved_without_a_reason_code(self):
+        process_order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = ast.get_source_segment(source_path.read_text(encoding="utf-8"), process_order)
+        self.assertIn('order.error_type = "BuildOrDeployReturnedFalse"', source)
+
+
+if __name__ == "__main__":
+    unittest.main()
