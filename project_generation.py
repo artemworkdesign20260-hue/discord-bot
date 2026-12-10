@@ -69,7 +69,7 @@ def _requirements(source):
             selected.add(requirement)
     return "\n".join(sorted(selected)) + "\n"
 
-def _readme(task, requirements):
+def _readme(requirements):
     deps = "\n".join("- " + line for line in requirements.splitlines() if line.strip())
     return (
         "# Discord Bot\n\n## Запуск\n\n"
@@ -88,7 +88,7 @@ def _readme(task, requirements):
         "GET / повертає status, discord_ready, фактичний bot_id та guild_count.\n"
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
         "## Залежності\n\n" + deps
-        + "\n## Технічне завдання\n\n" + task + "\n"
+        + "\n"
     )
 
 async def generate_discord_project(client_task, groq_request, validate_project,
@@ -267,7 +267,7 @@ os.getenv("DISCORD_TOKEN").
             errors = [f"Синтаксична помилка main.py, рядок {error.lineno}: {error.msg}."]
             continue
         files = {"main.py": source, "requirements.txt": _requirements(source)}
-        files["README.md"] = _readme(client_task, files["requirements.txt"])
+        files["README.md"] = _readme(files["requirements.txt"])
         errors = validate_project(files, bot2=bot2, require_discord=True)
         if not errors:
             return files
