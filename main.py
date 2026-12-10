@@ -9,6 +9,7 @@ import json
 import hashlib
 import time
 import signal
+import sys
 from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
@@ -2985,6 +2986,23 @@ def validate_generated_project(
                 f"Імпорт {module_name} використовується в Python-коді, "
                 "але відповідну залежність не вказано в requirements.txt."
             )
+
+    # Fail closed for unknown non-standard imports. Without this check a
+    # hallucinated third-party module could pass validation and crash on Render.
+    local_module_roots = {
+        filename.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        for filename in files
+        if isinstance(filename, str) and filename.lower().endswith(".py")
+    }
+    known_module_roots = set(import_to_distributions) | local_module_roots
+    for module_name in sorted(imported_roots):
+        if module_name in sys.stdlib_module_names or module_name in known_module_roots:
+            continue
+        errors.append(
+            f"Невідомий Python-імпорт {module_name}: немає перевіреного "
+            "відповідника в requirements.txt. Додай підтримуваний пакет "
+            "або заміни імпорт перед публікацією."
+        )
 
     # Require the Discord runtime dependency only for projects routed to
     # Discord. Telegram and other software projects must not be rejected for
