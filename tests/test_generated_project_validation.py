@@ -307,6 +307,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("intents.message_content" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_message_content_without_intent_when_handler_uses_msg_alias(self):
+        for parameter in ("msg", "incoming_message"):
+            with self.subTest(parameter=parameter):
+                files = self.valid_files()
+                newline = chr(10)
+                files["main.py"] = files["main.py"].replace(
+                    "async def main():",
+                    "@bot.event" + newline
+                    + f"async def on_message({parameter}):" + newline
+                    + f"    print({parameter}.content)" + newline + newline
+                    + "async def main():",
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "intents.message_content" in error for error in errors
+                ))
+
+
     def test_accepts_message_content_when_the_bot_intents_enable_it(self):
         files = self.valid_files()
         newline = chr(10)
