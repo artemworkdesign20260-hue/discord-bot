@@ -4684,7 +4684,7 @@ async def build_and_deploy_software_bot(
     except ValueError:
         await retry_discord_request(thread.send,
             "🔒 **Bot 2 потребує окрему постійну базу PostgreSQL.**\n\n"
-            "Зараз BOT2_DATABASE_URL не налаштований. Я зупинив створення до "
+            "BOT2_DATABASE_URL відсутній або не є коректною адресою PostgreSQL. Я зупинив створення до "
             "генерації, публікації в GitHub і запуску Render, щоб дані бота "
             "не зникали після перезапуску безкоштовного сервісу. "
             "Налаштуй окремий BOT2_DATABASE_URL у Render Environment Grox."
