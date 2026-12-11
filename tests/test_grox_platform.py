@@ -150,6 +150,16 @@ class PlatformDetectionTests(unittest.TestCase):
                 "Build a bot that posts updates from my website."
             )
         )
+        self.assertFalse(
+            is_website_project(
+                "Створи Discord-бота, який перевіряє доступність мого сайту."
+            )
+        )
+        self.assertFalse(
+            is_website_project(
+                "Зроби бота, який надсилає оновлення з мого сайту."
+            )
+        )
 
     def test_bot_with_explicit_website_dashboard_remains_unsupported(self):
         self.assertTrue(
