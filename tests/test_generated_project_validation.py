@@ -91,10 +91,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def bot2_files(self, database_driver):
         files = self.valid_files()
         files["README.md"] = (
-            "# Discord Bot 2\\n\\n"
+            "# Discord Bot 2\n\n"
             "Environment variables: DISCORD_TOKEN, DATABASE_URL, "
-            "BOT2_MIN_GUILD_MEMBERS.\\n"
-            "PostgreSQL storage, moderator setup, and Render deployment.\\n"
+            "BOT2_MIN_GUILD_MEMBERS.\n"
+            "PostgreSQL storage, moderator setup, and Render deployment.\n"
         )
         files["main.py"] = files["main.py"].replace(
             "import os\n",
@@ -189,7 +189,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_incomplete_readme_configuration(self):
         files = self.bot2_files("asyncpg")
         files["README.md"] = (
-            "# Discord Bot\\n\\nEnvironment variables: DISCORD_TOKEN\\n"
+            "# Discord Bot\n\nEnvironment variables: DISCORD_TOKEN\n"
         )
         errors = validate_generated_project(
             files,
@@ -542,9 +542,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_asyncio_create_subprocess_shell(self):
         files = self.valid_files()
         files["helpers.py"] = (
-            "import asyncio\\n"
-            "async def run():\\n"
-            "    await asyncio.create_subprocess_shell('echo unsafe')\\n"
+            "import asyncio\n"
+            "async def run():\n"
+            "    await asyncio.create_subprocess_shell('echo unsafe')\n"
         )
         self.assertTrue(any(
             "asyncio/process API" in error
@@ -554,9 +554,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_asyncio_create_subprocess_exec(self):
         files = self.valid_files()
         files["helpers.py"] = (
-            "import asyncio as aio\\n"
-            "async def run():\\n"
-            "    await aio.create_subprocess_exec('echo', 'unsafe')\\n"
+            "import asyncio as aio\n"
+            "async def run():\n"
+            "    await aio.create_subprocess_exec('echo', 'unsafe')\n"
         )
         self.assertTrue(any(
             "asyncio/process API" in error
@@ -566,9 +566,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_imported_asyncio_subprocess_alias(self):
         files = self.valid_files()
         files["helpers.py"] = (
-            "from asyncio import create_subprocess_shell as launch\\n"
-            "async def run():\\n"
-            "    await launch('echo unsafe')\\n"
+            "from asyncio import create_subprocess_shell as launch\n"
+            "async def run():\n"
+            "    await launch('echo unsafe')\n"
         )
         self.assertTrue(any(
             "імпортований виклик запуску системних команд" in error
@@ -578,8 +578,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_event_loop_subprocess_api(self):
         files = self.valid_files()
         files["helpers.py"] = (
-            "async def run(loop):\\n"
-            "    await loop.subprocess_exec(str, 'echo')\\n"
+            "async def run(loop):\n"
+            "    await loop.subprocess_exec(str, 'echo')\n"
         )
         self.assertTrue(any(
             "asyncio/process API" in error
