@@ -4344,19 +4344,43 @@ def validate_generated_project(
                     + "."
                 )
 
-        has_self_test_flag = any(
-            isinstance(node, ast.Constant) and node.value == "--self-test"
-            for node in ast.walk(main_tree_for_storage)
-        )
-        calls_self_test_runner = any(
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "run_self_tests"
-            for node in ast.walk(main_tree_for_storage)
-        )
-        if not has_self_test_flag or not calls_self_test_runner:
+        self_test_cli_ready = False
+        for guard in ast.walk(main_tree_for_storage):
+            is_main_guard = (
+                isinstance(guard, ast.If)
+                and isinstance(guard.test, ast.Compare)
+                and isinstance(guard.test.left, ast.Name)
+                and guard.test.left.id == "__name__"
+                and any(
+                    isinstance(comparator, ast.Constant)
+                    and comparator.value == "__main__"
+                    for comparator in guard.test.comparators
+                )
+            )
+            if not is_main_guard:
+                continue
+            for candidate in ast.walk(guard):
+                if not isinstance(candidate, ast.If):
+                    continue
+                has_self_test_flag = any(
+                    isinstance(node, ast.Constant) and node.value == "--self-test"
+                    for node in ast.walk(candidate.test)
+                )
+                calls_self_test_runner = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "run_self_tests"
+                    for statement in candidate.body
+                    for node in ast.walk(statement)
+                )
+                if has_self_test_flag and calls_self_test_runner:
+                    self_test_cli_ready = True
+                    break
+            if self_test_cli_ready:
+                break
+        if not self_test_cli_ready:
             errors.append(
-                "Bot 2 має запускати run_self_tests() за аргументом --self-test."
+                "Bot 2 має запускати run_self_tests() у гілці --self-test під main entrypoint."
             )
 
     readme = files.get("README.md", "").casefold()
