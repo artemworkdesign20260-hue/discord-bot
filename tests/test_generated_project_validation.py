@@ -88,8 +88,66 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n",
         }
 
+    def bot2_files(self, database_driver):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "import os\n",
+            "import os\nimport " + database_driver + "\n",
+        )
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()\n",
+            "intents = discord.Intents.default()\nintents.message_content = True\n",
+        )
+        extra = (
+            "\nBOT2_MIN_GUILD_MEMBERS = 500\n"
+            'PROJECT_TYPE = "Discord bot"\n'
+            'MODERATOR_APPROVAL = "moderator approval"\n'
+            'EUROPE_PRIORITY = "European"\n'
+            'DEDUPLICATION = "duplicate"\n'
+            'DATABASE_URL = os.getenv("DATABASE_URL")\n'
+            "@bot.event\n"
+            "async def on_message(message):\n"
+            "    print(message.content)\n"
+        )
+        if database_driver == "asyncpg":
+            extra += (
+                "async def connect_database():\n"
+                "    return await asyncpg.create_pool(DATABASE_URL)\n"
+            )
+            files["requirements.txt"] += "asyncpg==0.31.0\n"
+        else:
+            extra += (
+                "def connect_database():\n"
+                "    return sqlite3.connect(DATABASE_URL)\n"
+            )
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            extra + "\nasync def main():",
+        )
+        return files
+
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
+
+
+    def test_bot2_rejects_sqlite_as_the_only_production_storage(self):
+        errors = validate_generated_project(
+            self.bot2_files("sqlite3"),
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("PostgreSQL-клієнт" in error for error in errors))
+        self.assertTrue(any("фактично відкривати з'єднання PostgreSQL" in error for error in errors))
+
+    def test_bot2_accepts_a_real_asyncpg_connection(self):
+        self.assertEqual(
+            validate_generated_project(
+                self.bot2_files("asyncpg"),
+                bot2=True,
+                require_discord=True,
+            ),
+            [],
+        )
 
     def test_accepts_standard_library_import_without_requirement(self):
         files = self.valid_files()

@@ -3997,7 +3997,7 @@ def validate_generated_project(
         (r"member_count|BOT2_MIN_GUILD_MEMBERS|MIN_GUILD_MEMBERS", "фільтр серверів за кількістю учасників"),
         (r"\b500\b|BOT2_MIN_GUILD_MEMBERS", "мінімум 500 учасників"),
         (r"moderator|модератор|approval|approve|погодж", "модерація та ручне підтвердження"),
-        (r"sqlite|asyncpg|psycopg|DATABASE_URL|database", "постійне збереження даних"),
+
         (r"europe|european|eu\b|європ", "пріоритет європейських спільнот"),
         (r"website|web\s*site|discord\s*bot|application|software|сайт|застосунок|розроб", "пошук IT-замовлень"),
         (r"dedup|duplicate|дубл", "захист від дублікатів"),
@@ -4006,6 +4006,61 @@ def validate_generated_project(
     for pattern, label in checks:
         if not re.search(pattern, main_code, re.IGNORECASE):
             errors.append(f"У main.py не знайдено реалізацію: {label}.")
+
+    # Bot 2 is deployed on Render with a PostgreSQL DATABASE_URL. Merely
+    # mentioning sqlite or a database variable is not proof of durable storage.
+    if not ({"asyncpg", "psycopg", "psycopg2"} & imported_roots):
+        errors.append(
+            "Bot 2 має використовувати PostgreSQL-клієнт (asyncpg, psycopg або psycopg2); "
+            "SQLite не підходить як production-сховище Render."
+        )
+    if not re.search(r"\bDATABASE_URL\b", main_code):
+        errors.append(
+            "Bot 2 має підключатися до PostgreSQL через DATABASE_URL."
+        )
+
+    main_tree_for_storage = python_trees.get("main.py")
+    if main_tree_for_storage is not None:
+        postgres_module_aliases = set()
+        postgres_callable_aliases = set()
+        for node in ast.walk(main_tree_for_storage):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".", 1)[0] in {"asyncpg", "psycopg", "psycopg2"}:
+                        postgres_module_aliases.add(
+                            alias.asname or alias.name.split(".", 1)[0]
+                        )
+            elif isinstance(node, ast.ImportFrom):
+                module_root = (node.module or "").split(".", 1)[0]
+                if module_root in {"asyncpg", "psycopg", "psycopg2"}:
+                    for alias in node.names:
+                        if alias.name in {"connect", "create_pool"}:
+                            postgres_callable_aliases.add(alias.asname or alias.name)
+
+        uses_postgres_connection = any(
+            isinstance(node, ast.Call)
+            and (
+                (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"connect", "create_pool"}
+                    and any(
+                        isinstance(child, ast.Name)
+                        and child.id in postgres_module_aliases
+                        for child in ast.walk(node.func)
+                    )
+                )
+                or (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in postgres_callable_aliases
+                )
+            )
+            for node in ast.walk(main_tree_for_storage)
+        )
+        if not uses_postgres_connection:
+            errors.append(
+                "Bot 2 має фактично відкривати з'єднання PostgreSQL через "
+                "asyncpg/psycopg, використовуючи DATABASE_URL."
+            )
 
     readme = files.get("README.md", "").casefold()
     if "discord" not in readme or not re.search(r"environment|змін", readme):
@@ -4629,7 +4684,7 @@ async def build_and_deploy_software_bot(
     except ValueError:
         await retry_discord_request(thread.send,
             "🔒 **Bot 2 потребує окрему постійну базу PostgreSQL.**\n\n"
-            "Зараз BOT2_DATABASE_URL не налаштований. Я зупинив створення до "
+            "BOT2_DATABASE_URL відсутній або не є коректною адресою PostgreSQL. Я зупинив створення до "
             "генерації, публікації в GitHub і запуску Render, щоб дані бота "
             "не зникали після перезапуску безкоштовного сервісу. "
             "Налаштуй окремий BOT2_DATABASE_URL у Render Environment Grox."
