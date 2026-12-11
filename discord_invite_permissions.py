@@ -18,6 +18,7 @@ PERMISSION_BITS = {
     "read_message_history": 1 << 16,
     "manage_roles": 1 << 28,
     "manage_webhooks": 1 << 29,
+    "manage_threads": 1 << 34,
     "create_public_threads": 1 << 35,
     "send_messages_in_threads": 1 << 38,
     "moderate_members": 1 << 40,
@@ -50,6 +51,26 @@ CALL_PERMISSION_MAP = {
 }
 
 
+def _references_thread(node: ast.AST) -> bool:
+    """Recognize common thread receivers without granting thread rights to channels."""
+    return any(
+        (
+            isinstance(child, ast.Name)
+            and "thread" in child.id.casefold()
+        )
+        or (
+            isinstance(child, ast.Attribute)
+            and child.attr.casefold() in {"thread", "threads"}
+        )
+        or (
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr in {"create_thread", "fetch_thread"}
+        )
+        for child in ast.walk(node)
+    )
+
+
 def infer_invite_permissions(files: dict[str, str]) -> int:
     """Return baseline messaging rights plus only permissions evidenced by code."""
     source = files.get("main.py", "")
@@ -70,6 +91,12 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
             )
 
             permission_names.update(CALL_PERMISSION_MAP.get(function_name, ()))
+
+            if isinstance(function, ast.Attribute) and _references_thread(function.value):
+                if function_name == "send":
+                    permission_names.add("send_messages_in_threads")
+                elif function_name in {"edit", "delete", "add_user", "remove_user"}:
+                    permission_names.add("manage_threads")
 
             if function_name in {"has_permissions", "has_guild_permissions", "default_permissions"}:
                 for keyword in node.keywords:
