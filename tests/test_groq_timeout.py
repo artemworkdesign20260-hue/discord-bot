@@ -2,6 +2,8 @@ import ast
 from pathlib import Path
 import unittest
 
+from env_config import parse_int_setting
+
 
 class GroqTimeoutConfigurationTests(unittest.TestCase):
     @classmethod
@@ -28,7 +30,7 @@ class GroqTimeoutConfigurationTests(unittest.TestCase):
             for keyword in call.keywords
         ))
 
-    def test_groq_timeout_has_independent_safe_default(self):
+    def test_groq_timeout_has_independent_safe_default_and_bounds(self):
         assignment = next(
             node for node in self.tree.body
             if isinstance(node, ast.Assign)
@@ -41,21 +43,28 @@ class GroqTimeoutConfigurationTests(unittest.TestCase):
         call = assignment.value
         self.assertIsInstance(call, ast.Call)
         self.assertIsInstance(call.func, ast.Name)
-        self.assertEqual(call.func.id, "int")
-        self.assertEqual(len(call.args), 1)
-        env_call = call.args[0]
-        self.assertIsInstance(env_call, ast.Call)
-        self.assertIsInstance(env_call.func, ast.Attribute)
-        self.assertEqual(env_call.func.attr, "getenv")
-        self.assertEqual(env_call.args[0].value, "GROQ_API_TIMEOUT_SECONDS")
-        self.assertEqual(env_call.args[1].value, "120")
+        self.assertEqual(call.func.id, "parse_int_setting")
+        self.assertEqual(call.args[1].value, 120)
+        keywords = {item.arg: item.value.value for item in call.keywords}
+        self.assertEqual(keywords, {"minimum": 10, "maximum": 600})
 
-    def test_groq_timeout_rejects_unreasonably_small_values(self):
-        self.assertIn("if GROQ_API_TIMEOUT_SECONDS < 10:", self.source)
+    def test_groq_timeout_rejects_unreasonably_small_values_safely(self):
+        self.assertEqual(
+            parse_int_setting("9", 120, minimum=10, maximum=600),
+            120,
+        )
 
     def test_client_order_wait_timeout_remains_separate(self):
+        self.assertIn("CLIENT_TIMEOUT =", self.source)
         self.assertIn("timeout=CLIENT_TIMEOUT", self.source)
-        self.assertIn("GROQ_API_TIMEOUT_SECONDS must be at least 10 seconds", self.source)
+        self.assertEqual(
+            parse_int_setting("600", 600, minimum=30, maximum=86400),
+            600,
+        )
+        self.assertNotEqual(
+            parse_int_setting("600", 120, minimum=10, maximum=600),
+            parse_int_setting("600", 600, minimum=30, maximum=86400),
+        )
 
 
 if __name__ == "__main__":
