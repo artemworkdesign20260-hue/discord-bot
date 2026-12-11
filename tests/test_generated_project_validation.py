@@ -91,31 +91,39 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def bot2_files(self, database_driver):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "import os\\n",
-            "import os\\nimport " + database_driver + "\\n",
+            "import os\n",
+            "import os\nimport " + database_driver + "\n",
         )
-        files["main.py"] += (
-            "\\nintents.message_content = True\\n"
-            "BOT2_MIN_GUILD_MEMBERS = 500\\n"
-            'PROJECT_TYPE = "Discord bot"\\n'
-            'MODERATOR_APPROVAL = "moderator approval"\\n'
-            'EUROPE_PRIORITY = "European"\\n'
-            'DEDUPLICATION = "duplicate"\\n'
-            'DATABASE_URL = os.getenv("DATABASE_URL")\\n'
-            "async def on_message(message):\\n"
-            "    print(message.content)\\n"
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()\n",
+            "intents = discord.Intents.default()\nintents.message_content = True\n",
+        )
+        extra = (
+            "\nBOT2_MIN_GUILD_MEMBERS = 500\n"
+            'PROJECT_TYPE = "Discord bot"\n'
+            'MODERATOR_APPROVAL = "moderator approval"\n'
+            'EUROPE_PRIORITY = "European"\n'
+            'DEDUPLICATION = "duplicate"\n'
+            'DATABASE_URL = os.getenv("DATABASE_URL")\n'
+            "@bot.event\n"
+            "async def on_message(message):\n"
+            "    print(message.content)\n"
         )
         if database_driver == "asyncpg":
-            files["main.py"] += (
-                "async def connect_database():\\n"
-                "    return await asyncpg.create_pool(DATABASE_URL)\\n"
+            extra += (
+                "async def connect_database():\n"
+                "    return await asyncpg.create_pool(DATABASE_URL)\n"
             )
-            files["requirements.txt"] += "asyncpg==0.31.0\\n"
+            files["requirements.txt"] += "asyncpg==0.31.0\n"
         else:
-            files["main.py"] += (
-                "def connect_database():\\n"
-                "    return sqlite3.connect(DATABASE_URL)\\n"
+            extra += (
+                "def connect_database():\n"
+                "    return sqlite3.connect(DATABASE_URL)\n"
             )
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            extra + "\nasync def main():",
+        )
         return files
 
     def test_accepts_minimal_wired_discord_project(self):
