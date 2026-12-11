@@ -190,6 +190,29 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
         os_aliases = {"os"}
         getenv_aliases = set()
         environ_aliases = set()
+        string_constants = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        string_constants[target.id] = node.value.value
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                string_constants[node.target.id] = node.value.value
+
+        def is_groq_key_expression(expression):
+            return (
+                isinstance(expression, ast.Constant)
+                and expression.value == "GROQ_API_KEY"
+            ) or (
+                isinstance(expression, ast.Name)
+                and string_constants.get(expression.id) == "GROQ_API_KEY"
+            )
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -232,7 +255,7 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 )
                 if (is_getenv or is_environ_get) and node.args:
                     first = node.args[0]
-                    if isinstance(first, ast.Constant) and first.value == "GROQ_API_KEY":
+                    if is_groq_key_expression(first):
                         return True
             if isinstance(node, ast.Subscript):
                 value = node.value
@@ -246,6 +269,6 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     and value.id in environ_aliases
                 )
                 key = node.slice
-                if is_os_environ and isinstance(key, ast.Constant) and key.value == "GROQ_API_KEY":
+                if is_os_environ and is_groq_key_expression(key):
                     return True
     return False
