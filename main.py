@@ -139,6 +139,11 @@ GROQ_MODEL = os.getenv(
     "openai/gpt-oss-120b"
 )
 
+# Keep provider HTTP waits separate from the 10-minute client task timeout.
+GROQ_API_TIMEOUT_SECONDS = int(os.getenv("GROQ_API_TIMEOUT_SECONDS", "120"))
+if GROQ_API_TIMEOUT_SECONDS < 10:
+    raise RuntimeError("GROQ_API_TIMEOUT_SECONDS must be at least 10 seconds.")
+
 # Groq TPM guard. Keep a safety margin because the provider counts input,
 # reserved output tokens, and other requests made during the same minute.
 GROQ_TPM_LIMIT = int(os.getenv("GROQ_TPM_LIMIT", "8000"))
@@ -920,7 +925,7 @@ async def _groq_request_unlocked(
         "messages": [{"role": "user", "content": prompt}],
         "max_completion_tokens": current_max_output_tokens,
     }
-    timeout = aiohttp.ClientTimeout(total=CLIENT_TIMEOUT)
+    timeout = aiohttp.ClientTimeout(total=GROQ_API_TIMEOUT_SECONDS)
 
     for attempt in range(1, total_attempts + 1):
         retry_delay_hint = None
