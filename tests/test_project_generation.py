@@ -26,6 +26,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             "ручне підтвердження",
             "Render deployment",
             "python main.py",
+            "python main.py --self-test",
         ):
             with self.subTest(required=required):
                 self.assertIn(required.casefold(), readme.casefold())

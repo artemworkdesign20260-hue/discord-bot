@@ -95,10 +95,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "Environment variables: DISCORD_TOKEN, DATABASE_URL, "
             "BOT2_MIN_GUILD_MEMBERS.\n"
             "PostgreSQL storage, moderator setup, and Render deployment.\n"
+            "Self-test: python main.py --self-test.\n"
         )
         files["main.py"] = files["main.py"].replace(
             "import os\n",
-            "import os\nimport " + database_driver + "\n",
+            "import os\nimport sys\nimport " + database_driver + "\n",
         )
         files["main.py"] = files["main.py"].replace(
             "intents = discord.Intents.default()\n",
@@ -114,6 +115,37 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "@bot.event\n"
             "async def on_message(message):\n"
             "    print(message.content)\n"
+        )
+        extra += (
+            "def classify_lead(text):\n"
+            "    return 'discord bot' in text.casefold()\n"
+            "def is_duplicate_lead(lead_key, existing_keys):\n"
+            "    return lead_key in existing_keys\n"
+            "def meets_minimum_member_filter(member_count, minimum=None):\n"
+            "    return member_count >= (minimum or BOT2_MIN_GUILD_MEMBERS)\n"
+            "def is_authorized_moderator(user_id, role_ids, moderator_user_ids, moderator_role_ids, is_guild_admin=False):\n"
+            "    return is_guild_admin or user_id in moderator_user_ids or bool(set(role_ids) & set(moderator_role_ids))\n"
+            "def test_lead_classification():\n"
+            "    assert classify_lead('discord bot request')\n"
+            "def test_deduplication():\n"
+            "    assert is_duplicate_lead('lead-1', {'lead-1'})\n"
+            "def test_minimum_member_filter():\n"
+            "    assert meets_minimum_member_filter(500)\n"
+            "def test_moderator_authorization():\n"
+            "    assert is_authorized_moderator(1, [], {1}, set())\n"
+            "def run_self_tests():\n"
+            "    test_lead_classification()\n"
+            "    test_deduplication()\n"
+            "    test_minimum_member_filter()\n"
+            "    test_moderator_authorization()\n"
+        )
+        files["main.py"] = files["main.py"].replace(
+            'if __name__ == "__main__":\n    asyncio.run(main())',
+            'if __name__ == "__main__":\n'
+            '    if "--self-test" in sys.argv:\n'
+            '        run_self_tests()\n'
+            '    else:\n'
+            '        asyncio.run(main())',
         )
         if database_driver == "asyncpg":
             extra += (
@@ -185,6 +217,57 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("PostgreSQL-клієнт" in error for error in errors))
         self.assertTrue(any("DATABASE_URL" in error for error in errors))
+
+    def test_bot2_rejects_missing_self_test_coverage(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "def test_lead_classification():",
+            "def lead_test_removed():",
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("self-test test_lead_classification" in error for error in errors))
+
+    def test_bot2_rejects_self_test_without_cli_flag(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace("--self-test", "--run-checks")
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("--self-test" in error for error in errors))
+
+    def test_bot2_rejects_self_test_runner_called_outside_cli_branch(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "run_self_tests()\n",
+            "print('self-test')\n",
+            1,
+        )
+        files["main.py"] += "\ndef unrelated():\n    run_self_tests()\n"
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("main entrypoint" in error for error in errors))
+
+    def test_bot2_rejects_self_test_function_without_assertions(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    assert classify_lead('discord bot request')",
+            "    pass",
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("assert-перевірки" in error for error in errors))
 
     def test_bot2_rejects_incomplete_readme_configuration(self):
         files = self.bot2_files("asyncpg")

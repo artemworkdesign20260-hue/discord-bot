@@ -2718,9 +2718,21 @@ MANDATORY REQUIREMENTS:
     list every required environment variable and explain Discord Developer
     Portal intents, required bot permissions, server installation, moderator
     setup, database setup, and Render deployment.
-13. Include automated tests or a self-test for lead classification,
-    deduplication, minimum member filtering, and moderator authorization.
-14. Do not leave TODOs, placeholder functions, fake data, or nonfunctional
+13. Implement these pure, deterministic helpers in main.py:
+    classify_lead(text), is_duplicate_lead(lead_key, existing_keys),
+    meets_minimum_member_filter(member_count, minimum=None), and
+    is_authorized_moderator(user_id, role_ids, moderator_user_ids,
+    moderator_role_ids, is_guild_admin=False). Keep them independent of
+    Discord network calls, database access, and Groq.
+14. Include executable self-tests named exactly:
+    test_lead_classification, test_deduplication,
+    test_minimum_member_filter, test_moderator_authorization,
+    and run_self_tests. Each test must use assert statements against the
+    corresponding real helper, and run_self_tests must call all four tests.
+    Support "python main.py --self-test": run the self-tests and exit without
+    connecting to Discord, Neon, or any external service. Normal startup
+    must still use the required async main() and asyncio.run(main()) entrypoint.
+15. Do not leave TODOs, placeholder functions, fake data, or nonfunctional
     buttons. Do not send any message to prospects automatically.
 
 The application must start with `python main.py`, read its bot token only
@@ -4272,6 +4284,105 @@ def validate_generated_project(
                 "або BOT2_DATABASE_URL, а не з жорстко заданою адресою чи іншим рядком."
             )
 
+    if main_tree_for_storage is not None:
+        function_nodes = {
+            node.name: node
+            for node in ast.walk(main_tree_for_storage)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        self_test_helpers = {
+            "test_lead_classification": "classify_lead",
+            "test_deduplication": "is_duplicate_lead",
+            "test_minimum_member_filter": "meets_minimum_member_filter",
+            "test_moderator_authorization": "is_authorized_moderator",
+        }
+        for helper_name in (
+            "classify_lead",
+            "is_duplicate_lead",
+            "meets_minimum_member_filter",
+            "is_authorized_moderator",
+        ):
+            if helper_name not in function_nodes:
+                errors.append(
+                    f"Bot 2 має реалізувати функцію {helper_name}() для перевірюваної логіки."
+                )
+        for test_name, helper_name in self_test_helpers.items():
+            test_node = function_nodes.get(test_name)
+            if test_node is None:
+                errors.append(
+                    f"Bot 2 має містити self-test {test_name}()."
+                )
+                continue
+            if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
+                errors.append(
+                    f"Self-test {test_name}() має містити assert-перевірки."
+                )
+            if not any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == helper_name
+                for node in ast.walk(test_node)
+            ):
+                errors.append(
+                    f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
+                )
+
+        runner_node = function_nodes.get("run_self_tests")
+        if runner_node is None:
+            errors.append("Bot 2 має містити run_self_tests() для запуску всіх перевірок.")
+        else:
+            called_tests = {
+                node.func.id
+                for node in ast.walk(runner_node)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            }
+            missing_tests = set(self_test_helpers) - called_tests
+            if missing_tests:
+                errors.append(
+                    "run_self_tests() має запускати всі перевірки: "
+                    + ", ".join(sorted(missing_tests))
+                    + "."
+                )
+
+        self_test_cli_ready = False
+        for guard in ast.walk(main_tree_for_storage):
+            is_main_guard = (
+                isinstance(guard, ast.If)
+                and isinstance(guard.test, ast.Compare)
+                and isinstance(guard.test.left, ast.Name)
+                and guard.test.left.id == "__name__"
+                and any(
+                    isinstance(comparator, ast.Constant)
+                    and comparator.value == "__main__"
+                    for comparator in guard.test.comparators
+                )
+            )
+            if not is_main_guard:
+                continue
+            for candidate in ast.walk(guard):
+                if not isinstance(candidate, ast.If):
+                    continue
+                has_self_test_flag = any(
+                    isinstance(node, ast.Constant) and node.value == "--self-test"
+                    for node in ast.walk(candidate.test)
+                )
+                calls_self_test_runner = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "run_self_tests"
+                    for statement in candidate.body
+                    for node in ast.walk(statement)
+                )
+                if has_self_test_flag and calls_self_test_runner:
+                    self_test_cli_ready = True
+                    break
+            if self_test_cli_ready:
+                break
+        if not self_test_cli_ready:
+            errors.append(
+                "Bot 2 має запускати run_self_tests() у гілці --self-test під main entrypoint."
+            )
+
     readme = files.get("README.md", "").casefold()
     if "discord" not in readme or not re.search(r"environment|змін", readme):
         errors.append("README.md не містить достатніх інструкцій Discord та Environment Variables.")
@@ -4281,6 +4392,7 @@ def validate_generated_project(
         "PostgreSQL": r"postgres(?:ql)?",
         "moderator setup": r"moderator|модератор",
         "Render deployment": r"render",
+        "self-test command": r"--self-test",
     }
     for label, pattern in required_bot2_readme.items():
         if not re.search(pattern, readme, re.IGNORECASE):
