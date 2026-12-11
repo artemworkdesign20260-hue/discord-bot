@@ -50,6 +50,19 @@ await member.add_roles(role)
         self.assertEqual(permissions, expected)
         self.assertNotEqual(permissions & (1 << 36), 1 << 36)  # private threads are not substituted
 
+    def test_sending_and_managing_existing_threads_gets_thread_permissions(self):
+        source = """
+await thread.send("hello")
+await thread.edit(archived=True)
+"""
+        permissions = infer_invite_permissions({"main.py": source})
+        expected = 68608 + (1 << 34) + (1 << 38)
+        self.assertEqual(permissions, expected)
+
+    def test_regular_channel_send_does_not_get_thread_permissions(self):
+        permissions = infer_invite_permissions({"main.py": "await channel.send('hello')"})
+        self.assertEqual(permissions, 68608)
+
 
     
     def test_manual_guild_permission_checks_are_detected(self):
