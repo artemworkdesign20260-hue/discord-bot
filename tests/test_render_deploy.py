@@ -48,6 +48,27 @@ class RenderPayloadTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             normalize_discord_token(123)
 
+    def test_payload_trims_discord_token_before_sending_to_render(self):
+        args = self.valid_args()
+        args["extra_env"]["DISCORD_TOKEN"] = "  unique-discord-token  "
+        payload = build_render_service_payload(**args)
+        token_env = next(item for item in payload["envVars"] if item["key"] == "DISCORD_TOKEN")
+        self.assertEqual(token_env["value"], "unique-discord-token")
+
+    def test_payload_rejects_whitespace_only_discord_token(self):
+        args = self.valid_args()
+        args["extra_env"]["DISCORD_TOKEN"] = "   "
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_bot2_payload_trims_database_url_before_sending_to_render(self):
+        args = self.valid_args()
+        args["is_bot2_service"] = True
+        args["extra_env"]["DATABASE_URL"] = "  postgresql://user:password@example/db  "
+        payload = build_render_service_payload(**args)
+        database_env = next(item for item in payload["envVars"] if item["key"] == "DATABASE_URL")
+        self.assertEqual(database_env["value"], "postgresql://user:password@example/db")
+
     def test_builds_expected_python_web_service_payload(self):
         payload = build_render_service_payload(**self.valid_args())
         self.assertEqual(payload["type"], "web_service")
