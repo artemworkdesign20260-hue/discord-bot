@@ -244,8 +244,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_bot2_rejects_self_test_runner_called_outside_cli_branch(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
-            "run_self_tests()\\n",
-            "print('self-test')\\n",
+            "run_self_tests()\n",
+            "print('self-test')\n",
             1,
         )
         files["main.py"] += "\ndef unrelated():\n    run_self_tests()\n"
