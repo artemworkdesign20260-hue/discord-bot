@@ -4014,7 +4014,7 @@ def validate_generated_project(
             "Bot 2 має використовувати PostgreSQL-клієнт (asyncpg, psycopg або psycopg2); "
             "SQLite не підходить як production-сховище Render."
         )
-    if not re.search(r"\\bDATABASE_URL\\b", main_code):
+    if not re.search(r"\bDATABASE_URL\b", main_code):
         errors.append(
             "Bot 2 має підключатися до PostgreSQL через DATABASE_URL."
         )
