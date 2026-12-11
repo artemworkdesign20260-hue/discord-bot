@@ -1,6 +1,7 @@
 """Pure helpers for constructing and validating Render service requests."""
 import re
 from pathlib import PurePosixPath
+from urllib.parse import urlsplit
 
 
 _ALLOWED_GENERATED_ENV = {
@@ -37,12 +38,27 @@ def normalize_discord_token(value: str | None) -> str | None:
 
 
 def validate_bot2_storage(is_bot2_service: bool, database_url: str | None) -> None:
-    """Prevent Bot 2 from deploying with ephemeral local-only storage."""
+    """Require a real PostgreSQL connection URL before deploying Bot 2."""
     if not is_bot2_service:
         return
     if not isinstance(database_url, str) or not database_url.strip():
         raise ValueError(
             "Bot 2 requires a dedicated persistent PostgreSQL DATABASE_URL."
+        )
+    try:
+        parsed = urlsplit(database_url.strip())
+    except ValueError as error:
+        raise ValueError(
+            "Bot 2 DATABASE_URL must be a valid PostgreSQL connection URL."
+        ) from error
+    if (
+        parsed.scheme not in {"postgres", "postgresql"}
+        or not parsed.hostname
+        or parsed.path in {"", "/"}
+    ):
+        raise ValueError(
+            "Bot 2 DATABASE_URL must use postgres:// or postgresql:// "
+            "and include a database name."
         )
 
 
@@ -81,8 +97,8 @@ def build_render_service_payload(
         raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
     if any(not isinstance(value, str) for value in supplied.values()):
         raise ValueError("Усі значення Render env мають бути рядками.")
-    if is_bot2_service and not supplied.get("DATABASE_URL", "").strip():
-        raise ValueError("Для Bot 2 обов'язково потрібна окрема постійна DATABASE_URL.")
+    if is_bot2_service:
+        validate_bot2_storage(True, supplied.get("DATABASE_URL"))
 
     env_vars = [{"key": "PORT", "value": "10000"}]
     env_vars.extend(
