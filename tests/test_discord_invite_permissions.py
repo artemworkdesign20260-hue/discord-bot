@@ -59,6 +59,18 @@ await thread.edit(archived=True)
         expected = 68608 + (1 << 34) + (1 << 38)
         self.assertEqual(permissions, expected)
 
+    def test_private_thread_creation_uses_private_thread_permission(self):
+        source = """
+await channel.create_thread(
+    name="support",
+    type=discord.ChannelType.private_thread,
+)
+"""
+        permissions = infer_invite_permissions({"main.py": source})
+        expected = 68608 + (1 << 36) + (1 << 38)
+        self.assertEqual(permissions, expected)
+        self.assertEqual(permissions & (1 << 35), 0)
+
     def test_regular_channel_send_does_not_get_thread_permissions(self):
         permissions = infer_invite_permissions({"main.py": "await channel.send('hello')"})
         self.assertEqual(permissions, 68608)
