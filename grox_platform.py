@@ -60,22 +60,22 @@ def is_website_project(task: str) -> bool:
     """Identify website-building requests without blocking Bot 2's website-lead search."""
     text = (task or "").casefold()
     is_bot2 = re.search(
-        r"(?<!\\w)(?:bot|бот)\\s*[-#]?\\s*2(?!\\w)|"
-        r"(?<!\\w)(?:second\\s+discord\\s+bot|другий\\s+discord\\s+бот)(?!\\w)",
+        r"(?<!\w)(?:bot|бот)\s*[-#]?\s*2(?!\w)|"
+        r"(?<!\w)(?:second\s+discord\s+bot|другий\s+discord\s+бот)(?!\w)",
         text,
     ) is not None
     lead_finding_context = re.search(
-        r"\\b(?:leads?|prospects?|potential\\s+clients?|client\\s+requests?|"
-        r"requests?|looking\\s+for|need|find\\s+clients?|"
-        r"заявк\\w*|лід\\w*|потенційн\\w+\\s+клієнт\\w*|"
-        r"шука\\w*\\s+клієнт\\w*|потріб\\w*\\s+сайт)\\b",
+        r"\b(?:leads?|prospects?|potential\s+clients?|client\s+requests?|"
+        r"requests?|looking\s+for|need|find\s+clients?|"
+        r"заявк\w*|лід\w*|потенційн\w+\s+клієнт\w*|"
+        r"шука\w*\s+клієнт\w*|потріб\w*\s+сайт)\b",
         text,
     ) is not None
     explicit_website_build = re.search(
-        r"\\b(?:create|build|develop|make|deploy|implement|створи|зроби|розроби)\\s+"
-        r"(?:(?:me|us|a|an|the|new|мені|нам|новий|нову)\\s+){0,3}"
-        r"(?:website|web\\s+site|web\\s+app|web\\s+application|landing\\s+page|"
-        r"сайт|вебсайт|вебзастосунок|вебдодаток|лендинг)\\b",
+        r"\b(?:create|build|develop|make|deploy|implement|створи|зроби|розроби)\s+"
+        r"(?:(?:me|us|a|an|the|new|мені|нам|новий|нову)\s+){0,3}"
+        r"(?:website|web\s+site|web\s+app|web\s+application|landing\s+page|"
+        r"сайт|вебсайт|вебзастосунок|вебдодаток|лендинг)\b",
         text,
     ) is not None
     if is_bot2 and lead_finding_context and not explicit_website_build:
