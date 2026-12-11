@@ -4368,6 +4368,7 @@ def validate_generated_project(
         "PostgreSQL": r"postgres(?:ql)?",
         "moderator setup": r"moderator|модератор",
         "Render deployment": r"render",
+        "self-test command": r"--self-test",
     }
     for label, pattern in required_bot2_readme.items():
         if not re.search(pattern, readme, re.IGNORECASE):
