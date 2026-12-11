@@ -86,7 +86,7 @@ def is_website_project(task: str) -> bool:
     # a website is not itself a request to build one. Keep explicit website
     # dashboards as unsupported web deliverables.
     has_bot_request = re.search(
-        r"\b(?:discord\s+)?bot\b|\bбот\b",
+        r"\b(?:discord[\s-]*)?(?:bot|бот)\w*\b",
         text,
     ) is not None
     has_website_dashboard = re.search(
