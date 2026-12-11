@@ -3303,20 +3303,85 @@ def validate_generated_project(
                         for node in ast.walk(argument)
                     )
 
+                async_main_functions = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, ast.AsyncFunctionDef) and node.name == "main"
+                ]
                 has_gateway_start = any(
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in {"run", "start"}
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id in bot_variable_names
-                    and bool(node.args)
-                    and passes_discord_token(node.args[0])
-                    for node in ast.walk(discord_tree)
+                    isinstance(node, ast.Await)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Attribute)
+                    and node.value.func.attr == "start"
+                    and isinstance(node.value.func.value, ast.Name)
+                    and node.value.func.value.id in bot_variable_names
+                    and bool(node.value.args)
+                    and passes_discord_token(node.value.args[0])
+                    for handler in async_main_functions
+                    for node in ast.walk(handler)
                 )
                 if not has_gateway_start:
                     errors.append(
-                        "Discord-проєкт не запускає створений bot/client через Gateway "
-                        "із токеном, прочитаним саме з DISCORD_TOKEN."
+                        "Discord-проєкт має виконувати await bot.start(token) усередині "
+                        "async main(), використовуючи токен із DISCORD_TOKEN; bot.run() "
+                        "не підходить для паралельного health server."
+                    )
+
+                starts_health_server = any(
+                    isinstance(node, ast.Await)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "start_health_server"
+                    for handler in async_main_functions
+                    for node in ast.walk(handler)
+                )
+                if not starts_health_server:
+                    errors.append(
+                        "async main() має запускати health server через "
+                        "await start_health_server() до підключення Discord Gateway."
+                    )
+
+                def is_main_guard(node):
+                    if not isinstance(node, ast.If):
+                        return False
+                    test = node.test
+                    return (
+                        isinstance(test, ast.Compare)
+                        and len(test.ops) == 1
+                        and isinstance(test.ops[0], ast.Eq)
+                        and len(test.comparators) == 1
+                        and (
+                            isinstance(test.left, ast.Name)
+                            and test.left.id == "__name__"
+                            and isinstance(test.comparators[0], ast.Constant)
+                            and test.comparators[0].value == "__main__"
+                            or isinstance(test.left, ast.Constant)
+                            and test.left.value == "__main__"
+                            and isinstance(test.comparators[0], ast.Name)
+                            and test.comparators[0].id == "__name__"
+                        )
+                    )
+
+                has_asyncio_main_entrypoint = any(
+                    is_main_guard(node)
+                    and any(
+                        isinstance(child, ast.Call)
+                        and isinstance(child.func, ast.Attribute)
+                        and child.func.attr == "run"
+                        and isinstance(child.func.value, ast.Name)
+                        and child.func.value.id == "asyncio"
+                        and child.args
+                        and isinstance(child.args[0], ast.Call)
+                        and isinstance(child.args[0].func, ast.Name)
+                        and child.args[0].func.id == "main"
+                        for statement in node.body
+                        for child in ast.walk(statement)
+                    )
+                    for node in ast.walk(discord_tree)
+                )
+                if not has_asyncio_main_entrypoint:
+                    errors.append(
+                        "Discord-проєкт має запускати async main() через "
+                        "asyncio.run(main()) у блоці if __name__ == '__main__'."
                     )
 
                 has_ready_handler = any(
