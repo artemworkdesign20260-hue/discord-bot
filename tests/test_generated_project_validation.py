@@ -539,6 +539,53 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = "import subprocess\n"
         self.assertTrue(any("subprocess" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_asyncio_create_subprocess_shell(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "import asyncio\\n"
+            "async def run():\\n"
+            "    await asyncio.create_subprocess_shell('echo unsafe')\\n"
+        )
+        self.assertTrue(any(
+            "asyncio/process API" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_asyncio_create_subprocess_exec(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "import asyncio as aio\\n"
+            "async def run():\\n"
+            "    await aio.create_subprocess_exec('echo', 'unsafe')\\n"
+        )
+        self.assertTrue(any(
+            "asyncio/process API" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_imported_asyncio_subprocess_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "from asyncio import create_subprocess_shell as launch\\n"
+            "async def run():\\n"
+            "    await launch('echo unsafe')\\n"
+        )
+        self.assertTrue(any(
+            "імпортований виклик запуску системних команд" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_event_loop_subprocess_api(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "async def run(loop):\\n"
+            "    await loop.subprocess_exec(str, 'echo')\\n"
+        )
+        self.assertTrue(any(
+            "asyncio/process API" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_dynamic_eval(self):
         files = self.valid_files()
         files["helpers.py"] = "result = eval('1 + 1')\n"
