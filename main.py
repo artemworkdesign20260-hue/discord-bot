@@ -23,7 +23,7 @@ from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
-from env_config import parse_int_setting
+from env_config import normalize_groq_tpm_settings, parse_int_setting
 from runtime_coordination import allocate_order_id, validate_order_id_sequence
 import asyncpg
 from aiohttp import web
@@ -145,9 +145,14 @@ GROQ_API_TIMEOUT_SECONDS = parse_int_setting(os.getenv("GROQ_API_TIMEOUT_SECONDS
 
 # Groq TPM guard. Keep a safety margin because the provider counts input,
 # reserved output tokens, and other requests made during the same minute.
-GROQ_TPM_LIMIT = parse_int_setting(os.getenv("GROQ_TPM_LIMIT"), 8000, minimum=100, maximum=1_000_000)
-GROQ_TPM_RESERVE = min(parse_int_setting(os.getenv("GROQ_TPM_RESERVE"), 700, minimum=0, maximum=100_000), GROQ_TPM_LIMIT - 1)
+GROQ_TPM_LIMIT = parse_int_setting(os.getenv("GROQ_TPM_LIMIT"), 8000, minimum=1024, maximum=1_000_000)
+GROQ_TPM_RESERVE = parse_int_setting(os.getenv("GROQ_TPM_RESERVE"), 700, minimum=0, maximum=100_000)
 GROQ_MIN_COMPLETION_TOKENS = parse_int_setting(os.getenv("GROQ_MIN_COMPLETION_TOKENS"), 256, minimum=64, maximum=3000)
+GROQ_TPM_LIMIT, GROQ_TPM_RESERVE, GROQ_MIN_COMPLETION_TOKENS = normalize_groq_tpm_settings(
+    GROQ_TPM_LIMIT,
+    GROQ_TPM_RESERVE,
+    GROQ_MIN_COMPLETION_TOKENS,
+)
 
 CLIENT_TIMEOUT = parse_int_setting(os.getenv("CLIENT_TIMEOUT"), 600, minimum=30, maximum=86400)
 
