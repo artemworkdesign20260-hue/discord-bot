@@ -16,6 +16,7 @@ PERMISSION_BITS = {
     "embed_links": 1 << 14,
     "attach_files": 1 << 15,
     "read_message_history": 1 << 16,
+    "manage_nicknames": 1 << 27,
     "manage_roles": 1 << 28,
     "manage_webhooks": 1 << 29,
     "manage_threads": 1 << 34,
@@ -35,11 +36,16 @@ CALL_PERMISSION_MAP = {
     "purge": ("manage_messages",),
     "kick": ("kick_members",),
     "ban": ("ban_members",),
+    "unban": ("ban_members",),
     "timeout": ("moderate_members",),
     "add_roles": ("manage_roles",),
     "remove_roles": ("manage_roles",),
     "create_role": ("manage_roles",),
+    "delete_role": ("manage_roles",),
+    "edit_role": ("manage_roles",),
     "create_text_channel": ("manage_channels",),
+    "delete_channel": ("manage_channels",),
+    "edit_channel": ("manage_channels",),
     "create_voice_channel": ("manage_channels",),
     "create_category": ("manage_channels",),
     "create_webhook": ("manage_webhooks",),
@@ -158,6 +164,33 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
                     permission_names.add("send_messages_in_threads")
                 elif function_name in {"edit", "delete", "add_user", "remove_user"}:
                     permission_names.add("manage_threads")
+
+            if isinstance(function, ast.Attribute) and function_name in {"edit", "delete"}:
+                receiver_names = {
+                    child.id.casefold()
+                    for child in ast.walk(function.value)
+                    if isinstance(child, ast.Name)
+                }
+                receiver_attributes = {
+                    child.attr.casefold()
+                    for child in ast.walk(function.value)
+                    if isinstance(child, ast.Attribute)
+                }
+                receiver_labels = receiver_names | receiver_attributes
+                if "channel" in receiver_labels or "channels" in receiver_labels:
+                    permission_names.add("manage_channels")
+                if "role" in receiver_labels or "roles" in receiver_labels:
+                    permission_names.add("manage_roles")
+                if "guild" in receiver_labels:
+                    permission_names.add("manage_guild")
+                if "webhook" in receiver_labels:
+                    permission_names.add("manage_webhooks")
+                keyword_names = {keyword.arg for keyword in node.keywords}
+                if function_name == "edit":
+                    if keyword_names & {"nick", "nickname"}:
+                        permission_names.add("manage_nicknames")
+                    if "roles" in keyword_names:
+                        permission_names.add("manage_roles")
 
             if function_name in {"has_permissions", "has_guild_permissions", "default_permissions"}:
                 for keyword in node.keywords:
