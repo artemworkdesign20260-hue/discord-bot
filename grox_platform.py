@@ -81,6 +81,23 @@ def is_website_project(task: str) -> bool:
     if is_bot2 and lead_finding_context and not explicit_website_build:
         return False
 
+    # A Discord bot may legitimately integrate with an existing website
+    # (monitor its status, read public updates, or consume an API). Mentioning
+    # a website is not itself a request to build one. Keep explicit website
+    # dashboards as unsupported web deliverables.
+    has_bot_request = re.search(
+        r"\\b(?:discord\\s+)?bot\\b|\\bбот\\b",
+        text,
+    ) is not None
+    has_website_dashboard = re.search(
+        r"\\b(?:website|web)\\s+dashboard\\b|"
+        r"\\b(?:dashboard|панел\\w*)\\s+(?:for|на)\\s+"
+        r"(?:the\\s+)?(?:website|web|сайт)",
+        text,
+    ) is not None
+    if has_bot_request and not explicit_website_build and not has_website_dashboard:
+        return False
+
     return _has_positive_platform_mention(
         task,
         (
