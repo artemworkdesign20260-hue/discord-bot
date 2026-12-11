@@ -178,23 +178,23 @@ class RenderPayloadTests(unittest.TestCase):
     def test_detects_groq_key_reads_through_constant_aliases(self):
         self.assertTrue(requires_groq_api_key({
             "main.py": (
-                "import os\\n"
-                "KEY_NAME = 'GROQ_API_KEY'\\n"
-                "key = os.getenv(KEY_NAME)\\n"
+                "import os\n"
+                "KEY_NAME = 'GROQ_API_KEY'\n"
+                "key = os.getenv(KEY_NAME)\n"
             )
         }))
         self.assertTrue(requires_groq_api_key({
             "main.py": (
-                "from os import environ as env\\n"
-                "KEY_NAME: str = 'GROQ_API_KEY'\\n"
-                "key = env.get(KEY_NAME)\\n"
+                "from os import environ as env\n"
+                "KEY_NAME: str = 'GROQ_API_KEY'\n"
+                "key = env.get(KEY_NAME)\n"
             )
         }))
         self.assertTrue(requires_groq_api_key({
             "main.py": (
-                "import os as runtime\\n"
-                "KEY_NAME = 'GROQ_API_KEY'\\n"
-                "key = runtime.environ[KEY_NAME]\\n"
+                "import os as runtime\n"
+                "KEY_NAME = 'GROQ_API_KEY'\n"
+                "key = runtime.environ[KEY_NAME]\n"
             )
         }))
 
