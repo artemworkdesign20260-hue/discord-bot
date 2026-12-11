@@ -1452,7 +1452,11 @@ async def discover_requirements(
                 "⏭️ **Уточнення пропущено.** Продовжую роботу "
                 "з інформацією, яку ви вже надали."
             )
-            return conversation
+            return await compact_final_requirements(
+                conversation,
+                conversation,
+                bot2=is_bot2_project(conversation),
+            )
 
         if control_action == "unknown":
             await retry_discord_request(thread.send,
