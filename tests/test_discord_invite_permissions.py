@@ -75,6 +75,25 @@ await channel.create_thread(
         permissions = infer_invite_permissions({"main.py": "await channel.send('hello')"})
         self.assertEqual(permissions, 68608)
 
+    def test_thread_permissions_are_inferred_when_thread_variable_has_an_unrelated_name(self):
+        source = """
+async def create_support_thread(channel):
+    destination = await channel.create_thread(name="support")
+    await destination.send("hello")
+"""
+        permissions = infer_invite_permissions({"main.py": source})
+        expected = 68608 + (1 << 35) + (1 << 38)
+        self.assertEqual(permissions, expected)
+
+    def test_thread_permissions_are_inferred_from_thread_type_annotation(self):
+        source = """
+async def reply(destination: discord.Thread):
+    await destination.send("hello")
+"""
+        permissions = infer_invite_permissions({"main.py": source})
+        expected = 68608 + (1 << 38)
+        self.assertEqual(permissions, expected)
+
 
     
     def test_manual_guild_permission_checks_are_detected(self):
