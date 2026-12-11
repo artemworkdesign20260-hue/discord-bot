@@ -184,7 +184,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             require_discord=True,
         )
         self.assertTrue(any("PostgreSQL-клієнт" in error for error in errors))
-        self.assertTrue(any("фактично відкривати з'єднання PostgreSQL" in error for error in errors))
+        self.assertTrue(any("DATABASE_URL" in error for error in errors))
 
     def test_bot2_rejects_incomplete_readme_configuration(self):
         files = self.bot2_files("asyncpg")
