@@ -241,6 +241,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("--self-test" in error for error in errors))
 
+    def test_bot2_rejects_self_test_runner_called_outside_cli_branch(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            '        run_self_tests()',
+            '        print("self-test")',
+        )
+        files["main.py"] += "\\ndef unrelated():\\n    run_self_tests()\\n"
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("main entrypoint" in error for error in errors))
+
     def test_bot2_rejects_self_test_function_without_assertions(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
