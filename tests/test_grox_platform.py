@@ -139,6 +139,29 @@ class PlatformDetectionTests(unittest.TestCase):
         self.assertFalse(is_website_project("Create a Discord bot with an HTTP health endpoint"))
 
 
+    def test_bot_that_integrates_with_existing_website_is_not_a_website_project(self):
+        self.assertFalse(
+            is_website_project(
+                "Create a Discord bot that checks my existing website's uptime."
+            )
+        )
+        self.assertFalse(
+            is_website_project(
+                "Build a bot that posts updates from my website."
+            )
+        )
+
+    def test_bot_with_explicit_website_dashboard_remains_unsupported(self):
+        self.assertTrue(
+            is_website_project("Create a Discord bot with a website dashboard.")
+        )
+
+    def test_building_a_website_alongside_a_bot_remains_unsupported(self):
+        self.assertTrue(
+            is_website_project("Create a Discord bot and a website dashboard.")
+        )
+
+
     def test_whatsapp_is_rejected_even_when_discord_is_also_requested(self):
         self.assertEqual(
             detect_bot_platform("Create a Discord bot with WhatsApp integration"),
