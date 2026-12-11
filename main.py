@@ -3171,6 +3171,23 @@ def validate_generated_project(
                 if not any(is_discord_token_lookup(node) for node in ast.walk(discord_tree)):
                     errors.append("Discord-проєкт не читає токен із DISCORD_TOKEN.")
 
+                discord_module_aliases = {"discord"}
+                intents_class_aliases = {"Intents"}
+                for import_node in ast.walk(discord_tree):
+                    if isinstance(import_node, ast.Import):
+                        for alias in import_node.names:
+                            if alias.name == "discord":
+                                discord_module_aliases.add(alias.asname or "discord")
+                            elif alias.name == "discord.intents" and alias.asname:
+                                discord_module_aliases.add(alias.asname)
+                    elif isinstance(import_node, ast.ImportFrom):
+                        if import_node.module in {"discord", "discord.intents"}:
+                            for alias in import_node.names:
+                                if alias.name == "Intents":
+                                    intents_class_aliases.add(alias.asname or "Intents")
+                                elif alias.name == "*":
+                                    intents_class_aliases.add("Intents")
+
                 uses_all_intents = any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
@@ -3180,11 +3197,11 @@ def validate_generated_project(
                             isinstance(node.func.value, ast.Attribute)
                             and node.func.value.attr == "Intents"
                             and isinstance(node.func.value.value, ast.Name)
-                            and node.func.value.value.id == "discord"
+                            and node.func.value.value.id in discord_module_aliases
                         )
                         or (
                             isinstance(node.func.value, ast.Name)
-                            and node.func.value.id == "Intents"
+                            and node.func.value.id in intents_class_aliases
                         )
                     )
                     for node in ast.walk(discord_tree)
