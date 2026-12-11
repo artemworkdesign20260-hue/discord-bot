@@ -105,6 +105,26 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
                 target.id for target in targets if isinstance(target, ast.Name)
             )
 
+    for function_node in ast.walk(tree):
+        if isinstance(function_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            arguments = (
+                list(function_node.args.posonlyargs)
+                + list(function_node.args.args)
+                + list(function_node.args.kwonlyargs)
+            )
+            if function_node.args.vararg is not None:
+                arguments.append(function_node.args.vararg)
+            if function_node.args.kwarg is not None:
+                arguments.append(function_node.args.kwarg)
+            for argument in arguments:
+                annotation = argument.annotation
+                if annotation is not None and any(
+                    isinstance(child, ast.Attribute) and child.attr == "Thread"
+                    or isinstance(child, ast.Name) and child.id == "Thread"
+                    for child in ast.walk(annotation)
+                ):
+                    thread_variables.add(argument.arg)
+
     permission_names = set(BASE_PERMISSION_NAMES)
 
     for node in ast.walk(tree):
