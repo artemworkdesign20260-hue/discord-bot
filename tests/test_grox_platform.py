@@ -102,6 +102,26 @@ class PlatformDetectionTests(unittest.TestCase):
         self.assertTrue(is_website_project("Зроби мені сайт"))
         self.assertTrue(is_website_project("Create a landing page"))
 
+    def test_bot2_website_lead_search_is_not_a_website_build(self):
+        self.assertFalse(
+            is_website_project(
+                "Bot 2: Discord bot that finds leads from people looking for a website"
+            )
+        )
+        self.assertFalse(
+            is_website_project(
+                "Bot 2: Discord bot that scans messages where people need websites"
+            )
+        )
+
+    def test_bot2_explicit_website_creation_is_still_rejected(self):
+        self.assertTrue(
+            is_website_project("Bot 2: create a website dashboard for lead management")
+        )
+        self.assertTrue(
+            is_website_project("Bot 2: Discord bot with a website dashboard")
+        )
+
     def test_ignores_negated_website_mentions(self):
         self.assertFalse(is_website_project("Не роби сайт, потрібен Discord бот"))
         self.assertFalse(is_website_project("Do not create a website"))
