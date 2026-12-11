@@ -4102,6 +4102,95 @@ def validate_generated_project(
                         if alias.name in {"connect", "create_pool"}:
                             postgres_callable_aliases.add(alias.asname or alias.name)
 
+        os_module_aliases = {"os"}
+        getenv_aliases = set()
+        environ_aliases = set()
+        for node in ast.walk(main_tree_for_storage):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "os":
+                        os_module_aliases.add(alias.asname or "os")
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                for alias in node.names:
+                    if alias.name == "getenv":
+                        getenv_aliases.add(alias.asname or "getenv")
+                    elif alias.name == "environ":
+                        environ_aliases.add(alias.asname or "environ")
+
+        def is_database_url_lookup(node):
+            allowed_names = {"DATABASE_URL", "BOT2_DATABASE_URL"}
+            if isinstance(node, ast.Call) and node.args:
+                function = node.func
+                key = node.args[0]
+                is_getenv = (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "getenv"
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in os_module_aliases
+                ) or (
+                    isinstance(function, ast.Name)
+                    and function.id in getenv_aliases
+                )
+                is_environ_get = (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "get"
+                    and (
+                        (
+                            isinstance(function.value, ast.Attribute)
+                            and function.value.attr == "environ"
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id in os_module_aliases
+                        )
+                        or (
+                            isinstance(function.value, ast.Name)
+                            and function.value.id in environ_aliases
+                        )
+                    )
+                )
+                if (
+                    (is_getenv or is_environ_get)
+                    and isinstance(key, ast.Constant)
+                    and key.value in allowed_names
+                ):
+                    return True
+            if isinstance(node, ast.Subscript):
+                value = node.value
+                is_os_environ = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "environ"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in os_module_aliases
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in environ_aliases
+                )
+                return (
+                    is_os_environ
+                    and isinstance(node.slice, ast.Constant)
+                    and node.slice.value in allowed_names
+                )
+            return False
+
+        database_url_variables = set()
+        for node in ast.walk(main_tree_for_storage):
+            if isinstance(node, ast.Assign) and is_database_url_lookup(node.value):
+                database_url_variables.update(
+                    target.id for target in node.targets if isinstance(target, ast.Name)
+                )
+            elif isinstance(node, ast.AnnAssign) and is_database_url_lookup(node.value):
+                if isinstance(node.target, ast.Name):
+                    database_url_variables.add(node.target.id)
+
+        def references_database_url(node):
+            return any(
+                (
+                    isinstance(child, ast.Name)
+                    and child.id in database_url_variables
+                )
+                or is_database_url_lookup(child)
+                for child in ast.walk(node)
+            )
+
         uses_postgres_connection = any(
             isinstance(node, ast.Call)
             and (
@@ -4119,12 +4208,13 @@ def validate_generated_project(
                     and node.func.id in postgres_callable_aliases
                 )
             )
+            and any(references_database_url(argument) for argument in node.args)
             for node in ast.walk(main_tree_for_storage)
         )
         if not uses_postgres_connection:
             errors.append(
-                "Bot 2 має фактично відкривати з'єднання PostgreSQL через "
-                "asyncpg/psycopg, використовуючи DATABASE_URL."
+                "Bot 2 має відкривати з'єднання PostgreSQL саме з DATABASE_URL "
+                "або BOT2_DATABASE_URL, а не з жорстко заданою адресою чи іншим рядком."
             )
 
     readme = files.get("README.md", "").casefold()
