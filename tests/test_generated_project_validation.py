@@ -247,7 +247,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             '        run_self_tests()',
             '        print("self-test")',
         )
-        files["main.py"] += "\\ndef unrelated():\\n    run_self_tests()\\n"
+        files["main.py"] += "\ndef unrelated():\n    run_self_tests()\n"
         errors = validate_generated_project(
             files,
             bot2=True,
