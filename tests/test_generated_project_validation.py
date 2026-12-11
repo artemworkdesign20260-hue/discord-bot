@@ -129,6 +129,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
 
+    def test_rejects_blocking_bot_run_instead_of_async_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "await bot.start(os.getenv(\"DISCORD_TOKEN\"))",
+            "bot.run(os.getenv(\"DISCORD_TOKEN\"))",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("await bot.start(token)" in error for error in errors))
+
+    def test_rejects_missing_health_server_start(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    await start_health_server()\\n",
+            "",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("await start_health_server()" in error for error in errors))
+
+    def test_rejects_missing_asyncio_main_entrypoint(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'if __name__ == "__main__":\\n    asyncio.run(main())',
+            "",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("asyncio.run(main())" in error for error in errors))
+
 
     def test_bot2_rejects_sqlite_as_the_only_production_storage(self):
         errors = validate_generated_project(
