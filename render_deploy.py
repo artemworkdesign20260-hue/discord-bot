@@ -93,12 +93,24 @@ def build_render_service_payload(
     unknown = set(supplied) - _ALLOWED_GENERATED_ENV
     if unknown:
         raise ValueError("Заборонені змінні середовища: " + ", ".join(sorted(unknown)))
-    if "DISCORD_TOKEN" not in supplied or not isinstance(supplied["DISCORD_TOKEN"], str) or not supplied["DISCORD_TOKEN"]:
+    if "DISCORD_TOKEN" not in supplied:
         raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
     if any(not isinstance(value, str) for value in supplied.values()):
         raise ValueError("Усі значення Render env мають бути рядками.")
+
+    # Normalize credentials and URLs at the final API boundary. Validation
+    # must apply to the exact values that are sent to Render, not trimmed
+    # temporary copies while the original whitespace is passed through.
+    supplied = dict(supplied)
+    normalized_token = normalize_discord_token(supplied["DISCORD_TOKEN"])
+    if not normalized_token:
+        raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
+    supplied["DISCORD_TOKEN"] = normalized_token
+
     if is_bot2_service:
-        validate_bot2_storage(True, supplied.get("DATABASE_URL"))
+        database_url = supplied.get("DATABASE_URL")
+        validate_bot2_storage(True, database_url)
+        supplied["DATABASE_URL"] = database_url.strip()
 
     env_vars = [{"key": "PORT", "value": "10000"}]
     env_vars.extend(
