@@ -62,8 +62,8 @@ class GroqTimeoutConfigurationTests(unittest.TestCase):
             600,
         )
         self.assertNotEqual(
-            parse_int_setting("600", 120, minimum=10, maximum=600),
-            parse_int_setting("600", 600, minimum=30, maximum=86400),
+            parse_int_setting("700", 120, minimum=10, maximum=600),
+            parse_int_setting("700", 600, minimum=30, maximum=86400),
         )
 
 
