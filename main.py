@@ -23,6 +23,7 @@ from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
+from env_config import parse_int_setting
 from runtime_coordination import allocate_order_id, validate_order_id_sequence
 import asyncpg
 from aiohttp import web
@@ -77,9 +78,9 @@ GROX_DATABASE_URL = os.getenv("GROX_DATABASE_URL")
 BOT2_DATABASE_URL = (
     os.getenv("BOT2_DATABASE_URL")
 )
-BOT2_MIN_GUILD_MEMBERS = int(os.getenv("BOT2_MIN_GUILD_MEMBERS", "500"))
-BOT2_DEPLOY_WAIT_SECONDS = int(os.getenv("BOT2_DEPLOY_WAIT_SECONDS", "600"))
-BOT2_HEALTH_POLL_INTERVAL = int(os.getenv("BOT2_HEALTH_POLL_INTERVAL", "15"))
+BOT2_MIN_GUILD_MEMBERS = parse_int_setting(os.getenv("BOT2_MIN_GUILD_MEMBERS"), 500, minimum=0, maximum=1_000_000)
+BOT2_DEPLOY_WAIT_SECONDS = parse_int_setting(os.getenv("BOT2_DEPLOY_WAIT_SECONDS"), 600, minimum=30, maximum=3600)
+BOT2_HEALTH_POLL_INTERVAL = parse_int_setting(os.getenv("BOT2_HEALTH_POLL_INTERVAL"), 15, minimum=1, maximum=120)
 
 CLIENT_CHANNEL_ID = os.getenv("CLIENT_CHANNEL_ID")
 GROX_OWNER_ID = os.getenv("GROX_OWNER_ID", "").strip()
@@ -140,50 +141,34 @@ GROQ_MODEL = os.getenv(
 )
 
 # Keep provider HTTP waits separate from the 10-minute client task timeout.
-GROQ_API_TIMEOUT_SECONDS = int(os.getenv("GROQ_API_TIMEOUT_SECONDS", "120"))
-if GROQ_API_TIMEOUT_SECONDS < 10:
-    raise RuntimeError("GROQ_API_TIMEOUT_SECONDS must be at least 10 seconds.")
+GROQ_API_TIMEOUT_SECONDS = parse_int_setting(os.getenv("GROQ_API_TIMEOUT_SECONDS"), 120, minimum=10, maximum=600)
 
 # Groq TPM guard. Keep a safety margin because the provider counts input,
 # reserved output tokens, and other requests made during the same minute.
-GROQ_TPM_LIMIT = int(os.getenv("GROQ_TPM_LIMIT", "8000"))
-GROQ_TPM_RESERVE = int(os.getenv("GROQ_TPM_RESERVE", "700"))
-GROQ_MIN_COMPLETION_TOKENS = int(
-    os.getenv("GROQ_MIN_COMPLETION_TOKENS", "256")
-)
+GROQ_TPM_LIMIT = parse_int_setting(os.getenv("GROQ_TPM_LIMIT"), 8000, minimum=100, maximum=1_000_000)
+GROQ_TPM_RESERVE = min(parse_int_setting(os.getenv("GROQ_TPM_RESERVE"), 700, minimum=0, maximum=100_000), GROQ_TPM_LIMIT - 1)
+GROQ_MIN_COMPLETION_TOKENS = parse_int_setting(os.getenv("GROQ_MIN_COMPLETION_TOKENS"), 256, minimum=64, maximum=3000)
 
-CLIENT_TIMEOUT = int(
-    os.getenv("CLIENT_TIMEOUT", "600")
-)
+CLIENT_TIMEOUT = parse_int_setting(os.getenv("CLIENT_TIMEOUT"), 600, minimum=30, maximum=86400)
 
 # How long Grox stays available for follow-up questions and revisions
 # after the project is delivered. Discord threads auto-archive, so 24h
 # is a practical default.
-POST_DELIVERY_TIMEOUT = int(
-    os.getenv("POST_DELIVERY_TIMEOUT", "86400")
-)
+POST_DELIVERY_TIMEOUT = parse_int_setting(os.getenv("POST_DELIVERY_TIMEOUT"), 86400, minimum=60, maximum=604800)
 
 # Maximum number of clarification rounds before Grox builds the final TЗ.
-MAX_REQUIREMENT_ROUNDS = int(
-    os.getenv("MAX_REQUIREMENT_ROUNDS", "3")
-)
+MAX_REQUIREMENT_ROUNDS = parse_int_setting(os.getenv("MAX_REQUIREMENT_ROUNDS"), 3, minimum=1, maximum=10)
 
-PORT = int(
-    os.getenv("PORT", "10000")
-)
+PORT = parse_int_setting(os.getenv("PORT"), 10000, minimum=1, maximum=65535)
 
 
 # ============================================================
 # SECURITY / PROJECT SETTINGS
 # ============================================================
 
-MAX_TASK_LENGTH = int(
-    os.getenv("MAX_TASK_LENGTH", "12000")
-)
+MAX_TASK_LENGTH = parse_int_setting(os.getenv("MAX_TASK_LENGTH"), 12000, minimum=256, maximum=12000)
 
-GROQ_RETRIES = int(
-    os.getenv("GROQ_RETRIES", os.getenv("GEMINI_RETRIES", "4"))
-)
+GROQ_RETRIES = parse_int_setting(os.getenv("GROQ_RETRIES", os.getenv("GEMINI_RETRIES")), 4, minimum=0, maximum=8)
 
 MAX_WEBSITE_FIX_ATTEMPTS = 4
 
@@ -191,9 +176,7 @@ MAX_WEBSITE_FIX_ATTEMPTS = 4
 STATE_CHECK_INTERVAL = 1
 
 # Maximum number of simultaneously open orders (threads) per client.
-MAX_ACTIVE_ORDERS_PER_USER = int(
-    os.getenv("MAX_ACTIVE_ORDERS_PER_USER", "3")
-)
+MAX_ACTIVE_ORDERS_PER_USER = parse_int_setting(os.getenv("MAX_ACTIVE_ORDERS_PER_USER"), 3, minimum=1, maximum=20)
 
 # Grox is a private, owner-only developer assistant. Every Discord action
 # and every deployment must originate from this single configured account.
