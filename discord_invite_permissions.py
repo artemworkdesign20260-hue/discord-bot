@@ -51,12 +51,12 @@ CALL_PERMISSION_MAP = {
 }
 
 
-def _references_thread(node: ast.AST) -> bool:
+def _references_thread(node: ast.AST, thread_variables: set[str]) -> bool:
     """Recognize common thread receivers without granting thread rights to channels."""
     return any(
         (
             isinstance(child, ast.Name)
-            and "thread" in child.id.casefold()
+            and (child.id in thread_variables or "thread" in child.id.casefold())
         )
         or (
             isinstance(child, ast.Attribute)
@@ -78,6 +78,32 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
         tree = ast.parse(source, filename="generated_main.py")
     except (SyntaxError, TypeError):
         return sum(PERMISSION_BITS[name] for name in BASE_PERMISSION_NAMES)
+
+    # Track thread objects by how they are created/typed, not only by variable
+    # names. A generated bot may call its support thread "destination" or "room".
+    thread_variables: set[str] = set()
+    for assignment in ast.walk(tree):
+        if not isinstance(assignment, (ast.Assign, ast.AnnAssign)):
+            continue
+        value = assignment.value
+        if isinstance(value, ast.Await):
+            value = value.value
+        is_thread_factory = (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and value.func.attr in {"create_thread", "fetch_thread"}
+        )
+        annotation = getattr(assignment, "annotation", None)
+        is_thread_annotation = annotation is not None and any(
+            isinstance(child, ast.Attribute) and child.attr == "Thread"
+            or isinstance(child, ast.Name) and child.id == "Thread"
+            for child in ast.walk(annotation)
+        )
+        if is_thread_factory or is_thread_annotation:
+            targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+            thread_variables.update(
+                target.id for target in targets if isinstance(target, ast.Name)
+            )
 
     permission_names = set(BASE_PERMISSION_NAMES)
 
@@ -107,7 +133,7 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
                 )
                 permission_names.add("send_messages_in_threads")
 
-            if isinstance(function, ast.Attribute) and _references_thread(function.value):
+            if isinstance(function, ast.Attribute) and _references_thread(function.value, thread_variables):
                 if function_name == "send":
                     permission_names.add("send_messages_in_threads")
                 elif function_name in {"edit", "delete", "add_user", "remove_user"}:
