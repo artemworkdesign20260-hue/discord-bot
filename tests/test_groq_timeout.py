@@ -50,6 +50,9 @@ class GroqTimeoutConfigurationTests(unittest.TestCase):
         self.assertEqual(env_call.args[0].value, "GROQ_API_TIMEOUT_SECONDS")
         self.assertEqual(env_call.args[1].value, "120")
 
+    def test_groq_timeout_rejects_unreasonably_small_values(self):
+        self.assertIn("if GROQ_API_TIMEOUT_SECONDS < 10:", self.source)
+
     def test_client_order_wait_timeout_remains_separate(self):
         self.assertIn("timeout=CLIENT_TIMEOUT", self.source)
         self.assertIn("GROQ_API_TIMEOUT_SECONDS must be at least 10 seconds", self.source)
