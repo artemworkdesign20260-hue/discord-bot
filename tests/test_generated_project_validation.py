@@ -90,6 +90,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def bot2_files(self, database_driver):
         files = self.valid_files()
+        files["README.md"] = (
+            "# Discord Bot 2\\n\\n"
+            "Environment variables: DISCORD_TOKEN, DATABASE_URL, "
+            "BOT2_MIN_GUILD_MEMBERS.\\n"
+            "PostgreSQL storage, moderator setup, and Render deployment.\\n"
+        )
         files["main.py"] = files["main.py"].replace(
             "import os\n",
             "import os\nimport " + database_driver + "\n",
@@ -179,6 +185,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("PostgreSQL-клієнт" in error for error in errors))
         self.assertTrue(any("фактично відкривати з'єднання PostgreSQL" in error for error in errors))
+
+    def test_bot2_rejects_incomplete_readme_configuration(self):
+        files = self.bot2_files("asyncpg")
+        files["README.md"] = (
+            "# Discord Bot\\n\\nEnvironment variables: DISCORD_TOKEN\\n"
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("DATABASE_URL" in error for error in errors))
+        self.assertTrue(any("BOT2_MIN_GUILD_MEMBERS" in error for error in errors))
+        self.assertTrue(any("moderator setup" in error for error in errors))
+        self.assertTrue(any("Render deployment" in error for error in errors))
 
     def test_bot2_accepts_a_real_asyncpg_connection(self):
         self.assertEqual(
