@@ -3997,7 +3997,7 @@ def validate_generated_project(
         (r"member_count|BOT2_MIN_GUILD_MEMBERS|MIN_GUILD_MEMBERS", "фільтр серверів за кількістю учасників"),
         (r"\b500\b|BOT2_MIN_GUILD_MEMBERS", "мінімум 500 учасників"),
         (r"moderator|модератор|approval|approve|погодж", "модерація та ручне підтвердження"),
-        (r"sqlite|asyncpg|psycopg|DATABASE_URL|database", "постійне збереження даних"),
+
         (r"europe|european|eu\b|європ", "пріоритет європейських спільнот"),
         (r"website|web\s*site|discord\s*bot|application|software|сайт|застосунок|розроб", "пошук IT-замовлень"),
         (r"dedup|duplicate|дубл", "захист від дублікатів"),
@@ -4006,6 +4006,18 @@ def validate_generated_project(
     for pattern, label in checks:
         if not re.search(pattern, main_code, re.IGNORECASE):
             errors.append(f"У main.py не знайдено реалізацію: {label}.")
+
+    # Bot 2 is deployed on Render with a PostgreSQL DATABASE_URL. Merely
+    # mentioning sqlite or a database variable is not proof of durable storage.
+    if not ({"asyncpg", "psycopg", "psycopg2"} & imported_roots):
+        errors.append(
+            "Bot 2 має використовувати PostgreSQL-клієнт (asyncpg, psycopg або psycopg2); "
+            "SQLite не підходить як production-сховище Render."
+        )
+    if not re.search(r"\\bDATABASE_URL\\b", main_code):
+        errors.append(
+            "Bot 2 має підключатися до PostgreSQL через DATABASE_URL."
+        )
 
     readme = files.get("README.md", "").casefold()
     if "discord" not in readme or not re.search(r"environment|змін", readme):
