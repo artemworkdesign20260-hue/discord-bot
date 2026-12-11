@@ -40,8 +40,15 @@ class GroqTimeoutConfigurationTests(unittest.TestCase):
         )
         call = assignment.value
         self.assertIsInstance(call, ast.Call)
-        self.assertEqual(call.args[0].value, "GROQ_API_TIMEOUT_SECONDS")
-        self.assertEqual(call.args[0].args[1].value, "120")
+        self.assertIsInstance(call.func, ast.Name)
+        self.assertEqual(call.func.id, "int")
+        self.assertEqual(len(call.args), 1)
+        env_call = call.args[0]
+        self.assertIsInstance(env_call, ast.Call)
+        self.assertIsInstance(env_call.func, ast.Attribute)
+        self.assertEqual(env_call.func.attr, "getenv")
+        self.assertEqual(env_call.args[0].value, "GROQ_API_TIMEOUT_SECONDS")
+        self.assertEqual(env_call.args[1].value, "120")
 
     def test_client_order_wait_timeout_remains_separate(self):
         self.assertIn("timeout=CLIENT_TIMEOUT", self.source)
