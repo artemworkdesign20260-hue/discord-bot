@@ -3805,18 +3805,50 @@ def validate_generated_project(
                     for function in async_main_functions
                     for node in ast.walk(function)
                 )
-                main_is_invoked = False
-                for statement in discord_tree.body:
-                    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                        continue
-                    if any(
-                        isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                        and node.func.id == "main"
-                        for node in ast.walk(statement)
+                def is_guarded_main_entrypoint(statement):
+                    if not isinstance(statement, ast.If):
+                        return False
+                    guard = statement.test
+                    if not (
+                        isinstance(guard, ast.Compare)
+                        and len(guard.ops) == 1
+                        and isinstance(guard.ops[0], ast.Eq)
+                        and (
+                            (
+                                isinstance(guard.left, ast.Name)
+                                and guard.left.id == "__name__"
+                                and len(guard.comparators) == 1
+                                and isinstance(guard.comparators[0], ast.Constant)
+                                and guard.comparators[0].value == "__main__"
+                            )
+                            or (
+                                len(guard.comparators) == 1
+                                and isinstance(guard.left, ast.Constant)
+                                and guard.left.value == "__main__"
+                                and isinstance(guard.comparators[0], ast.Name)
+                                and guard.comparators[0].id == "__name__"
+                            )
+                        )
                     ):
-                        main_is_invoked = True
-                        break
+                        return False
+                    return any(
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "run"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "asyncio"
+                        and node.args
+                        and isinstance(node.args[0], ast.Call)
+                        and isinstance(node.args[0].func, ast.Name)
+                        and node.args[0].func.id == "main"
+                        for statement_body in statement.body
+                        for node in ast.walk(statement_body)
+                    )
+
+                main_is_invoked = any(
+                    is_guarded_main_entrypoint(statement)
+                    for statement in discord_tree.body
+                )
 
                 missing_runtime_checks = []
                 if not health_server_functions:
