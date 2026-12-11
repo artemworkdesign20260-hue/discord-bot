@@ -53,6 +53,8 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
         return await channel.send(message)
 
     namespace = {
+        "Order": type("Order", (), {}),
+        "discord": type("Discord", (), {"Thread": object}),
         "asyncio": asyncio,
         "CLIENT_TIMEOUT": 10,
         "MAX_REQUIREMENT_ROUNDS": 3,
