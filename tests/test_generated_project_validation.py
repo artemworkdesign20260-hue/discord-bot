@@ -370,6 +370,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("discord.Intents.all()" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_all_intents_through_discord_module_alias(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "import discord\n",
+            "import discord as d\n",
+        ).replace(
+            "discord.Intents.default()",
+            "d.Intents.all()",
+        )
+        self.assertTrue(any("discord.Intents.all()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_all_intents_through_imported_class_alias(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "import discord\n",
+            "from discord import Intents as I\n",
+        ).replace(
+            "discord.Intents.default()",
+            "I.all()",
+        )
+        self.assertTrue(any("discord.Intents.all()" in error for error in validate_generated_project(files, require_discord=True)))
+
 
     def test_rejects_message_content_without_privileged_intent(self):
         files = self.valid_files()
