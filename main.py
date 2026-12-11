@@ -4237,6 +4237,18 @@ def validate_generated_project(
     readme = files.get("README.md", "").casefold()
     if "discord" not in readme or not re.search(r"environment|змін", readme):
         errors.append("README.md не містить достатніх інструкцій Discord та Environment Variables.")
+    required_bot2_readme = {
+        "DATABASE_URL": r"\b(?:database_url|bot2_database_url)\b",
+        "BOT2_MIN_GUILD_MEMBERS": r"\bBOT2_MIN_GUILD_MEMBERS\b",
+        "PostgreSQL": r"postgres(?:ql)?",
+        "moderator setup": r"moderator|модератор",
+        "Render deployment": r"render",
+    }
+    for label, pattern in required_bot2_readme.items():
+        if not re.search(pattern, readme, re.IGNORECASE):
+            errors.append(
+                f"README.md Bot 2 має описувати {label}."
+            )
 
     return errors
 

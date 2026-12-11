@@ -11,6 +11,25 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Технічне завдання", readme)
         self.assertIn("discord.py==2.7.1", readme)
 
+    def test_bot2_readme_documents_database_moderators_and_render(self):
+        readme = _readme(
+            "discord.py==2.7.1\\nasyncpg==0.31.0\\n",
+            bot2=True,
+            source='DATABASE_URL = os.getenv("DATABASE_URL")',
+        )
+        for required in (
+            "DISCORD_TOKEN",
+            "DATABASE_URL",
+            "BOT2_MIN_GUILD_MEMBERS",
+            "PostgreSQL",
+            "moderator",
+            "ручне підтвердження",
+            "Render deployment",
+            "python main.py",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required.casefold(), readme.casefold())
+
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
 

@@ -69,8 +69,40 @@ def _requirements(source):
             selected.add(requirement)
     return "\n".join(sorted(selected)) + "\n"
 
-def _readme(requirements):
+def _readme(requirements, *, bot2=False, source=""):
     deps = "\n".join("- " + line for line in requirements.splitlines() if line.strip())
+    env_lines = [
+        "- DISCORD_TOKEN — обов'язковий токен Discord-бота.",
+        "- PORT — необов'язковий порт health endpoint, типово 10000.",
+    ]
+    if "GROQ_API_KEY" in source:
+        env_lines.append(
+            "- GROQ_API_KEY — потрібний лише якщо згенерований код використовує Groq."
+        )
+    bot2_section = ""
+    if bot2:
+        env_lines.extend([
+            "- DATABASE_URL — обов'язковий PostgreSQL connection URL для production/Render.",
+            "- BOT2_MIN_GUILD_MEMBERS — мінімальна кількість учасників сервера; типово 500.",
+        ])
+        bot2_section = (
+            "\n## Bot 2: production storage and moderators\n\n"
+            "Для Render створи PostgreSQL базу (наприклад, Neon) і передай її "
+            "connection URL у DATABASE_URL. Не покладайся на локальний SQLite "
+            "або тимчасові файли без постійного диска.\n\n"
+            "Встанови BOT2_MIN_GUILD_MEMBERS на потрібний поріг (типово 500). "
+            "Додавай бота лише на сервери, де він має явний дозвіл читати потрібні канали.\n\n"
+            "Налаштуй кілька довірених moderator users/roles через передбачений "
+            "у боті механізм керування модераторами. Дозволяй керування лише "
+            "адміністраторам сервера та вже авторизованим модераторам; не роби "
+            "всіх учасників модераторами. Кандидати на замовлення мають проходити "
+            "ручне підтвердження; бот не повинен самостійно писати потенційним клієнтам.\n\n"
+            "## Render deployment\n\n"
+            "Build command: pip install -r requirements.txt. Start command: "
+            "python main.py. Додай усі змінні з розділу Environment Variables "
+            "у Render Environment та перевір журнали після першого запуску.\n"
+        )
+
     return (
         "# Discord Bot\n\n## Запуск\n\n"
         "1. Встановіть Python 3.12 або новіший.\n"
@@ -82,13 +114,13 @@ def _readme(requirements):
         "Увімкніть Message Content Intent лише якщо код читає message.content. "
         "Надайте лише потрібні дозволи та запросіть бота на сервер.\n\n"
         "## Environment Variables\n\n"
-        "- DISCORD_TOKEN — обов'язковий токен Discord-бота.\n"
-        "- PORT — необов'язковий порт health endpoint, типово 10000.\n\n"
-        "## Health check\n\n"
+        + "\n".join(env_lines)
+        + "\n\n## Health check\n\n"
         "GET / повертає status, discord_ready, фактичний bot_id та guild_count.\n"
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
         "## Залежності\n\n" + deps
         + "\n"
+        + bot2_section
     )
 
 async def generate_discord_project(client_task, groq_request, validate_project,
@@ -267,7 +299,7 @@ os.getenv("DISCORD_TOKEN").
             errors = [f"Синтаксична помилка main.py, рядок {error.lineno}: {error.msg}."]
             continue
         files = {"main.py": source, "requirements.txt": _requirements(source)}
-        files["README.md"] = _readme(files["requirements.txt"])
+        files["README.md"] = _readme(files["requirements.txt"], bot2=bot2, source=source)
         # Generated repositories are public by default; keep local credentials
         # and development artifacts out of accidental commits.
         files[".gitignore"] = (
