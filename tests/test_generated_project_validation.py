@@ -373,8 +373,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_all_intents_through_discord_module_alias(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "import discord\\n",
-            "import discord as d\\n",
+            "import discord\n",
+            "import discord as d\n",
         ).replace(
             "discord.Intents.default()",
             "d.Intents.all()",
@@ -384,8 +384,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_all_intents_through_imported_class_alias(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "import discord\\n",
-            "from discord import Intents as I\\n",
+            "import discord\n",
+            "from discord import Intents as I\n",
         ).replace(
             "discord.Intents.default()",
             "I.all()",
