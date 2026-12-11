@@ -30,6 +30,16 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(required=required):
                 self.assertIn(required.casefold(), readme.casefold())
 
+    def test_bot2_readme_uses_health_endpoint_instead_of_root(self):
+        readme = _readme("discord.py==2.7.1\\n", bot2=True)
+        self.assertIn("GET /health повертає", readme)
+        self.assertNotIn("GET / повертає", readme)
+
+    def test_regular_bot_readme_keeps_root_health_endpoint(self):
+        readme = _readme("discord.py==2.7.1\\n", bot2=False)
+        self.assertIn("GET / повертає", readme)
+
+
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
 

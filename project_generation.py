@@ -79,6 +79,7 @@ def _readme(requirements, *, bot2=False, source=""):
         env_lines.append(
             "- GROQ_API_KEY — потрібний лише якщо згенерований код використовує Groq."
         )
+    health_path = "/health" if bot2 else "/"
     bot2_section = ""
     if bot2:
         env_lines.extend([
@@ -116,7 +117,7 @@ def _readme(requirements, *, bot2=False, source=""):
         "## Environment Variables\n\n"
         + "\n".join(env_lines)
         + "\n\n## Health check\n\n"
-        "GET / повертає status, discord_ready, фактичний bot_id та guild_count.\n"
+        f"GET {health_path} повертає status, discord_ready, фактичний bot_id та guild_count.\n"
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
         "## Залежності\n\n" + deps
         + "\n"
