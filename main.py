@@ -3322,7 +3322,7 @@ def validate_generated_project(
                 if not has_gateway_start:
                     errors.append(
                         "Discord-проєкт має виконувати await bot.start(token) усередині "
-                        "async main(), використовуючи токен із DISCORD_TOKEN; bot.run() "
+                        "async main(), використовуючи токен, прочитаний саме з DISCORD_TOKEN; bot.run() "
                         "не підходить для паралельного health server."
                     )
 
