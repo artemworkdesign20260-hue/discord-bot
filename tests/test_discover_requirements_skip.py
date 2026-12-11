@@ -54,7 +54,7 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
 
     namespace = {
         "Order": type("Order", (), {}),
-        "discord": type("Discord", (), {"Thread": object}),
+        "discord": type("Discord", (), {"Thread": object, "Message": object}),
         "asyncio": asyncio,
         "CLIENT_TIMEOUT": 10,
         "MAX_REQUIREMENT_ROUNDS": 3,
