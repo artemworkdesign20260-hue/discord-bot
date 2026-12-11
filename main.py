@@ -1049,7 +1049,7 @@ async def _groq_request_unlocked(
             # asyncio.TimeoutError and aiohttp network errors often have an
             # EMPTY message, so the text check below cannot recognise them.
             status_match = re.search(
-                r"\\bHTTP\\s+(\\d{3})\\b",
+                r"\bHTTP\s+(\d{3})\b",
                 str(error),
                 re.IGNORECASE,
             )
