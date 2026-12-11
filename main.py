@@ -5312,11 +5312,10 @@ async def process_order(
                     f"#{order.order_id}: {type(persist_error).__name__}; details omitted."
                 )
 
-        active_orders.discard(
-            message.id
-        )
-
+        # Release while the message ID is still reserved; release_order_slot()
+        # uses membership in active_orders to decrement active_clients.
         release_active_client_slot()
+        active_orders.discard(message.id)
 
 
 # ============================================================
