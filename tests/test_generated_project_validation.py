@@ -147,6 +147,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("await start_health_server()" in error for error in errors))
 
+    def test_rejects_health_server_start_after_gateway(self):
+        files = self.valid_files()
+        before = (
+            "    await start_health_server()" + chr(10)
+            + '    await bot.start(os.getenv("DISCORD_TOKEN"))'
+        )
+        after = (
+            '    await bot.start(os.getenv("DISCORD_TOKEN"))' + chr(10)
+            + "    await start_health_server()"
+        )
+        files["main.py"] = files["main.py"].replace(before, after)
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("раніше за" in error for error in errors))
+
     def test_rejects_missing_asyncio_main_entrypoint(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(

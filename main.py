@@ -3326,18 +3326,35 @@ def validate_generated_project(
                         "не підходить для паралельного health server."
                     )
 
-                starts_health_server = any(
-                    isinstance(node, ast.Await)
+                health_server_start_lines = [
+                    node.lineno
+                    for handler in async_main_functions
+                    for node in ast.walk(handler)
+                    if isinstance(node, ast.Await)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Name)
                     and node.value.func.id == "start_health_server"
+                ]
+                gateway_start_lines_in_main = [
+                    node.lineno
                     for handler in async_main_functions
                     for node in ast.walk(handler)
-                )
-                if not starts_health_server:
+                    if isinstance(node, ast.Await)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Attribute)
+                    and node.value.func.attr == "start"
+                    and isinstance(node.value.func.value, ast.Name)
+                    and node.value.func.value.id in bot_variable_names
+                ]
+                if not health_server_start_lines:
                     errors.append(
                         "async main() має запускати health server через "
                         "await start_health_server() до підключення Discord Gateway."
+                    )
+                elif gateway_start_lines_in_main and min(health_server_start_lines) >= min(gateway_start_lines_in_main):
+                    errors.append(
+                        "await start_health_server() має виконуватися раніше за "
+                        "await bot.start(token), інакше health endpoint не запуститься."
                     )
 
                 def is_main_guard(node):
