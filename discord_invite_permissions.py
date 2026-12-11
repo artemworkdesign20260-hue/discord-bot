@@ -20,6 +20,7 @@ PERMISSION_BITS = {
     "manage_webhooks": 1 << 29,
     "manage_threads": 1 << 34,
     "create_public_threads": 1 << 35,
+    "create_private_threads": 1 << 36,
     "send_messages_in_threads": 1 << 38,
     "moderate_members": 1 << 40,
 }
@@ -45,7 +46,6 @@ CALL_PERMISSION_MAP = {
     "delete_webhook": ("manage_webhooks",),
     "edit_webhook": ("manage_webhooks",),
     "audit_logs": ("view_audit_log",),
-    "create_thread": ("create_public_threads", "send_messages_in_threads"),
     "create_public_thread": ("create_public_threads", "send_messages_in_threads"),
     "add_reaction": ("add_reactions",),
 }
@@ -91,6 +91,21 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
             )
 
             permission_names.update(CALL_PERMISSION_MAP.get(function_name, ()))
+
+            if function_name == "create_thread":
+                private_thread = any(
+                    keyword.arg == "type"
+                    and any(
+                        isinstance(child, ast.Attribute)
+                        and child.attr == "private_thread"
+                        for child in ast.walk(keyword.value)
+                    )
+                    for keyword in node.keywords
+                )
+                permission_names.add(
+                    "create_private_threads" if private_thread else "create_public_threads"
+                )
+                permission_names.add("send_messages_in_threads")
 
             if isinstance(function, ast.Attribute) and _references_thread(function.value):
                 if function_name == "send":
