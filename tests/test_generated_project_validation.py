@@ -176,6 +176,34 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             [],
         )
 
+    def test_bot2_rejects_postgres_connection_with_hardcoded_url(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "asyncpg.create_pool(DATABASE_URL)",
+            'asyncpg.create_pool("postgresql://localhost/test")',
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("DATABASE_URL" in error for error in errors))
+
+    def test_bot2_accepts_direct_database_url_environment_lookup(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "asyncpg.create_pool(DATABASE_URL)",
+            'asyncpg.create_pool(os.getenv("DATABASE_URL"))',
+        )
+        self.assertEqual(
+            validate_generated_project(
+                files,
+                bot2=True,
+                require_discord=True,
+            ),
+            [],
+        )
+
     def test_accepts_standard_library_import_without_requirement(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace("import asyncio\n", "import asyncio\nimport zoneinfo\n")
