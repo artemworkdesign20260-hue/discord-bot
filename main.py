@@ -2793,6 +2793,13 @@ def validate_generated_project(
             "posix_spawn", "posix_spawnp", "startfile", "fork", "forkpty",
         }
         dangerous_builtin_functions = {"eval", "exec", "compile", "__import__"}
+        dangerous_process_call_names = {
+            "create_subprocess_exec",
+            "create_subprocess_shell",
+            "subprocess_exec",
+            "subprocess_shell",
+        }
+        dangerous_process_aliases = set()
         dangerous_os_aliases = set()
         dangerous_builtin_aliases = set()
         builtins_aliases = {"builtins"}
@@ -2815,6 +2822,10 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name in dangerous_builtin_functions:
                         dangerous_builtin_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "asyncio":
+                for alias in node.names:
+                    if alias.name in dangerous_process_call_names:
+                        dangerous_process_aliases.add(alias.asname or alias.name)
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -2836,6 +2847,20 @@ def validate_generated_project(
 
             if isinstance(node, ast.Call):
                 function = node.func
+                if (
+                    isinstance(function, ast.Attribute)
+                    and function.attr in dangerous_process_call_names
+                ):
+                    errors.append(
+                        f"У {filename} заборонено запуск системних команд через asyncio/process API."
+                    )
+                elif (
+                    isinstance(function, ast.Name)
+                    and function.id in dangerous_process_aliases
+                ):
+                    errors.append(
+                        f"У {filename} заборонено імпортований виклик запуску системних команд."
+                    )
                 if (
                     isinstance(function, ast.Name)
                     and function.id in dangerous_builtin_functions
