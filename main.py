@@ -3207,12 +3207,39 @@ def validate_generated_project(
                         if keyword.arg == "intents" and isinstance(keyword.value, ast.Name):
                             bot_intent_names.add(keyword.value.id)
 
+                # Detect the actual parameter name used by on_message().
+                # Generated handlers commonly call it msg, incoming, or another
+                # identifier; checking only the literal name "message" can miss
+                # a required privileged Message Content Intent.
+                message_handler_parameters = set()
+                for handler in ast.walk(discord_tree):
+                    if not isinstance(handler, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    if handler.name != "on_message":
+                        continue
+                    arguments = (
+                        list(handler.args.posonlyargs)
+                        + list(handler.args.args)
+                        + list(handler.args.kwonlyargs)
+                    )
+                    if handler.args.vararg is not None:
+                        arguments.append(handler.args.vararg)
+                    if handler.args.kwarg is not None:
+                        arguments.append(handler.args.kwarg)
+                    message_handler_parameters.update(
+                        argument.arg for argument in arguments
+                        if argument.arg not in {"self", "cls"}
+                    )
+
                 uses_message_content = any(
                     isinstance(node, ast.Attribute)
                     and node.attr == "content"
                     and (
                         isinstance(node.value, ast.Name)
-                        and node.value.id == "message"
+                        and (
+                            node.value.id == "message"
+                            or node.value.id in message_handler_parameters
+                        )
                         or isinstance(node.value, ast.Attribute)
                         and node.value.attr == "message"
                     )
