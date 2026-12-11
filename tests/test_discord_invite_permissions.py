@@ -75,6 +75,39 @@ await channel.create_thread(
         permissions = infer_invite_permissions({"main.py": "await channel.send('hello')"})
         self.assertEqual(permissions, 68608)
 
+    def test_unban_operation_gets_ban_members_permission(self):
+        permissions = infer_invite_permissions({"main.py": "await guild.unban(user)"})
+        self.assertEqual(permissions, 68608 + (1 << 2))
+
+    def test_channel_edit_and_delete_get_manage_channels(self):
+        source = """
+await channel.edit(topic="updates")
+await channel.delete()
+"""
+        permissions = infer_invite_permissions({"main.py": source})
+        self.assertEqual(permissions, 68608 + (1 << 4))
+
+    def test_member_nickname_edit_gets_manage_nicknames(self):
+        permissions = infer_invite_permissions(
+            {"main.py": 'await member.edit(nick="New nickname")'}
+        )
+        self.assertEqual(permissions, 68608 + (1 << 27))
+
+    def test_member_role_edit_gets_manage_roles(self):
+        permissions = infer_invite_permissions(
+            {"main.py": "await member.edit(roles=[role])"}
+        )
+        self.assertEqual(permissions, 68608 + (1 << 28))
+
+    def test_role_and_guild_edits_get_their_permissions(self):
+        source = """
+await role.edit(name="Moderator")
+await guild.edit(name="Community")
+"""
+        permissions = infer_invite_permissions({"main.py": source})
+        expected = 68608 + (1 << 28) + (1 << 5)
+        self.assertEqual(permissions, expected)
+
     def test_thread_permissions_are_inferred_when_thread_variable_has_an_unrelated_name(self):
         source = """
 async def create_support_thread(channel):
