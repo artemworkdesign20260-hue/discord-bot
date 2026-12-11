@@ -1,6 +1,6 @@
 import unittest
 
-from env_config import parse_int_setting
+from env_config import normalize_groq_tpm_settings, parse_int_setting
 
 
 class ParseIntSettingTests(unittest.TestCase):
@@ -35,6 +35,32 @@ class ParseIntSettingTests(unittest.TestCase):
                 default = 0 if kwargs["minimum"] == 1 and kwargs["maximum"] == 10 else 3
                 with self.assertRaises(ValueError):
                     parse_int_setting("5", default, **kwargs)
+
+    def test_groq_tpm_defaults_remain_unchanged(self):
+        self.assertEqual(
+            normalize_groq_tpm_settings(8000, 700, 256),
+            (8000, 700, 256),
+        )
+
+    def test_groq_tpm_reserve_is_capped_to_preserve_prompt_and_completion_space(self):
+        self.assertEqual(
+            normalize_groq_tpm_settings(1024, 100_000, 3000),
+            (1024, 512, 312),
+        )
+
+    def test_groq_tpm_negative_reserve_and_small_completion_are_normalized(self):
+        self.assertEqual(
+            normalize_groq_tpm_settings(1024, -10, 10),
+            (1024, 0, 64),
+        )
+
+    def test_groq_tpm_rejects_limits_below_safe_minimum(self):
+        with self.assertRaises(ValueError):
+            normalize_groq_tpm_settings(100, 0, 256)
+
+    def test_groq_tpm_rejects_non_integer_values(self):
+        with self.assertRaises(TypeError):
+            normalize_groq_tpm_settings(8000, True, 256)
 
 
 if __name__ == "__main__":
