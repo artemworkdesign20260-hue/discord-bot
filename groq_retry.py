@@ -26,3 +26,10 @@ def is_groq_tpm_limit_error(status: int, message: str) -> bool:
         return False
     normalized = message.casefold()
     return "tokens per minute" in normalized or re.search(r"\btpm\b", normalized) is not None
+
+
+def is_retryable_groq_status(status: int) -> bool:
+    """Return whether a Groq HTTP response is safe to retry with backoff."""
+    if isinstance(status, bool) or not isinstance(status, int):
+        return False
+    return status in {408, 413, 425, 429, 500, 502, 503, 504}

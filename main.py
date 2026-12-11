@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from groq_retry import is_groq_tpm_limit_error, parse_retry_delay_seconds
+from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
@@ -1048,14 +1048,22 @@ async def _groq_request_unlocked(
 
             # asyncio.TimeoutError and aiohttp network errors often have an
             # EMPTY message, so the text check below cannot recognise them.
-            temporary = isinstance(
-                error,
-                (asyncio.TimeoutError, aiohttp.ClientError)
-            ) or any(code in error_text for code in (
-                "413", "429", "rate limit", "resource exhausted", "503",
-                "unavailable", "temporarily", "deadline", "timeout",
-                "overloaded", "service unavailable", "502", "504",
-            ))
+            status_match = re.search(
+                r"\bHTTP\s+(\d{3})\b",
+                str(error),
+                re.IGNORECASE,
+            )
+            if status_match:
+                temporary = is_retryable_groq_status(int(status_match.group(1)))
+            else:
+                temporary = isinstance(
+                    error,
+                    (asyncio.TimeoutError, aiohttp.ClientError)
+                ) or any(marker in error_text for marker in (
+                    "rate limit", "resource exhausted", "unavailable",
+                    "temporarily", "deadline", "timeout", "overloaded",
+                    "service unavailable",
+                ))
             if not temporary:
                 print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
                 raise
