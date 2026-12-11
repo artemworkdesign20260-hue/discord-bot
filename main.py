@@ -4019,6 +4019,49 @@ def validate_generated_project(
             "Bot 2 має підключатися до PostgreSQL через DATABASE_URL."
         )
 
+    main_tree_for_storage = python_trees.get("main.py")
+    if main_tree_for_storage is not None:
+        postgres_module_aliases = set()
+        postgres_callable_aliases = set()
+        for node in ast.walk(main_tree_for_storage):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".", 1)[0] in {"asyncpg", "psycopg", "psycopg2"}:
+                        postgres_module_aliases.add(
+                            alias.asname or alias.name.split(".", 1)[0]
+                        )
+            elif isinstance(node, ast.ImportFrom):
+                module_root = (node.module or "").split(".", 1)[0]
+                if module_root in {"asyncpg", "psycopg", "psycopg2"}:
+                    for alias in node.names:
+                        if alias.name in {"connect", "create_pool"}:
+                            postgres_callable_aliases.add(alias.asname or alias.name)
+
+        uses_postgres_connection = any(
+            isinstance(node, ast.Call)
+            and (
+                (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"connect", "create_pool"}
+                    and any(
+                        isinstance(child, ast.Name)
+                        and child.id in postgres_module_aliases
+                        for child in ast.walk(node.func)
+                    )
+                )
+                or (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in postgres_callable_aliases
+                )
+            )
+            for node in ast.walk(main_tree_for_storage)
+        )
+        if not uses_postgres_connection:
+            errors.append(
+                "Bot 2 має фактично відкривати з'єднання PostgreSQL через "
+                "asyncpg/psycopg, використовуючи DATABASE_URL."
+            )
+
     readme = files.get("README.md", "").casefold()
     if "discord" not in readme or not re.search(r"environment|змін", readme):
         errors.append("README.md не містить достатніх інструкцій Discord та Environment Variables.")
