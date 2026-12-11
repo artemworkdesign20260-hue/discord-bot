@@ -218,6 +218,42 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("PostgreSQL-клієнт" in error for error in errors))
         self.assertTrue(any("DATABASE_URL" in error for error in errors))
 
+    def test_bot2_rejects_missing_self_test_coverage(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "def test_lead_classification():",
+            "def lead_test_removed():",
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("self-test test_lead_classification" in error for error in errors))
+
+    def test_bot2_rejects_self_test_without_cli_flag(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace("--self-test", "--run-checks")
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("--self-test" in error for error in errors))
+
+    def test_bot2_rejects_self_test_function_without_assertions(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    assert classify_lead('discord bot request')",
+            "    pass",
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("assert-перевірки" in error for error in errors))
+
     def test_bot2_rejects_incomplete_readme_configuration(self):
         files = self.bot2_files("asyncpg")
         files["README.md"] = (
