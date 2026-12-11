@@ -141,8 +141,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_missing_health_server_start(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "    await start_health_server()\\n",
-            "",
+            "    await start_health_server()",
+            "    pass",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("await start_health_server()" in error for error in errors))
@@ -150,8 +150,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_missing_asyncio_main_entrypoint(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'if __name__ == "__main__":\\n    asyncio.run(main())',
-            "",
+            "asyncio.run(main())",
+            "pass",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("asyncio.run(main())" in error for error in errors))
