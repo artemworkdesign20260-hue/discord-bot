@@ -80,6 +80,19 @@ class RenderPayloadTests(unittest.TestCase):
             validate_bot2_storage(True, "   ")
         validate_bot2_storage(True, "postgresql://user:password@example/db")
 
+    def test_bot2_storage_rejects_non_postgresql_urls(self):
+        for value in ("sqlite:///tmp/bot2.db", "mysql://user:password@example/db", "postgresql://example.com"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    validate_bot2_storage(True, value)
+
+    def test_render_payload_rejects_non_postgresql_bot2_database(self):
+        args = self.valid_args()
+        args["is_bot2_service"] = True
+        args["extra_env"]["DATABASE_URL"] = "sqlite:///tmp/bot2.db"
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
     def test_other_discord_bots_do_not_require_database(self):
         validate_bot2_storage(False, None)
 
