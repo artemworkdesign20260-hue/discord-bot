@@ -41,7 +41,7 @@ class GroqTimeoutConfigurationTests(unittest.TestCase):
         call = assignment.value
         self.assertIsInstance(call, ast.Call)
         self.assertEqual(call.args[0].value, "GROQ_API_TIMEOUT_SECONDS")
-        self.assertEqual(call.args[1].value.args[0].value, "120")
+        self.assertEqual(call.args[0].args[1].value, "120")
 
     def test_client_order_wait_timeout_remains_separate(self):
         self.assertIn("timeout=CLIENT_TIMEOUT", self.source)
