@@ -65,9 +65,13 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertNotIn("SET status", body)
         self.assertIn("Order status was not changed.", body)
 
-    def test_database_initialization_invokes_best_effort_reconciliation(self):
+    def test_database_initialization_invokes_time_bounded_reconciliation(self):
         body = self.function_source("initialize_database")
-        self.assertIn("await reconcile_render_creation_intents()", body)
+        self.assertIn("await asyncio.wait_for(", body)
+        self.assertIn("reconcile_render_creation_intents(),", body)
+        self.assertIn("timeout=45,", body)
+        self.assertIn("except asyncio.TimeoutError:", body)
+        self.assertIn("Grox startup continues", body)
 
 
     def test_completion_message_distinguishes_readiness_from_functional_qa(self):
