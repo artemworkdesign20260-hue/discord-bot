@@ -77,3 +77,46 @@ class OrderErrorMetadataTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_order_tracks_render_creation_intent(self):
+        order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "Order"
+        )
+        fields = {
+            target.id
+            for node in order.body
+            if isinstance(node, ast.AnnAssign)
+            for target in [node.target]
+            if isinstance(target, ast.Name)
+        }
+        self.assertIn("render_service_name", fields)
+        self.assertIn("render_creation_state", fields)
+
+    def test_render_intent_is_persisted_before_non_idempotent_create(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        build = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "build_and_deploy_software_bot"
+        )
+        body = ast.get_source_segment(source, build)
+        intent_pos = body.index('order.render_creation_state = "REQUESTED"')
+        save_pos = body.index("await save_order(order)", intent_pos)
+        post_pos = body.index("await deploy_project_to_render(", intent_pos)
+        self.assertLess(intent_pos, save_pos)
+        self.assertLess(save_pos, post_pos)
+
+    def test_ambiguous_render_outcome_is_persisted_as_uncertain(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        build = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "build_and_deploy_software_bot"
+        )
+        body = ast.get_source_segment(source, build)
+        self.assertIn('"UNCERTAIN" if error.creation_uncertain else "FAILED"', body)
+        self.assertIn('order.render_creation_state = "CREATED"', body)
