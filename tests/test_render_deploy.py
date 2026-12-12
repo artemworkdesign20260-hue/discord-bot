@@ -1,6 +1,6 @@
 import unittest
 
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, discord_health_identity_matches
 
 
 class RenderCreationOutcomeTests(unittest.TestCase):
@@ -239,6 +239,31 @@ class RenderPayloadTests(unittest.TestCase):
         args["extra_env"]["BOT2_MODE"] = 1
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
+
+
+class DiscordHealthIdentityTests(unittest.TestCase):
+    def test_accepts_exact_expected_bot_id(self):
+        self.assertTrue(discord_health_identity_matches(
+            {"bot_id": 123456789012345678}, 123456789012345678
+        ))
+
+    def test_rejects_another_bot_id(self):
+        self.assertFalse(discord_health_identity_matches(
+            {"bot_id": 123456789012345678}, 987654321098765432
+        ))
+
+    def test_rejects_string_or_boolean_ids(self):
+        self.assertFalse(discord_health_identity_matches(
+            {"bot_id": "123456789012345678"}, 123456789012345678
+        ))
+        self.assertFalse(discord_health_identity_matches(
+            {"bot_id": True}, 1
+        ))
+
+    def test_rejects_invalid_expected_id_or_payload(self):
+        for payload, expected in ((None, 1), ({}, 1), ({"bot_id": 1}, True), ({"bot_id": 1}, 0)):
+            with self.subTest(payload=payload, expected=expected):
+                self.assertFalse(discord_health_identity_matches(payload, expected))
 
 
 class RenderResponseTests(unittest.TestCase):
