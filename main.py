@@ -290,6 +290,8 @@ class Order:
     render_creation_state: str = "NOT_STARTED"
     # Durable GitHub publication checkpoint, separate from Render creation.
     github_publish_state: str = "NOT_STARTED"
+    # Durable high-level workflow checkpoint for restart diagnosis/recovery.
+    workflow_stage: str = "created"
 
     status: str = "WAITING_TZ"
 
@@ -690,6 +692,14 @@ async def release_generated_discord_token(order_id: int, token: str) -> bool:
             order_id,
         )
     return result.endswith(" 1")
+
+
+async def save_order_stage(order: Order, stage: str):
+    """Persist the current high-level workflow checkpoint with the order snapshot."""
+    if not isinstance(stage, str) or not stage or len(stage) > 80:
+        raise ValueError("Invalid workflow stage.")
+    order.workflow_stage = stage
+    await save_order(order)
 
 
 async def save_order(order: Order):
@@ -5813,13 +5823,14 @@ async def process_order(
         )
         if order is None:
             return
-        await save_order(order)
+        await save_order_stage(order, "order_created")
 
         # ====================================================
         # CREATE THREAD
         # ====================================================
 
         current_stage = "create_thread"
+        await save_order_stage(order, current_stage)
         try:
             thread = await create_order_thread_with_retry(message, order)
 
@@ -5856,7 +5867,7 @@ async def process_order(
             return
 
         order.thread_id = thread.id
-        await save_order(order)
+        await save_order_stage(order, "thread_created")
 
         print(
             f"[THREAD CREATED] "
@@ -5893,6 +5904,7 @@ async def process_order(
             )
 
         current_stage = "wait_initial_task"
+        await save_order_stage(order, current_stage)
         try:
             initial_message = await bot.wait_for(
                 "message",
@@ -5939,6 +5951,7 @@ async def process_order(
         # ====================================================
 
         current_stage = "discover_requirements"
+        await save_order_stage(order, current_stage)
         final_task = await discover_requirements(
             order,
             thread,
@@ -5966,7 +5979,7 @@ async def process_order(
             return
 
         order.task = final_task
-        await save_order(order)
+        await save_order_stage(order, "requirements_finalized")
 
         await retry_discord_request(thread.send,
             "📋 **Фінальне ТЗ сформовано.**\n\n"
@@ -5991,7 +6004,7 @@ async def process_order(
         order.budget = 0
         order.client_approved_price = True
         order.status = "IN_PROGRESS"
-        await save_order(order)
+        await save_order_stage(order, "execution_started")
 
         await retry_discord_request(thread.send,
             "✅ **Технічне завдання прийнято!**\n\n"
@@ -6021,6 +6034,7 @@ async def process_order(
 
         if is_software_bot_project(order.task):
             current_stage = "software_bot_build_and_deploy"
+            await save_order_stage(order, current_stage)
             try:
                 success = await build_and_deploy_software_bot(
                     order,
@@ -6090,7 +6104,7 @@ async def process_order(
         # ====================================================
 
         order.status = "COMPLETED"
-        await save_order(order)
+        await save_order_stage(order, "completed")
 
         # ====================================================
         # SITE PREVIEW
