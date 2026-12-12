@@ -560,6 +560,8 @@ async def reconcile_render_creation_intents():
                     WHERE order_id = $1
                       AND payload->>'render_creation_state' IN ('REQUESTED', 'UNCERTAIN')
                       AND payload->>'render_service_name' = $4
+                      AND payload->>'project_branch' = $5
+                      AND payload->>'project_repo_path' = $6
                       AND COALESCE(payload->>'render_service_id', '') = ''
                     RETURNING order_id
                     """,
@@ -567,6 +569,8 @@ async def reconcile_render_creation_intents():
                     match["id"],
                     match["url"],
                     service_name,
+                    project_branch,
+                    root_dir,
                 )
             if updated is not None:
                 reconciled += 1
