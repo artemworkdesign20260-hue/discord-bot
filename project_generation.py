@@ -72,6 +72,13 @@ def _requirements(source):
 
 def _readme(requirements, *, bot2=False, source=""):
     deps = "\n".join("- " + line for line in requirements.splitlines() if line.strip())
+    playwright_note = ""
+    if any(line.strip().lower().startswith("playwright==") for line in requirements.splitlines()):
+        playwright_note = (
+            "\n\n## Playwright browser\n\n"
+            "Після встановлення Python-залежностей виконай playwright install chromium, "
+            "щоб завантажити браузер Chromium.\n"
+        )
     env_lines = [
         "- DISCORD_TOKEN — обов'язковий токен Discord-бота.",
         "- PORT — необов'язковий порт health endpoint, типово 10000.",
@@ -126,6 +133,7 @@ def _readme(requirements, *, bot2=False, source=""):
         f"GET {health_path} повертає status, discord_ready, фактичний bot_id та guild_count.\n"
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
         "## Залежності\n\n" + deps
+        + playwright_note
         + "\n"
         + bot2_section
     )
