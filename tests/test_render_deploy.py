@@ -269,3 +269,62 @@ class RenderResponseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class RenderReconciliationMatchingTests(unittest.TestCase):
+    def setUp(self):
+        from render_deploy import find_matching_render_service
+        self.find = find_matching_render_service
+        self.service = {
+            "id": "srv-example",
+            "type": "web_service",
+            "name": "grox-order-2001-ab12cd",
+            "repo": "https://github.com/example/grox-projects",
+            "branch": "generated-projects/order_2001_ab12cd",
+            "rootDir": "generated_projects/order_2001_ab12cd",
+            "serviceDetails": {"url": "https://grox-order-2001-ab12cd.onrender.com"},
+        }
+        self.expected = {
+            "service_name": "grox-order-2001-ab12cd",
+            "repo": "example/grox-projects",
+            "branch": "generated-projects/order_2001_ab12cd",
+            "root_dir": "generated_projects/order_2001_ab12cd",
+        }
+
+    def test_exact_service_match(self):
+        self.assertEqual(self.find([self.service], **self.expected), {
+            "id": "srv-example",
+            "url": "https://grox-order-2001-ab12cd.onrender.com",
+        })
+
+    def test_accepts_render_api_service_envelope_and_git_suffix(self):
+        wrapped = {"cursor": "cursor-value", "service": {
+            **self.service,
+            "repo": "https://github.com/example/grox-projects.git",
+        }}
+        self.assertEqual(self.find([wrapped], **self.expected)["id"], "srv-example")
+
+    def test_refuses_mismatch_in_each_identity_field(self):
+        for field, value in (
+            ("name", "different-name"),
+            ("repo", "https://github.com/other/repo"),
+            ("branch", "main"),
+            ("rootDir", "another/path"),
+            ("type", "static_site"),
+        ):
+            with self.subTest(field=field):
+                altered = {**self.service, field: value}
+                self.assertIsNone(self.find([altered], **self.expected))
+
+    def test_refuses_duplicate_exact_matches(self):
+        self.assertIsNone(self.find(
+            [self.service, {**self.service, "id": "srv-duplicate"}],
+            **self.expected,
+        ))
+
+    def test_refuses_incomplete_or_invalid_service_records(self):
+        incomplete = {**self.service, "serviceDetails": {}}
+        self.assertIsNone(self.find([incomplete], **self.expected))
+        self.assertIsNone(self.find(None, **self.expected))
+        self.assertIsNone(self.find([None, "bad"], **self.expected))
