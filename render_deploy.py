@@ -27,6 +27,53 @@ def render_creation_outcome_uncertain(status: int) -> bool:
     return status in {408, 429} or status >= 500
 
 
+def find_matching_render_service(
+    services,
+    *,
+    service_name: str,
+    repo: str,
+    branch: str,
+    root_dir: str,
+):
+    """Return one exact Render match; refuse absent, incomplete, or duplicate matches."""
+    if not isinstance(services, list):
+        return None
+
+    expected_repo = f"https://github.com/{repo}".rstrip("/").removesuffix(".git").lower()
+    matches = []
+    for item in services:
+        if not isinstance(item, dict):
+            continue
+        service = item.get("service", item)
+        if not isinstance(service, dict):
+            continue
+
+        actual_repo = service.get("repo")
+        if isinstance(actual_repo, str):
+            actual_repo = actual_repo.rstrip("/").removesuffix(".git").lower()
+        details = service.get("serviceDetails")
+        if not isinstance(details, dict):
+            details = {}
+
+        if (
+            service.get("type") == "web_service"
+            and service.get("name") == service_name
+            and actual_repo == expected_repo
+            and service.get("branch") == branch
+            and service.get("rootDir") == root_dir
+            and isinstance(service.get("id"), str)
+            and service.get("id")
+            and isinstance(details.get("url"), str)
+            and details.get("url").startswith("https://")
+        ):
+            matches.append({
+                "id": service["id"],
+                "url": details["url"],
+            })
+
+    return matches[0] if len(matches) == 1 else None
+
+
 def normalize_discord_token(value: str | None) -> str | None:
     """Trim accidental whitespace and treat an empty Discord token as missing."""
     if value is None:
