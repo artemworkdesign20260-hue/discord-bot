@@ -460,70 +460,77 @@ async def reconcile_render_creation_intents():
                 owners = owners_data.get("owners") or owners_data.get("items") or []
             else:
                 owners = []
-            if not owners or not isinstance(owners[0], dict):
+            if not isinstance(owners, list) or not owners:
                 print("[RENDER RECONCILIATION] Owner lookup was incomplete; no orders changed.")
                 return
 
-            first_owner = owners[0]
-            nested_owner = first_owner.get("owner")
-            owner_id = (
-                nested_owner.get("id") if isinstance(nested_owner, dict)
-                else first_owner.get("id")
-            ) or first_owner.get("id")
-            if not isinstance(owner_id, str) or not owner_id:
-                print("[RENDER RECONCILIATION] Owner ID missing; no orders changed.")
-                return
+            owner_ids = []
+            for owner_record in owners:
+                if not isinstance(owner_record, dict):
+                    print("[RENDER RECONCILIATION] Owner record was malformed; no orders changed.")
+                    return
+                nested_owner = owner_record.get("owner")
+                owner_id = (
+                    nested_owner.get("id") if isinstance(nested_owner, dict)
+                    else owner_record.get("id")
+                ) or owner_record.get("id")
+                if not isinstance(owner_id, str) or not owner_id:
+                    print("[RENDER RECONCILIATION] Owner ID missing; no orders changed.")
+                    return
+                if owner_id not in owner_ids:
+                    owner_ids.append(owner_id)
 
             services = []
-            cursor = None
-            for page_number in range(20):
-                params = {"ownerId": owner_id, "limit": "100"}
-                if cursor:
-                    params["cursor"] = cursor
-                async with session.get(
-                    f"{api_url}/services",
-                    headers=headers,
-                    params=params,
-                ) as response:
-                    if response.status != 200:
+            for owner_id in owner_ids:
+                cursor = None
+                for page_number in range(20):
+                    params = {"ownerId": owner_id, "limit": "100"}
+                    if cursor:
+                        params["cursor"] = cursor
+                    async with session.get(
+                        f"{api_url}/services",
+                        headers=headers,
+                        params=params,
+                    ) as response:
+                        if response.status != 200:
+                            print(
+                                f"[RENDER RECONCILIATION] Service listing returned HTTP {response.status}; "
+                                "no orders changed."
+                            )
+                            return
+                        page_data = await response.json(content_type=None)
+
+                    if isinstance(page_data, dict):
+                        page = page_data.get("items") or page_data.get("services")
+                    else:
+                        page = page_data
+                    if not isinstance(page, list):
                         print(
-                            f"[RENDER RECONCILIATION] Service listing returned HTTP {response.status}; "
+                            "[RENDER RECONCILIATION] Service listing format unexpected; "
                             "no orders changed."
                         )
                         return
-                    page_data = await response.json(content_type=None)
+                    services.extend(page)
+                    if len(page) < 100:
+                        break
 
-                if isinstance(page_data, dict):
-                    page = page_data.get("items") or page_data.get("services")
+                    last_item = page[-1] if page else None
+                    next_cursor = (
+                        last_item.get("cursor") if isinstance(last_item, dict) else None
+                    )
+                    if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                        print(
+                            "[RENDER RECONCILIATION] Pagination cursor missing or repeated; "
+                            "no orders changed."
+                        )
+                        return
+                    cursor = next_cursor
                 else:
-                    page = page_data
-                if not isinstance(page, list):
                     print(
-                        "[RENDER RECONCILIATION] Service listing format unexpected; "
+                        "[RENDER RECONCILIATION] Service listing exceeded the safe page limit; "
                         "no orders changed."
                     )
                     return
-                services.extend(page)
-                if len(page) < 100:
-                    break
-
-                last_item = page[-1] if page else None
-                next_cursor = (
-                    last_item.get("cursor") if isinstance(last_item, dict) else None
-                )
-                if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
-                    print(
-                        "[RENDER RECONCILIATION] Pagination cursor missing or repeated; "
-                        "no orders changed."
-                    )
-                    return
-                cursor = next_cursor
-            else:
-                print(
-                    "[RENDER RECONCILIATION] Service listing exceeded the safe page limit; "
-                    "no orders changed."
-                )
-                return
 
         reconciled = 0
         for row in pending:
