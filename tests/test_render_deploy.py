@@ -100,6 +100,7 @@ class RenderPayloadTests(unittest.TestCase):
         self.assertEqual(payload["branch"], "main")
         self.assertEqual(payload["rootDir"], "generated_projects/order_1001_ab12cd")
         self.assertEqual(payload["serviceDetails"]["healthCheckPath"], "/")
+        self.assertEqual(payload["serviceDetails"]["envSpecificDetails"]["buildCommand"], "pip install -r requirements.txt")
         self.assertEqual(payload["serviceDetails"]["envSpecificDetails"]["startCommand"], "python main.py")
         self.assertEqual(payload["envVars"], [
             {"key": "PORT", "value": "10000"},
