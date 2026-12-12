@@ -899,9 +899,21 @@ def is_new_task_message(text: str) -> bool:
 # ============================================================
 
 def completed_message(order: Order):
+    if order.render_service_id and order.deployment_url:
+        return (
+            f"🟢 **Замовлення #{order.order_id}: розгортання завершене.**\n\n"
+            "✅ Render підтвердив статус live. Автоматична перевірка підтвердила "
+            "відповідь health endpoint, підключення Discord Gateway та наявність "
+            "бота щонайменше на одному сервері.\n\n"
+            f"🌐 Сервіс: {order.deployment_url}\n"
+            f"🆔 Render service ID: `{order.render_service_id}`\n\n"
+            "ℹ️ Це перевірка запуску й доступності, а не повний тест усіх команд. "
+            "Перевір команди бота вручну перед використанням."
+        )
+
     return (
         f"🟢 **Замовлення #{order.order_id} завершене!**\n\n"
-        f"✅ Проєкт виконано."
+        "✅ Проєкт виконано."
     )
 
 
