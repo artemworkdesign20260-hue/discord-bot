@@ -290,6 +290,7 @@ class Order:
     render_creation_state: str = "NOT_STARTED"
     # Durable GitHub publication checkpoint, separate from Render creation.
     github_publish_state: str = "NOT_STARTED"
+    github_commit_sha: str | None = None
     # Durable high-level workflow checkpoint for restart diagnosis/recovery.
     workflow_stage: str = "created"
     # Discord thread creation can succeed even if its response is lost.
@@ -5613,6 +5614,10 @@ async def build_and_deploy_software_bot(
     )
 
     order.github_publish_state = "PUBLISHED"
+    order.github_commit_sha = publish_result.get("commit")
+    if not isinstance(order.github_commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", order.github_commit_sha):
+        order.github_publish_state = "UNCERTAIN"
+        raise RuntimeError("GitHub publish returned an invalid commit SHA; refusing Render creation.")
     order.render_creation_state = "PREPARED"
     try:
         await save_order_stage(order, "github_published")
