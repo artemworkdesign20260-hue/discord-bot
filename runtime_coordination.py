@@ -75,3 +75,31 @@ async def allocate_order_id(pool) -> int:
         "SELECT nextval('public.grox_orders_order_id_seq'::regclass)"
     )
     return int(value)
+
+
+async def insert_order_if_new(
+    connection,
+    *,
+    order_id: int,
+    discord_message_id: int,
+    client_id: int,
+    status: str,
+    payload: str,
+) -> bool:
+    """Insert an order once per Discord message; return False for duplicate events."""
+    inserted_id = await connection.fetchval(
+        """
+        INSERT INTO public.grox_orders (
+            order_id, discord_message_id, client_id, status, payload, updated_at
+        )
+        VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
+        ON CONFLICT (discord_message_id) DO NOTHING
+        RETURNING order_id
+        """,
+        order_id,
+        discord_message_id,
+        client_id,
+        status,
+        payload,
+    )
+    return inserted_id is not None
