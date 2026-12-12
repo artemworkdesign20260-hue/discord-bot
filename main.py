@@ -292,6 +292,8 @@ class Order:
     github_publish_state: str = "NOT_STARTED"
     # Durable high-level workflow checkpoint for restart diagnosis/recovery.
     workflow_stage: str = "created"
+    # Discord thread creation can succeed even if its response is lost.
+    thread_creation_state: str = "NOT_STARTED"
 
     status: str = "WAITING_TZ"
 
@@ -5837,11 +5839,13 @@ async def process_order(
         # ====================================================
 
         current_stage = "create_thread"
-        await save_order_stage(order, current_stage)
+        order.thread_creation_state = "REQUESTED"
+        await save_order_stage(order, "thread_creation_requested")
         try:
             thread = await create_order_thread_with_retry(message, order)
 
         except discord.Forbidden as error:
+            order.thread_creation_state = "FAILED"
             await retry_discord_request(message.channel.send,
                 f"{message.author.mention}, "
                 f"я знайшов ваше замовлення, "
@@ -5856,6 +5860,8 @@ async def process_order(
             return
 
         except Exception as error:
+            # The request may have reached Discord even if the response was lost.
+            order.thread_creation_state = "UNCERTAIN"
             print(
                 f"[THREAD ERROR] {safe_exception(error)}; details omitted."
             )
@@ -5874,6 +5880,7 @@ async def process_order(
             return
 
         order.thread_id = thread.id
+        order.thread_creation_state = "CREATED"
         await save_order_stage(order, "thread_created")
 
         print(
