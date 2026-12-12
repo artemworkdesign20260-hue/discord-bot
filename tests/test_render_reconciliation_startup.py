@@ -49,5 +49,35 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertIn("await reconcile_render_creation_intents()", body)
 
 
+    def test_order_tracks_render_creation_intent(self):
+        order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "Order"
+        )
+        fields = {
+            target.id
+            for node in order.body
+            if isinstance(node, ast.AnnAssign)
+            for target in [node.target]
+            if isinstance(target, ast.Name)
+        }
+        self.assertIn("render_service_name", fields)
+        self.assertIn("render_creation_state", fields)
+
+    def test_render_intent_is_persisted_before_non_idempotent_create(self):
+        body = self.function_source("build_and_deploy_software_bot")
+        intent_pos = body.index('order.render_creation_state = "REQUESTED"')
+        save_pos = body.index("await save_order(order)", intent_pos)
+        post_pos = body.index("await deploy_project_to_render(", intent_pos)
+        self.assertLess(intent_pos, save_pos)
+        self.assertLess(save_pos, post_pos)
+
+    def test_ambiguous_render_outcome_is_persisted_as_uncertain(self):
+        body = self.function_source("build_and_deploy_software_bot")
+        self.assertIn('"UNCERTAIN" if error.creation_uncertain else "FAILED"', body)
+        self.assertIn('order.render_creation_state = "UNCERTAIN"', body)
+        self.assertIn('order.render_creation_state = "CREATED"', body)
+
+
 if __name__ == "__main__":
     unittest.main()
