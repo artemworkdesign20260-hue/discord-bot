@@ -3583,6 +3583,23 @@ def validate_generated_project(
                         "і виконувати await bot.tree.sync(guild=guild)."
                     )
 
+                # Global sync bulk-overwrites the application-wide command set.
+                # Generated projects may share an Application ID accidentally,
+                # so require guild-scoped sync only.
+                global_sync_calls = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, ast.Await)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Attribute)
+                    and node.value.func.attr == "sync"
+                    and not any(keyword.arg == "guild" for keyword in node.value.keywords)
+                ]
+                if global_sync_calls:
+                    errors.append(
+                        "Заборонено глобальний await tree.sync() без guild: "
+                        "він може перезаписувати команди інших проєктів із тим самим Application ID."
+                    )
+
                 ready_handlers_for_sync = [
                     node for node in ast.walk(discord_tree)
                     if isinstance(node, ast.AsyncFunctionDef)
