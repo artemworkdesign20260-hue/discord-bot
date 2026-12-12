@@ -770,8 +770,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_pty_process_spawn(self):
         for source in (
-            "import pty\\npty.spawn(['/bin/sh'])\\n",
-            "from pty import spawn as run\\nrun(['/bin/sh'])\\n",
+            "import pty\npty.spawn(['/bin/sh'])\n",
+            "from pty import spawn as run\nrun(['/bin/sh'])\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
