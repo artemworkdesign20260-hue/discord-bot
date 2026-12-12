@@ -8,6 +8,10 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         requirements = _requirements(chr(10).join(["import discord", "import aiohttp", "import loguru"]))
         self.assertIn("loguru==0.7.3", requirements.splitlines())
 
+    def test_playwright_readme_documents_browser_install(self):
+        readme = _readme("discord.py==2.7.1\nplaywright==1.56.0\n")
+        self.assertIn("playwright install chromium", readme)
+
     def test_readme_does_not_disclose_the_client_task(self):
         task = "ПРИВАТНЕ_ТЕХНІЧНЕ_ЗАВДАННЯ_" * 100
         readme = _readme("discord.py==2.7.1\\n")
