@@ -117,6 +117,9 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertLess(sha_pos, render_pos)
         self.assertIn('re.fullmatch(r"[0-9a-f]{40}", order.github_commit_sha)', body)
         self.assertIn('raise RuntimeError("GitHub publish returned an invalid commit SHA; refusing Render creation.")', body)
+        invalid_sha_pos = body.index("order.github_publish_state = \"UNCERTAIN\"", body.index("order.github_commit_sha = publish_result.get"))
+        release_pos = body.index("await release_generated_discord_token(", invalid_sha_pos)
+        self.assertLess(invalid_sha_pos, release_pos)
 
     def test_render_intent_is_persisted_before_non_idempotent_create(self):
         body = self.function_source("build_and_deploy_software_bot")
