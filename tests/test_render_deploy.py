@@ -1,6 +1,6 @@
 import unittest
 
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_playwright_browser, validate_bot2_storage
 
 
 class RenderCreationOutcomeTests(unittest.TestCase):
@@ -78,6 +78,20 @@ class RenderPayloadTests(unittest.TestCase):
         payload = build_render_service_payload(**args)
         database_env = next(item for item in payload["envVars"] if item["key"] == "DATABASE_URL")
         self.assertEqual(database_env["value"], "postgresql://user:password@example/db")
+
+    def test_playwright_build_installs_chromium_only_when_required(self):
+        args = self.valid_args()
+        args["requires_playwright"] = True
+        payload = build_render_service_payload(**args)
+        self.assertEqual(
+            payload["serviceDetails"]["envSpecificDetails"]["buildCommand"],
+            "pip install -r requirements.txt && playwright install chromium",
+        )
+
+    def test_playwright_detection_requires_exact_uncommented_distribution(self):
+        self.assertTrue(requires_playwright_browser({"requirements.txt": "playwright==1.56.0\n"}))
+        self.assertFalse(requires_playwright_browser({"requirements.txt": "# playwright==1.56.0\nplaywright-extra==1.0\n"}))
+        self.assertFalse(requires_playwright_browser({"requirements.txt": "aiohttp==3.14.5\n"}))
 
     def test_builds_expected_python_web_service_payload(self):
         payload = build_render_service_payload(**self.valid_args())
