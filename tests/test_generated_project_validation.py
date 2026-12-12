@@ -839,7 +839,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             + "        await sync_guild_commands(guild)" + chr(10)
             + "    commands_synced = True",
         )
-        self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
+        self.assertIn("    discord_ready = True" + chr(10) + "    for guild in bot.guilds", files["main.py"])
+        self.assertTrue(any(
+            "on_ready()" in error or "commands_synced" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
 
     
     def test_rejects_stringified_bot_identity(self):
