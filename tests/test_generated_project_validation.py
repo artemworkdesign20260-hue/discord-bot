@@ -768,6 +768,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                     "The AST validator must reject this dynamic execution escape path.",
                 )
 
+    def test_rejects_pty_process_spawn(self):
+        for source in (
+            "import pty\\npty.spawn(['/bin/sh'])\\n",
+            "from pty import spawn as run\\nrun(['/bin/sh'])\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(
+                    any("pty" in error for error in validate_generated_project(files, require_discord=True)),
+                    "The AST validator must reject pty-based external process execution.",
+                )
+
     def test_rejects_dangerous_os_and_builtins_access_through_getattr(self):
         for source in (
             "import os as runtime\ngetattr(runtime, 'system')('echo unsafe')\n",
