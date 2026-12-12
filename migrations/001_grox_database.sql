@@ -40,8 +40,10 @@ SELECT setval(
     true
 );
 
--- The runtime uses CREATE TABLE IF NOT EXISTS during startup.
-GRANT USAGE, CREATE ON SCHEMA public TO grox_runtime;
+-- The runtime must not create objects in the shared public schema.
+-- Tables and sequences are provisioned only by this owner-run migration.
+REVOKE CREATE ON SCHEMA public FROM grox_runtime;
+GRANT USAGE ON SCHEMA public TO grox_runtime;
 
 -- Future objects created by the database owner receive no automatic
 -- privileges for the runtime role. Grant only the exact permissions needed
@@ -51,7 +53,8 @@ ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner IN SCHEMA public
 ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner IN SCHEMA public
     REVOKE ALL ON SEQUENCES FROM grox_runtime;
 
-GRANT SELECT, INSERT, UPDATE, DELETE
+REVOKE DELETE ON TABLE public.grox_orders FROM grox_runtime;
+GRANT SELECT, INSERT, UPDATE
     ON TABLE public.grox_orders TO grox_runtime;
 
 GRANT SELECT, INSERT, DELETE

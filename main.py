@@ -337,29 +337,16 @@ async def initialize_database():
     )
 
     async with db_pool.acquire() as connection:
-        await connection.execute("""
-            CREATE TABLE IF NOT EXISTS grox_orders (
-                order_id BIGINT PRIMARY KEY,
-                discord_message_id BIGINT NOT NULL UNIQUE,
-                client_id BIGINT NOT NULL,
-                status TEXT NOT NULL,
-                payload JSONB NOT NULL,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-        """)
-        await connection.execute("""
-            CREATE TABLE IF NOT EXISTS grox_discord_token_reservations (
-                token_fingerprint TEXT PRIMARY KEY,
-                order_id BIGINT NOT NULL,
-                reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-        """)
-        # Verify the owner-run migration has prepared the sequence. The runtime
-        # role is intentionally not granted privileged ALTER permissions.
-        await validate_order_id_sequence(connection)
+        # Schema and sequence are provisioned by migrations/001_grox_database.sql
+        # as the database owner. The runtime role must not have CREATE privileges.
+        # These reads fail fast with a clear startup error if migration is missing.
         restored = await connection.fetchval(
-            "SELECT COUNT(*) FROM grox_orders"
+            "SELECT COUNT(*) FROM public.grox_orders"
         )
+        await connection.fetchval(
+            "SELECT COUNT(*) FROM public.grox_discord_token_reservations"
+        )
+        await validate_order_id_sequence(connection)
         interrupted_result = await connection.execute(
             """
             UPDATE grox_orders
