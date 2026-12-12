@@ -105,8 +105,8 @@ class SecretQuestionReadinessTests(unittest.TestCase):
         async def groq_request(*args, **kwargs):
             return {
                 "content": (
-                    "READY: NO\\n"
-                    "QUESTION: Надішліть GitHub token\\n"
+                    "READY: NO\n"
+                    "QUESTION: Надішліть GitHub token\n"
                     "FINAL_TZ: "
                 ),
                 "finish_reason": "stop",
