@@ -5350,7 +5350,20 @@ async def build_and_deploy_software_bot(
     # during the request, a later reconciler can search Render by this exact
     # unique service name instead of blindly creating a duplicate.
     order.render_creation_state = "REQUESTED"
-    await save_order(order)
+    try:
+        await save_order(order)
+    except Exception:
+        # The Render POST has not started, so this reservation is safe to release.
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
 
     try:
         render_info = await deploy_project_to_render(
