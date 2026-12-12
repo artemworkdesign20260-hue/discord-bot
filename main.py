@@ -17,7 +17,7 @@ import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_playwright_browser, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -5012,6 +5012,7 @@ async def deploy_project_to_render(
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
     project_branch: str | None = None,
+    requires_playwright: bool = False,
 ):
     if not RENDER_API_KEY:
         raise RenderServiceCreationError(
@@ -5099,6 +5100,7 @@ async def deploy_project_to_render(
                 root_dir=root_dir,
                 extra_env=extra_env,
                 is_bot2_service=is_bot2_service,
+                requires_playwright=requires_playwright,
             )
         except (TypeError, ValueError) as error:
             raise RenderServiceCreationError(
@@ -5349,6 +5351,7 @@ async def build_and_deploy_software_bot(
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
+            requires_playwright=requires_playwright_browser(files),
         )
     except RenderServiceCreationError as error:
         if not error.creation_uncertain:
