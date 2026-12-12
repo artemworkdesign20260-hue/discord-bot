@@ -138,7 +138,7 @@ async def generate_discord_project(client_task, groq_request, validate_project,
 Токен лише через os.getenv("DISCORD_TOKEN"), не виводь секрети.
 Використовуй discord.Intents.default(); вмикай message_content=True лише
 коли читаєш message.content; передай intents у commands.Bot.
-На рівні модуля discord_ready = False.
+На рівні модуля оголоси discord_ready = False та commands_synced = False.
 Створи async helper sync_guild_commands(guild), який:
     bot.tree.copy_global_to(guild=guild)
     synced = await bot.tree.sync(guild=guild)
@@ -157,6 +157,12 @@ await sync_guild_commands(guild), щоб команди реєструвалис
 Не ковтай помилки синхронізації. Не встановлюй discord_ready=True,
 якщо синхронізація наявних серверів завершилася помилкою.
 async on_disconnect через @bot.event скидає discord_ready=False.
+async on_resumed через @bot.event оголошує global discord_ready і встановлює
+discord_ready = commands_synced; не позначай бота готовим, якщо on_ready
+ще не завершив синхронізацію команд.
+on_ready оголошує global discord_ready, commands_synced; після успішної
+синхронізації всіх guild встановлює commands_synced=True, а потім
+discord_ready=True.
 aiohttp health handler на "/" повертає web.json_response(...) зі status="ok", discord_ready,
 bot_id як числовий JSON integer (bot.user.id або None до Gateway-ready; не str) та
 guild_count (len(bot.guilds)). Не підставляй вигадані ID чи кількість серверів.
