@@ -107,7 +107,7 @@ def build_render_service_payload(
         min_members = supplied.get("BOT2_MIN_GUILD_MEMBERS")
         if (
             not isinstance(min_members, str)
-            or not re.fullmatch(r"\\d{1,7}", min_members)
+            or not re.fullmatch(r"\d{1,7}", min_members)
             or int(min_members) > 1_000_000
         ):
             raise ValueError("BOT2_MIN_GUILD_MEMBERS має бути цілим числом від 0 до 1000000.")
