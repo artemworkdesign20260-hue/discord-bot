@@ -6,13 +6,13 @@ from render_deploy import build_render_service_payload, normalize_render_service
 class RenderCreationOutcomeTests(unittest.TestCase):
     def test_definitive_client_errors_are_not_ambiguous(self):
         from render_deploy import render_creation_outcome_uncertain
-        for status in (400, 401, 403, 404, 422):
+        for status in (400, 401, 402, 403, 404, 406, 422):
             with self.subTest(status=status):
                 self.assertFalse(render_creation_outcome_uncertain(status))
 
     def test_timeout_rate_limit_and_server_errors_are_ambiguous(self):
         from render_deploy import render_creation_outcome_uncertain
-        for status in (408, 429, 500, 502, 503):
+        for status in (408, 409, 429, 500, 502, 503):
             with self.subTest(status=status):
                 self.assertTrue(render_creation_outcome_uncertain(status))
 
@@ -266,6 +266,65 @@ class RenderResponseTests(unittest.TestCase):
                 {"id": "srv_123", "url": "http://example.com"}, "name"
             )
 
+
+
+
+class RenderReconciliationMatchingTests(unittest.TestCase):
+    def setUp(self):
+        from render_deploy import find_matching_render_service
+        self.find = find_matching_render_service
+        self.service = {
+            "id": "srv-example",
+            "type": "web_service",
+            "name": "grox-order-2001-ab12cd",
+            "repo": "https://github.com/example/grox-projects",
+            "branch": "generated-projects/order_2001_ab12cd",
+            "rootDir": "generated_projects/order_2001_ab12cd",
+            "serviceDetails": {"url": "https://grox-order-2001-ab12cd.onrender.com"},
+        }
+        self.expected = {
+            "service_name": "grox-order-2001-ab12cd",
+            "repo": "example/grox-projects",
+            "branch": "generated-projects/order_2001_ab12cd",
+            "root_dir": "generated_projects/order_2001_ab12cd",
+        }
+
+    def test_exact_service_match(self):
+        self.assertEqual(self.find([self.service], **self.expected), {
+            "id": "srv-example",
+            "url": "https://grox-order-2001-ab12cd.onrender.com",
+        })
+
+    def test_accepts_render_api_service_envelope_and_git_suffix(self):
+        wrapped = {"cursor": "cursor-value", "service": {
+            **self.service,
+            "repo": "https://github.com/example/grox-projects.git",
+        }}
+        self.assertEqual(self.find([wrapped], **self.expected)["id"], "srv-example")
+
+    def test_refuses_mismatch_in_each_identity_field(self):
+        for field, value in (
+            ("name", "different-name"),
+            ("repo", "https://github.com/other/repo"),
+            ("branch", "main"),
+            ("rootDir", "another/path"),
+            ("type", "static_site"),
+        ):
+            with self.subTest(field=field):
+                altered = {**self.service, field: value}
+                self.assertIsNone(self.find([altered], **self.expected))
+
+    def test_refuses_duplicate_exact_matches(self):
+        self.assertIsNone(self.find(
+            [self.service, {**self.service, "id": "srv-duplicate"}],
+            **self.expected,
+        ))
+
+    def test_refuses_incomplete_or_invalid_service_records(self):
+        incomplete = {**self.service, "serviceDetails": {}}
+        self.assertIsNone(self.find([incomplete], **self.expected))
+        self.assertIsNone(self.find(None, **self.expected))
+        self.assertIsNone(self.find([None, "bad"], **self.expected))
 
 if __name__ == "__main__":
     unittest.main()

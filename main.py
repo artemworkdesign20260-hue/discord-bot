@@ -17,7 +17,7 @@ import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, find_matching_render_service
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -285,6 +285,16 @@ class Order:
     project_branch: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
+    # Durable intent for reconciling a Render POST whose response was lost.
+    render_service_name: str | None = None
+    render_creation_state: str = "NOT_STARTED"
+    # Durable GitHub publication checkpoint, separate from Render creation.
+    github_publish_state: str = "NOT_STARTED"
+    github_commit_sha: str | None = None
+    # Durable high-level workflow checkpoint for restart diagnosis/recovery.
+    workflow_stage: str = "created"
+    # Discord thread creation can succeed even if its response is lost.
+    thread_creation_state: str = "NOT_STARTED"
 
     status: str = "WAITING_TZ"
 
@@ -376,6 +386,19 @@ async def initialize_database():
         f"[DATABASE] Neon connected; found {restored} saved order(s); "
         f"marked {interrupted} interrupted order(s)."
     )
+    # Startup recovery is best-effort and must not hold the bot offline
+    # while walking a large Render workspace. A timeout leaves unresolved
+    # intents untouched so the next restart can retry reconciliation.
+    try:
+        await asyncio.wait_for(
+            reconcile_render_creation_intents(),
+            timeout=45,
+        )
+    except asyncio.TimeoutError:
+        print(
+            "[RENDER RECONCILIATION] Startup time budget (45s) exceeded; "
+            "Grox startup continues and unresolved intents remain pending."
+        )
 
 
 async def close_database():
@@ -383,6 +406,247 @@ async def close_database():
     if db_pool is not None:
         await db_pool.close()
         db_pool = None
+
+
+async def reconcile_render_creation_intents():
+    """Attach an existing Render service to an ambiguous order only on exact identity match.
+
+    This is metadata reconciliation only: it never creates, restarts, or deletes services,
+    and it never marks an order COMPLETED.
+    """
+    if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
+        return
+
+    try:
+        repo = validate_github_repo(GITHUB_REPO)
+        pending = []
+        last_order_id = 0
+        # Keyset pagination prevents an early block of unresolved orders from
+        # starving later recoverable orders. Bound the scan to 10,000 rows.
+        for pending_page in range(100):
+            async with db_pool.acquire() as connection:
+                batch = await connection.fetch(
+                    """
+                    SELECT order_id,
+                           payload->>'render_service_name' AS service_name,
+                           payload->>'project_branch' AS project_branch,
+                           payload->>'project_repo_path' AS root_dir
+                    FROM grox_orders
+                    WHERE order_id > $1
+                      AND payload->>'render_creation_state' IN ('REQUESTED', 'UNCERTAIN')
+                      AND COALESCE(payload->>'render_service_id', '') = ''
+                    ORDER BY order_id
+                    LIMIT 100
+                    """,
+                    last_order_id,
+                )
+            if not batch:
+                break
+            pending.extend(batch)
+            last_order_id = batch[-1]["order_id"]
+            if len(batch) < 100:
+                break
+        else:
+            print(
+                "[RENDER RECONCILIATION] Pending-order scan exceeded 10,000 rows; "
+                "no orders changed."
+            )
+            return
+
+        if not pending:
+            return
+
+        headers = {
+            "Authorization": f"Bearer {RENDER_API_KEY}",
+            "Accept": "application/json",
+        }
+        api_url = "https://api.render.com/v1"
+        timeout = aiohttp.ClientTimeout(total=25)
+
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            owners = []
+            owner_cursor = None
+            for owner_page_number in range(20):
+                owner_params = {"limit": "100"}
+                if owner_cursor:
+                    owner_params["cursor"] = owner_cursor
+                async with session.get(
+                    f"{api_url}/owners",
+                    headers=headers,
+                    params=owner_params,
+                ) as response:
+                    if response.status != 200:
+                        print(
+                            f"[RENDER RECONCILIATION] Owner lookup returned HTTP {response.status}; "
+                            "no orders changed."
+                        )
+                        return
+                    owners_page = await response.json(content_type=None)
+
+                if not isinstance(owners_page, list):
+                    print("[RENDER RECONCILIATION] Owner lookup format unexpected; no orders changed.")
+                    return
+                owners.extend(owners_page)
+                if len(owners_page) < 100:
+                    break
+
+                last_owner = owners_page[-1] if owners_page else None
+                next_owner_cursor = (
+                    last_owner.get("cursor") if isinstance(last_owner, dict) else None
+                )
+                if (
+                    not isinstance(next_owner_cursor, str)
+                    or not next_owner_cursor
+                    or next_owner_cursor == owner_cursor
+                ):
+                    print(
+                        "[RENDER RECONCILIATION] Owner pagination cursor missing or repeated; "
+                        "no orders changed."
+                    )
+                    return
+                owner_cursor = next_owner_cursor
+            else:
+                print(
+                    "[RENDER RECONCILIATION] Owner listing exceeded the safe page limit; "
+                    "no orders changed."
+                )
+                return
+
+            if not owners:
+                print("[RENDER RECONCILIATION] Owner lookup was empty; no orders changed.")
+                return
+
+            owner_ids = []
+            for owner_record in owners:
+                if not isinstance(owner_record, dict):
+                    print("[RENDER RECONCILIATION] Owner record was malformed; no orders changed.")
+                    return
+                nested_owner = owner_record.get("owner")
+                owner_id = (
+                    nested_owner.get("id") if isinstance(nested_owner, dict)
+                    else owner_record.get("id")
+                ) or owner_record.get("id")
+                if not isinstance(owner_id, str) or not owner_id:
+                    print("[RENDER RECONCILIATION] Owner ID missing; no orders changed.")
+                    return
+                if owner_id not in owner_ids:
+                    owner_ids.append(owner_id)
+
+            services = []
+            for owner_id in owner_ids:
+                cursor = None
+                for page_number in range(20):
+                    params = {"ownerId": owner_id, "limit": "100"}
+                    if cursor:
+                        params["cursor"] = cursor
+                    async with session.get(
+                        f"{api_url}/services",
+                        headers=headers,
+                        params=params,
+                    ) as response:
+                        if response.status != 200:
+                            print(
+                                f"[RENDER RECONCILIATION] Service listing returned HTTP {response.status}; "
+                                "no orders changed."
+                            )
+                            return
+                        page_data = await response.json(content_type=None)
+
+                    if isinstance(page_data, dict):
+                        page = page_data.get("items") or page_data.get("services")
+                    else:
+                        page = page_data
+                    if not isinstance(page, list):
+                        print(
+                            "[RENDER RECONCILIATION] Service listing format unexpected; "
+                            "no orders changed."
+                        )
+                        return
+                    services.extend(page)
+                    if len(page) < 100:
+                        break
+
+                    last_item = page[-1] if page else None
+                    next_cursor = (
+                        last_item.get("cursor") if isinstance(last_item, dict) else None
+                    )
+                    if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                        print(
+                            "[RENDER RECONCILIATION] Pagination cursor missing or repeated; "
+                            "no orders changed."
+                        )
+                        return
+                    cursor = next_cursor
+                else:
+                    print(
+                        "[RENDER RECONCILIATION] Service listing exceeded the safe page limit; "
+                        "no orders changed."
+                    )
+                    return
+
+        reconciled = 0
+        for row in pending:
+            service_name = row["service_name"]
+            project_branch = row["project_branch"]
+            root_dir = row["root_dir"]
+            if not all(isinstance(value, str) and value for value in (
+                service_name, project_branch, root_dir
+            )):
+                continue
+
+            match = find_matching_render_service(
+                services,
+                service_name=service_name,
+                repo=repo,
+                branch=project_branch,
+                root_dir=root_dir,
+            )
+            if match is None:
+                continue
+
+            async with db_pool.acquire() as connection:
+                updated = await connection.fetchval(
+                    """
+                    UPDATE grox_orders
+                    SET payload = jsonb_set(
+                        jsonb_set(
+                            jsonb_set(payload, '{render_service_id}', to_jsonb($2::text), true),
+                            '{deployment_url}', to_jsonb($3::text), true
+                        ),
+                        '{render_creation_state}', to_jsonb('RECONCILED'::text), true
+                    ),
+                    updated_at = NOW()
+                    WHERE order_id = $1
+                      AND payload->>'render_creation_state' IN ('REQUESTED', 'UNCERTAIN')
+                      AND payload->>'render_service_name' = $4
+                      AND payload->>'project_branch' = $5
+                      AND payload->>'project_repo_path' = $6
+                      AND COALESCE(payload->>'render_service_id', '') = ''
+                    RETURNING order_id
+                    """,
+                    row["order_id"],
+                    match["id"],
+                    match["url"],
+                    service_name,
+                    project_branch,
+                    root_dir,
+                )
+            if updated is not None:
+                reconciled += 1
+
+        if reconciled:
+            print(
+                f"[RENDER RECONCILIATION] Attached {reconciled} existing service reference(s). "
+                "Order status was not changed."
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        # Recovery is best-effort and must never prevent Grox from starting.
+        print(
+            f"[RENDER RECONCILIATION] {type(error).__name__}; "
+            "startup continues and no automatic service creation is attempted."
+        )
 
 
 async def cancel_order_tasks():
@@ -395,6 +659,13 @@ async def cancel_order_tasks():
         task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
     order_tasks.difference_update(pending)
+
+
+def render_creation_may_have_started(order: Order) -> bool:
+    """Keep token reservations whenever a Render create request may have reached Render."""
+    return getattr(order, "render_creation_state", "NOT_STARTED") in {
+        "REQUESTED", "UNCERTAIN", "CREATED", "RECONCILED",
+}
 
 
 async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bool, str]:
@@ -443,6 +714,14 @@ async def release_generated_discord_token(order_id: int, token: str) -> bool:
             order_id,
         )
     return result.endswith(" 1")
+
+
+async def save_order_stage(order: Order, stage: str):
+    """Persist the current high-level workflow checkpoint with the order snapshot."""
+    if not isinstance(stage, str) or not stage or len(stage) > 80:
+        raise ValueError("Invalid workflow stage.")
+    order.workflow_stage = stage
+    await save_order(order)
 
 
 async def save_order(order: Order):
@@ -694,9 +973,21 @@ def is_new_task_message(text: str) -> bool:
 # ============================================================
 
 def completed_message(order: Order):
+    if order.render_service_id and order.deployment_url:
+        return (
+            f"🟢 **Замовлення #{order.order_id}: розгортання завершене.**\n\n"
+            "✅ Render підтвердив статус live. Автоматична перевірка підтвердила "
+            "відповідь health endpoint, підключення Discord Gateway та наявність "
+            "бота щонайменше на одному сервері.\n\n"
+            f"🌐 Сервіс: {order.deployment_url}\n"
+            f"🆔 Render service ID: `{order.render_service_id}`\n\n"
+            "ℹ️ Це перевірка запуску й доступності, а не повний тест усіх команд. "
+            "Перевір команди бота вручну перед використанням."
+        )
+
     return (
         f"🟢 **Замовлення #{order.order_id} завершене!**\n\n"
-        f"✅ Проєкт виконано."
+        "✅ Проєкт виконано."
     )
 
 
@@ -5220,10 +5511,13 @@ async def build_and_deploy_software_bot(
            if bot2 else "Створюю код, залежності та інструкції.")
     )
 
+    await save_order_stage(order, "generating_bot_project")
+
     # generate_software_project() already validates the files and raises
     # RuntimeError (with the list of problems) if validation fails, so
     # nothing is published to GitHub in that case.
     files = await generate_software_project(order.task)
+    await save_order_stage(order, "bot_project_generated")
 
     # A generated bot may use Groq only with a dedicated key. Never reuse
     # Grox's own credential, and check this before reserving tokens or publishing.
@@ -5260,6 +5554,27 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    # Persist the exact project identity before GitHub's non-idempotent ref
+    # publication. A restart can then identify the intended branch/root even if
+    # GitHub commits the ref but the response is lost.
+    order.project_repo_path = root_dir
+    order.project_branch = project_branch
+    order.render_service_name = service_name
+    order.github_publish_state = "REQUESTED"
+    try:
+        await save_order_stage(order, "github_publish_requested")
+    except Exception:
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
     try:
@@ -5286,8 +5601,16 @@ async def build_and_deploy_software_bot(
     except Exception as error:
         print(
             f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
-            "project was not sent to Render."
+            "Render was not called; GitHub publication outcome may need inspection."
         )
+        order.github_publish_state = "UNCERTAIN"
+        try:
+            await save_order_stage(order, "github_publish_uncertain")
+        except Exception as persist_error:
+            print(
+                f"[DATABASE ERROR] Could not persist GitHub publication uncertainty "
+                f"for order #{order.order_id}: {type(persist_error).__name__}."
+            )
         try:
             await release_generated_discord_token(
                 order.order_id, GENERATED_DISCORD_TOKEN
@@ -5309,11 +5632,36 @@ async def build_and_deploy_software_bot(
         f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
     )
 
-    order.project_repo_path = root_dir
-    order.project_branch = project_branch
+    order.github_commit_sha = publish_result.get("commit")
+    if not isinstance(order.github_commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", order.github_commit_sha):
+        order.github_publish_state = "UNCERTAIN"
+        try:
+            await save_order_stage(order, "github_publish_invalid_commit_sha")
+        except Exception as persist_error:
+            print(
+                f"[DATABASE ERROR] Could not persist invalid GitHub commit identity "
+                f"for order #{order.order_id}: {type(persist_error).__name__}."
+            )
+        # GitHub returned a completed publication response, but its commit
+        # identity is malformed. Do not start Render; the token was never deployed.
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise RuntimeError("GitHub publish returned an invalid commit SHA; refusing Render creation.")
+
+    order.github_publish_state = "PUBLISHED"
+    order.render_creation_state = "PREPARED"
     try:
-        await save_order(order)
+        await save_order_stage(order, "github_published")
     except Exception:
+        # GitHub is published, but Render has not been called and the token
+        # has not been deployed; releasing this reservation is safe.
         try:
             await release_generated_discord_token(
                 order.order_id, GENERATED_DISCORD_TOKEN
@@ -5341,6 +5689,25 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
+    # Persist intent before the non-idempotent Render POST. If Grox dies
+    # during the request, a later reconciler can search Render by this exact
+    # unique service name instead of blindly creating a duplicate.
+    order.render_creation_state = "REQUESTED"
+    try:
+        await save_order_stage(order, "render_create_requested")
+    except Exception:
+        # The Render POST has not started, so this reservation is safe to release.
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
     try:
         render_info = await deploy_project_to_render(
             service_name,
@@ -5350,6 +5717,16 @@ async def build_and_deploy_software_bot(
             project_branch=project_branch,
         )
     except RenderServiceCreationError as error:
+        order.render_creation_state = (
+            "UNCERTAIN" if error.creation_uncertain else "FAILED"
+        )
+        try:
+            await save_order(order)
+        except Exception as persist_error:
+            print(
+                f"[DATABASE ERROR] Could not persist Render creation outcome "
+                f"for order #{order.order_id}: {type(persist_error).__name__}."
+            )
         if not error.creation_uncertain:
             try:
                 await release_generated_discord_token(
@@ -5366,10 +5743,25 @@ async def build_and_deploy_software_bot(
                 "Render may have created the service."
             )
         raise
+    except Exception:
+        # Unexpected failures are conservatively ambiguous: the POST may have
+        # reached Render. Keep the token reservation and reconciliation intent.
+        order.render_creation_state = "UNCERTAIN"
+        try:
+            await save_order(order)
+        except Exception as persist_error:
+            print(
+                f"[DATABASE ERROR] Could not persist ambiguous Render outcome "
+                f"for order #{order.order_id}: {type(persist_error).__name__}."
+            )
+        raise
 
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
-    await save_order(order)
+    order.render_creation_state = "CREATED"
+    await save_order_stage(order, "render_service_created")
+
+    await save_order_stage(order, "render_readiness_check")
 
     if bot2:
         # Use the same Render deploy-state check as every other generated bot;
@@ -5384,6 +5776,7 @@ async def build_and_deploy_software_bot(
         )
         if not ready:
             return False
+        await save_order_stage(order, "deployment_ready")
         await notify_order_progress(
             thread,
             "📁 GitHub: `" + repo + "/" + root_dir + "`\n"
@@ -5402,6 +5795,7 @@ async def build_and_deploy_software_bot(
     if not ready:
         return False
 
+    await save_order_stage(order, "deployment_ready")
     message = (
         "📦 **Проєкт опубліковано в GitHub і запущено в Render.**\n\n"
         f"📁 GitHub: `{repo}/{root_dir}`\n"
@@ -5417,12 +5811,36 @@ async def build_and_deploy_software_bot(
 
 
 async def create_order_thread_with_retry(message: discord.Message, order: Order):
-    """Create the order thread, patiently retrying Discord 429s without losing the order."""
+    """Reuse an existing message thread before attempting a new Discord create request."""
+    expected_name = f"Grox Order #{order.order_id}"
+
+    # Discord assigns a message-started thread the same ID as its starter
+    # message. Fetching by message.id makes this operation safe to retry after
+    # a lost create response or process restart.
+    existing_thread = bot.get_channel(message.id)
+    if existing_thread is None:
+        try:
+            existing_thread = await bot.fetch_channel(message.id)
+        except discord.NotFound:
+            existing_thread = None
+
+    if existing_thread is not None:
+        if (
+            not isinstance(existing_thread, discord.Thread)
+            or existing_thread.id != message.id
+            or existing_thread.parent_id != message.channel.id
+            or existing_thread.name != expected_name
+        ):
+            raise RuntimeError(
+                "Discord returned a channel that does not match the expected order thread."
+            )
+        return existing_thread
+
     attempt = 0
     while True:
         try:
             return await message.create_thread(
-                name=f"Grox Order #{order.order_id}",
+                name=expected_name,
                 auto_archive_duration=1440,
             )
         except discord.HTTPException as error:
@@ -5481,17 +5899,20 @@ async def process_order(
         )
         if order is None:
             return
-        await save_order(order)
+        await save_order_stage(order, "order_created")
 
         # ====================================================
         # CREATE THREAD
         # ====================================================
 
         current_stage = "create_thread"
+        order.thread_creation_state = "REQUESTED"
+        await save_order_stage(order, "thread_creation_requested")
         try:
             thread = await create_order_thread_with_retry(message, order)
 
         except discord.Forbidden as error:
+            order.thread_creation_state = "FAILED"
             await retry_discord_request(message.channel.send,
                 f"{message.author.mention}, "
                 f"я знайшов ваше замовлення, "
@@ -5506,6 +5927,8 @@ async def process_order(
             return
 
         except Exception as error:
+            # The request may have reached Discord even if the response was lost.
+            order.thread_creation_state = "UNCERTAIN"
             print(
                 f"[THREAD ERROR] {safe_exception(error)}; details omitted."
             )
@@ -5524,7 +5947,8 @@ async def process_order(
             return
 
         order.thread_id = thread.id
-        await save_order(order)
+        order.thread_creation_state = "CREATED"
+        await save_order_stage(order, "thread_created")
 
         print(
             f"[THREAD CREATED] "
@@ -5561,6 +5985,7 @@ async def process_order(
             )
 
         current_stage = "wait_initial_task"
+        await save_order_stage(order, current_stage)
         try:
             initial_message = await bot.wait_for(
                 "message",
@@ -5607,6 +6032,7 @@ async def process_order(
         # ====================================================
 
         current_stage = "discover_requirements"
+        await save_order_stage(order, current_stage)
         final_task = await discover_requirements(
             order,
             thread,
@@ -5634,7 +6060,7 @@ async def process_order(
             return
 
         order.task = final_task
-        await save_order(order)
+        await save_order_stage(order, "requirements_finalized")
 
         await retry_discord_request(thread.send,
             "📋 **Фінальне ТЗ сформовано.**\n\n"
@@ -5659,7 +6085,7 @@ async def process_order(
         order.budget = 0
         order.client_approved_price = True
         order.status = "IN_PROGRESS"
-        await save_order(order)
+        await save_order_stage(order, "execution_started")
 
         await retry_discord_request(thread.send,
             "✅ **Технічне завдання прийнято!**\n\n"
@@ -5689,6 +6115,7 @@ async def process_order(
 
         if is_software_bot_project(order.task):
             current_stage = "software_bot_build_and_deploy"
+            await save_order_stage(order, current_stage)
             try:
                 success = await build_and_deploy_software_bot(
                     order,
@@ -5758,7 +6185,7 @@ async def process_order(
         # ====================================================
 
         order.status = "COMPLETED"
-        await save_order(order)
+        await save_order_stage(order, "completed")
 
         # ====================================================
         # SITE PREVIEW
@@ -5862,6 +6289,23 @@ async def process_order(
                 }
             ):
                 order.status = "INTERRUPTED"
+                # Before a Render create request is issued, the token cannot be
+                # running in a generated service. Release its reservation on
+                # graceful cancellation so an unused token is not stranded.
+                # Once the request may have reached Render, retain the
+                # reservation until reconciliation proves the outcome.
+                if not render_creation_may_have_started(order):
+                    try:
+                        await release_generated_discord_token(
+                            order.order_id, GENERATED_DISCORD_TOKEN
+                        )
+                    except Exception as reservation_error:
+                        print(
+                            f"[TOKEN RESERVATION RELEASE ERROR] "
+                            f"order=#{order.order_id}; "
+                            f"{type(reservation_error).__name__}; "
+                            "reservation retained for manual review."
+                        )
             try:
                 await save_order(order)
             except Exception as persist_error:
