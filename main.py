@@ -5489,10 +5489,13 @@ async def build_and_deploy_software_bot(
            if bot2 else "Створюю код, залежності та інструкції.")
     )
 
+    await save_order_stage(order, "generating_bot_project")
+
     # generate_software_project() already validates the files and raises
     # RuntimeError (with the list of problems) if validation fails, so
     # nothing is published to GitHub in that case.
     files = await generate_software_project(order.task)
+    await save_order_stage(order, "bot_project_generated")
 
     # A generated bot may use Groq only with a dedicated key. Never reuse
     # Grox's own credential, and check this before reserving tokens or publishing.
@@ -5537,7 +5540,7 @@ async def build_and_deploy_software_bot(
     order.render_service_name = service_name
     order.github_publish_state = "REQUESTED"
     try:
-        await save_order(order)
+        await save_order_stage(order, "github_publish_requested")
     except Exception:
         try:
             await release_generated_discord_token(
@@ -5580,7 +5583,7 @@ async def build_and_deploy_software_bot(
         )
         order.github_publish_state = "UNCERTAIN"
         try:
-            await save_order(order)
+            await save_order_stage(order, "github_publish_uncertain")
         except Exception as persist_error:
             print(
                 f"[DATABASE ERROR] Could not persist GitHub publication uncertainty "
@@ -5610,7 +5613,7 @@ async def build_and_deploy_software_bot(
     order.github_publish_state = "PUBLISHED"
     order.render_creation_state = "PREPARED"
     try:
-        await save_order(order)
+        await save_order_stage(order, "github_published")
     except Exception:
         # GitHub is published, but Render has not been called and the token
         # has not been deployed; releasing this reservation is safe.
@@ -5646,7 +5649,7 @@ async def build_and_deploy_software_bot(
     # unique service name instead of blindly creating a duplicate.
     order.render_creation_state = "REQUESTED"
     try:
-        await save_order(order)
+        await save_order_stage(order, "render_create_requested")
     except Exception:
         # The Render POST has not started, so this reservation is safe to release.
         try:
@@ -5711,7 +5714,9 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     order.render_creation_state = "CREATED"
-    await save_order(order)
+    await save_order_stage(order, "render_service_created")
+
+    await save_order_stage(order, "render_readiness_check")
 
     if bot2:
         # Use the same Render deploy-state check as every other generated bot;
@@ -5726,6 +5731,7 @@ async def build_and_deploy_software_bot(
         )
         if not ready:
             return False
+        await save_order_stage(order, "deployment_ready")
         await notify_order_progress(
             thread,
             "📁 GitHub: `" + repo + "/" + root_dir + "`\n"
@@ -5744,6 +5750,7 @@ async def build_and_deploy_software_bot(
     if not ready:
         return False
 
+    await save_order_stage(order, "deployment_ready")
     message = (
         "📦 **Проєкт опубліковано в GitHub і запущено в Render.**\n\n"
         f"📁 GitHub: `{repo}/{root_dir}`\n"
