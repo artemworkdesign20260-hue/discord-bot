@@ -117,8 +117,6 @@ async def publish_files_atomically(
     """Create one tree and one commit, then atomically advance/create its branch ref."""
     entries = build_github_tree_entries(root_dir, files)
     branch = validate_git_branch_name(branch)
-    if create_branch_if_missing:
-        base_branch = validate_git_branch_name(base_branch)
     branch_ref = quote(branch, safe="/")
     base_url = f"{api_url}/repos/{repo}/git"
 
@@ -156,6 +154,7 @@ async def publish_files_atomically(
             raise
         if not isinstance(base_branch, str) or not base_branch.strip():
             raise ValueError("Для нової гілки GitHub потрібно вказати base_branch.") from error
+        base_branch = validate_git_branch_name(base_branch)
         branch_exists = False
         ref_data = await request_json(
             "GET",
