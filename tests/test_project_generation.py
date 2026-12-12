@@ -168,6 +168,27 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("__pycache__/\n", files[".gitignore"])
         self.assertNotIn("\\n", files[".gitignore"])
 
+    async def test_generation_prompt_allows_only_task_required_external_apis(self):
+        calls = []
+
+        async def fake_groq_request(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            return {"content": "value = 1", "finish_reason": "stop"}
+
+        await generate_discord_project(
+            client_task="Створи Discord-бота з інтеграцією зовнішнього API.",
+            groq_request=fake_groq_request,
+            validate_project=lambda files, bot2, require_discord: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=12000,
+        )
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn("HTTP-запити дозволені для health endpoint", calls[0])
+        self.assertIn("зовнішніх API, прямо потрібних у ТЗ", calls[0])
+        self.assertNotIn("HTTP лише для health", calls[0])
+
 
 if __name__ == "__main__":
     unittest.main()
