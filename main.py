@@ -288,6 +288,8 @@ class Order:
     # Durable intent for reconciling a Render POST whose response was lost.
     render_service_name: str | None = None
     render_creation_state: str = "NOT_STARTED"
+    # Durable GitHub publication checkpoint, separate from Render creation.
+    github_publish_state: str = "NOT_STARTED"
 
     status: str = "WAITING_TZ"
 
@@ -5517,6 +5519,27 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    # Persist the exact project identity before GitHub's non-idempotent ref
+    # publication. A restart can then identify the intended branch/root even if
+    # GitHub commits the ref but the response is lost.
+    order.project_repo_path = root_dir
+    order.project_branch = project_branch
+    order.render_service_name = service_name
+    order.github_publish_state = "REQUESTED"
+    try:
+        await save_order(order)
+    except Exception:
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
     try:
@@ -5543,8 +5566,16 @@ async def build_and_deploy_software_bot(
     except Exception as error:
         print(
             f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
-            "project was not sent to Render."
+            "Render was not called; GitHub publication outcome may need inspection."
         )
+        order.github_publish_state = "UNCERTAIN"
+        try:
+            await save_order(order)
+        except Exception as persist_error:
+            print(
+                f"[DATABASE ERROR] Could not persist GitHub publication uncertainty "
+                f"for order #{order.order_id}: {type(persist_error).__name__}."
+            )
         try:
             await release_generated_discord_token(
                 order.order_id, GENERATED_DISCORD_TOKEN
@@ -5566,23 +5597,9 @@ async def build_and_deploy_software_bot(
         f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
     )
 
-    order.project_repo_path = root_dir
-    order.project_branch = project_branch
-    order.render_service_name = service_name
+    order.github_publish_state = "PUBLISHED"
     order.render_creation_state = "PREPARED"
-    try:
-        await save_order(order)
-    except Exception:
-        try:
-            await release_generated_discord_token(
-                order.order_id, GENERATED_DISCORD_TOKEN
-            )
-        except Exception as release_error:
-            print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
-            )
-        raise
+    await save_order(order)
     await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
