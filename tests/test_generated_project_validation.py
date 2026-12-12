@@ -348,20 +348,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_accepts_standard_library_import_without_requirement(self):
         files = self.valid_files()
-        newline = chr(10)
-        files["main.py"] = files["main.py"].replace("import asyncio" + newline, "import asyncio" + newline + "import loguru" + newline)
-        files["requirements.txt"] += "loguru==0.7.3" + newline
+        files["main.py"] = files["main.py"].replace("import asyncio" + chr(10), "import asyncio" + chr(10) + "import zoneinfo" + chr(10))
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
     def test_rejects_unknown_third_party_import_without_requirement(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace("import asyncio\n", "import asyncio\nimport unknown_unlisted_package\n")
+        files["main.py"] = files["main.py"].replace("import asyncio" + chr(10), "import asyncio" + chr(10) + "import unknown_unlisted_package" + chr(10))
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("unknown_unlisted_package" in error for error in errors))
 
     def test_accepts_loguru_import_when_declared(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace("import asyncio\\n", "import asyncio\\nimport loguru\\n")
-        files["requirements.txt"] += "loguru==0.7.3\\n"
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace("import asyncio" + newline, "import asyncio" + newline + "import loguru" + newline)
+        files["requirements.txt"] += "loguru==0.7.3" + newline
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
     def test_accepts_known_third_party_import_when_declared(self):
