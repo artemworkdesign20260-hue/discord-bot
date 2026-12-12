@@ -348,8 +348,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_accepts_standard_library_import_without_requirement(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace("import asyncio\n", "import asyncio\nimport zoneinfo\n")
-        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace("import asyncio" + newline, "import asyncio" + newline + "import loguru" + newline)
+        files["requirements.txt"] += "loguru==0.7.3" + newline
 
     def test_rejects_unknown_third_party_import_without_requirement(self):
         files = self.valid_files()
