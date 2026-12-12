@@ -288,3 +288,17 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 if is_os_environ and is_groq_key_expression(key):
                     return True
     return False
+
+
+def discord_health_identity_matches(payload, expected_bot_id: int) -> bool:
+    """Return true only when the health response belongs to the expected Discord bot."""
+    if not isinstance(payload, dict):
+        return False
+    if isinstance(expected_bot_id, bool) or not isinstance(expected_bot_id, int) or expected_bot_id <= 0:
+        return False
+    actual_bot_id = payload.get("bot_id")
+    return (
+        isinstance(actual_bot_id, int)
+        and not isinstance(actual_bot_id, bool)
+        and actual_bot_id == expected_bot_id
+    )
