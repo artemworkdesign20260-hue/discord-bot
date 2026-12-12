@@ -32,8 +32,11 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertIn("LIMIT 100", body)
         self.assertIn("no orders changed.", body)
 
-    def test_reconciliation_searches_every_render_owner(self):
+    def test_reconciliation_searches_every_paginated_render_owner(self):
         body = self.function_source("reconcile_render_creation_intents")
+        self.assertIn('for owner_page_number in range(20):', body)
+        self.assertIn('owner_params["cursor"] = owner_cursor', body)
+        self.assertIn('last_owner.get("cursor")', body)
         self.assertIn("for owner_record in owners:", body)
         self.assertIn("owner_ids.append(owner_id)", body)
         self.assertIn("for owner_id in owner_ids:", body)
