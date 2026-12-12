@@ -2983,7 +2983,7 @@ def validate_generated_project(
                         (isinstance(node.args[0], ast.Name) and node.args[0].id in os_aliases and node.args[1].value in dangerous_os_functions)
                         or (isinstance(node.args[0], ast.Name) and node.args[0].id in builtins_aliases and node.args[1].value in dangerous_builtin_functions)
                         or (isinstance(node.args[0], ast.Name) and node.args[0].id in sys_aliases and node.args[1].value in {"modules", "_getframe"})
-                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in (os_aliases | builtins_aliases) and node.args[1].value in {"__dict__", "__getattribute__"})
+                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in (os_aliases | builtins_aliases | sys_aliases) and node.args[1].value in {"__dict__", "__getattribute__"})
                     )
                 ):
                     errors.append(f"У {filename} заборонено обходити перевірки небезпечних функцій через getattr().")
