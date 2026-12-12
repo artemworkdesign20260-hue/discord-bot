@@ -95,7 +95,7 @@ class TokenReservationReleaseTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "render_creation_may_have_started"
         )
-        namespace = {}
+        namespace = {"Order": object}
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(source_path), "exec"), namespace)
         guard = namespace["render_creation_may_have_started"]
 
@@ -115,7 +115,7 @@ class TokenReservationReleaseTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef)
             and node.name == "render_creation_may_have_started"
         )
-        namespace = {}
+        namespace = {"Order": object}
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(source_path), "exec"), namespace)
         guard = namespace["render_creation_may_have_started"]
 
