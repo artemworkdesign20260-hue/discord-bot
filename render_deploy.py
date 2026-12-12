@@ -23,8 +23,10 @@ class RenderServiceCreationError(RuntimeError):
 
 
 def render_creation_outcome_uncertain(status: int) -> bool:
-    """Treat timeouts, rate limits, and server errors as potentially ambiguous."""
-    return status in {408, 429} or status >= 500
+    """Treat conflicts, timeouts, rate limits, and server errors as potentially ambiguous."""
+    # A 409 can mean the unique service name already exists, so reconcile it
+    # instead of releasing the bot token and treating creation as rejected.
+    return status in {408, 409, 429} or status >= 500
 
 
 def find_matching_render_service(
