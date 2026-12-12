@@ -5613,11 +5613,30 @@ async def build_and_deploy_software_bot(
         f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
     )
 
-    order.github_publish_state = "PUBLISHED"
     order.github_commit_sha = publish_result.get("commit")
     if not isinstance(order.github_commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", order.github_commit_sha):
         order.github_publish_state = "UNCERTAIN"
+        try:
+            await save_order_stage(order, "github_publish_invalid_commit_sha")
+        except Exception as persist_error:
+            print(
+                f"[DATABASE ERROR] Could not persist invalid GitHub commit identity "
+                f"for order #{order.order_id}: {type(persist_error).__name__}."
+            )
+        # GitHub returned a completed publication response, but its commit
+        # identity is malformed. Do not start Render; the token was never deployed.
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
         raise RuntimeError("GitHub publish returned an invalid commit SHA; refusing Render creation.")
+
+    order.github_publish_state = "PUBLISHED"
     order.render_creation_state = "PREPARED"
     try:
         await save_order_stage(order, "github_published")
