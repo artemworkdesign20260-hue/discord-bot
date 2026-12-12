@@ -95,6 +95,17 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         }
         self.assertIn("render_service_name", fields)
         self.assertIn("render_creation_state", fields)
+        self.assertIn("github_publish_state", fields)
+
+    def test_github_publish_intent_is_saved_before_external_publish(self):
+        body = self.function_source("build_and_deploy_software_bot")
+        intent_pos = body.index('order.github_publish_state = "REQUESTED"')
+        first_save_pos = body.index("await save_order(order)", intent_pos)
+        publish_pos = body.index("publish_files_atomically(", intent_pos)
+        self.assertLess(intent_pos, first_save_pos)
+        self.assertLess(first_save_pos, publish_pos)
+        self.assertIn('order.github_publish_state = "PUBLISHED"', body)
+        self.assertIn('order.github_publish_state = "UNCERTAIN"', body)
 
     def test_render_intent_is_persisted_before_non_idempotent_create(self):
         body = self.function_source("build_and_deploy_software_bot")
