@@ -36,6 +36,17 @@ class RenderPayloadTests(unittest.TestCase):
         }
 
 
+    def bot2_args(self):
+        args = self.valid_args()
+        args["is_bot2_service"] = True
+        args["extra_env"].update({
+            "BOT2_MODE": "1",
+            "BOT2_MIN_GUILD_MEMBERS": "500",
+            "DATABASE_URL": "postgresql://user:password@example/db",
+        })
+        return args
+
+
     def test_normalizes_whitespace_around_discord_token(self):
         self.assertEqual(normalize_discord_token("  token-value  "), "token-value")
 
@@ -62,8 +73,7 @@ class RenderPayloadTests(unittest.TestCase):
             build_render_service_payload(**args)
 
     def test_bot2_payload_trims_database_url_before_sending_to_render(self):
-        args = self.valid_args()
-        args["is_bot2_service"] = True
+        args = self.bot2_args()
         args["extra_env"]["DATABASE_URL"] = "  postgresql://user:password@example/db  "
         payload = build_render_service_payload(**args)
         database_env = next(item for item in payload["envVars"] if item["key"] == "DATABASE_URL")
@@ -89,8 +99,8 @@ class RenderPayloadTests(unittest.TestCase):
         self.assertEqual(build_render_service_payload(**args)["serviceDetails"]["healthCheckPath"], "/health")
 
     def test_bot2_requires_dedicated_database_url_in_payload(self):
-        args = self.valid_args()
-        args["is_bot2_service"] = True
+        args = self.bot2_args()
+        args["extra_env"].pop("DATABASE_URL")
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
@@ -108,9 +118,31 @@ class RenderPayloadTests(unittest.TestCase):
                     validate_bot2_storage(True, value)
 
     def test_render_payload_rejects_non_postgresql_bot2_database(self):
-        args = self.valid_args()
-        args["is_bot2_service"] = True
+        args = self.bot2_args()
         args["extra_env"]["DATABASE_URL"] = "sqlite:///tmp/bot2.db"
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_rejects_bot2_environment_for_regular_discord_bot(self):
+        for key, value in (
+            ("BOT2_MODE", "1"),
+            ("BOT2_MIN_GUILD_MEMBERS", "500"),
+            ("DATABASE_URL", "postgresql://user:password@example/db"),
+        ):
+            with self.subTest(key=key):
+                args = self.valid_args()
+                args["extra_env"][key] = value
+                with self.assertRaises(ValueError):
+                    build_render_service_payload(**args)
+
+    def test_bot2_requires_explicit_mode_and_valid_member_threshold(self):
+        args = self.bot2_args()
+        args["extra_env"].pop("BOT2_MODE")
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+        args = self.bot2_args()
+        args["extra_env"]["BOT2_MIN_GUILD_MEMBERS"] = "500; DROP TABLE"
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
