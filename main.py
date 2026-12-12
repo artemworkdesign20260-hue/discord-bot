@@ -5794,7 +5794,7 @@ async def process_order(
             pass
 
     finally:
-        if "order" in locals():
+        if "order" in locals() and order is not None:
             current_task = asyncio.current_task()
             if (
                 current_task is not None
