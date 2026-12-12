@@ -43,10 +43,13 @@ SELECT setval(
 -- The runtime uses CREATE TABLE IF NOT EXISTS during startup.
 GRANT USAGE, CREATE ON SCHEMA public TO grox_runtime;
 
--- Future tables created by the database owner should not grant UPDATE by default.
--- Add explicit UPDATE grants only to tables whose runtime logic needs them.
+-- Future objects created by the database owner receive no automatic
+-- privileges for the runtime role. Grant only the exact permissions needed
+-- for each new table/sequence explicitly below its creation.
 ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner IN SCHEMA public
-    REVOKE UPDATE ON TABLES FROM grox_runtime;
+    REVOKE ALL ON TABLES FROM grox_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner IN SCHEMA public
+    REVOKE ALL ON SEQUENCES FROM grox_runtime;
 
 GRANT SELECT, INSERT, UPDATE, DELETE
     ON TABLE public.grox_orders TO grox_runtime;
