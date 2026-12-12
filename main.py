@@ -2955,7 +2955,7 @@ def validate_generated_project(
                 isinstance(node, ast.Attribute)
                 and node.attr in {"__dict__", "__getattribute__"}
                 and isinstance(node.value, ast.Name)
-                and node.value.id in (os_aliases | builtins_aliases)
+                and node.value.id in (os_aliases | builtins_aliases | sys_aliases)
             ):
                 errors.append(f"У {filename} заборонено обходити перевірки через __dict__ або __getattribute__.")
 
