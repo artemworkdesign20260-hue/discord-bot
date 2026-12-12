@@ -5348,7 +5348,8 @@ async def build_and_deploy_software_bot(
         )
         if not ready:
             return False
-        await retry_discord_request(thread.send,
+        await notify_order_progress(
+            thread,
             "📁 GitHub: `" + repo + "/" + root_dir + "`\n"
             + (f"🌐 Render: {order.deployment_url}" if order.deployment_url else "")
         )
@@ -5375,7 +5376,7 @@ async def build_and_deploy_software_bot(
         "\n⚠️ Відповідь API підтверджує створення сервісу, "
         "але не є повним тестом функціональності проєкту."
     )
-    await retry_discord_request(thread.send,message)
+    await notify_order_progress(thread, message)
     return True
 
 
