@@ -2949,8 +2949,14 @@ def validate_generated_project(
             if (
                 isinstance(node, ast.Attribute)
                 and node.attr in {"modules", "_getframe"}
-                and isinstance(node.value, ast.Name)
-                and node.value.id in sys_aliases
+                and (
+                    (isinstance(node.value, ast.Name) and node.value.id in sys_aliases)
+                    or (
+                        isinstance(node.value, ast.NamedExpr)
+                        and isinstance(node.value.value, ast.Name)
+                        and node.value.value.id in sys_aliases
+                    )
+                )
             ):
                 errors.append(f"У {filename} заборонено доступ до sys.modules або sys._getframe.")
 
