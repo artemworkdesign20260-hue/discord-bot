@@ -786,6 +786,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             ("import builtins as runtime\nlookup = runtime.getattr\nlookup(runtime, 'exec')('print(1)')\n", "getattr"),
             ("from builtins import getattr as lookup\nimport os\nlookup(os, 'system')('echo unsafe')\n", "getattr"),
             ("import os\nname = 'system'\ngetattr(os, name)('echo unsafe')\n", "getattr"),
+            ("lookup = globals\nlookup()\n", "globals"),
+            ("lookup = globals\nnamespace = lookup()\nnamespace['__builtins__']['__import__']('os').system('echo unsafe')\n", "globals"),
+            ("first = globals\nsecond = first\nsecond()\n", "globals"),
         )
         for source, expected_error in cases:
             with self.subTest(source=source):
