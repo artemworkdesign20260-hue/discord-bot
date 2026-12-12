@@ -386,7 +386,19 @@ async def initialize_database():
         f"[DATABASE] Neon connected; found {restored} saved order(s); "
         f"marked {interrupted} interrupted order(s)."
     )
-    await reconcile_render_creation_intents()
+    # Startup recovery is best-effort and must not hold the bot offline
+    # while walking a large Render workspace. A timeout leaves unresolved
+    # intents untouched so the next restart can retry reconciliation.
+    try:
+        await asyncio.wait_for(
+            reconcile_render_creation_intents(),
+            timeout=45,
+        )
+    except asyncio.TimeoutError:
+        print(
+            "[RENDER RECONCILIATION] Startup time budget (45s) exceeded; "
+            "Grox startup continues and unresolved intents remain pending."
+        )
 
 
 async def close_database():
