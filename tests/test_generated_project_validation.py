@@ -473,7 +473,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         newline = chr(10)
         files["main.py"] = files["main.py"].replace(
-            "async def on_ready():" + newline + "    global discord_ready",
+            "async def on_ready():" + newline + "    global discord_ready, commands_synced",
             "async def on_ready():",
         )
         self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
@@ -813,10 +813,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "    for guild in bot.guilds:" + chr(10)
             + "        await sync_guild_commands(guild)" + chr(10)
+            + "    commands_synced = True" + chr(10)
             + "    discord_ready = True",
             "    discord_ready = True" + chr(10)
             + "    for guild in bot.guilds:" + chr(10)
-            + "        await sync_guild_commands(guild)",
+            + "        await sync_guild_commands(guild)" + chr(10)
+            + "    commands_synced = True",
         )
         self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
 
