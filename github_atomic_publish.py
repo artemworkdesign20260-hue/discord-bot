@@ -14,7 +14,7 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
         raise ValueError("Каталог проєкту GitHub порожній.")
 
     root = PurePosixPath(root_dir)
-    if not root.parts or root.is_absolute() or any(part in {"", ".", ".."} for part in root.parts):
+    if not root.parts or root.is_absolute() or any(part in {"", ".", ".."} for part in root.parts) or "\\" in root_dir:
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
     if not isinstance(files, dict) or not files:
