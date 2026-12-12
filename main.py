@@ -5768,12 +5768,36 @@ async def build_and_deploy_software_bot(
 
 
 async def create_order_thread_with_retry(message: discord.Message, order: Order):
-    """Create the order thread, patiently retrying Discord 429s without losing the order."""
+    """Reuse an existing message thread before attempting a new Discord create request."""
+    expected_name = f"Grox Order #{order.order_id}"
+
+    # Discord assigns a message-started thread the same ID as its starter
+    # message. Fetching by message.id makes this operation safe to retry after
+    # a lost create response or process restart.
+    existing_thread = bot.get_channel(message.id)
+    if existing_thread is None:
+        try:
+            existing_thread = await bot.fetch_channel(message.id)
+        except discord.NotFound:
+            existing_thread = None
+
+    if existing_thread is not None:
+        if (
+            not isinstance(existing_thread, discord.Thread)
+            or existing_thread.id != message.id
+            or existing_thread.parent_id != message.channel.id
+            or existing_thread.name != expected_name
+        ):
+            raise RuntimeError(
+                "Discord returned a channel that does not match the expected order thread."
+            )
+        return existing_thread
+
     attempt = 0
     while True:
         try:
             return await message.create_thread(
-                name=f"Grox Order #{order.order_id}",
+                name=expected_name,
                 auto_archive_duration=1440,
             )
         except discord.HTTPException as error:
