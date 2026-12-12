@@ -1,6 +1,6 @@
 import unittest
 
-from github_atomic_publish import build_github_tree_entries, generated_project_branch
+from github_atomic_publish import build_github_tree_entries, generated_project_branch, validate_git_branch_name
 
 
 class GitHubAtomicPublishTests(unittest.TestCase):
@@ -71,6 +71,23 @@ class GitHubAtomicPublishTests(unittest.TestCase):
     def test_rejects_unsafe_project_branch_name(self):
         with self.assertRaises(ValueError):
             generated_project_branch("generated_projects/../escape")
+
+
+    def test_accepts_safe_nested_git_branch(self):
+        self.assertEqual(validate_git_branch_name("generated-projects/order_1049_ab12cd"),
+                         "generated-projects/order_1049_ab12cd")
+
+    def test_rejects_parent_path_git_branch(self):
+        for branch in ("../main", "feature/../main", "feature//main", "/main", "main/"):
+            with self.subTest(branch=branch):
+                with self.assertRaises(ValueError):
+                    validate_git_branch_name(branch)
+
+    def test_rejects_git_branch_path_metacharacters(self):
+        for branch in ("feature?main", "feature\\\\main", "feature/.hidden", "feature/main.lock"):
+            with self.subTest(branch=branch):
+                with self.assertRaises(ValueError):
+                    validate_git_branch_name(branch)
 
     def test_rejects_dot_only_filename(self):
         with self.assertRaises(ValueError):
