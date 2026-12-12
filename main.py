@@ -2958,6 +2958,8 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт pickle.")
                 if "ctypes" in modules:
                     errors.append(f"У {filename} заборонено імпорт ctypes для обходу обмежень процесу.")
+                if "pty" in modules:
+                    errors.append(f"У {filename} заборонено імпорт pty для запуску зовнішніх процесів.")
                 if "importlib" in modules:
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
             elif isinstance(node, ast.ImportFrom):
@@ -2968,6 +2970,8 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт pickle.")
                 if module == "ctypes":
                     errors.append(f"У {filename} заборонено імпорт ctypes для обходу обмежень процесу.")
+                if module == "pty":
+                    errors.append(f"У {filename} заборонено імпорт pty для запуску зовнішніх процесів.")
                 if module == "sys" and any(alias.name in {"modules", "_getframe"} for alias in node.names):
                     errors.append(f"У {filename} заборонено прямий доступ до sys.modules або sys._getframe.")
                 if module == "importlib":
