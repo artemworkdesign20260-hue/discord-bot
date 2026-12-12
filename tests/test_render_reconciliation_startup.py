@@ -96,6 +96,7 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertIn("render_service_name", fields)
         self.assertIn("render_creation_state", fields)
         self.assertIn("github_publish_state", fields)
+        self.assertIn("github_commit_sha", fields)
         self.assertIn("workflow_stage", fields)
         self.assertIn("thread_creation_state", fields)
 
@@ -108,6 +109,14 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertLess(first_save_pos, publish_pos)
         self.assertIn('order.github_publish_state = "PUBLISHED"', body)
         self.assertIn('order.github_publish_state = "UNCERTAIN"', body)
+
+    def test_github_commit_sha_is_saved_before_render_creation(self):
+        body = self.function_source("build_and_deploy_software_bot")
+        sha_pos = body.index("order.github_commit_sha = publish_result.get")
+        render_pos = body.index('order.render_creation_state = "REQUESTED"')
+        self.assertLess(sha_pos, render_pos)
+        self.assertIn('re.fullmatch(r"[0-9a-f]{40}", order.github_commit_sha)', body)
+        self.assertIn('raise RuntimeError("GitHub publish returned an invalid commit SHA; refusing Render creation.")', body)
 
     def test_render_intent_is_persisted_before_non_idempotent_create(self):
         body = self.function_source("build_and_deploy_software_bot")
