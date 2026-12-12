@@ -46,6 +46,9 @@ class RenderReconciliationStartupTests(unittest.TestCase):
             self.assertIn(field, body)
         self.assertIn("payload->>'render_creation_state' IN ('REQUESTED', 'UNCERTAIN')", body)
         self.assertIn("payload->>'render_service_name' = $4", body)
+        self.assertIn("payload->>'project_branch' = $5", body)
+        self.assertIn("payload->>'project_repo_path' = $6", body)
+        self.assertIn("project_branch,\n                    root_dir,", body)
 
     def test_reconciliation_never_marks_order_completed(self):
         body = self.function_source("reconcile_render_creation_intents")
