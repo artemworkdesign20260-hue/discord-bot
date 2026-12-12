@@ -205,6 +205,18 @@ class RenderPayloadTests(unittest.TestCase):
             )
         }))
 
+    def test_detects_groq_key_reads_through_assigned_environment_aliases(self):
+        sources = (
+            "import os\\nlookup = os.getenv\\nkey = lookup('GROQ_API_KEY')\\n",
+            "import os\\nenv = os.environ\\nkey = env.get('GROQ_API_KEY')\\n",
+            "import os\\nenv = os.environ\\nread_key = env.get\\nkey = read_key('GROQ_API_KEY')\\n",
+            "import os\\nfirst = os.getenv\\nsecond = first\\nkey = second('GROQ_API_KEY')\\n",
+            "import os\\nNAME = 'GROQ_API_KEY'\\nKEY = NAME\\nlookup = os.getenv\\nkey = lookup(KEY)\\n",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertTrue(requires_groq_api_key({"main.py": source}))
+
     def test_detects_groq_key_reads_through_constant_aliases(self):
         self.assertTrue(requires_groq_api_key({
             "main.py": (
