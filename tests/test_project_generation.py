@@ -1,9 +1,13 @@
 import unittest
 
-from project_generation import generate_discord_project, _readme
+from project_generation import generate_discord_project, _readme, _requirements
 
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
+    def test_loguru_import_adds_a_pinned_requirement(self):
+        requirements = _requirements("import discord\\nimport aiohttp\\nimport loguru\\n")
+        self.assertIn("loguru==0.7.3", requirements.splitlines())
+
     def test_readme_does_not_disclose_the_client_task(self):
         task = "ПРИВАТНЕ_ТЕХНІЧНЕ_ЗАВДАННЯ_" * 100
         readme = _readme("discord.py==2.7.1\\n")
