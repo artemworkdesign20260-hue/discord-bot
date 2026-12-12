@@ -17,7 +17,7 @@ import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, find_matching_render_service
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -379,6 +379,7 @@ async def initialize_database():
         f"[DATABASE] Neon connected; found {restored} saved order(s); "
         f"marked {interrupted} interrupted order(s)."
     )
+    await reconcile_render_creation_intents()
 
 
 async def close_database():
@@ -386,6 +387,157 @@ async def close_database():
     if db_pool is not None:
         await db_pool.close()
         db_pool = None
+
+
+async def reconcile_render_creation_intents():
+    """Attach an existing Render service to an ambiguous order only on exact identity match.
+
+    This is metadata reconciliation only: it never creates, restarts, or deletes services,
+    and it never marks an order COMPLETED.
+    """
+    if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
+        return
+
+    try:
+        repo = validate_github_repo(GITHUB_REPO)
+        async with db_pool.acquire() as connection:
+            pending = await connection.fetch(
+                """
+                SELECT order_id,
+                       payload->>'render_service_name' AS service_name,
+                       payload->>'project_branch' AS project_branch,
+                       payload->>'project_repo_path' AS root_dir
+                FROM grox_orders
+                WHERE payload->>'render_creation_state' IN ('REQUESTED', 'UNCERTAIN')
+                  AND COALESCE(payload->>'render_service_id', '') = ''
+                ORDER BY order_id
+                LIMIT 100
+                """
+            )
+        if not pending:
+            return
+
+        headers = {
+            "Authorization": f"Bearer {RENDER_API_KEY}",
+            "Accept": "application/json",
+        }
+        api_url = "https://api.render.com/v1"
+        timeout = aiohttp.ClientTimeout(total=25)
+
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{api_url}/owners", headers=headers) as response:
+                if response.status != 200:
+                    print(
+                        f"[RENDER RECONCILIATION] Owner lookup returned HTTP {response.status}; "
+                        "no orders changed."
+                    )
+                    return
+                owners_data = await response.json(content_type=None)
+
+            if isinstance(owners_data, list):
+                owners = owners_data
+            elif isinstance(owners_data, dict):
+                owners = owners_data.get("owners") or owners_data.get("items") or []
+            else:
+                owners = []
+            if not owners or not isinstance(owners[0], dict):
+                print("[RENDER RECONCILIATION] Owner lookup was incomplete; no orders changed.")
+                return
+
+            first_owner = owners[0]
+            nested_owner = first_owner.get("owner")
+            owner_id = (
+                nested_owner.get("id") if isinstance(nested_owner, dict)
+                else first_owner.get("id")
+            ) or first_owner.get("id")
+            if not isinstance(owner_id, str) or not owner_id:
+                print("[RENDER RECONCILIATION] Owner ID missing; no orders changed.")
+                return
+
+            async with session.get(
+                f"{api_url}/services",
+                headers=headers,
+                params={"ownerId": owner_id, "limit": "100"},
+            ) as response:
+                if response.status != 200:
+                    print(
+                        f"[RENDER RECONCILIATION] Service listing returned HTTP {response.status}; "
+                        "no orders changed."
+                    )
+                    return
+                services_data = await response.json(content_type=None)
+
+        if isinstance(services_data, dict):
+            services = services_data.get("items") or services_data.get("services")
+        else:
+            services = services_data
+        if not isinstance(services, list):
+            print("[RENDER RECONCILIATION] Service listing format unexpected; no orders changed.")
+            return
+        # A full page may be truncated. Never infer uniqueness from an incomplete list.
+        if len(services) >= 100:
+            print("[RENDER RECONCILIATION] Service listing reached page limit; no orders changed.")
+            return
+
+        reconciled = 0
+        for row in pending:
+            service_name = row["service_name"]
+            project_branch = row["project_branch"]
+            root_dir = row["root_dir"]
+            if not all(isinstance(value, str) and value for value in (
+                service_name, project_branch, root_dir
+            )):
+                continue
+
+            match = find_matching_render_service(
+                services,
+                service_name=service_name,
+                repo=repo,
+                branch=project_branch,
+                root_dir=root_dir,
+            )
+            if match is None:
+                continue
+
+            async with db_pool.acquire() as connection:
+                updated = await connection.fetchval(
+                    """
+                    UPDATE grox_orders
+                    SET payload = jsonb_set(
+                        jsonb_set(
+                            jsonb_set(payload, '{render_service_id}', to_jsonb($2::text), true),
+                            '{deployment_url}', to_jsonb($3::text), true
+                        ),
+                        '{render_creation_state}', to_jsonb('RECONCILED'::text), true
+                    ),
+                    updated_at = NOW()
+                    WHERE order_id = $1
+                      AND payload->>'render_creation_state' IN ('REQUESTED', 'UNCERTAIN')
+                      AND payload->>'render_service_name' = $4
+                      AND COALESCE(payload->>'render_service_id', '') = ''
+                    RETURNING order_id
+                    """,
+                    row["order_id"],
+                    match["id"],
+                    match["url"],
+                    service_name,
+                )
+            if updated is not None:
+                reconciled += 1
+
+        if reconciled:
+            print(
+                f"[RENDER RECONCILIATION] Attached {reconciled} existing service reference(s). "
+                "Order status was not changed."
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        # Recovery is best-effort and must never prevent Grox from starting.
+        print(
+            f"[RENDER RECONCILIATION] {type(error).__name__}; "
+            "startup continues and no automatic service creation is attempted."
+        )
 
 
 async def cancel_order_tasks():
