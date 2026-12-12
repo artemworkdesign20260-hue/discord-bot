@@ -2,7 +2,7 @@ import ast
 import unittest
 from pathlib import Path
 
-from runtime_coordination import allocate_order_id, ensure_order_id_sequence, validate_order_id_sequence
+from runtime_coordination import allocate_order_id, ensure_order_id_sequence, insert_order_if_new, validate_order_id_sequence
 
 
 class FakeConnection:
@@ -12,6 +12,7 @@ class FakeConnection:
         self.max_order_id = max_order_id
         self.execute_calls = []
         self.fetchval_calls = []
+        self.inserted_order_id = 1040
 
     async def execute(self, query, *args):
         self.execute_calls.append((query, args))
@@ -22,6 +23,8 @@ class FakeConnection:
 
     async def fetchval(self, query, *args):
         self.fetchval_calls.append((query, args))
+        if "ON CONFLICT (discord_message_id)" in query:
+            return self.inserted_order_id
         if "MAX(order_id)" in query:
             return self.max_order_id
         if "setval" in query:
@@ -75,6 +78,35 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_order_id_allocation_without_database_pool(self):
         with self.assertRaises(RuntimeError):
             await allocate_order_id(None)
+
+
+    async def test_inserts_new_order_once_per_discord_message(self):
+        connection = FakeConnection()
+        inserted = await insert_order_if_new(
+            connection,
+            order_id=1040,
+            discord_message_id=123456,
+            client_id=789,
+            status="WAITING_TZ",
+            payload='{"status":"WAITING_TZ"}',
+        )
+        self.assertTrue(inserted)
+        query, args = connection.fetchval_calls[-1]
+        self.assertIn("ON CONFLICT (discord_message_id) DO NOTHING", query)
+        self.assertEqual(args[:4], (1040, 123456, 789, "WAITING_TZ"))
+
+    async def test_duplicate_discord_message_does_not_create_second_order(self):
+        connection = FakeConnection()
+        connection.inserted_order_id = None
+        inserted = await insert_order_if_new(
+            connection,
+            order_id=1041,
+            discord_message_id=123456,
+            client_id=789,
+            status="WAITING_TZ",
+            payload='{"status":"WAITING_TZ"}',
+        )
+        self.assertFalse(inserted)
 
 
     
