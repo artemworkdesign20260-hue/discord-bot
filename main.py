@@ -3076,6 +3076,7 @@ def validate_generated_project(
         "apscheduler": {"apscheduler"},
         "dateutil": {"python-dateutil"},
         "lxml": {"lxml"},
+        "loguru": {"loguru"},
         "serial": {"pyserial"},
         "Crypto": {"pycryptodome"},
         "sklearn": {"scikit-learn"},
