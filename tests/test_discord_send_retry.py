@@ -30,7 +30,44 @@ def load_retry_function():
     return namespace["retry_discord_request"]
 
 
+def load_progress_notification_function():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "notify_order_progress"
+    )
+    module = ast.Module(body=[function], type_ignores=[])
+    async def retry(request, *args, **kwargs):
+        return await request(*args, **kwargs)
+    namespace = {"asyncio": asyncio, "retry_discord_request": retry}
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["notify_order_progress"]
+
+
 class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_progress_notification_failure_does_not_abort_workflow(self):
+        notify = load_progress_notification_function()
+
+        class BrokenChannel:
+            async def send(self, message):
+                raise RuntimeError("Discord unavailable")
+
+        await notify(BrokenChannel(), "progress")
+
+
+    async def test_progress_notification_preserves_cancellation(self):
+        notify = load_progress_notification_function()
+
+        class CancelledChannel:
+            async def send(self, message):
+                raise asyncio.CancelledError()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await notify(CancelledChannel(), "progress")
+
+
     async def test_retries_global_429_and_sends_once(self):
         retry = load_retry_function()
         calls = 0

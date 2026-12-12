@@ -567,6 +567,19 @@ async def retry_discord_request(request, *args, **kwargs):
     raise RuntimeError("Discord send retries exhausted.")
 
 
+async def notify_order_progress(channel, message: str):
+    """Send a non-critical progress update without aborting deployment."""
+    try:
+        await retry_discord_request(channel.send, message)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        print(
+            f"[PROGRESS NOTIFICATION ERROR] {type(error).__name__}; "
+            "continuing the deployment workflow."
+        )
+
+
 async def send_chunks(channel, text: str, limit: int = 1900):
     """
     Discord rejects messages longer than 2000 characters.
@@ -5211,7 +5224,7 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    await retry_discord_request(thread.send,"📦 **Публікую перевірені файли в GitHub...**")
+    await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
     try:
         async with GITHUB_WRITE_LOCK:
@@ -5255,7 +5268,8 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    await retry_discord_request(thread.send,
+    await notify_order_progress(
+        thread,
         f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
     )
 
@@ -5274,7 +5288,7 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
-    await retry_discord_request(thread.send,"☁️ **Створюю окремий Render-сервіс...**")
+    await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
 
