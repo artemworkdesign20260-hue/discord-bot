@@ -1,5 +1,16 @@
 """Helpers for interpreting Groq rate-limit reset hints."""
+import math
 import re
+
+
+_MAX_RETRY_DELAY_SECONDS = 2_147_483_647
+
+
+def _ceil_retry_delay(seconds: float) -> int:
+    """Round up a parsed delay while keeping hostile values finite and bounded."""
+    if not math.isfinite(seconds) or seconds >= _MAX_RETRY_DELAY_SECONDS:
+        return _MAX_RETRY_DELAY_SECONDS
+    return max(1, math.ceil(seconds))
 
 
 def parse_retry_delay_seconds(value: str | None) -> int | None:
@@ -9,15 +20,21 @@ def parse_retry_delay_seconds(value: str | None) -> int | None:
     text = value.strip().lower()
 
     if re.fullmatch(r"\d+(?:\.\d+)?", text):
-        return max(1, int(float(text) + 0.999))
+        try:
+            return _ceil_retry_delay(float(text))
+        except (OverflowError, ValueError):
+            return _MAX_RETRY_DELAY_SECONDS
 
     parts = re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", text)
     if not parts or "".join(number + unit for number, unit in parts) != text:
         return None
 
     multipliers = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
-    total = sum(float(number) * multipliers[unit] for number, unit in parts)
-    return max(1, int(total + 0.999))
+    try:
+        total = sum(float(number) * multipliers[unit] for number, unit in parts)
+    except (OverflowError, ValueError):
+        return _MAX_RETRY_DELAY_SECONDS
+    return _ceil_retry_delay(total)
 
 
 def is_groq_tpm_limit_error(status: int, message: str) -> bool:
