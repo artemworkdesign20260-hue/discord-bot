@@ -267,9 +267,6 @@ class RenderResponseTests(unittest.TestCase):
             )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 
 class RenderReconciliationMatchingTests(unittest.TestCase):
@@ -328,3 +325,6 @@ class RenderReconciliationMatchingTests(unittest.TestCase):
         self.assertIsNone(self.find([incomplete], **self.expected))
         self.assertIsNone(self.find(None, **self.expected))
         self.assertIsNone(self.find([None, "bad"], **self.expected))
+
+if __name__ == "__main__":
+    unittest.main()
