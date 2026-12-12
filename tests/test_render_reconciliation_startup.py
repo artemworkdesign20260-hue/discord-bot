@@ -96,11 +96,12 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertIn("render_service_name", fields)
         self.assertIn("render_creation_state", fields)
         self.assertIn("github_publish_state", fields)
+        self.assertIn("workflow_stage", fields)
 
     def test_github_publish_intent_is_saved_before_external_publish(self):
         body = self.function_source("build_and_deploy_software_bot")
         intent_pos = body.index('order.github_publish_state = "REQUESTED"')
-        first_save_pos = body.index("await save_order(order)", intent_pos)
+        first_save_pos = body.index('await save_order_stage(order, "github_publish_requested")', intent_pos)
         publish_pos = body.index("publish_files_atomically(", intent_pos)
         self.assertLess(intent_pos, first_save_pos)
         self.assertLess(first_save_pos, publish_pos)
@@ -110,10 +111,39 @@ class RenderReconciliationStartupTests(unittest.TestCase):
     def test_render_intent_is_persisted_before_non_idempotent_create(self):
         body = self.function_source("build_and_deploy_software_bot")
         intent_pos = body.index('order.render_creation_state = "REQUESTED"')
-        save_pos = body.index("await save_order(order)", intent_pos)
+        save_pos = body.index('await save_order_stage(order, "render_create_requested")', intent_pos)
         post_pos = body.index("await deploy_project_to_render(", intent_pos)
         self.assertLess(intent_pos, save_pos)
         self.assertLess(save_pos, post_pos)
+
+    def test_workflow_stage_checkpoint_helper_persists_order_snapshot(self):
+        helper = self.function_source("save_order_stage")
+        self.assertIn("order.workflow_stage = stage", helper)
+        self.assertIn("await save_order(order)", helper)
+        self.assertIn("len(stage) > 80", helper)
+
+    def test_process_order_persists_stages_before_waiting_and_execution(self):
+        body = self.function_source("process_order")
+        self.assertIn('await save_order_stage(order, "thread_created")', body)
+        self.assertIn('await save_order_stage(order, current_stage)', body)
+        self.assertIn('current_stage = "wait_initial_task"', body)
+        self.assertIn('current_stage = "discover_requirements"', body)
+        self.assertIn('await save_order_stage(order, "requirements_finalized")', body)
+        self.assertIn('await save_order_stage(order, "execution_started")', body)
+
+    def test_builder_persists_generation_and_deployment_stages(self):
+        body = self.function_source("build_and_deploy_software_bot")
+        for stage in (
+            "generating_bot_project",
+            "bot_project_generated",
+            "github_publish_requested",
+            "github_published",
+            "render_create_requested",
+            "render_service_created",
+            "render_readiness_check",
+            "deployment_ready",
+        ):
+            self.assertIn(f'"{stage}"', body)
 
     def test_ambiguous_render_outcome_is_persisted_as_uncertain(self):
         body = self.function_source("build_and_deploy_software_bot")
