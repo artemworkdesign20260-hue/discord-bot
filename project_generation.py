@@ -165,7 +165,7 @@ on_ready оголошує global discord_ready, commands_synced; після ус
 discord_ready=True.
 aiohttp health handler на "/" повертає web.json_response(...) зі status="ok", discord_ready,
 bot_id як числовий JSON integer (bot.user.id або None до Gateway-ready; не str) та
-guild_count (len(bot.guilds)). Не підставляй вигадані ID чи кількість серверів.
+guild_count (len(bot.guilds)). Не підставляй вигадані ID чи кількість серверів. Для Bot 2 обов’язково зареєструй цей самий health_handler також на маршруті "/health" через app.router.add_get("/health", health_handler); звичайним Discord-ботам достатньо маршруту "/".
 ОБОВ'ЯЗКОВИЙ КАРКАС ЗАПУСКУ — відтвори саме цю структуру, не замінюй
 її альтернативними способами:
 PORT = int(os.getenv("PORT", "10000"))

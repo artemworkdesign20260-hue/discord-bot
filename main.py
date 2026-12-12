@@ -4249,6 +4249,12 @@ def validate_generated_project(
         if not re.search(pattern, main_code, re.IGNORECASE):
             errors.append(f"У main.py не знайдено реалізацію: {label}.")
 
+    if not re.search(r"""\.router\.add_get\s*\(\s*["']\/health["']\s*,\s*health_handler""", main_code):
+        errors.append(
+            "Bot 2 має реєструвати health_handler на маршруті /health, "
+            "оскільки Render і Grox перевіряють готовність саме за цією адресою."
+        )
+
     # Bot 2 is deployed on Render with a PostgreSQL DATABASE_URL. Merely
     # mentioning sqlite or a database variable is not proof of durable storage.
     if not ({"asyncpg", "psycopg", "psycopg2"} & imported_roots):
