@@ -91,10 +91,6 @@ class SkipRequirementsTests(unittest.TestCase):
         self.assertEqual(calls[0][2], True)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SecretQuestionReadinessTests(unittest.TestCase):
     def test_secret_question_never_forces_ready_or_falls_back_to_conversation(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -128,3 +124,7 @@ class SecretQuestionReadinessTests(unittest.TestCase):
         self.assertEqual(result["final_tz"], "")
         self.assertIn("Не надсилайте", result["question"])
         self.assertNotIn("token", result["question"].casefold())
+
+
+if __name__ == "__main__":
+    unittest.main()
