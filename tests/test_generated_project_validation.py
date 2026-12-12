@@ -357,6 +357,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("unknown_unlisted_package" in error for error in errors))
 
+    def test_accepts_loguru_import_when_declared(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace("import asyncio" + newline, "import asyncio" + newline + "import loguru" + newline)
+        files["requirements.txt"] += "loguru==0.7.3" + newline
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
     def test_accepts_known_third_party_import_when_declared(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace("import asyncio\n", "import asyncio\nimport requests\n")
