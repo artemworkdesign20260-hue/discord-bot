@@ -93,10 +93,26 @@ def build_render_service_payload(
     unknown = set(supplied) - _ALLOWED_GENERATED_ENV
     if unknown:
         raise ValueError("Заборонені змінні середовища: " + ", ".join(sorted(unknown)))
-    if "DISCORD_TOKEN" not in supplied:
-        raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
     if any(not isinstance(value, str) for value in supplied.values()):
         raise ValueError("Усі значення Render env мають бути рядками.")
+    bot2_env_keys = {"BOT2_MODE", "BOT2_MIN_GUILD_MEMBERS", "DATABASE_URL"}
+    supplied_bot2_keys = set(supplied) & bot2_env_keys
+    if not is_bot2_service and supplied_bot2_keys:
+        raise ValueError(
+            "Змінні середовища Bot 2 заборонені для звичайних Discord-ботів."
+        )
+    if is_bot2_service:
+        if supplied.get("BOT2_MODE") != "1":
+            raise ValueError("Для Bot 2 потрібно явно встановити BOT2_MODE=1.")
+        min_members = supplied.get("BOT2_MIN_GUILD_MEMBERS")
+        if (
+            not isinstance(min_members, str)
+            or not re.fullmatch(r"\\d{1,7}", min_members)
+            or int(min_members) > 1_000_000
+        ):
+            raise ValueError("BOT2_MIN_GUILD_MEMBERS має бути цілим числом від 0 до 1000000.")
+    if "DISCORD_TOKEN" not in supplied:
+        raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
 
     # Normalize credentials and URLs at the final API boundary. Validation
     # must apply to the exact values that are sent to Render, not trimmed
