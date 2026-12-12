@@ -47,6 +47,10 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries(".", {"main.py": "bad"})
 
+    def test_rejects_windows_separator_in_project_root(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries("generated_projects\\\\order_1_x", {"main.py": "bad"})
+
 
     def test_builds_isolated_branch_from_project_directory(self):
         self.assertEqual(
