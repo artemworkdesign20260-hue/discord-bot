@@ -2887,6 +2887,31 @@ def validate_generated_project(
                     if alias.name in dangerous_process_call_names:
                         dangerous_process_aliases.add(alias.asname or alias.name)
 
+        # Track simple assignments that rename imported dangerous modules.
+        # Repeat to cover alias chains regardless of statement order.
+        changed = True
+        while changed:
+            changed = False
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
+                    source_name = node.value.id
+                    targets = [target.id for target in node.targets if isinstance(target, ast.Name)]
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Name) and isinstance(node.target, ast.Name):
+                    source_name = node.value.id
+                    targets = [node.target.id]
+                else:
+                    continue
+                for target_name in targets:
+                    if source_name in sys_aliases and target_name not in sys_aliases:
+                        sys_aliases.add(target_name)
+                        changed = True
+                    if source_name in os_aliases and target_name not in os_aliases:
+                        os_aliases.add(target_name)
+                        changed = True
+                    if source_name in builtins_aliases and target_name not in builtins_aliases:
+                        builtins_aliases.add(target_name)
+                        changed = True
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
