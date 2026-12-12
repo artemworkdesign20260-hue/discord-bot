@@ -649,6 +649,13 @@ async def cancel_order_tasks():
     order_tasks.difference_update(pending)
 
 
+def render_creation_may_have_started(order: Order) -> bool:
+    """Keep token reservations whenever a Render create request may have reached Render."""
+    return getattr(order, "render_creation_state", "NOT_STARTED") in {
+        "REQUESTED", "UNCERTAIN", "CREATED", "RECONCILED",
+}
+
+
 async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bool, str]:
     """Persist only a one-way token fingerprint; never store the raw bot token."""
     if db_pool is None:
@@ -6270,6 +6277,23 @@ async def process_order(
                 }
             ):
                 order.status = "INTERRUPTED"
+                # Before a Render create request is issued, the token cannot be
+                # running in a generated service. Release its reservation on
+                # graceful cancellation so an unused token is not stranded.
+                # Once the request may have reached Render, retain the
+                # reservation until reconciliation proves the outcome.
+                if not render_creation_may_have_started(order):
+                    try:
+                        await release_generated_discord_token(
+                            order.order_id, GENERATED_DISCORD_TOKEN
+                        )
+                    except Exception as reservation_error:
+                        print(
+                            f"[TOKEN RESERVATION RELEASE ERROR] "
+                            f"order=#{order.order_id}; "
+                            f"{type(reservation_error).__name__}; "
+                            "reservation retained for manual review."
+                        )
             try:
                 await save_order(order)
             except Exception as persist_error:
