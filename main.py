@@ -2834,7 +2834,9 @@ def validate_generated_project(
             "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
             "posix_spawn", "posix_spawnp", "startfile", "fork", "forkpty",
         }
-        dangerous_builtin_functions = {"eval", "exec", "compile", "__import__"}
+        dangerous_builtin_functions = {
+            "eval", "exec", "compile", "__import__", "globals", "locals", "vars"
+        }
         dangerous_process_call_names = {
             "create_subprocess_exec",
             "create_subprocess_shell",
@@ -2847,6 +2849,8 @@ def validate_generated_project(
         builtins_aliases = {"builtins"}
         importlib_aliases = set()
         import_module_aliases = set()
+        sys_aliases = {"sys"}
+        dangerous_sys_aliases = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -2854,12 +2858,18 @@ def validate_generated_project(
                         os_aliases.add(alias.asname or "os")
                     elif alias.name == "builtins":
                         builtins_aliases.add(alias.asname or "builtins")
+                    elif alias.name == "sys":
+                        sys_aliases.add(alias.asname or "sys")
                     elif alias.name == "importlib" or alias.name.startswith("importlib."):
                         importlib_aliases.add(alias.asname or alias.name.split(".", 1)[0])
             elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
                 for alias in node.names:
                     if alias.name == "import_module":
                         import_module_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+                for alias in node.names:
+                    if alias.name in {"modules", "_getframe"}:
+                        dangerous_sys_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "os":
                 for alias in node.names:
                     if alias.name == "getenv":
@@ -2884,6 +2894,8 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if "pickle" in modules:
                     errors.append(f"У {filename} заборонено імпорт pickle.")
+                if "ctypes" in modules:
+                    errors.append(f"У {filename} заборонено імпорт ctypes для обходу обмежень процесу.")
                 if "importlib" in modules:
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
             elif isinstance(node, ast.ImportFrom):
@@ -2892,12 +2904,35 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if module == "pickle":
                     errors.append(f"У {filename} заборонено імпорт pickle.")
+                if module == "ctypes":
+                    errors.append(f"У {filename} заборонено імпорт ctypes для обходу обмежень процесу.")
+                if module == "sys" and any(alias.name in {"modules", "_getframe"} for alias in node.names):
+                    errors.append(f"У {filename} заборонено прямий доступ до sys.modules або sys._getframe.")
                 if module == "importlib":
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
                 if module == "os" and any(alias.name in dangerous_os_functions for alias in node.names):
                     errors.append(f"У {filename} заборонено імпорт небезпечних функцій запуску процесів з os.")
                 if module == "builtins" and any(alias.name in dangerous_builtin_functions for alias in node.names):
                     errors.append(f"У {filename} заборонено імпорт небезпечних builtins для виконання коду.")
+
+            if isinstance(node, ast.Name) and node.id == "__builtins__":
+                errors.append(f"У {filename} заборонено прямий доступ до __builtins__.")
+
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr in {"modules", "_getframe"}
+                and isinstance(node.value, ast.Name)
+                and node.value.id in sys_aliases
+            ):
+                errors.append(f"У {filename} заборонено доступ до sys.modules або sys._getframe.")
+
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr in {"__dict__", "__getattribute__"}
+                and isinstance(node.value, ast.Name)
+                and node.value.id in (os_aliases | builtins_aliases)
+            ):
+                errors.append(f"У {filename} заборонено обходити перевірки через __dict__ або __getattribute__.")
 
             if isinstance(node, ast.Call):
                 function = node.func
@@ -2922,9 +2957,13 @@ def validate_generated_project(
                     and (
                         (isinstance(node.args[0], ast.Name) and node.args[0].id in os_aliases and node.args[1].value in dangerous_os_functions)
                         or (isinstance(node.args[0], ast.Name) and node.args[0].id in builtins_aliases and node.args[1].value in dangerous_builtin_functions)
+                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in sys_aliases and node.args[1].value in {"modules", "_getframe"})
+                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in (os_aliases | builtins_aliases) and node.args[1].value in {"__dict__", "__getattribute__"})
                     )
                 ):
                     errors.append(f"У {filename} заборонено обходити перевірки небезпечних функцій через getattr().")
+                if isinstance(function, ast.Name) and function.id in dangerous_sys_aliases:
+                    errors.append(f"У {filename} заборонено доступ до sys.modules або sys._getframe.")
                 if (
                     isinstance(function, ast.Attribute)
                     and function.attr in dangerous_process_call_names
