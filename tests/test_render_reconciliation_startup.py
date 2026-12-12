@@ -60,6 +60,17 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertIn("await reconcile_render_creation_intents()", body)
 
 
+    def test_completion_message_distinguishes_readiness_from_functional_qa(self):
+        node = next(
+            item for item in self.tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == "completed_message"
+        )
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn("Render підтвердив статус live", body)
+        self.assertIn("підключення Discord Gateway", body)
+        self.assertIn("не повний тест усіх команд", body)
+        self.assertIn("Перевір команди бота вручну", body)
+
     def test_order_tracks_render_creation_intent(self):
         order = next(
             node for node in self.tree.body
