@@ -778,6 +778,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files["helpers.py"] = source
                 self.assertTrue(any("getattr" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_dangerous_function_aliases_and_getattr_aliases(self):
+        cases = (
+            ("import os\nrun = os.system\nrun('echo unsafe')\n", "os.system"),
+            ("import builtins\nrun = builtins.exec\nrun('print(1)')\n", "builtins.exec"),
+            ("import os\nlookup = getattr\nlookup(os, 'system')('echo unsafe')\n", "getattr"),
+            ("import builtins as runtime\nlookup = runtime.getattr\nlookup(runtime, 'exec')('print(1)')\n", "getattr"),
+            ("from builtins import getattr as lookup\nimport os\nlookup(os, 'system')('echo unsafe')\n", "getattr"),
+            ("import os\nname = 'system'\ngetattr(os, name)('echo unsafe')\n", "getattr"),
+        )
+        for source, expected_error in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(expected_error in error for error in errors), errors)
+
     def test_rejects_syntax_error_in_helper_module(self):
         files = self.valid_files()
         files["helpers.py"] = "def broken(:\n"
