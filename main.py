@@ -1274,18 +1274,15 @@ FINAL_TZ: ...
         question
     )
     if credential_request:
-        if GITHUB_TOKEN:
-            # The credential is already configured server-side; it is not a
-            # client requirement. Continue using the provided task description.
-            ready = True
-            final_tz = final_tz or conversation
-        else:
-            # Do not expose a request for secrets to the client.
-            ready = False
-            question = (
-                "Внутрішня конфігурація інтеграції потребує перевірки "
-                "власником Grox. Будь ласка, продовжуйте описувати функції проєкту."
-            )
+        # A request for a credential is never a valid client clarification.
+        # Do not infer readiness from GITHUB_TOKEN and never substitute the
+        # raw conversation for a missing final specification.
+        ready = False
+        final_tz = ""
+        question = (
+            "Не надсилайте токени, API-ключі, паролі або інші секрети в Discord. "
+            "Уточніть лише функції та очікувану поведінку самого бота."
+        )
 
     return {
         "ready": ready,
