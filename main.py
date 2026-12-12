@@ -3501,6 +3501,32 @@ def validate_generated_project(
                         "оголошувати global discord_ready і встановлювати його в True."
                     )
 
+                commands_synced_initialized = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "commands_synced" for target in node.targets)
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is False
+                    for node in discord_tree.body
+                )
+                ready_declares_sync_flag = any(
+                    isinstance(node, ast.Global) and "commands_synced" in node.names
+                    for handler in ready_functions
+                    for node in ast.walk(handler)
+                )
+                ready_sets_sync_flag = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "commands_synced" for target in node.targets)
+                    and isinstance(node.value, ast.Constant)
+                    and node.value.value is True
+                    for handler in ready_functions
+                    for node in ast.walk(handler)
+                )
+                if not commands_synced_initialized or not ready_declares_sync_flag or not ready_sets_sync_flag:
+                    errors.append(
+                        "commands_synced має починатися з False і ставати True в on_ready() "
+                        "лише після успішної синхронізації команд."
+                    )
+
                 for handler in ready_functions:
                     sync_lines = [
                         node.lineno for node in ast.walk(handler)
@@ -3550,6 +3576,30 @@ def validate_generated_project(
                     errors.append(
                         "on_disconnect() має бути async, зареєстрованим на bot/client, "
                         "оголошувати global discord_ready і скидати його в False."
+                    )
+
+                resume_functions = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, ast.AsyncFunctionDef)
+                    and node.name == "on_resumed"
+                    and is_registered_discord_event(node)
+                ]
+                resume_declares_global = any(
+                    isinstance(node, ast.Global) and "discord_ready" in node.names
+                    for handler in resume_functions
+                    for node in ast.walk(handler)
+                )
+                resume_restores_from_sync_flag = any(
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "discord_ready" for target in node.targets)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "commands_synced"
+                    for handler in resume_functions
+                    for node in ast.walk(handler)
+                )
+                if not resume_functions or not resume_declares_global or not resume_restores_from_sync_flag:
+                    errors.append(
+                        "on_resumed() має відновлювати discord_ready лише зі стану commands_synced."
                     )
 
                 # Slash commands must be copied and synchronized per guild.
@@ -3667,6 +3717,32 @@ def validate_generated_project(
                             and isinstance(node.value, ast.Constant)
                             and node.value.value is True
                         ]
+                        commands_synced_true_lines = [
+                            node.lineno for node in ast.walk(handler)
+                            if isinstance(node, ast.Assign)
+                            and any(
+                                isinstance(target, ast.Name)
+                                and target.id == "commands_synced"
+                                for target in node.targets
+                            )
+                            and isinstance(node.value, ast.Constant)
+                            and node.value.value is True
+                        ]
+                        if sync_loop_lines and (
+                            not commands_synced_true_lines
+                            or not all(line > max(sync_loop_lines) for line in commands_synced_true_lines)
+                        ):
+                            errors.append(
+                                "on_ready() має встановлювати commands_synced=True лише після синхронізації всіх серверів."
+                            )
+                            break
+                        if commands_synced_true_lines and ready_true_lines and not all(
+                            line > max(commands_synced_true_lines) for line in ready_true_lines
+                        ):
+                            errors.append(
+                                "on_ready() має встановлювати discord_ready=True після commands_synced=True."
+                            )
+                            break
                         if sync_loop_lines and ready_true_lines and not all(
                             line > max(sync_loop_lines) for line in ready_true_lines
                         ):
