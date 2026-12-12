@@ -33,6 +33,7 @@ PORT = int(os.getenv("PORT", "10000"))
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
 discord_ready = False
+commands_synced = False
 
 async def sync_guild_commands(guild):
     bot.tree.copy_global_to(guild=guild)
@@ -41,10 +42,16 @@ async def sync_guild_commands(guild):
 
 @bot.event
 async def on_ready():
-    global discord_ready
+    global discord_ready, commands_synced
     for guild in bot.guilds:
         await sync_guild_commands(guild)
+    commands_synced = True
     discord_ready = True
+
+@bot.event
+async def on_resumed():
+    global discord_ready
+    discord_ready = commands_synced
 
 @bot.event
 async def on_guild_join(guild):
