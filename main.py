@@ -285,6 +285,9 @@ class Order:
     project_branch: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
+    # Durable intent for reconciling a Render POST whose response was lost.
+    render_service_name: str | None = None
+    render_creation_state: str = "NOT_STARTED"
 
     status: str = "WAITING_TZ"
 
@@ -5311,6 +5314,8 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
+    order.render_service_name = service_name
+    order.render_creation_state = "PREPARED"
     try:
         await save_order(order)
     except Exception:
@@ -5341,6 +5346,12 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
+    # Persist intent before the non-idempotent Render POST. If Grox dies
+    # during the request, a later reconciler can search Render by this exact
+    # unique service name instead of blindly creating a duplicate.
+    order.render_creation_state = "REQUESTED"
+    await save_order(order)
+
     try:
         render_info = await deploy_project_to_render(
             service_name,
@@ -5350,6 +5361,16 @@ async def build_and_deploy_software_bot(
             project_branch=project_branch,
         )
     except RenderServiceCreationError as error:
+        order.render_creation_state = (
+            "UNCERTAIN" if error.creation_uncertain else "FAILED"
+        )
+        try:
+            await save_order(order)
+        except Exception as persist_error:
+            print(
+                f"[DATABASE ERROR] Could not persist Render creation outcome "
+                f"for order #{order.order_id}: {type(persist_error).__name__}."
+            )
         if not error.creation_uncertain:
             try:
                 await release_generated_discord_token(
@@ -5366,9 +5387,22 @@ async def build_and_deploy_software_bot(
                 "Render may have created the service."
             )
         raise
+    except Exception:
+        # Unexpected failures are conservatively ambiguous: the POST may have
+        # reached Render. Keep the token reservation and reconciliation intent.
+        order.render_creation_state = "UNCERTAIN"
+        try:
+            await save_order(order)
+        except Exception as persist_error:
+            print(
+                f"[DATABASE ERROR] Could not persist ambiguous Render outcome "
+                f"for order #{order.order_id}: {type(persist_error).__name__}."
+            )
+        raise
 
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
+    order.render_creation_state = "CREATED"
     await save_order(order)
 
     if bot2:
