@@ -50,6 +50,27 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
 
 
 
+def validate_git_branch_name(branch: str) -> str:
+    """Reject malformed Git refs before they are interpolated into API paths."""
+    if not isinstance(branch, str) or not branch or branch.strip() != branch:
+        raise ValueError("Некоректна гілка GitHub.")
+    parts = branch.split("/")
+    if (
+        branch.startswith("/")
+        or branch.endswith("/")
+        or "//" in branch
+        or any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", part)
+            or ".." in part
+            or part.endswith(".")
+            or part.endswith(".lock")
+            for part in parts
+        )
+    ):
+        raise ValueError("Некоректна гілка GitHub.")
+    return branch
+
+
 def generated_project_branch(root_dir: str, prefix: str = "generated-projects") -> str:
     """Return a safe, isolated Git branch for one generated project directory."""
     if not isinstance(root_dir, str) or not root_dir.strip():
@@ -95,8 +116,9 @@ async def publish_files_atomically(
 ) -> dict:
     """Create one tree and one commit, then atomically advance/create its branch ref."""
     entries = build_github_tree_entries(root_dir, files)
-    if not isinstance(branch, str) or not branch.strip() or branch.startswith("-"):
-        raise ValueError("Некоректна гілка GitHub.")
+    branch = validate_git_branch_name(branch)
+    if create_branch_if_missing:
+        base_branch = validate_git_branch_name(base_branch)
     branch_ref = quote(branch, safe="/")
     base_url = f"{api_url}/repos/{repo}/git"
 
