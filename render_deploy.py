@@ -192,7 +192,7 @@ def normalize_render_service_response(data, service_name: str) -> dict:
 
 
 def requires_groq_api_key(files: dict[str, str]) -> bool:
-    """Detect actual Python reads of GROQ_API_KEY, not README mentions or comments."""
+    """Detect actual Python reads of GROQ_API_KEY, including assigned aliases."""
     import ast
 
     for filename, source in files.items():
@@ -203,31 +203,12 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
         except SyntaxError:
             # Syntax validation is handled elsewhere; fail closed here.
             return True
+
         os_aliases = {"os"}
         getenv_aliases = set()
         environ_aliases = set()
+        environ_get_aliases = set()
         string_constants = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        string_constants[target.id] = node.value.value
-            elif (
-                isinstance(node, ast.AnnAssign)
-                and isinstance(node.target, ast.Name)
-                and isinstance(node.value, ast.Constant)
-                and isinstance(node.value.value, str)
-            ):
-                string_constants[node.target.id] = node.value.value
-
-        def is_groq_key_expression(expression):
-            return (
-                isinstance(expression, ast.Constant)
-                and expression.value == "GROQ_API_KEY"
-            ) or (
-                isinstance(expression, ast.Name)
-                and string_constants.get(expression.id) == "GROQ_API_KEY"
-            )
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -240,6 +221,93 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                         getenv_aliases.add(alias.asname or "getenv")
                     elif alias.name == "environ":
                         environ_aliases.add(alias.asname or "environ")
+
+        # Resolve simple assignment aliases to a fixed point. This covers
+        # patterns such as lookup = os.getenv, env = os.environ, and
+        # read_key = env.get, including multi-step alias chains.
+        changed = True
+        while changed:
+            changed = False
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign):
+                    value = node.value
+                    targets = [target.id for target in node.targets if isinstance(target, ast.Name)]
+                elif (
+                    isinstance(node, ast.AnnAssign)
+                    and isinstance(node.target, ast.Name)
+                ):
+                    value = node.value
+                    targets = [node.target.id]
+                elif (
+                    isinstance(node, ast.NamedExpr)
+                    and isinstance(node.target, ast.Name)
+                ):
+                    value = node.value
+                    targets = [node.target.id]
+                else:
+                    continue
+
+                if not targets:
+                    continue
+
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    for target_name in targets:
+                        if string_constants.get(target_name) != value.value:
+                            string_constants[target_name] = value.value
+                            changed = True
+                elif isinstance(value, ast.Name):
+                    source_name = value.id
+                    alias_sets = (
+                        (os_aliases, os_aliases),
+                        (getenv_aliases, getenv_aliases),
+                        (environ_aliases, environ_aliases),
+                        (environ_get_aliases, environ_get_aliases),
+                    )
+                    for source_set, target_set in alias_sets:
+                        if source_name in source_set:
+                            for target_name in targets:
+                                if target_name not in target_set:
+                                    target_set.add(target_name)
+                                    changed = True
+                    if source_name in string_constants:
+                        for target_name in targets:
+                            if string_constants.get(target_name) != string_constants[source_name]:
+                                string_constants[target_name] = string_constants[source_name]
+                                changed = True
+                elif isinstance(value, ast.Attribute):
+                    base = value.value
+                    is_os_name = isinstance(base, ast.Name) and base.id in os_aliases
+                    is_os_environ = (
+                        isinstance(base, ast.Attribute)
+                        and base.attr == "environ"
+                        and isinstance(base.value, ast.Name)
+                        and base.value.id in os_aliases
+                    )
+                    target_set = None
+                    if is_os_name and value.attr == "getenv":
+                        target_set = getenv_aliases
+                    elif is_os_name and value.attr == "environ":
+                        target_set = environ_aliases
+                    elif (
+                        isinstance(base, ast.Name)
+                        and base.id in environ_aliases
+                        and value.attr == "get"
+                    ) or (is_os_environ and value.attr == "get"):
+                        target_set = environ_get_aliases
+                    if target_set is not None:
+                        for target_name in targets:
+                            if target_name not in target_set:
+                                target_set.add(target_name)
+                                changed = True
+
+        def is_groq_key_expression(expression):
+            return (
+                isinstance(expression, ast.Constant)
+                and expression.value == "GROQ_API_KEY"
+            ) or (
+                isinstance(expression, ast.Name)
+                and string_constants.get(expression.id) == "GROQ_API_KEY"
+            )
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
@@ -268,11 +336,14 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                             and func.value.id in environ_aliases
                         )
                     )
+                ) or (
+                    isinstance(func, ast.Name)
+                    and func.id in environ_get_aliases
                 )
                 if (is_getenv or is_environ_get) and node.args:
-                    first = node.args[0]
-                    if is_groq_key_expression(first):
+                    if is_groq_key_expression(node.args[0]):
                         return True
+
             if isinstance(node, ast.Subscript):
                 value = node.value
                 is_os_environ = (
@@ -284,7 +355,7 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     isinstance(value, ast.Name)
                     and value.id in environ_aliases
                 )
-                key = node.slice
-                if is_os_environ and is_groq_key_expression(key):
+                if is_os_environ and is_groq_key_expression(node.slice):
                     return True
+
     return False
