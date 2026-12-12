@@ -136,6 +136,20 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
             and node.value.func.id == "validate_order_id_sequence"
             for node in ast.walk(initializer)
         ))
+        initializer_source = ast.get_source_segment(
+            main_path.read_text(encoding="utf-8"), initializer
+        )
+        self.assertNotIn("CREATE TABLE", initializer_source)
+        self.assertIn("public.grox_orders", initializer_source)
+        self.assertIn("public.grox_discord_token_reservations", initializer_source)
+
+    def test_owner_migration_revokes_excess_runtime_privileges(self):
+        migration_path = Path(__file__).resolve().parents[1] / "migrations" / "001_grox_database.sql"
+        migration = migration_path.read_text(encoding="utf-8")
+        self.assertIn("REVOKE CREATE ON SCHEMA public FROM grox_runtime", migration)
+        self.assertIn("REVOKE DELETE ON TABLE public.grox_orders FROM grox_runtime", migration)
+        self.assertNotIn("GRANT USAGE, CREATE ON SCHEMA public TO grox_runtime", migration)
+        self.assertIn("GRANT SELECT, INSERT, UPDATE", migration)
 
 if __name__ == "__main__":
     unittest.main()
