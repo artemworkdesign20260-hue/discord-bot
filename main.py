@@ -2849,6 +2849,7 @@ def validate_generated_project(
         builtins_aliases = {"builtins"}
         importlib_aliases = set()
         import_module_aliases = set()
+        getattr_aliases = {"getattr"}
         sys_aliases = {"sys"}
         dangerous_sys_aliases = set()
         for node in ast.walk(tree):
@@ -2882,6 +2883,8 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name in dangerous_builtin_functions:
                         dangerous_builtin_aliases.add(alias.asname or alias.name)
+                    elif alias.name == "getattr":
+                        getattr_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "asyncio":
                 for alias in node.names:
                     if alias.name in dangerous_process_call_names:
@@ -2902,6 +2905,25 @@ def validate_generated_project(
                 elif isinstance(node, ast.NamedExpr) and isinstance(node.value, ast.Name) and isinstance(node.target, ast.Name):
                     source_name = node.value.id
                     targets = [node.target.id]
+                elif (
+                    isinstance(node, ast.Assign)
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id in builtins_aliases
+                    and node.value.attr == "getattr"
+                ):
+                    source_name = "getattr"
+                    targets = [target.id for target in node.targets if isinstance(target, ast.Name)]
+                elif (
+                    isinstance(node, ast.AnnAssign)
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id in builtins_aliases
+                    and node.value.attr == "getattr"
+                    and isinstance(node.target, ast.Name)
+                ):
+                    source_name = "getattr"
+                    targets = [node.target.id]
                 else:
                     continue
                 for target_name in targets:
@@ -2913,6 +2935,9 @@ def validate_generated_project(
                         changed = True
                     if source_name in builtins_aliases and target_name not in builtins_aliases:
                         builtins_aliases.add(target_name)
+                        changed = True
+                    if source_name in getattr_aliases and target_name not in getattr_aliases:
+                        getattr_aliases.add(target_name)
                         changed = True
 
         for node in ast.walk(tree):
@@ -2968,6 +2993,23 @@ def validate_generated_project(
             ):
                 errors.append(f"У {filename} заборонено обходити перевірки через __dict__ або __getattribute__.")
 
+            # Reject references to dangerous functions even when they are first
+            # assigned to an alias and invoked later (for example, run = os.system).
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in os_aliases
+                and node.attr in dangerous_os_functions
+            ):
+                errors.append(f"У {filename} заборонено посилання на os.{node.attr}().")
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in builtins_aliases
+                and node.attr in dangerous_builtin_functions
+            ):
+                errors.append(f"У {filename} заборонено посилання на builtins.{node.attr}().")
+
             if isinstance(node, ast.Call):
                 function = node.func
                 if (
@@ -2982,20 +3024,36 @@ def validate_generated_project(
                     and function.id in import_module_aliases
                 ):
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через import_module().")
-                if (
+                is_getattr_call = (
                     isinstance(function, ast.Name)
-                    and function.id == "getattr"
-                    and len(node.args) >= 2
-                    and isinstance(node.args[1], ast.Constant)
-                    and isinstance(node.args[1].value, str)
-                    and (
-                        (isinstance(node.args[0], ast.Name) and node.args[0].id in os_aliases and node.args[1].value in dangerous_os_functions)
-                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in builtins_aliases and node.args[1].value in dangerous_builtin_functions)
-                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in sys_aliases and node.args[1].value in {"modules", "_getframe"})
-                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in (os_aliases | builtins_aliases | sys_aliases) and node.args[1].value in {"__dict__", "__getattribute__"})
+                    and function.id in getattr_aliases
+                ) or (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "getattr"
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in builtins_aliases
+                )
+                if is_getattr_call and len(node.args) >= 2:
+                    target = node.args[0]
+                    target_name = target.id if isinstance(target, ast.Name) else None
+                    attribute = node.args[1]
+                    dangerous_attributes = (
+                        dangerous_os_functions | {"__dict__", "__getattribute__"}
+                        if target_name in os_aliases
+                        else dangerous_builtin_functions | {"__dict__", "__getattribute__"}
+                        if target_name in builtins_aliases
+                        else {"modules", "_getframe", "__dict__", "__getattribute__"}
+                        if target_name in sys_aliases
+                        else set()
                     )
-                ):
-                    errors.append(f"У {filename} заборонено обходити перевірки небезпечних функцій через getattr().")
+                    if target_name in (os_aliases | builtins_aliases | sys_aliases) and (
+                        not isinstance(attribute, ast.Constant)
+                        or not isinstance(attribute.value, str)
+                        or attribute.value in dangerous_attributes
+                    ):
+                        errors.append(
+                            f"У {filename} заборонено обходити перевірки небезпечних функцій через getattr()."
+                        )
                 if isinstance(function, ast.Name) and function.id in dangerous_sys_aliases:
                     errors.append(f"У {filename} заборонено доступ до sys.modules або sys._getframe.")
                 if (
@@ -3023,26 +3081,10 @@ def validate_generated_project(
                 ):
                     errors.append(f"У {filename} заборонено виклик імпортованої функції виконання коду.")
                 if (
-                    isinstance(function, ast.Attribute)
-                    and isinstance(function.value, ast.Name)
-                    and function.value.id in builtins_aliases
-                    and function.attr in dangerous_builtin_functions
-                ):
-                    errors.append(f"У {filename} заборонено виклик builtins.{function.attr}().")
-                if (
                     isinstance(function, ast.Name)
                     and function.id in dangerous_os_aliases
                 ):
                     errors.append(f"У {filename} заборонено виклик імпортованої функції запуску процесів.")
-                if (
-                    isinstance(function, ast.Attribute)
-                    and isinstance(function.value, ast.Name)
-                    and function.value.id in os_aliases
-                    and function.attr in dangerous_os_functions
-                ):
-                    errors.append(
-                        f"У {filename} заборонено виклик os.{function.attr}()."
-                    )
                 if (
                     isinstance(function, ast.Attribute)
                     and isinstance(function.value, ast.Name)
