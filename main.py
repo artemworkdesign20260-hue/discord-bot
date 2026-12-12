@@ -17,7 +17,7 @@ import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, discord_health_identity_matches, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -4583,6 +4583,51 @@ async def generate_software_project(client_task: str):
         special_requirements=special_requirements, max_task_length=MAX_TASK_LENGTH,
     )
 
+async def fetch_generated_discord_bot_id(token: str) -> int:
+    """Validate a generated bot token and return its actual Discord application user ID."""
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("Generated Discord bot token is missing.")
+
+    timeout = aiohttp.ClientTimeout(total=15)
+    headers = {"Authorization": f"Bot {token.strip()}", "Accept": "application/json"}
+    last_error = "Discord identity lookup failed."
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        for attempt in range(1, 4):
+            try:
+                async with session.get(
+                    "https://discord.com/api/v10/users/@me",
+                    headers=headers,
+                ) as response:
+                    if response.status == 200:
+                        payload = await response.json(content_type=None)
+                        raw_id = payload.get("id") if isinstance(payload, dict) else None
+                        if not isinstance(raw_id, str) or not raw_id.isdigit():
+                            raise RuntimeError("Discord returned an invalid bot identity.")
+                        bot_id = int(raw_id)
+                        if bot_id <= 0:
+                            raise RuntimeError("Discord returned an invalid bot identity.")
+                        return bot_id
+                    if response.status == 429 or response.status >= 500:
+                        retry_after = response.headers.get("Retry-After")
+                        try:
+                            delay = min(15.0, max(1.0, float(retry_after))) if retry_after else float(2 ** attempt)
+                        except (TypeError, ValueError):
+                            delay = float(2 ** attempt)
+                        last_error = f"Discord identity lookup returned HTTP {response.status}."
+                    else:
+                        raise RuntimeError(
+                            f"Discord rejected the generated bot token (HTTP {response.status})."
+                        )
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                last_error = f"Discord identity lookup failed ({type(error).__name__})."
+                delay = float(2 ** attempt)
+
+            if attempt < 3:
+                await asyncio.sleep(delay)
+
+    raise RuntimeError(last_error)
+
+
 async def wait_for_generated_service_ready(
     service_url: str,
     thread: discord.Thread,
@@ -4590,10 +4635,22 @@ async def wait_for_generated_service_ready(
     require_discord_ready: bool = False,
     health_path: str = "/",
     invite_permissions: int = 68608,
+    expected_bot_id: int | None = None,
 ) -> bool:
     """Require a live Render deploy and a healthy application endpoint."""
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
+    if require_discord_ready and (
+        isinstance(expected_bot_id, bool)
+        or not isinstance(expected_bot_id, int)
+        or expected_bot_id <= 0
+    ):
+        await notify_order_progress(thread,
+            "⚠️ Не вдалося визначити очікувану ідентичність Discord-бота. "
+            "Готовність не підтверджена."
+        )
+        return False
+
     if not service_url or not service_id or not RENDER_API_KEY:
         await notify_order_progress(thread,
             "⚠️ Render створив сервіс без повного набору даних для перевірки "
@@ -4665,7 +4722,11 @@ async def wait_for_generated_service_ready(
                             not require_discord_ready
                             or (isinstance(payload, dict) and payload.get("discord_ready") is True)
                         )
-                        if healthy and discord_ok:
+                        identity_ok = (
+                            not require_discord_ready
+                            or discord_health_identity_matches(payload, expected_bot_id)
+                        )
+                        if healthy and discord_ok and identity_ok:
                             bot_id = payload.get("bot_id") if isinstance(payload, dict) else None
                             guild_count = payload.get("guild_count") if isinstance(payload, dict) else None
                             if (
@@ -4707,7 +4768,13 @@ async def wait_for_generated_service_ready(
                                 )
                                 return True
                         else:
-                            last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
+                            if healthy and discord_ok and not identity_ok:
+                                last_problem = (
+                                    "Health endpoint належить іншому Discord-боту "
+                                    "або повернув неправильний bot_id."
+                                )
+                            else:
+                                last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
                     else:
                         last_problem = f"Health endpoint повернув HTTP {response.status}."
             except (aiohttp.ClientError, asyncio.TimeoutError) as error:
@@ -5214,6 +5281,18 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    expected_bot_id = None
+    if generated_platform == "Discord":
+        try:
+            expected_bot_id = await fetch_generated_discord_bot_id(GENERATED_DISCORD_TOKEN)
+        except Exception as error:
+            await notify_order_progress(
+                thread,
+                "❌ Не вдалося перевірити токен Discord-бота до публікації "
+                f"({type(error).__name__}). GitHub і Render не змінювалися."
+            )
+            return False
+
     await notify_order_progress(thread,
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
@@ -5381,6 +5460,7 @@ async def build_and_deploy_software_bot(
             require_discord_ready=True,
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
+            expected_bot_id=expected_bot_id,
         )
         if not ready:
             return False
@@ -5398,6 +5478,7 @@ async def build_and_deploy_software_bot(
         service_id=order.render_service_id,
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
+        expected_bot_id=expected_bot_id,
     )
     if not ready:
         return False
