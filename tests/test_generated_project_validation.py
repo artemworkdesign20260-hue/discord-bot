@@ -114,7 +114,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         files["main.py"] = files["main.py"].replace(
             'app.router.add_get("/", health_handler)',
-            'app.router.add_get("/", health_handler)\\n    app.router.add_get("/health", health_handler)',
+            'app.router.add_get("/", health_handler)\n    app.router.add_get("/health", health_handler)',
         )
         extra = (
             "\nBOT2_MIN_GUILD_MEMBERS = 500\n"
