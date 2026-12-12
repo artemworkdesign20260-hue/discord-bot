@@ -93,9 +93,7 @@ class RenderPayloadTests(unittest.TestCase):
         ])
 
     def test_bot2_uses_health_path(self):
-        args = self.valid_args()
-        args["is_bot2_service"] = True
-        args["extra_env"]["DATABASE_URL"] = "postgresql://user:password@example/db"
+        args = self.bot2_args()
         self.assertEqual(build_render_service_payload(**args)["serviceDetails"]["healthCheckPath"], "/health")
 
     def test_bot2_requires_dedicated_database_url_in_payload(self):
