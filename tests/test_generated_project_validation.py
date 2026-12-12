@@ -790,6 +790,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("sync(guild=guild)" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_global_sync_even_when_guild_sync_is_present(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    for guild in bot.guilds:\\n        await sync_guild_commands(guild)\\n    discord_ready = True",
+            "    for guild in bot.guilds:\\n        await sync_guild_commands(guild)\\n"
+            "    await bot.tree.sync()\\n    discord_ready = True",
+        )
+        self.assertTrue(any("Заборонено глобальний" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_missing_guild_join_sync(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
