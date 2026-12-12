@@ -24,7 +24,7 @@ from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
 from env_config import normalize_groq_tpm_settings, parse_int_setting
-from runtime_coordination import allocate_order_id, validate_order_id_sequence
+from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
 import asyncpg
 from aiohttp import web
 
@@ -506,6 +506,23 @@ async def create_order(message: discord.Message):
         client_id=message.author.id,
         client_name=message.author.name,
     )
+    payload = json.dumps(asdict(order), ensure_ascii=False)
+    async with db_pool.acquire() as connection:
+        inserted = await insert_order_if_new(
+            connection,
+            order_id=order.order_id,
+            discord_message_id=order.discord_message_id,
+            client_id=order.client_id,
+            status=order.status,
+            payload=payload,
+        )
+
+    if not inserted:
+        print(
+            f"[DUPLICATE ORDER EVENT] message_id={message.id}; "
+            "an order for this Discord message already exists."
+        )
+        return None
 
     print(
         f"[ORDER CREATED] #{order.order_id} "
@@ -5405,6 +5422,8 @@ async def process_order(
         order = await create_order(
             message
         )
+        if order is None:
+            return
         await save_order(order)
 
         # ====================================================
