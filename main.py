@@ -2899,6 +2899,9 @@ def validate_generated_project(
                 elif isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Name) and isinstance(node.target, ast.Name):
                     source_name = node.value.id
                     targets = [node.target.id]
+                elif isinstance(node, ast.NamedExpr) and isinstance(node.value, ast.Name) and isinstance(node.target, ast.Name):
+                    source_name = node.value.id
+                    targets = [node.target.id]
                 else:
                     continue
                 for target_name in targets:
