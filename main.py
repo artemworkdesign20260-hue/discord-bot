@@ -4559,7 +4559,7 @@ async def wait_for_generated_service_ready(
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
-        await retry_discord_request(thread.send,
+        await notify_order_progress(thread,
             "⚠️ Render створив сервіс без повного набору даних для перевірки "
             "(service ID, URL або API key). Готовність не підтверджена."
         )
@@ -4580,7 +4580,7 @@ async def wait_for_generated_service_ready(
         "build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"
     }
 
-    await retry_discord_request(thread.send,"⏳ **Перевіряю статус деплою та запуск створеного сервісу в Render...**")
+    await notify_order_progress(thread,"⏳ **Перевіряю статус деплою та запуск створеного сервісу в Render...**")
     async with aiohttp.ClientSession(timeout=timeout) as session:
         while asyncio.get_running_loop().time() < deadline:
             try:
@@ -4599,7 +4599,7 @@ async def wait_for_generated_service_ready(
                         deploy = {}
                     deploy_status = deploy.get("status") if isinstance(deploy, dict) else None
                     if deploy_status in terminal_failures:
-                        await retry_discord_request(thread.send,
+                        await notify_order_progress(thread,
                             "❌ **Render повідомив про невдалий деплой.**\n\n"
                             f"Статус: {deploy_status}. Код проєкту збережено в GitHub; "
                             "я не позначаю бота як готового. Сервіс автоматично не видаляю."
@@ -4654,7 +4654,7 @@ async def wait_for_generated_service_ready(
                                     + str(max(0, int(invite_permissions)))
                                 )
                                 if not invite_prompt_sent:
-                                    await retry_discord_request(thread.send,
+                                    await notify_order_progress(thread,
                                         "⚠️ **Бот підключився до Discord, але ще не доданий "
                                         "на жоден сервер.**\n"
                                         + "ID бота: " + str(bot_id) + "\n"
@@ -4665,7 +4665,7 @@ async def wait_for_generated_service_ready(
                                     invite_prompt_sent = True
                                 last_problem = "Бот ще не доданий на Discord-сервер (guild_count=0)."
                             else:
-                                await retry_discord_request(thread.send,
+                                await notify_order_progress(thread,
                                     "✅ **Render deploy live, Discord Gateway готовий, "
                                     "ідентичність бота підтверджена, бот є щонайменше на одному сервері.**"
                                 )
@@ -4679,7 +4679,7 @@ async def wait_for_generated_service_ready(
 
             await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
 
-    await retry_discord_request(thread.send,
+    await notify_order_progress(thread,
         "❌ **Не вдалося підтвердити готовність сервісу.**\n\n"
         f"Останній стан: {last_problem}\n"
         "Проєкт збережено в GitHub, але я не позначаю його як готовий. Перевір Render Logs."
@@ -5178,7 +5178,7 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    await retry_discord_request(thread.send,
+    await notify_order_progress(thread,
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
            if bot2 else "Створюю код, залежності та інструкції.")
@@ -5348,7 +5348,8 @@ async def build_and_deploy_software_bot(
         )
         if not ready:
             return False
-        await retry_discord_request(thread.send,
+        await notify_order_progress(
+            thread,
             "📁 GitHub: `" + repo + "/" + root_dir + "`\n"
             + (f"🌐 Render: {order.deployment_url}" if order.deployment_url else "")
         )
@@ -5375,7 +5376,7 @@ async def build_and_deploy_software_bot(
         "\n⚠️ Відповідь API підтверджує створення сервісу, "
         "але не є повним тестом функціональності проєкту."
     )
-    await retry_discord_request(thread.send,message)
+    await notify_order_progress(thread, message)
     return True
 
 
