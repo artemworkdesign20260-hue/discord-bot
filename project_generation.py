@@ -62,6 +62,7 @@ def _requirements(source):
         "dateutil": "python-dateutil==2.9.0.post0", "lxml": "lxml==6.0.2",
         "serial": "pyserial==3.5", "Crypto": "pycryptodome==3.23.0",
         "sklearn": "scikit-learn==1.7.2", "cv2": "opencv-python-headless==4.12.0.88",
+        "loguru": "loguru==0.7.3",
     }
     selected = {"discord.py==2.7.1", "aiohttp==3.14.5"}
     for root, requirement in mapping.items():
