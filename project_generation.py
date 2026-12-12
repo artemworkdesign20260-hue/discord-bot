@@ -143,8 +143,11 @@ async def generate_discord_project(client_task, groq_request, validate_project,
     bot.tree.copy_global_to(guild=guild)
     synced = await bot.tree.sync(guild=guild)
     повертає len(synced)
-Не використовуй лише глобальний await bot.tree.sync(): він може затримувати
-появу slash-команд у серверах.
+НЕ викликай глобальний await bot.tree.sync() без аргументу guild.
+Він замінює глобальний набір команд усього Discord application і може
+перезаписувати команди інших екземплярів/проєктів із тим самим Application ID.
+Синхронізуй команди ТІЛЬКИ через await bot.tree.sync(guild=guild)
+у sync_guild_commands(guild) для кожного сервера.
 async on_ready через @bot.event має послідовно викликати
 await sync_guild_commands(guild) для кожного guild у bot.guilds, і лише
 після успішної синхронізації встановлювати discord_ready=True.
