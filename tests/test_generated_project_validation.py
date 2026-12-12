@@ -733,6 +733,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = "import builtins as runtime\nruntime.exec('print(1)')\n"
         self.assertTrue(any("builtins.exec()" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_importlib_dynamic_module_loading(self):
+        for source in (
+            "import importlib\nimportlib.import_module('subprocess')\n",
+            "from importlib import import_module as load\nload('subprocess')\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any("importlib" in error or "import_module" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_dangerous_os_and_builtins_access_through_getattr(self):
+        for source in (
+            "import os as runtime\ngetattr(runtime, 'system')('echo unsafe')\n",
+            "import builtins as runtime\ngetattr(runtime, 'exec')('print(1)')\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any("getattr" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_syntax_error_in_helper_module(self):
         files = self.valid_files()
         files["helpers.py"] = "def broken(:\n"
