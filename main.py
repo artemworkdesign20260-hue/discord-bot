@@ -2939,6 +2939,15 @@ def validate_generated_project(
                     if source_name in getattr_aliases and target_name not in getattr_aliases:
                         getattr_aliases.add(target_name)
                         changed = True
+                    # A direct reference such as lookup = globals is
+                    # dangerous even before it is called: propagate the
+                    # restriction through aliases and alias chains.
+                    if (
+                        source_name in dangerous_builtin_functions
+                        or source_name in dangerous_builtin_aliases
+                    ) and target_name not in dangerous_builtin_aliases:
+                        dangerous_builtin_aliases.add(target_name)
+                        changed = True
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
