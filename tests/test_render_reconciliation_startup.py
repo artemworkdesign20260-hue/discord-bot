@@ -117,6 +117,17 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertLess(intent_pos, save_pos)
         self.assertLess(save_pos, post_pos)
 
+    def test_thread_creation_reuses_existing_message_thread_before_create(self):
+        body = self.function_source("create_order_thread_with_retry")
+        fetch_pos = body.index("await bot.fetch_channel(message.id)")
+        create_pos = body.index("await message.create_thread(")
+        self.assertLess(fetch_pos, create_pos)
+        self.assertIn("except discord.NotFound", body)
+        self.assertIn("existing_thread.id != message.id", body)
+        self.assertIn("existing_thread.parent_id != message.channel.id", body)
+        self.assertIn("existing_thread.name != expected_name", body)
+        self.assertIn("return existing_thread", body)
+
     def test_thread_creation_intent_is_saved_before_discord_api_call(self):
         body = self.function_source("process_order")
         intent_pos = body.index('order.thread_creation_state = "REQUESTED"')
