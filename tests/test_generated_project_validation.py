@@ -743,6 +743,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files["helpers.py"] = source
                 self.assertTrue(any("importlib" in error or "import_module" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_dunder_builtins_sys_modules_and_ctypes_escape_paths(self):
+        sources = (
+            "dangerous = getattr(__builtins__, '__import__')('os')\n",
+            "dangerous = globals()['__builtins__']['__import__']('os')\n",
+            "import sys as runtime\nruntime.modules['os'].system('echo unsafe')\n",
+            "from sys import modules as loaded\nloaded['os'].system('echo unsafe')\n",
+            "import os\nos.__dict__['system']('echo unsafe')\n",
+            "import ctypes\nctypes.CDLL('libc.so.6').system(b'echo unsafe')\n",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(
+                    validate_generated_project(files, require_discord=True),
+                    "The AST validator must reject this dynamic execution escape path.",
+                )
+
     def test_rejects_dangerous_os_and_builtins_access_through_getattr(self):
         for source in (
             "import os as runtime\ngetattr(runtime, 'system')('echo unsafe')\n",
