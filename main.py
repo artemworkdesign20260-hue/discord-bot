@@ -2845,6 +2845,8 @@ def validate_generated_project(
         dangerous_os_aliases = set()
         dangerous_builtin_aliases = set()
         builtins_aliases = {"builtins"}
+        importlib_aliases = set()
+        import_module_aliases = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -2852,6 +2854,12 @@ def validate_generated_project(
                         os_aliases.add(alias.asname or "os")
                     elif alias.name == "builtins":
                         builtins_aliases.add(alias.asname or "builtins")
+                    elif alias.name == "importlib" or alias.name.startswith("importlib."):
+                        importlib_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
+                for alias in node.names:
+                    if alias.name == "import_module":
+                        import_module_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "os":
                 for alias in node.names:
                     if alias.name == "getenv":
@@ -2876,12 +2884,16 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if "pickle" in modules:
                     errors.append(f"У {filename} заборонено імпорт pickle.")
+                if "importlib" in modules:
+                    errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
             elif isinstance(node, ast.ImportFrom):
                 module = (node.module or "").split(".", 1)[0]
                 if module == "subprocess":
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if module == "pickle":
                     errors.append(f"У {filename} заборонено імпорт pickle.")
+                if module == "importlib":
+                    errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
                 if module == "os" and any(alias.name in dangerous_os_functions for alias in node.names):
                     errors.append(f"У {filename} заборонено імпорт небезпечних функцій запуску процесів з os.")
                 if module == "builtins" and any(alias.name in dangerous_builtin_functions for alias in node.names):
@@ -2889,6 +2901,30 @@ def validate_generated_project(
 
             if isinstance(node, ast.Call):
                 function = node.func
+                if (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "import_module"
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in importlib_aliases
+                ):
+                    errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.import_module().")
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in import_module_aliases
+                ):
+                    errors.append(f"У {filename} заборонено динамічне завантаження модулів через import_module().")
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id == "getattr"
+                    and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)
+                    and (
+                        (isinstance(node.args[0], ast.Name) and node.args[0].id in os_aliases and node.args[1].value in dangerous_os_functions)
+                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in builtins_aliases and node.args[1].value in dangerous_builtin_functions)
+                    )
+                ):
+                    errors.append(f"У {filename} заборонено обходити перевірки небезпечних функцій через getattr().")
                 if (
                     isinstance(function, ast.Attribute)
                     and function.attr in dangerous_process_call_names
