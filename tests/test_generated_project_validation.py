@@ -478,6 +478,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_missing_gateway_resume_handler(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "@bot.event\\nasync def on_resumed():\\n    global discord_ready\\n    discord_ready = commands_synced\\n",
+            "",
+        )
+        self.assertTrue(any("on_resumed()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_unconditional_ready_flag_after_gateway_resume(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "discord_ready = commands_synced",
+            "discord_ready = True",
+        )
+        self.assertTrue(any("commands_synced" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_disconnect_handler_without_global_readiness_declaration(self):
         files = self.valid_files()
         newline = chr(10)
