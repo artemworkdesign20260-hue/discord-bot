@@ -87,6 +87,46 @@ class TokenReservationReleaseTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             asyncio.run(namespace["release_generated_discord_token"](1234, "short"))
 
+    def test_render_request_states_retain_token_reservation_on_cancellation(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "render_creation_may_have_started"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(source_path), "exec"), namespace)
+        guard = namespace["render_creation_may_have_started"]
+
+        class Order:
+            def __init__(self, state):
+                self.render_creation_state = state
+
+        for state in ("REQUESTED", "UNCERTAIN", "CREATED", "RECONCILED"):
+            with self.subTest(state=state):
+                self.assertTrue(guard(Order(state)))
+
+    def test_pre_render_states_allow_token_reservation_release_on_cancellation(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "render_creation_may_have_started"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(source_path), "exec"), namespace)
+        guard = namespace["render_creation_may_have_started"]
+
+        class Order:
+            def __init__(self, state):
+                self.render_creation_state = state
+
+        for state in ("NOT_STARTED", "PREPARED", "FAILED"):
+            with self.subTest(state=state):
+                self.assertFalse(guard(Order(state)))
+
 
 if __name__ == "__main__":
     unittest.main()
