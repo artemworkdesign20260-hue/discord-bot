@@ -93,3 +93,38 @@ class SkipRequirementsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecretQuestionReadinessTests(unittest.TestCase):
+    def test_secret_question_never_forces_ready_or_falls_back_to_conversation(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "analyze_requirements"
+        )
+        module = ast.Module(body=[function], type_ignores=[])
+
+        async def groq_request(*args, **kwargs):
+            return {
+                "content": (
+                    "READY: NO\\n"
+                    "QUESTION: Надішліть GitHub token\\n"
+                    "FINAL_TZ: "
+                ),
+                "finish_reason": "stop",
+            }
+
+        namespace = {
+            "re": __import__("re"),
+            "groq_request": groq_request,
+            "GITHUB_TOKEN": "configured-server-side",
+        }
+        exec(compile(module, str(source_path), "exec"), namespace)
+        result = asyncio.run(namespace["analyze_requirements"]("Створи Discord-бота"))
+
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["final_tz"], "")
+        self.assertIn("Не надсилайте", result["question"])
+        self.assertNotIn("token", result["question"].casefold())
