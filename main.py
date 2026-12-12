@@ -400,20 +400,40 @@ async def reconcile_render_creation_intents():
 
     try:
         repo = validate_github_repo(GITHUB_REPO)
-        async with db_pool.acquire() as connection:
-            pending = await connection.fetch(
-                """
-                SELECT order_id,
-                       payload->>'render_service_name' AS service_name,
-                       payload->>'project_branch' AS project_branch,
-                       payload->>'project_repo_path' AS root_dir
-                FROM grox_orders
-                WHERE payload->>'render_creation_state' IN ('REQUESTED', 'UNCERTAIN')
-                  AND COALESCE(payload->>'render_service_id', '') = ''
-                ORDER BY order_id
-                LIMIT 100
-                """
+        pending = []
+        last_order_id = 0
+        # Keyset pagination prevents an early block of unresolved orders from
+        # starving later recoverable orders. Bound the scan to 10,000 rows.
+        for pending_page in range(100):
+            async with db_pool.acquire() as connection:
+                batch = await connection.fetch(
+                    """
+                    SELECT order_id,
+                           payload->>'render_service_name' AS service_name,
+                           payload->>'project_branch' AS project_branch,
+                           payload->>'project_repo_path' AS root_dir
+                    FROM grox_orders
+                    WHERE order_id > $1
+                      AND payload->>'render_creation_state' IN ('REQUESTED', 'UNCERTAIN')
+                      AND COALESCE(payload->>'render_service_id', '') = ''
+                    ORDER BY order_id
+                    LIMIT 100
+                    """,
+                    last_order_id,
+                )
+            if not batch:
+                break
+            pending.extend(batch)
+            last_order_id = batch[-1]["order_id"]
+            if len(batch) < 100:
+                break
+        else:
+            print(
+                "[RENDER RECONCILIATION] Pending-order scan exceeded 10,000 rows; "
+                "no orders changed."
             )
+            return
+
         if not pending:
             return
 
