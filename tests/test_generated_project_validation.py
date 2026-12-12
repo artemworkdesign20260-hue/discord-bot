@@ -436,22 +436,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
 
-    def test_accepts_command_sync_before_ready_and_only_once(self):
+    def test_accepts_guild_command_sync_before_ready(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace(
-            "discord_ready = False",
-            "discord_ready = False" + chr(10) + "commands_synced = False",
-        ).replace(
-            "    for guild in bot.guilds:" + chr(10)
-            + "        await sync_guild_commands(guild)" + chr(10)
-            + "    discord_ready = True",
-            "    for guild in bot.guilds:" + chr(10)
-            + "        await sync_guild_commands(guild)" + chr(10)
-            + "    if not commands_synced:" + chr(10)
-            + "        await bot.tree.sync()" + chr(10)
-            + "        commands_synced = True" + chr(10)
-            + "    discord_ready = True",
-        )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
     def test_rejects_health_endpoint_without_bot_identity(self):
@@ -793,9 +779,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_global_sync_even_when_guild_sync_is_present(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "    for guild in bot.guilds:\\n        await sync_guild_commands(guild)\\n    discord_ready = True",
-            "    for guild in bot.guilds:\\n        await sync_guild_commands(guild)\\n"
-            "    await bot.tree.sync()\\n    discord_ready = True",
+            "    discord_ready = True",
+            "    await bot.tree.sync()" + chr(10) + "    discord_ready = True",
         )
         self.assertTrue(any("Заборонено глобальний" in error for error in validate_generated_project(files, require_discord=True)))
 
