@@ -97,6 +97,7 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertIn("render_creation_state", fields)
         self.assertIn("github_publish_state", fields)
         self.assertIn("workflow_stage", fields)
+        self.assertIn("thread_creation_state", fields)
 
     def test_github_publish_intent_is_saved_before_external_publish(self):
         body = self.function_source("build_and_deploy_software_bot")
@@ -115,6 +116,17 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         post_pos = body.index("await deploy_project_to_render(", intent_pos)
         self.assertLess(intent_pos, save_pos)
         self.assertLess(save_pos, post_pos)
+
+    def test_thread_creation_intent_is_saved_before_discord_api_call(self):
+        body = self.function_source("process_order")
+        intent_pos = body.index('order.thread_creation_state = "REQUESTED"')
+        save_pos = body.index('await save_order_stage(order, "thread_creation_requested")', intent_pos)
+        create_pos = body.index("create_order_thread_with_retry(message, order)", intent_pos)
+        self.assertLess(intent_pos, save_pos)
+        self.assertLess(save_pos, create_pos)
+        self.assertIn('order.thread_creation_state = "CREATED"', body)
+        self.assertIn('order.thread_creation_state = "UNCERTAIN"', body)
+        self.assertIn('order.thread_creation_state = "FAILED"', body)
 
     def test_workflow_stage_checkpoint_helper_persists_order_snapshot(self):
         helper = self.function_source("save_order_stage")
