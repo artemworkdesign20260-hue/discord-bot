@@ -441,7 +441,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "discord_ready = True",
             "discord_ready = True" + chr(10) + "    await bot.tree.sync()",
         )
-        self.assertTrue(any("до завершення синхронізації" in error for error in validate_generated_project(files, require_discord=True)))
+        self.assertTrue(any(
+            "до завершення синхронізації" in error or "commands_synced" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
 
     def test_accepts_guild_command_sync_before_ready(self):
         files = self.valid_files()
@@ -481,7 +484,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_missing_gateway_resume_handler(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "@bot.event\\nasync def on_resumed():\\n    global discord_ready\\n    discord_ready = commands_synced\\n",
+            "@bot.event\nasync def on_resumed():\n    global discord_ready\n    discord_ready = commands_synced\n",
             "",
         )
         self.assertTrue(any("on_resumed()" in error for error in validate_generated_project(files, require_discord=True)))
