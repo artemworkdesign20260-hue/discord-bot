@@ -24,6 +24,14 @@ class RenderReconciliationStartupTests(unittest.TestCase):
         self.assertNotIn('session.delete(', body)
         self.assertIn('find_matching_render_service(', body)
 
+    def test_pending_order_scan_uses_keyset_pagination_without_starvation(self):
+        body = self.function_source("reconcile_render_creation_intents")
+        self.assertIn("for pending_page in range(100):", body)
+        self.assertIn("WHERE order_id > $1", body)
+        self.assertIn("last_order_id = batch[-1][\"order_id\"]", body)
+        self.assertIn("LIMIT 100", body)
+        self.assertIn("no orders changed.", body)
+
     def test_reconciliation_follows_render_cursor_pagination(self):
         body = self.function_source("reconcile_render_creation_intents")
         self.assertIn('for page_number in range(20):', body)
