@@ -37,6 +37,20 @@ def normalize_discord_token(value: str | None) -> str | None:
     return normalized or None
 
 
+def requires_playwright_browser(files: dict[str, str]) -> bool:
+    """Detect an actual Playwright distribution in generated requirements."""
+    if not isinstance(files, dict):
+        return False
+    requirements = files.get("requirements.txt", "")
+    if not isinstance(requirements, str):
+        return False
+    for raw_line in requirements.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if re.match(r"^playwright(?:\s*(?:[<>=!~;\[]|$))", line, re.IGNORECASE):
+            return True
+    return False
+
+
 def validate_bot2_storage(is_bot2_service: bool, database_url: str | None) -> None:
     """Require a real PostgreSQL connection URL before deploying Bot 2."""
     if not is_bot2_service:
@@ -71,8 +85,11 @@ def build_render_service_payload(
     root_dir: str,
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
+    requires_playwright: bool = False,
 ) -> dict:
     """Build the exact Render API payload; reject unsafe paths and env keys."""
+    if not isinstance(requires_playwright, bool):
+        raise ValueError("requires_playwright має бути логічним значенням.")
     if not isinstance(service_name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,62}", service_name):
         raise ValueError("Некоректна назва Render-сервісу.")
     if not isinstance(owner_id, str) or not owner_id.strip():
@@ -149,7 +166,10 @@ def build_render_service_payload(
             "region": "frankfurt",
             "healthCheckPath": "/health" if is_bot2_service else "/",
             "envSpecificDetails": {
-                "buildCommand": "pip install -r requirements.txt",
+                "buildCommand": (
+                    "pip install -r requirements.txt && playwright install chromium"
+                    if requires_playwright else "pip install -r requirements.txt"
+                ),
                 "startCommand": "python main.py",
             },
         },
