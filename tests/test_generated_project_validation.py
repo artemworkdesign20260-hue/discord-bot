@@ -743,6 +743,31 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files["helpers.py"] = source
                 self.assertTrue(any("importlib" in error or "import_module" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_dunder_builtins_sys_modules_and_ctypes_escape_paths(self):
+        sources = (
+            "dangerous = getattr(__builtins__, '__import__')('os')\n",
+            "dangerous = globals()['__builtins__']['__import__']('os')\n",
+            "import sys as runtime\nruntime.modules['os'].system('echo unsafe')\n",
+            "import sys\nruntime = sys\nruntime.modules['os'].system('echo unsafe')\n",
+            "import sys\na = sys\nb = a\nb.modules['os'].system('echo unsafe')\n",
+            "import sys\n(runtime := sys).modules['os'].system('echo unsafe')\n",
+            "import sys\nsys.__dict__['modules']['os'].system('echo unsafe')\n",
+            "import sys\nsys.__getattribute__('modules')['os'].system('echo unsafe')\n",
+            "import sys\ngetattr(sys, '__dict__')['modules']['os'].system('echo unsafe')\n",
+            "import os\ncopy = os\ncopy.system('echo unsafe')\n",
+            "from sys import modules as loaded\nloaded['os'].system('echo unsafe')\n",
+            "import os\nos.__dict__['system']('echo unsafe')\n",
+            "import ctypes\nctypes.CDLL('libc.so.6').system(b'echo unsafe')\n",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(
+                    validate_generated_project(files, require_discord=True),
+                    "The AST validator must reject this dynamic execution escape path.",
+                )
+
     def test_rejects_dangerous_os_and_builtins_access_through_getattr(self):
         for source in (
             "import os as runtime\ngetattr(runtime, 'system')('echo unsafe')\n",
@@ -752,6 +777,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files = self.valid_files()
                 files["helpers.py"] = source
                 self.assertTrue(any("getattr" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_dangerous_function_aliases_and_getattr_aliases(self):
+        cases = (
+            ("import os\nrun = os.system\nrun('echo unsafe')\n", "os.system"),
+            ("import builtins\nrun = builtins.exec\nrun('print(1)')\n", "builtins.exec"),
+            ("import os\nlookup = getattr\nlookup(os, 'system')('echo unsafe')\n", "getattr"),
+            ("import builtins as runtime\nlookup = runtime.getattr\nlookup(runtime, 'exec')('print(1)')\n", "getattr"),
+            ("from builtins import getattr as lookup\nimport os\nlookup(os, 'system')('echo unsafe')\n", "getattr"),
+            ("import os\nname = 'system'\ngetattr(os, name)('echo unsafe')\n", "getattr"),
+        )
+        for source, expected_error in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(expected_error in error for error in errors), errors)
 
     def test_rejects_syntax_error_in_helper_module(self):
         files = self.valid_files()
