@@ -750,6 +750,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import sys as runtime\nruntime.modules['os'].system('echo unsafe')\n",
             "import sys\nruntime = sys\nruntime.modules['os'].system('echo unsafe')\n",
             "import sys\na = sys\nb = a\nb.modules['os'].system('echo unsafe')\n",
+            "import sys\n(runtime := sys).modules['os'].system('echo unsafe')\n",
             "import sys\nsys.__dict__['modules']['os'].system('echo unsafe')\n",
             "import sys\nsys.__getattribute__('modules')['os'].system('echo unsafe')\n",
             "import sys\ngetattr(sys, '__dict__')['modules']['os'].system('echo unsafe')\n",
