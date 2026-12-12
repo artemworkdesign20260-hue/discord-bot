@@ -5599,7 +5599,21 @@ async def build_and_deploy_software_bot(
 
     order.github_publish_state = "PUBLISHED"
     order.render_creation_state = "PREPARED"
-    await save_order(order)
+    try:
+        await save_order(order)
+    except Exception:
+        # GitHub is published, but Render has not been called and the token
+        # has not been deployed; releasing this reservation is safe.
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
     await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
