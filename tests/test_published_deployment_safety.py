@@ -78,5 +78,41 @@ class PublishedDeploymentSafetyTests(unittest.TestCase):
         self.assertEqual(len(release_calls), 1)
 
 
+    def test_pre_render_cancellation_releases_unused_token_reservation(self):
+        cancel_handlers = [
+            handler
+            for node in ast.walk(self.build)
+            if isinstance(node, ast.Try)
+            for handler in node.handlers
+            if isinstance(handler.type, ast.Name)
+            and handler.type.id == "CancelledError"
+        ]
+        release_calls = [
+            child
+            for handler in cancel_handlers
+            for statement in handler.body
+            for child in ast.walk(statement)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "release_token_before_render"
+        ]
+        self.assertGreaterEqual(
+            len(release_calls), 3,
+            "Publish, post-publish notification, and metadata-save cancellation must release the pre-Render reservation.",
+        )
+
+    def test_pre_render_reservation_release_helper_uses_order_token_pair(self):
+        helper = next(
+            node for node in self.build.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "release_token_before_render"
+        )
+        source = ast.unparse(helper)
+        self.assertIn("release_generated_discord_token", source)
+        self.assertIn("order.order_id", source)
+        self.assertIn("GENERATED_DISCORD_TOKEN", source)
+
+
+
 if __name__ == "__main__":
     unittest.main()
