@@ -73,7 +73,7 @@ class PublishedDeploymentSafetyTests(unittest.TestCase):
             for child in ast.walk(statement)
             if isinstance(child, ast.Call)
             and isinstance(child.func, ast.Name)
-            and child.func.id == "release_generated_discord_token"
+            and child.func.id == "release_token_before_render"
         ]
         self.assertEqual(len(release_calls), 1)
 
