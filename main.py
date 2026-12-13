@@ -2986,9 +2986,16 @@ def validate_generated_project(
                 ):
                     errors.append(f"У {filename} заборонено десеріалізацію через pickle.")
 
-                env_key = None
-                if node.args and isinstance(node.args[0], ast.Constant):
-                    env_key = node.args[0].value
+                env_key_node = node.args[0] if node.args else next(
+                    (keyword.value for keyword in node.keywords if keyword.arg == "key"),
+                    None,
+                )
+                env_key = (
+                    env_key_node.value
+                    if isinstance(env_key_node, ast.Constant)
+                    and isinstance(env_key_node.value, str)
+                    else None
+                )
                 is_getenv = (
                     isinstance(function, ast.Attribute)
                     and function.attr == "getenv"
