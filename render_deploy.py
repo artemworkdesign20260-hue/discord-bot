@@ -242,6 +242,41 @@ def requires_environment_api_key(files: dict[str, str], variable_name: str) -> b
                     elif alias.name == "environ":
                         environ_aliases.add(alias.asname or "environ")
 
+        # Resolve aliases such as env = os.environ, read_env = os.getenv,
+        # including chains (first = env; second = first).
+        alias_assignments = [
+            node for node in ast.walk(tree)
+            if isinstance(node, (ast.Assign, ast.AnnAssign))
+        ]
+        for _ in range(len(alias_assignments) + 1):
+            aliases_changed = False
+            for assignment in alias_assignments:
+                value = assignment.value
+                targets = (
+                    assignment.targets
+                    if isinstance(assignment, ast.Assign)
+                    else [assignment.target]
+                )
+                alias_kind = None
+                if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+                    if value.attr == "environ" and value.value.id in os_aliases:
+                        alias_kind = "environ"
+                    elif value.attr == "getenv" and value.value.id in os_aliases:
+                        alias_kind = "getenv"
+                elif isinstance(value, ast.Name):
+                    if value.id in environ_aliases:
+                        alias_kind = "environ"
+                    elif value.id in getenv_aliases:
+                        alias_kind = "getenv"
+                if alias_kind:
+                    target_set = environ_aliases if alias_kind == "environ" else getenv_aliases
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id not in target_set:
+                            target_set.add(target.id)
+                            aliases_changed = True
+            if not aliases_changed:
+                break
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 func = node.func
