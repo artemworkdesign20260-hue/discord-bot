@@ -5583,9 +5583,22 @@ async def build_and_deploy_software_bot(
 
     # A single Environment variable supplies the token for the current build.
     # Reserve its fingerprint durably before publishing or deploying anything.
-    token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-        order.order_id, GENERATED_DISCORD_TOKEN
-    )
+    try:
+        token_reserved, _token_fingerprint = await reserve_generated_discord_token(
+            order.order_id, GENERATED_DISCORD_TOKEN
+        )
+    except asyncio.CancelledError:
+        # The INSERT may have committed even if cancellation hid its response.
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
     if not token_reserved:
         await retry_discord_request(thread.send,
             "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
@@ -5608,7 +5621,11 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
 
-    await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
+    try:
+        await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
+    except asyncio.CancelledError:
+        await release_token_before_render()
+        raise
 
     try:
         async with GITHUB_WRITE_LOCK:
