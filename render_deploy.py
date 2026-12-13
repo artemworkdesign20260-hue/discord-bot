@@ -270,9 +270,12 @@ def requires_environment_api_key(files: dict[str, str], variable_name: str) -> b
                         )
                     )
                 )
-                if (is_getenv or is_environ_get) and node.args:
-                    first = node.args[0]
-                    if is_key_expression(first):
+                if is_getenv or is_environ_get:
+                    first = node.args[0] if node.args else next(
+                        (keyword.value for keyword in node.keywords if keyword.arg == "key"),
+                        None,
+                    )
+                    if first is not None and is_key_expression(first):
                         return True
             if isinstance(node, ast.Subscript):
                 value = node.value
