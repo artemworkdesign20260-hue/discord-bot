@@ -213,6 +213,33 @@ class RenderPayloadTests(unittest.TestCase):
             )
         }))
 
+    def test_detects_zai_key_reads_through_environment_object_aliases(self):
+        self.assertTrue(requires_zai_api_key({
+            "main.py": (
+                "import os\\n"
+                "env = os.environ\\n"
+                "key = env.get('ZAI_API_KEY')\\n"
+            )
+        }))
+        self.assertTrue(requires_zai_api_key({
+            "main.py": (
+                "import os\\n"
+                "first = os.environ\\n"
+                "second = first\\n"
+                "key = second['ZAI_API_KEY']\\n"
+            )
+        }))
+
+    def test_detects_zai_key_reads_through_getenv_function_alias(self):
+        self.assertTrue(requires_zai_api_key({
+            "main.py": (
+                "import os\\n"
+                "read_env = os.getenv\\n"
+                "get_secret = read_env\\n"
+                "key = get_secret('ZAI_API_KEY')\\n"
+            )
+        }))
+
     def test_does_not_require_zai_key_for_readme_or_comment(self):
         self.assertFalse(requires_zai_api_key({
             "README.md": "Set ZAI_API_KEY if needed",
