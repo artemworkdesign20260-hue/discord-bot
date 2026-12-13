@@ -826,6 +826,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("секрет" in error and ".env" in error for error in validate_generated_project(files, require_discord=True)))
 
 
+    def test_accepts_discord_token_read_through_environment_alias(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'token = os.getenv("DISCORD_TOKEN")',
+            'env = os.environ\ntoken = env["DISCORD_TOKEN"]',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("не читає токен із DISCORD_TOKEN" in error for error in errors))
+
+    def test_accepts_discord_token_read_with_keyword_argument(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'token = os.getenv("DISCORD_TOKEN")',
+            'token = os.getenv(key="DISCORD_TOKEN")',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("не читає токен із DISCORD_TOKEN" in error for error in errors))
+
     def test_rejects_gateway_start_with_a_different_token(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
