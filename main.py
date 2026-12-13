@@ -5596,6 +5596,18 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    async def release_token_before_render():
+        """A cancelled pre-Render workflow cannot have started a bot."""
+        try:
+            await release_generated_discord_token(
+                order.order_id, GENERATED_DISCORD_TOKEN
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
     try:
@@ -5619,20 +5631,17 @@ async def build_and_deploy_software_bot(
                     create_branch_if_missing=True,
                     base_branch=GITHUB_BRANCH,
                 )
+    except asyncio.CancelledError:
+        # GitHub publication may be interrupted, but Render has not been called.
+        # Releasing this reservation cannot start a second Discord Gateway session.
+        await release_token_before_render()
+        raise
     except Exception as error:
         print(
             f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
             "project was not sent to Render."
         )
-        try:
-            await release_generated_discord_token(
-                order.order_id, GENERATED_DISCORD_TOKEN
-            )
-        except Exception as release_error:
-            print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
-            )
+        await release_token_before_render()
         await retry_discord_request(thread.send,
             "❌ **Не вдалося цілісно опублікувати проєкт у GitHub.**\n\n"
             "Я не створював Render-сервіс. Перевір GitHub та повтори спробу "
@@ -5650,18 +5659,14 @@ async def build_and_deploy_software_bot(
     order.render_service_name = service_name
     try:
         await save_order(order)
+    except asyncio.CancelledError:
+        # Persisting the GitHub metadata was interrupted before any Render call.
+        await release_token_before_render()
+        raise
     except Exception:
         # GitHub contains code only at this point; Render has not been called,
         # so no second Gateway session can exist. Release the token reservation.
-        try:
-            await release_generated_discord_token(
-                order.order_id, GENERATED_DISCORD_TOKEN
-            )
-        except Exception as release_error:
-            print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
-            )
+        await release_token_before_render()
         raise
     await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
