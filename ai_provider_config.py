@@ -16,7 +16,7 @@ def resolve_ai_provider_settings(env):
                 f"Only {ZAI_FREE_MODEL} is allowed for the free Z.ai configuration."
             )
     else:
-        model = str(env.get("GROQ_MODEL", "llama-3.3-70b-versatile")).strip()
+        model = str(env.get("GROQ_MODEL", "openai/gpt-oss-120b")).strip()
         if not model:
             raise ValueError("GROQ_MODEL must not be empty.")
 
