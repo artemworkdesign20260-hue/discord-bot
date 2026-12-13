@@ -137,5 +137,30 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
             for node in ast.walk(initializer)
         ))
 
+    async def test_main_database_startup_does_not_create_runtime_tables(self):
+        main_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(main_path.read_text(encoding="utf-8"))
+        initializer = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "initialize_database"
+        )
+        sql_literals = [
+            node.value
+            for node in ast.walk(initializer)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+        sql = "\\n".join(sql_literals).upper()
+        self.assertNotIn("CREATE TABLE", sql)
+        self.assertIn("GROX_ORDERS", sql)
+        self.assertIn("GROX_DISCORD_TOKEN_RESERVATIONS", sql)
+
+    def test_owner_migration_revokes_runtime_schema_create(self):
+        migration_path = Path(__file__).resolve().parents[1] / "migrations" / "001_grox_database.sql"
+        migration = migration_path.read_text(encoding="utf-8").upper()
+        self.assertIn("GRANT USAGE ON SCHEMA PUBLIC TO GROX_RUNTIME", migration)
+        self.assertIn("REVOKE CREATE ON SCHEMA PUBLIC FROM GROX_RUNTIME", migration)
+        self.assertNotIn("GRANT USAGE, CREATE ON SCHEMA PUBLIC", migration)
+
 if __name__ == "__main__":
     unittest.main()
