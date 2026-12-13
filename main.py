@@ -5246,6 +5246,7 @@ async def deploy_project_to_render(
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
     project_branch: str | None = None,
+    on_creation_request_started=None,
 ):
     if not RENDER_API_KEY:
         raise RenderServiceCreationError(
@@ -5403,6 +5404,8 @@ async def deploy_project_to_render(
                 ) from error
 
         try:
+            if callable(on_creation_request_started):
+                on_creation_request_started()
             async with session.post(
                 f"{api_url}/services",
                 headers=headers,
@@ -5714,6 +5717,12 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
+    render_creation_started = False
+
+    def mark_render_creation_started():
+        nonlocal render_creation_started
+        render_creation_started = True
+
     try:
         render_info = await deploy_project_to_render(
             service_name,
@@ -5721,7 +5730,19 @@ async def build_and_deploy_software_bot(
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
+            on_creation_request_started=mark_render_creation_started,
         )
+    except asyncio.CancelledError:
+        if not render_creation_started:
+            # Cancellation occurred during owner/service lookup or validation;
+            # the POST was not issued, so no Render service can be running.
+            await release_token_before_render()
+        else:
+            print(
+                "[RENDER CREATE CANCELLED] POST may have reached Render; "
+                "Discord token reservation retained for reconciliation."
+            )
+        raise
     except RenderServiceCreationError as error:
         if not error.creation_uncertain:
             try:
