@@ -191,6 +191,83 @@ def normalize_render_service_response(data, service_name: str) -> dict:
     }
 
 
+def _normalize_github_repository(value: str) -> str | None:
+    """Normalize GitHub HTTPS/SSH repository URLs to owner/name."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    if value.startswith("git@github.com:"):
+        path = value.split(":", 1)[1]
+    else:
+        parsed = urlsplit(value if "://" in value else "https://github.com/" + value)
+        if parsed.hostname and parsed.hostname.lower() != "github.com":
+            return None
+        path = parsed.path.lstrip("/")
+    path = path.removesuffix(".git").strip("/")
+    parts = path.split("/")
+    if len(parts) != 2 or not all(parts):
+        return None
+    return "/".join(part.casefold() for part in parts)
+
+
+def find_existing_render_service(
+    data,
+    *,
+    service_name: str,
+    owner_id: str,
+    repo: str,
+    branch: str,
+    root_dir: str,
+) -> dict | None:
+    """Find one exact service and verify its ownership and source configuration.
+
+    Render's list endpoint wraps each service as {"service": ..., "cursor": ...}.
+    A same-name service with different configuration is a conflict, never a match.
+    """
+    if isinstance(data, list):
+        records = data
+    elif isinstance(data, dict):
+        records = data.get("services") or data.get("items") or []
+        if not records and ("service" in data or "id" in data):
+            records = [data]
+    else:
+        raise RuntimeError("Render service list has an unexpected response shape.")
+
+    if not isinstance(records, list):
+        raise RuntimeError("Render service list has an unexpected response shape.")
+
+    named = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        service = record.get("service", record)
+        if isinstance(service, dict) and service.get("name") == service_name:
+            named.append(service)
+
+    if not named:
+        return None
+    if len(named) != 1:
+        raise RuntimeError("Multiple Render services use the expected service name.")
+
+    service = named[0]
+    expected_repo = _normalize_github_repository(repo)
+    actual_repo = _normalize_github_repository(service.get("repo"))
+    if (
+        not isinstance(service.get("id"), str)
+        or not service.get("id").strip()
+        or service.get("ownerId") != owner_id
+        or service.get("type") != "web_service"
+        or actual_repo is None
+        or actual_repo != expected_repo
+        or service.get("branch") != branch
+        or service.get("rootDir") != root_dir
+    ):
+        raise RuntimeError(
+            "A Render service with this name exists, but its owner or source configuration differs."
+        )
+    return service
+
+
 
 def requires_environment_api_key(files: dict[str, str], variable_name: str) -> bool:
     """Detect Python reads of a named API-key environment variable."""
