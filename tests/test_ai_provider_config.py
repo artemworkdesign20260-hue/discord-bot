@@ -9,13 +9,13 @@ from ai_provider_config import (
 
 
 class AIProviderSettingsTests(unittest.TestCase):
-    def test_defaults_to_groq_even_when_zai_key_is_present(self):
+    def test_defaults_to_zai_when_provider_is_not_explicitly_set(self):
         provider, model = resolve_ai_provider_settings({
             "ZAI_API_KEY": "present",
             "GROQ_MODEL": "groq-test-model",
         })
-        self.assertEqual(provider, "groq")
-        self.assertEqual(model, "groq-test-model")
+        self.assertEqual(provider, "zai")
+        self.assertEqual(model, ZAI_FREE_MODEL)
 
     def test_selects_zai_only_when_explicitly_requested(self):
         provider, model = resolve_ai_provider_settings({
