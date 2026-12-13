@@ -251,10 +251,10 @@ class RenderPayloadTests(unittest.TestCase):
 
     def test_detects_zai_key_reads_through_getattr_aliases(self):
         for source in (
-            "import os\\nget_env = getattr(os, 'getenv')\\nkey = get_env('ZAI_API_KEY')\\n",
-            "import os\\nlookup = getattr\\nget_env = lookup(os, 'getenv')\\nkey = get_env('ZAI_API_KEY')\\n",
-            "import os\\nread = getattr(os.environ, 'get')\\nkey = read('ZAI_API_KEY')\\n",
-            "import os\\nfrom builtins import getattr as lookup\\nread = lookup(os, 'getenv')\\nkey = read('ZAI_API_KEY')\\n",
+            "import os\nget_env = getattr(os, 'getenv')\nkey = get_env('ZAI_API_KEY')\n",
+            "import os\nlookup = getattr\nget_env = lookup(os, 'getenv')\nkey = get_env('ZAI_API_KEY')\n",
+            "import os\nread = getattr(os.environ, 'get')\nkey = read('ZAI_API_KEY')\n",
+            "import os\nfrom builtins import getattr as lookup\nread = lookup(os, 'getenv')\nkey = read('ZAI_API_KEY')\n",
         ):
             with self.subTest(source=source):
                 self.assertTrue(requires_zai_api_key({"main.py": source}))
