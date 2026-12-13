@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
+from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,\n                        parse_retry_delay_seconds, provider_retry_delay_hint)
 from ai_provider_config import (
     resolve_ai_provider_settings,
     build_chat_completion_request,
@@ -987,14 +987,14 @@ async def _groq_request_unlocked(
                             r"\1[REDACTED]",
                             error_message,
                         )
-                        if is_groq_tpm_limit_error(response.status, error_message) or response.status == 429:
-                            retry_delay_hint = (
-                                parse_retry_delay_seconds(response.headers.get("retry-after"))
-                                or parse_retry_delay_seconds(
-                                    response.headers.get("x-ratelimit-reset-tokens")
-                                )
-                                or 60
-                            )
+                        retry_delay_hint = provider_retry_delay_hint(
+                            response.headers,
+                            provider,
+                            response.status,
+                            is_tpm_limit=is_groq_tpm_limit_error(
+                                response.status, error_message
+                            ),
+                        )
                         raise RuntimeError(
                             f"{provider_name} API HTTP {response.status}: {error_message[:500]}"
                         )
