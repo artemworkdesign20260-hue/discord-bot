@@ -63,3 +63,16 @@ def build_chat_completion_request(provider, model, prompt, max_output_tokens, ap
         token_field: token_limit,
     }
     return endpoint, headers, payload
+
+
+def is_retryable_provider_status(provider, status):
+    """Return whether retrying the same request is appropriate for a provider."""
+    provider = str(provider).strip().lower()
+    if provider not in {"zai", "groq"}:
+        return False
+    if isinstance(status, bool) or not isinstance(status, int):
+        return False
+    # An oversized Z.ai request will remain oversized if retried unchanged.
+    if provider == "zai" and status == 413:
+        return False
+    return status in {408, 413, 425, 429, 500, 502, 503, 504}
