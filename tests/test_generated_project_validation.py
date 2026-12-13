@@ -792,6 +792,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
         self.assertTrue(any("GITHUB_TOKEN" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_protected_secret_reads_using_keyword_arguments(self):
+        for expression in (
+            'os.getenv(key="GITHUB_TOKEN")',
+            'os.environ.get(key="RENDER_API_KEY")',
+        ):
+            with self.subTest(expression=expression):
+                files = self.valid_files()
+                files["helpers.py"] = "import os\\nkey = " + expression + "\\n"
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("захищену змінну" in error for error in errors))
+
     def test_rejects_hardcoded_groq_key_pattern(self):
         files = self.valid_files()
         files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
