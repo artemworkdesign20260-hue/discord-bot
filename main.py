@@ -6336,10 +6336,7 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
     headers = getattr(response, "headers", {}) or {}
     retry_after = headers.get("Retry-After") or headers.get("retry-after")
 
-    try:
-        header_delay = max(0, int(float(retry_after))) if retry_after else 0
-    except (TypeError, ValueError):
-        header_delay = 0
+    header_delay = parse_retry_delay_seconds(retry_after)
 
     error_text = str(error).casefold()
     is_cloudflare_1015 = (
@@ -6352,7 +6349,13 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
         delay = max(header_delay, min(3600, 1800 * (2 ** min(attempt - 1, 1))))
         reason = "Cloudflare 1015 — довга пауза, щоб не посилювати блокування"
     elif getattr(error, "status", None) == 429 or "429" in error_text:
-        delay = max(header_delay, min(900, 60 * (2 ** min(attempt - 1, 4))))
+        # Discord's Retry-After is authoritative when supplied. Do not force
+        # a 60-second fallback over a short bucket reset such as 0.5 seconds.
+        delay = (
+            header_delay
+            if header_delay is not None
+            else min(900, 60 * (2 ** min(attempt - 1, 4)))
+        )
         reason = "Discord HTTP 429 — дотримуюся обмеження запитів"
     elif getattr(error, "status", None) in (401, 403):
         delay = max(header_delay, 3600)
