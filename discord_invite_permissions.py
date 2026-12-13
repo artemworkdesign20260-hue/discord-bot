@@ -131,6 +131,18 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
                 ):
                     thread_variables.add(argument.arg)
 
+    # Recognize direct imports too (including aliases), not only discord.Embed
+    # and discord.File attribute access.
+    embed_names = {"Embed"}
+    file_names = {"File"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "discord":
+            for alias in node.names:
+                if alias.name == "Embed":
+                    embed_names.add(alias.asname or alias.name)
+                elif alias.name == "File":
+                    file_names.add(alias.asname or alias.name)
+
     permission_names = set(BASE_PERMISSION_NAMES)
 
     for node in ast.walk(tree):
@@ -207,6 +219,11 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
             permission_names.add("embed_links")
         if isinstance(node, ast.Attribute) and node.attr == "File":
             permission_names.add("attach_files")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in embed_names:
+                permission_names.add("embed_links")
+            if node.func.id in file_names:
+                permission_names.add("attach_files")
         if (
             isinstance(node, ast.Attribute)
             and node.attr in PERMISSION_BITS
