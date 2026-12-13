@@ -7,7 +7,7 @@ GROQ_API_BASE_URL = "https://api.groq.com/openai/v1"
 
 def resolve_ai_provider_settings(env):
     """Return a validated provider and model without silently switching providers."""
-    provider = str(env.get("AI_PROVIDER", "groq")).strip().lower()
+    provider = str(env.get("AI_PROVIDER", "zai")).strip().lower()
     if provider not in {"zai", "groq"}:
         raise ValueError("AI_PROVIDER must be 'zai' or 'groq'.")
 
