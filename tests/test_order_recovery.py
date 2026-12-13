@@ -35,6 +35,18 @@ class OrderInterruptionMetadataTests(unittest.TestCase):
         self.assertTrue(mark_order_interrupted(order, "x" * 200))
         self.assertEqual(len(order.error_stage), 120)
 
+    def test_prefers_durable_processing_stage_over_generic_task_stage(self):
+        order = SimpleNamespace(
+            status="IN_PROGRESS",
+            processing_stage="render_create",
+        )
+
+        self.assertTrue(mark_order_interrupted(order, "software_bot_build_and_deploy"))
+
+        self.assertEqual(order.error_stage, "render_create")
+        self.assertEqual(order.processing_stage, "render_create")
+
+
 
 if __name__ == "__main__":
     unittest.main()
