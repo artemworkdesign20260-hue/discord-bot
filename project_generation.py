@@ -249,16 +249,16 @@ os.getenv("DISCORD_TOKEN").
             result = await groq_request(current_prompt, max_output_tokens=3000,
                                         return_metadata=True)
         except Exception as error:
-            # groq_request() already performs bounded provider/network retries.
+            # The shared provider request function already performs bounded retries.
             # Repeating the same failed API call up to ten more times here can
             # multiply TPM/rate-limit pressure without changing the prompt.
             raise RuntimeError(
-                "Groq не зміг згенерувати main.py після вбудованих повторних спроб. "
+                "AI-провайдер не зміг згенерувати main.py після вбудованих повторних спроб. "
                 "Проєкт не опубліковано."
             ) from error
         source = _extract_python(result.get("content", ""))
 
-        # A length finish is recoverable: ask Groq for the missing suffix in
+        # A length finish is recoverable: ask the selected AI provider for the missing suffix in
         # bounded chunks instead of discarding the entire generated project.
         continuation_round = 0
         max_continuations = 4
@@ -282,15 +282,15 @@ os.getenv("DISCORD_TOKEN").
                     return_metadata=True,
                 )
             except Exception as error:
-                # The shared Groq client has already exhausted its bounded
+                # The shared AI client has already exhausted its bounded
                 # retries; do not silently start another full generation loop.
                 raise RuntimeError(
-                    "Groq не зміг продовжити обрізаний main.py після "
+                    "AI-провайдер не зміг продовжити обрізаний main.py після "
                     "вбудованих повторних спроб. Проєкт не опубліковано."
                 ) from error
             continuation = (result.get("content") or "").strip()
             if not continuation:
-                errors = ["Groq не повернув продовження обрізаного main.py."]
+                errors = ["AI-провайдер не повернув продовження обрізаного main.py."]
                 break
             # Strip accidental Markdown fences without stripping Python lines.
             continuation_lines = continuation.splitlines()
@@ -302,7 +302,7 @@ os.getenv("DISCORD_TOKEN").
 
         if result.get("finish_reason") == "length":
             errors = [
-                "Groq продовжував обрізати main.py після "
+                "AI-провайдер продовжував обрізати main.py після "
                 f"{max_continuations} додаткових фрагментів."
             ]
             continue
