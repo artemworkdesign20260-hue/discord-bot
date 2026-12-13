@@ -1,6 +1,10 @@
 import unittest
 
-from ai_provider_config import ZAI_FREE_MODEL, resolve_ai_provider_settings
+from ai_provider_config import (
+    ZAI_FREE_MODEL,
+    build_chat_completion_request,
+    resolve_ai_provider_settings,
+)
 
 
 class AIProviderSettingsTests(unittest.TestCase):
@@ -37,6 +41,38 @@ class AIProviderSettingsTests(unittest.TestCase):
     def test_rejects_unknown_provider(self):
         with self.assertRaises(ValueError):
             resolve_ai_provider_settings({"AI_PROVIDER": "other"})
+
+
+class AIProviderRequestTests(unittest.TestCase):
+    def test_zai_request_uses_free_model_endpoint_and_max_tokens(self):
+        endpoint, headers, payload = build_chat_completion_request(
+            "zai", ZAI_FREE_MODEL, "hello", 128, "test-secret"
+        )
+        self.assertEqual(endpoint, "https://api.z.ai/api/paas/v4/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer test-secret")
+        self.assertEqual(payload["model"], ZAI_FREE_MODEL)
+        self.assertEqual(payload["max_tokens"], 256)
+        self.assertNotIn("max_completion_tokens", payload)
+
+    def test_groq_request_keeps_groq_endpoint_and_token_field(self):
+        endpoint, _, payload = build_chat_completion_request(
+            "groq", "openai/gpt-oss-120b", "hello", 512, "test-secret"
+        )
+        self.assertEqual(endpoint, "https://api.groq.com/openai/v1/chat/completions")
+        self.assertEqual(payload["max_completion_tokens"], 512)
+        self.assertNotIn("max_tokens", payload)
+
+    def test_zai_rejects_paid_or_unknown_model(self):
+        with self.assertRaises(ValueError):
+            build_chat_completion_request(
+                "zai", "some-other-model", "hello", 512, "test-secret"
+            )
+
+    def test_request_rejects_missing_secret_or_prompt(self):
+        with self.assertRaises(ValueError):
+            build_chat_completion_request("zai", ZAI_FREE_MODEL, "hello", 512, "")
+        with self.assertRaises(ValueError):
+            build_chat_completion_request("zai", ZAI_FREE_MODEL, " ", 512, "test-secret")
 
 
 if __name__ == "__main__":
