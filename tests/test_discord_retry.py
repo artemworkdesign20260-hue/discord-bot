@@ -37,7 +37,7 @@ class FakeHTTPError(Exception):
 class DiscordRetryDelayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.retry_delay = load_discord_retry_delay()
+        cls.retry_delay = staticmethod(load_discord_retry_delay())
 
     def test_429_honors_fractional_retry_after_header(self):
         error = FakeHTTPError(429, {"Retry-After": "0.5"})
