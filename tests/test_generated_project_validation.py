@@ -708,6 +708,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = "import os\nos.popen('id')\n"
         self.assertTrue(any("os.popen()" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_os_process_function_assigned_to_alias(self):
+        for source in (
+            "import os\\nrun_command = os.system\\nrun_command('id')\\n",
+            "import os as runtime\\nfirst = runtime.popen\\nlaunch = first\\nlaunch('id')\\n",
+            "import os\\nruntime = os\\nrun_command = runtime.system\\nrun_command('id')\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any(
+                    "імпортованої функції запуску процесів" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
+    def test_rejects_builtin_code_execution_function_assigned_to_alias(self):
+        for source in (
+            "import builtins\\nrun_code = builtins.exec\\nrun_code('print(1)')\\n",
+            "import builtins as runtime\\nfirst = runtime.eval\\nsecond = first\\nsecond('1 + 1')\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any(
+                    "імпортованої функції виконання коду" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_os_process_function_imported_as_alias(self):
         files = self.valid_files()
         files["helpers.py"] = "from os import system as run_command\nrun_command('id')\n"
