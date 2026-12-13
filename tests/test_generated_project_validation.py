@@ -803,6 +803,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("захищену змінну" in error for error in errors))
 
+    def test_rejects_protected_secret_reads_through_environment_aliases(self):
+        for source in (
+            'import os\nenv = os.environ\nkey = env["GITHUB_TOKEN"]\n',
+            'import os\nread_env = os.getenv\nkey = read_env("RENDER_API_KEY")\n',
+            'import os\nfirst = os.environ\nsecond = first\nkey = second.get("GITHUB_TOKEN")\n',
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("захищену змінну" in error for error in errors))
+
     def test_rejects_hardcoded_groq_key_pattern(self):
         files = self.valid_files()
         files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
