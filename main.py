@@ -954,6 +954,7 @@ async def _groq_request_unlocked(
 
     for attempt in range(1, total_attempts + 1):
         retry_delay_hint = None
+        groq_413_reduced = False
         try:
             # Count every retry attempt: failed/413 requests can still consume
             # provider-side rate budget. Leave the configured reserve for other usage.
@@ -1071,14 +1072,22 @@ async def _groq_request_unlocked(
                 else:
                     reduced = int(payload["max_completion_tokens"] * 0.65)
 
+                previous_limit = payload["max_completion_tokens"]
                 payload["max_completion_tokens"] = max(
                     GROQ_MIN_COMPLETION_TOKENS,
-                    min(payload["max_completion_tokens"] - 1, reduced),
+                    min(previous_limit - 1, reduced),
                 )
-                print(
-                    "[GROQ] HTTP 413: reduced max_completion_tokens to "
-                    f"{payload['max_completion_tokens']} and will retry."
-                )
+                groq_413_reduced = payload["max_completion_tokens"] < previous_limit
+                if groq_413_reduced:
+                    print(
+                        "[GROQ] HTTP 413: reduced max_completion_tokens to "
+                        f"{payload['max_completion_tokens']} and will retry."
+                    )
+                else:
+                    print(
+                        "[GROQ] HTTP 413: output budget is already at its minimum; "
+                        "the unchanged request will not be retried."
+                    )
 
             # asyncio.TimeoutError and aiohttp network errors often have an
             # EMPTY message, so the text check below cannot recognise them.
@@ -1093,6 +1102,8 @@ async def _groq_request_unlocked(
                 # the identical payload cannot fix it. Groq keeps its separate
                 # TPM-aware 413 reduction logic above.
                 temporary = is_retryable_provider_status(provider, http_status)
+                if not is_zai and http_status == 413 and not groq_413_reduced:
+                    temporary = False
             else:
                 temporary = isinstance(
                     error,
