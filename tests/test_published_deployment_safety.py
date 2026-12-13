@@ -116,5 +116,67 @@ class PublishedDeploymentSafetyTests(unittest.TestCase):
 
 
 
+    def test_project_identifiers_are_saved_before_github_publish(self):
+        publish_call = next(
+            node for node in ast.walk(self.build)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "publish_files_atomically"
+        )
+        stage_assignment = next(
+            node for node in ast.walk(self.build)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "order"
+                and target.attr == "processing_stage"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Constant)
+            and node.value.value == "github_publish"
+        )
+        self.assertLess(stage_assignment.lineno, publish_call.lineno)
+        self.assertTrue(any(
+            isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "save_order"
+            and node.lineno < publish_call.lineno
+            for node in ast.walk(self.build)
+        ))
+
+    def test_render_creation_stage_is_saved_before_render_api_call(self):
+        render_call = next(
+            node for node in ast.walk(self.build)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "deploy_project_to_render"
+        )
+        stage_assignment = next(
+            node for node in ast.walk(self.build)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "order"
+                and target.attr == "processing_stage"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Constant)
+            and node.value.value == "render_create"
+        )
+        self.assertLess(stage_assignment.lineno, render_call.lineno)
+        self.assertTrue(any(
+            isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "save_order"
+            and stage_assignment.lineno < node.lineno < render_call.lineno
+            for node in ast.walk(self.build)
+        ))
+
+
+
 if __name__ == "__main__":
     unittest.main()
