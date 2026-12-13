@@ -1194,8 +1194,8 @@ FINAL_TZ: ...
 Якщо READY: YES — QUESTION залиш порожнім.
 """
 
-    # Keep the first response metadata so a length-truncated answer can be
-    # continued instead of being discarded by groq_request().
+    # Keep response metadata so any provider's length-truncated answer can be
+    # continued instead of being discarded by the shared request function.
     generation = await groq_request(
         prompt,
         max_output_tokens=3000,
@@ -1203,7 +1203,7 @@ FINAL_TZ: ...
     )
     result = generation["content"]
 
-    # Continue only when Groq explicitly reports finish_reason="length".
+    # Continue only when the selected AI provider reports finish_reason="length".
     # Each continuation receives the accumulated text and must return only
     # the missing suffix, preventing the requirements stage from losing the
     # already generated specification or restarting the order.
@@ -1237,13 +1237,13 @@ FINAL_TZ: ...
         continuation = generation.get("content", "")
         if not isinstance(continuation, str) or not continuation.strip():
             raise RuntimeError(
-                "Groq не повернув продовження обрізаного технічного завдання."
+                "AI-провайдер не повернув продовження обрізаного технічного завдання."
             )
         result += continuation
 
     if generation.get("finish_reason") == "length":
         raise RuntimeError(
-            "Groq продовжував обрізати технічне завдання після "
+            "AI-провайдер продовжував обрізати технічне завдання після "
             f"{max_continuations} додаткових спроб; неповний результат відхилено."
         )
 
