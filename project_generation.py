@@ -266,6 +266,7 @@ os.getenv("DISCORD_TOKEN").
         # bounded chunks instead of discarding the entire generated project.
         continuation_round = 0
         max_continuations = 4
+        continuation_failed = False
         while result.get("finish_reason") == "length" and continuation_round < max_continuations:
             continuation_round += 1
             previous_tail = source[-5000:]
@@ -295,6 +296,7 @@ os.getenv("DISCORD_TOKEN").
             continuation = (result.get("content") or "").strip()
             if not continuation:
                 errors = ["AI-провайдер не повернув продовження обрізаного main.py."]
+                continuation_failed = True
                 break
             # Strip accidental Markdown fences without stripping Python lines.
             continuation_lines = continuation.splitlines()
@@ -310,7 +312,7 @@ os.getenv("DISCORD_TOKEN").
                 f"{max_continuations} додаткових фрагментів."
             ]
             continue
-        if errors and errors[0] == "AI-провайдер не повернув продовження обрізаного main.py.":
+        if continuation_failed:
             continue
         try:
             ast.parse(source, filename="main.py")
