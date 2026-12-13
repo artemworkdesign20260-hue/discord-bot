@@ -92,7 +92,18 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             and isinstance(node.func, ast.Name)
             and node.func.id == "on_render_service_may_exist"
         )
+        callback_calls = sorted(
+            (
+                node for node in ast.walk(self.deploy)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "on_render_service_may_exist"
+            ),
+            key=lambda node: node.lineno,
+        )
+        self.assertEqual(len(callback_calls), 2)
         self.assertLess(callback_call.lineno, post_call.lineno)
+        self.assertLess(callback_calls[-1].lineno, post_call.lineno)
 
     def test_render_preflight_cancellation_releases_token_but_post_cancellation_retains_it(self):
         source = ast.unparse(self.build_function())
