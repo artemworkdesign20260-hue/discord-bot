@@ -309,6 +309,7 @@ class Order:
 
     status: str = "WAITING_TZ"
     interrupted_from_status: str | None = None
+    processing_stage: str | None = None
 
     # Safe diagnostic metadata for future failed orders (no raw exception text).
     error_type: str | None = None
