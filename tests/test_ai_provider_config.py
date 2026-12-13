@@ -3,6 +3,7 @@ import unittest
 from ai_provider_config import (
     ZAI_FREE_MODEL,
     build_chat_completion_request,
+    is_retryable_provider_status,
     resolve_ai_provider_settings,
 )
 
@@ -73,6 +74,15 @@ class AIProviderRequestTests(unittest.TestCase):
             build_chat_completion_request("zai", ZAI_FREE_MODEL, "hello", 512, "")
         with self.assertRaises(ValueError):
             build_chat_completion_request("zai", ZAI_FREE_MODEL, " ", 512, "test-secret")
+
+    def test_zai_413_is_not_retried_but_transient_errors_are(self):
+        self.assertFalse(is_retryable_provider_status("zai", 413))
+        for status in (408, 425, 429, 500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.assertTrue(is_retryable_provider_status("zai", status))
+
+    def test_groq_keeps_its_tpm_413_retry_path(self):
+        self.assertTrue(is_retryable_provider_status("groq", 413))
 
 
 if __name__ == "__main__":
