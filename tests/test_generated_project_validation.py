@@ -641,6 +641,48 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("intents.message_content" in error for error in errors))
 
+    def test_rejects_member_events_without_members_intent(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            "@bot.event\\nasync def on_member_join(member):\\n    print(member.id)\\n\\nasync def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("intents.members" in error for error in errors))
+
+    def test_accepts_member_events_when_members_intent_is_enabled(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()",
+            "intents = discord.Intents.default()\\nintents.members = True",
+        ).replace(
+            "async def main():",
+            "@bot.event\\nasync def on_member_join(member):\\n    print(member.id)\\n\\nasync def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("intents.members" in error for error in errors))
+
+    def test_rejects_presence_events_without_presences_intent(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            "@bot.event\\nasync def on_presence_update(before, after):\\n    print(after.status)\\n\\nasync def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("intents.presences" in error for error in errors))
+
+    def test_accepts_presence_events_when_presences_intent_is_enabled(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()",
+            "intents = discord.Intents.default()\\nintents.presences = True",
+        ).replace(
+            "async def main():",
+            "@bot.event\\nasync def on_presence_update(before, after):\\n    print(after.status)\\n\\nasync def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("intents.presences" in error for error in errors))
+
     def test_rejects_syntax_error(self):
         files = self.valid_files()
         files["main.py"] = "def broken(:\n"
