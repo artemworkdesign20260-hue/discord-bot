@@ -5625,6 +5625,21 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
 
+    # Persist deterministic identifiers before the external GitHub write.
+    # A restart can then inspect this exact branch/service name without guessing.
+    order.project_repo_path = root_dir
+    order.project_branch = project_branch
+    order.render_service_name = service_name
+    order.processing_stage = "github_publish"
+    try:
+        await save_order(order)
+    except asyncio.CancelledError:
+        await release_token_before_render()
+        raise
+    except Exception:
+        await release_token_before_render()
+        raise
+
     try:
         await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
     except asyncio.CancelledError:
@@ -5679,20 +5694,29 @@ async def build_and_deploy_software_bot(
         await release_token_before_render()
         raise
 
-    order.project_repo_path = root_dir
-    order.project_branch = project_branch
-    order.render_service_name = service_name
+    order.processing_stage = "github_published"
     try:
         await save_order(order)
     except asyncio.CancelledError:
-        # Persisting the GitHub metadata was interrupted before any Render call.
+        # Render has not been called; only the GitHub branch exists.
         await release_token_before_render()
         raise
     except Exception:
-        # GitHub contains code only at this point; Render has not been called,
-        # so no second Gateway session can exist. Release the token reservation.
         await release_token_before_render()
         raise
+
+    # This durable checkpoint makes a crash before Render POST distinguishable
+    # from a crash after the request may have reached Render.
+    order.processing_stage = "render_create"
+    try:
+        await save_order(order)
+    except asyncio.CancelledError:
+        await release_token_before_render()
+        raise
+    except Exception:
+        await release_token_before_render()
+        raise
+
     try:
         await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
     except asyncio.CancelledError:
@@ -5764,6 +5788,10 @@ async def build_and_deploy_software_bot(
 
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
+    order.processing_stage = "render_created"
+    await save_order(order)
+
+    order.processing_stage = "service_health_check"
     await save_order(order)
 
     if bot2:
