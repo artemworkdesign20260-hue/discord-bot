@@ -645,7 +645,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "async def main():",
-            "@bot.event\\nasync def on_member_join(member):\\n    print(member.id)\\n\\nasync def main():",
+            "@bot.event\nasync def on_member_join(member):\n    print(member.id)\n\nasync def main():",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("intents.members" in error for error in errors))
@@ -654,10 +654,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "intents = discord.Intents.default()",
-            "intents = discord.Intents.default()\\nintents.members = True",
+            "intents = discord.Intents.default()\nintents.members = True",
         ).replace(
             "async def main():",
-            "@bot.event\\nasync def on_member_join(member):\\n    print(member.id)\\n\\nasync def main():",
+            "@bot.event\nasync def on_member_join(member):\n    print(member.id)\n\nasync def main():",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("intents.members" in error for error in errors))
@@ -666,7 +666,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "async def main():",
-            "@bot.event\\nasync def on_presence_update(before, after):\\n    print(after.status)\\n\\nasync def main():",
+            "@bot.event\nasync def on_presence_update(before, after):\n    print(after.status)\n\nasync def main():",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("intents.presences" in error for error in errors))
@@ -675,10 +675,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "intents = discord.Intents.default()",
-            "intents = discord.Intents.default()\\nintents.presences = True",
+            "intents = discord.Intents.default()\nintents.presences = True",
         ).replace(
             "async def main():",
-            "@bot.event\\nasync def on_presence_update(before, after):\\n    print(after.status)\\n\\nasync def main():",
+            "@bot.event\nasync def on_presence_update(before, after):\n    print(after.status)\n\nasync def main():",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("intents.presences" in error for error in errors))
