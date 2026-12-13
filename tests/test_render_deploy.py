@@ -230,6 +230,15 @@ class RenderPayloadTests(unittest.TestCase):
             )
         }))
 
+    def test_detects_zai_key_reads_through_os_module_alias(self):
+        self.assertTrue(requires_zai_api_key({
+            "main.py": (
+                "import os\n"
+                "runtime = os\n"
+                "key = runtime.getenv('ZAI_API_KEY')\n"
+            )
+        }))
+
     def test_detects_zai_key_reads_through_getenv_function_alias(self):
         self.assertTrue(requires_zai_api_key({
             "main.py": (
