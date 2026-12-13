@@ -1,0 +1,76 @@
+name: Z.ai live API smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zai-smoke-test:
+    name: Verify Z.ai GLM-4.7-Flash API
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call Z.ai without exposing the API key
+        env:
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          api_key = os.environ.get("ZAI_API_KEY")
+          if not api_key:
+              raise SystemExit(
+                  "Missing GitHub Actions secret ZAI_API_KEY. "
+                  "Add it in repository Settings > Secrets and variables > Actions."
+              )
+
+          payload = json.dumps({
+              "model": "glm-4.7-flash",
+              "messages": [
+                  {"role": "user", "content": "Reply with exactly: GROX_ZAI_OK"}
+              ],
+              "max_tokens": 256,
+              "stream": False,
+          }).encode("utf-8")
+
+          request = urllib.request.Request(
+              "https://api.z.ai/api/paas/v4/chat/completions",
+              data=payload,
+              headers={
+                  "Authorization": f"Bearer {api_key}",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=45) as response:
+                  status = response.status
+                  result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as error:
+              # Never print the response body: it may contain provider diagnostics.
+              raise SystemExit(f"Z.ai returned HTTP {error.code}. Check key, model access, and quota.")
+          except urllib.error.URLError as error:
+              raise SystemExit(f"Could not reach Z.ai: {type(error.reason).__name__}.")
+          except TimeoutError:
+              raise SystemExit("Z.ai request timed out.")
+
+          choices = result.get("choices")
+          if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+              raise SystemExit("Z.ai response did not contain a valid choices list.")
+
+          message = choices[0].get("message")
+          answer = message.get("content") if isinstance(message, dict) else None
+          if not isinstance(answer, str) or not answer.strip():
+              raise SystemExit("Z.ai returned an empty response.")
+
+          usage = result.get("usage")
+          total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else "unknown"
+          print(f"Z.ai API smoke test passed (HTTP {status}, model glm-4.7-flash, total_tokens={total_tokens}).")
+          print("The API key was not printed or written to the workflow output.")
+          PY
