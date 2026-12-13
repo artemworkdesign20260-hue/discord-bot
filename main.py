@@ -6346,7 +6346,7 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
     )
 
     if is_cloudflare_1015:
-        delay = max(header_delay, min(3600, 1800 * (2 ** min(attempt - 1, 1))))
+        delay = max(header_delay or 0, min(3600, 1800 * (2 ** min(attempt - 1, 1))))
         reason = "Cloudflare 1015 — довга пауза, щоб не посилювати блокування"
     elif getattr(error, "status", None) == 429 or "429" in error_text:
         # Discord's Retry-After is authoritative when supplied. Do not force
@@ -6358,10 +6358,10 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
         )
         reason = "Discord HTTP 429 — дотримуюся обмеження запитів"
     elif getattr(error, "status", None) in (401, 403):
-        delay = max(header_delay, 3600)
+        delay = max(header_delay or 0, 3600)
         reason = "Discord відхилив авторизацію/доступ — довга пауза"
     else:
-        delay = max(header_delay, min(300, 15 * (2 ** min(attempt - 1, 4))))
+        delay = max(header_delay or 0, min(300, 15 * (2 ** min(attempt - 1, 4))))
         reason = "тимчасова помилка підключення Discord"
 
     return delay, reason
