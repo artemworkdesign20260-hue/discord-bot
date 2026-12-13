@@ -43,6 +43,8 @@ DISCORD_TOKEN = normalize_discord_token(os.getenv("DISCORD_TOKEN"))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 ZAI_API_KEY = os.getenv("ZAI_API_KEY")
 ZAI_MODEL = os.getenv("ZAI_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
+if ZAI_MODEL != "glm-4.7-flash":
+    raise RuntimeError("Для безкоштовного режиму Z.ai дозволена лише модель glm-4.7-flash.")
 ZAI_API_BASE_URL = os.getenv("ZAI_API_BASE_URL", "https://api.z.ai/api/paas/v4").rstrip("/")
 AI_PROVIDER = os.getenv("AI_PROVIDER", "zai" if ZAI_API_KEY else "groq").strip().lower()
 VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
@@ -984,7 +986,7 @@ async def _groq_request_unlocked(
                             r"\1[REDACTED]",
                             error_message,
                         )
-                        if is_groq_tpm_limit_error(response.status, error_message):
+                        if is_groq_tpm_limit_error(response.status, error_message) or response.status == 429:
                             retry_delay_hint = (
                                 parse_retry_delay_seconds(response.headers.get("retry-after"))
                                 or parse_retry_delay_seconds(
