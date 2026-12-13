@@ -997,11 +997,11 @@ async def _groq_request_unlocked(
                         )
 
                     if not isinstance(data, dict):
-                        raise RuntimeError("{provider_name} API повернув JSON неочікуваного формату.")
+                        raise RuntimeError(f"{provider_name} API повернув JSON неочікуваного формату.")
 
                     choices = data.get("choices")
                     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-                        raise RuntimeError("{provider_name} API не повернув список choices у відповіді.")
+                        raise RuntimeError(f"{provider_name} API не повернув список choices у відповіді.")
 
                     response_choice = choices[0]
                     response_message = response_choice.get("message")
@@ -1011,12 +1011,12 @@ async def _groq_request_unlocked(
                         else None
                     )
                     if not isinstance(content, str) or not content.strip():
-                        raise RuntimeError("{provider_name} повернув порожню або некоректну відповідь.")
+                        raise RuntimeError(f"{provider_name} повернув порожню або некоректну відповідь.")
 
                     usage = data.get("usage")
                     if isinstance(usage, dict):
                         print(
-                            "[GROQ] Usage: "
+                            "f"[{provider_name}] Usage: "
                             f"prompt={usage.get('prompt_tokens', 'unknown')} "
                             f"completion={usage.get('completion_tokens', 'unknown')} "
                             f"total={usage.get('total_tokens', 'unknown')}"
@@ -1024,7 +1024,7 @@ async def _groq_request_unlocked(
                     finish_reason = response_choice.get("finish_reason")
                     if finish_reason == "length":
                         print(
-                            "[GROQ] WARNING: response reached the output token limit; "
+                            f"[{provider_name}] WARNING: response reached the output token limit; "
                             "the generated content may be incomplete."
                         )
                         # Callers that do not explicitly handle response metadata
@@ -1032,7 +1032,7 @@ async def _groq_request_unlocked(
                         # requirement analysis, website fixes, and chat replies).
                         if not return_metadata:
                             raise RuntimeError(
-                                "Groq обрізав відповідь за лімітом токенів; "
+                                " "Відповідь обрізана за лімітом токенів; "
                                 "неповний результат відхилено."
                             )
 
@@ -1110,7 +1110,7 @@ async def _groq_request_unlocked(
             if retry_delay_hint is not None:
                 delay = max(delay, float(retry_delay_hint))
             delay = min(120, delay)
-            print(f"[GROQ] Тимчасова помилка. Повтор через {delay:.1f}s...")
+            print(f"[{provider_name}] Тимчасова помилка. Повтор через {delay:.1f}s...")
             await asyncio.sleep(delay)
 
     last_error_detail = (
