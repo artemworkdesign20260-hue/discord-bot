@@ -54,6 +54,16 @@ class PlatformDetectionTests(unittest.TestCase):
             "Discord",
         )
 
+    def test_platform_mentions_negated_after_the_name(self):
+        self.assertEqual(
+            detect_bot_platform("Створи Discord-бота, Telegram не додавай."),
+            "Discord",
+        )
+        self.assertEqual(
+            detect_bot_platform("Create a Discord bot; do not add Telegram."),
+            "Discord",
+        )
+
     def test_telegram_only_request_is_not_misclassified(self):
         self.assertEqual(
             detect_bot_platform("Створи Telegram-бота."),
