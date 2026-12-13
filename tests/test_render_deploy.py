@@ -356,3 +356,22 @@ class RenderResponseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadinessMessageTests(unittest.TestCase):
+    def test_readiness_message_does_not_claim_independent_bot_identity(self):
+        from pathlib import Path
+
+        source = (
+            Path(__file__).resolve().parents[1] / "main.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "health endpoint підтверджує bot_id",
+            source,
+        )
+        self.assertNotIn(
+            "ідентичність бота підтверджена",
+            source,
+        )
+
+
