@@ -830,7 +830,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             'await bot.start(os.getenv("DISCORD_TOKEN"))',
-            '    env = os.environ\n    token = env["DISCORD_TOKEN"]\n    await bot.start(token)',
+            'env = os.environ\n    token = env["DISCORD_TOKEN"]\n    await bot.start(token)',
         )
         self.assertIn('env = os.environ', files["main.py"])
         self.assertIn('await bot.start(token)', files["main.py"])
