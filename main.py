@@ -43,10 +43,9 @@ DISCORD_TOKEN = normalize_discord_token(os.getenv("DISCORD_TOKEN"))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 ZAI_API_KEY = os.getenv("ZAI_API_KEY")
 ZAI_MODEL = os.getenv("ZAI_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
-if ZAI_MODEL != "glm-4.7-flash":
-    raise RuntimeError("Для безкоштовного режиму Z.ai дозволена лише модель glm-4.7-flash.")
-ZAI_API_BASE_URL = os.getenv("ZAI_API_BASE_URL", "https://api.z.ai/api/paas/v4").rstrip("/")
-AI_PROVIDER = os.getenv("AI_PROVIDER", "zai" if ZAI_API_KEY else "groq").strip().lower()
+ZAI_API_BASE_URL = "https://api.z.ai/api/paas/v4"
+# Keep Groq as the safe default until Z.ai passes a live smoke test.
+AI_PROVIDER = os.getenv("AI_PROVIDER", "groq").strip().lower()
 VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 
 # Optional GitHub/Render integration for generated Discord bots.
@@ -197,9 +196,10 @@ MAX_ACTIVE_ORDERS_PER_USER = parse_int_setting(os.getenv("MAX_ACTIVE_ORDERS_PER_
 # CHECK ENVIRONMENT
 # ============================================================
 
+provider_key_variable = "ZAI_API_KEY" if AI_PROVIDER == "zai" else "GROQ_API_KEY"
 required_variables = {
     "DISCORD_TOKEN": DISCORD_TOKEN,
-    "AI_PROVIDER_KEY": (ZAI_API_KEY if AI_PROVIDER == "zai" else GROQ_API_KEY),
+    provider_key_variable: (ZAI_API_KEY if AI_PROVIDER == "zai" else GROQ_API_KEY),
     "CLIENT_CHANNEL_ID": CLIENT_CHANNEL_ID,
     "GROX_OWNER_ID": GROX_OWNER_ID,
     "GROX_DATABASE_URL": GROX_DATABASE_URL,
@@ -239,6 +239,8 @@ except ValueError:
 
 if AI_PROVIDER not in {"zai", "groq"}:
     raise RuntimeError("AI_PROVIDER повинен бути zai або groq.")
+if AI_PROVIDER == "zai" and ZAI_MODEL != "glm-4.7-flash":
+    raise RuntimeError("Для безкоштовного режиму Z.ai дозволена лише модель glm-4.7-flash.")
 if AI_PROVIDER == "zai" and not ZAI_API_KEY:
     raise RuntimeError("Для AI_PROVIDER=zai потрібна Environment Variable: ZAI_API_KEY")
 if AI_PROVIDER == "groq" and not GROQ_API_KEY:
