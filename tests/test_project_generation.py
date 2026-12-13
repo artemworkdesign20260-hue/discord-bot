@@ -31,6 +31,14 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(required=required):
                 self.assertIn(required.casefold(), readme.casefold())
 
+    def test_readme_documents_zai_key_when_generated_code_uses_it(self):
+        readme = _readme(
+            "discord.py==2.7.1\\n",
+            source='ZAI_API_KEY = os.getenv("ZAI_API_KEY")',
+        )
+        self.assertIn("ZAI_API_KEY", readme)
+        self.assertIn("Z.ai", readme)
+
     def test_bot2_readme_uses_health_endpoint_instead_of_root(self):
         readme = _readme("discord.py==2.7.1\\n", bot2=True)
         self.assertIn("GET /health повертає", readme)
