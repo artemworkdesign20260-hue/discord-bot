@@ -179,9 +179,9 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_continuation_discards_candidate_and_restarts_generation(self):
         valid_source = (
-            "import discord\\n"
-            "from discord.ext import commands\\n"
-            "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
+            "import discord" + chr(10)
+            + "from discord.ext import commands" + chr(10)
+            + "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
         )
         responses = [
             {"content": valid_source, "finish_reason": "length"},
