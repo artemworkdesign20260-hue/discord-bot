@@ -1,6 +1,7 @@
 import unittest
 
-from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,\n                        parse_retry_delay_seconds, provider_retry_delay_hint)
+from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
+                        parse_retry_delay_seconds, provider_retry_delay_hint)
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
