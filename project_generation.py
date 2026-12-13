@@ -79,6 +79,10 @@ def _readme(requirements, *, bot2=False, source=""):
         env_lines.append(
             "- GROQ_API_KEY — потрібний лише якщо згенерований код використовує Groq."
         )
+    if "ZAI_API_KEY" in source:
+        env_lines.append(
+            "- ZAI_API_KEY — потрібний лише якщо згенерований код використовує Z.ai."
+        )
     health_path = "/health" if bot2 else "/"
     bot2_section = ""
     if bot2:
