@@ -257,5 +257,63 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "POST"])
 
 
+    async def test_recovers_when_branch_creation_succeeded_but_response_was_lost(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(500, {"message": "response lost after create"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+        ])
+        result = await publish_files_atomically(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            "generated-projects/order_1_ab12cd",
+            "generated/order_1_ab12cd",
+            {"main.py": "print('ok')"},
+            "publish isolated project",
+            create_branch_if_missing=True,
+            base_branch="main",
+        )
+
+        self.assertEqual(result["commit"], "commit-new")
+        self.assertTrue(result["branch_created"])
+        self.assertEqual([call[0] for call in session.calls],
+                         ["GET", "GET", "GET", "POST", "POST", "POST", "GET"])
+
+    async def test_does_not_claim_success_when_branch_ref_points_elsewhere(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(500, {"message": "create outcome uncertain"}),
+            FakeResponse(200, {"object": {"sha": "different-commit"}}),
+        ])
+        with self.assertRaises(RuntimeError):
+            await publish_files_atomically(
+                session,
+                "https://api.github.com",
+                {"Authorization": "Bearer test"},
+                "owner/repo",
+                "generated-projects/order_1_ab12cd",
+                "generated/order_1_ab12cd",
+                {"main.py": "print('ok')"},
+                "publish isolated project",
+                create_branch_if_missing=True,
+                base_branch="main",
+            )
+
+
+
 if __name__ == "__main__":
     unittest.main()
