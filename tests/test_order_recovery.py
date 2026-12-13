@@ -72,5 +72,73 @@ class StartupRecoveryPersistenceTests(unittest.TestCase):
 
 
 
+    def test_startup_releases_only_reservations_from_pre_render_stages(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        initialize = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "initialize_database"
+        )
+        cleanup_sql = next(
+            node.value
+            for node in ast.walk(initialize)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "DELETE FROM grox_discord_token_reservations" in node.value
+        )
+        self.assertIn("orders.status = 'INTERRUPTED'", cleanup_sql)
+        self.assertIn("orders.payload->>'error_type' = 'ProcessInterrupted'", cleanup_sql)
+        for stage in (
+            "token_reserving",
+            "token_reserved",
+            "github_publish",
+            "github_published",
+        ):
+            self.assertIn(f"'{stage}'", cleanup_sql)
+        self.assertNotIn("'render_create'", cleanup_sql)
+        self.assertNotIn("'render_created'", cleanup_sql)
+
+    def test_token_reservation_has_durable_pre_and_post_insert_checkpoints(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        build = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "build_and_deploy_software_bot"
+        )
+        reserve = next(
+            node for node in ast.walk(build)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "reserve_generated_discord_token"
+        )
+        stages = [
+            node for node in ast.walk(build)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "order"
+                and target.attr == "processing_stage"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Constant)
+        ]
+        before = [
+            node for node in stages
+            if node.value.value == "token_reserving"
+        ]
+        after = [
+            node for node in stages
+            if node.value.value == "token_reserved"
+        ]
+        self.assertEqual(len(before), 1)
+        self.assertEqual(len(after), 1)
+        self.assertLess(before[0].lineno, reserve.lineno)
+        self.assertGreater(after[0].lineno, reserve.lineno)
+
+
+
 if __name__ == "__main__":
     unittest.main()
