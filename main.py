@@ -412,12 +412,32 @@ async def initialize_database():
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
             """
         )
+        # These stages are guaranteed to precede every GitHub/Render side effect.
+        # Release only reservations tied to orders interrupted at those stages.
+        released_reservations = await connection.execute(
+            """
+            DELETE FROM grox_discord_token_reservations AS reservations
+            USING grox_orders AS orders
+            WHERE reservations.order_id = orders.order_id
+              AND orders.status = 'INTERRUPTED'
+              AND orders.payload->>'error_type' = 'ProcessInterrupted'
+              AND orders.payload->>'processing_stage' IN (
+                  'token_reserving',
+                  'token_reserved',
+                  'github_publish',
+                  'github_published'
+              )
+            """
+        )
 
     interrupted = int(interrupted_result.rsplit(" ", 1)[-1])
+    released = int(released_reservations.rsplit(" ", 1)[-1])
+
 
     print(
         f"[DATABASE] Neon connected; found {restored} saved order(s); "
-        f"marked {interrupted} interrupted order(s)."
+        f"marked {interrupted} interrupted order(s); "
+        f"released {released} pre-Render token reservation(s)."
     )
 
 
@@ -5587,6 +5607,12 @@ async def build_and_deploy_software_bot(
     service_name = f"grox-order-{order.order_id}-{suffix}"
     project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
 
+    # Persist a pre-reservation checkpoint. If the process is killed while
+    # inserting the fingerprint, startup can safely release this order's
+    # reservation because no GitHub or Render operation has begun.
+    order.processing_stage = "token_reserving"
+    await save_order(order)
+
     # A single Environment variable supplies the token for the current build.
     # Reserve its fingerprint durably before publishing or deploying anything.
     try:
@@ -5626,6 +5652,17 @@ async def build_and_deploy_software_bot(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
                 "reservation retained for manual review."
             )
+
+    # The reservation is now durable, but no external side effect has started.
+    order.processing_stage = "token_reserved"
+    try:
+        await save_order(order)
+    except asyncio.CancelledError:
+        await release_token_before_render()
+        raise
+    except Exception:
+        await release_token_before_render()
+        raise
 
     # Persist deterministic identifiers before the external GitHub write.
     # A restart can then inspect this exact branch/service name without guessing.
