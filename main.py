@@ -22,7 +22,7 @@ from ai_provider_config import (
     is_retryable_provider_status,
 )
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -5244,6 +5244,18 @@ async def build_and_deploy_software_bot(
             )
             return False
 
+    # A generated project must never inherit Grox's own Z.ai credential.
+    generated_zai_key = None
+    if requires_zai_api_key(files):
+        generated_zai_key = os.getenv("GROX_BUILDER_ZAI_API_KEY")
+        if not generated_zai_key:
+            await retry_discord_request(thread.send,
+                "🔒 **Проєкт запитує ZAI_API_KEY, але окремий ключ для створених ботів не налаштований.**\n\n"
+                "Я зупинив створення до публікації. Ключ самого Grox не передаватиму іншому проєкту. "
+                "За потреби налаштуй окремий GROX_BUILDER_ZAI_API_KEY у Render Environment."
+            )
+            return False
+
     # Prepare the isolated project branch before reserving a token. A bad
     # branch prefix must never consume a one-time token reservation.
     suffix = uuid.uuid4().hex[:6]
@@ -5336,6 +5348,9 @@ async def build_and_deploy_software_bot(
 
     if generated_groq_key:
         render_env["GROQ_API_KEY"] = generated_groq_key
+
+    if generated_zai_key:
+        render_env["ZAI_API_KEY"] = generated_zai_key
 
     if generated_platform == "Discord":
         render_env["DISCORD_TOKEN"] = GENERATED_DISCORD_TOKEN
