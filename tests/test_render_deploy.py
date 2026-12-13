@@ -187,28 +187,28 @@ class RenderPayloadTests(unittest.TestCase):
 
     def test_requires_zai_key_when_python_reads_it(self):
         self.assertTrue(requires_zai_api_key({
-            "main.py": 'import os\\nkey = os.getenv("ZAI_API_KEY")'
+            "main.py": 'import os\nkey = os.getenv("ZAI_API_KEY")'
         }))
         self.assertTrue(requires_zai_api_key({
-            "main.py": 'import os\\nkey = os.environ.get("ZAI_API_KEY")'
+            "main.py": 'import os\nkey = os.environ.get("ZAI_API_KEY")'
         }))
         self.assertTrue(requires_zai_api_key({
-            "main.py": 'import os\\nkey = os.environ["ZAI_API_KEY"]'
+            "main.py": 'import os\nkey = os.environ["ZAI_API_KEY"]'
         }))
 
     def test_detects_zai_key_reads_through_aliases(self):
         self.assertTrue(requires_zai_api_key({
             "main.py": (
-                "from os import getenv as read_env\\n"
-                "KEY_NAME = 'ZAI_API_KEY'\\n"
-                "key = read_env(KEY_NAME)\\n"
+                "from os import getenv as read_env\n"
+                "KEY_NAME = 'ZAI_API_KEY'\n"
+                "key = read_env(KEY_NAME)\n"
             )
         }))
 
     def test_does_not_require_zai_key_for_readme_or_comment(self):
         self.assertFalse(requires_zai_api_key({
             "README.md": "Set ZAI_API_KEY if needed",
-            "main.py": "# ZAI_API_KEY\\nprint('hello')",
+            "main.py": "# ZAI_API_KEY\nprint('hello')",
         }))
 
     def test_requires_groq_key_when_python_reads_it(self):
