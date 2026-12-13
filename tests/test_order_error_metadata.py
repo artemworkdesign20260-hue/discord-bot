@@ -48,9 +48,12 @@ class OrderErrorMetadataTests(unittest.TestCase):
         )
         body = ast.get_source_segment(source, process_order)
         error_transitions = body.count('order.status = "ERROR"')
+        interrupted_transitions = body.count('order.status = "INTERRUPTED"')
         self.assertGreater(error_transitions, 0)
-        self.assertEqual(body.count("order.error_type ="), error_transitions)
-        self.assertEqual(body.count("order.error_stage ="), error_transitions)
+        self.assertGreater(interrupted_transitions, 0)
+        recorded_transitions = error_transitions + interrupted_transitions
+        self.assertEqual(body.count("order.error_type ="), recorded_transitions)
+        self.assertEqual(body.count("order.error_stage ="), recorded_transitions)
 
     def test_unsupported_platform_is_not_mislabeled_as_runtime_error(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
