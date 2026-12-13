@@ -3264,10 +3264,46 @@ def validate_generated_project(
                             elif alias.name == "environ":
                                 token_environ_aliases.add(alias.asname or "environ")
 
+                token_alias_assignments = [
+                    candidate for candidate in ast.walk(discord_tree)
+                    if isinstance(candidate, (ast.Assign, ast.AnnAssign))
+                ]
+                for _ in range(len(token_alias_assignments) + 1):
+                    aliases_changed = False
+                    for assignment in token_alias_assignments:
+                        value = assignment.value
+                        targets = (
+                            assignment.targets
+                            if isinstance(assignment, ast.Assign)
+                            else [assignment.target]
+                        )
+                        alias_kind = None
+                        if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+                            if value.attr == "environ" and value.value.id in token_os_aliases:
+                                alias_kind = "environ"
+                            elif value.attr == "getenv" and value.value.id in token_os_aliases:
+                                alias_kind = "getenv"
+                        elif isinstance(value, ast.Name):
+                            if value.id in token_environ_aliases:
+                                alias_kind = "environ"
+                            elif value.id in token_getenv_aliases:
+                                alias_kind = "getenv"
+                        if alias_kind:
+                            target_set = token_environ_aliases if alias_kind == "environ" else token_getenv_aliases
+                            for target in targets:
+                                if isinstance(target, ast.Name) and target.id not in target_set:
+                                    target_set.add(target.id)
+                                    aliases_changed = True
+                    if not aliases_changed:
+                        break
+
                 def is_discord_token_lookup(node):
-                    if isinstance(node, ast.Call) and node.args:
+                    if isinstance(node, ast.Call):
                         function = node.func
-                        first = node.args[0]
+                        first = node.args[0] if node.args else next(
+                            (keyword.value for keyword in node.keywords if keyword.arg == "key"),
+                            None,
+                        )
                         is_getenv = (
                             isinstance(function, ast.Attribute)
                             and function.attr == "getenv"
