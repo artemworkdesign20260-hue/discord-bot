@@ -2896,6 +2896,42 @@ def validate_generated_project(
                     if alias.name in dangerous_process_call_names:
                         dangerous_process_aliases.add(alias.asname or alias.name)
 
+        # Track common aliases such as env = os.environ and read_env = os.getenv.
+        # Iterate to a fixed point so simple alias chains are covered as well.
+        assignment_nodes = [
+            node for node in ast.walk(tree)
+            if isinstance(node, (ast.Assign, ast.AnnAssign))
+        ]
+        for _ in range(len(assignment_nodes) + 1):
+            aliases_changed = False
+            for assignment in assignment_nodes:
+                value = assignment.value
+                targets = (
+                    assignment.targets
+                    if isinstance(assignment, ast.Assign)
+                    else [assignment.target]
+                )
+                alias_kind = None
+                if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+                    if value.attr == "environ" and value.value.id in os_aliases:
+                        alias_kind = "environ"
+                    elif value.attr == "getenv" and value.value.id in os_aliases:
+                        alias_kind = "getenv"
+                elif isinstance(value, ast.Name):
+                    if value.id in environ_aliases:
+                        alias_kind = "environ"
+                    elif value.id in getenv_aliases:
+                        alias_kind = "getenv"
+                if alias_kind:
+                    target_names = [target.id for target in targets if isinstance(target, ast.Name)]
+                    target_set = environ_aliases if alias_kind == "environ" else getenv_aliases
+                    for target_name in target_names:
+                        if target_name not in target_set:
+                            target_set.add(target_name)
+                            aliases_changed = True
+            if not aliases_changed:
+                break
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
