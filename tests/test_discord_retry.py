@@ -62,5 +62,83 @@ class DiscordRetryDelayTests(unittest.TestCase):
         self.assertEqual(self.retry_delay(error, 1)[0], 4000)
 
 
+
+class FakeThread:
+    id = 987654321
+
+
+class FakeMessage:
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    async def create_thread(self, **kwargs):
+        self.calls += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def load_create_order_thread_with_retry(sleep_calls):
+    tree = ast.parse(MAIN_SOURCE.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "create_order_thread_with_retry"
+    )
+    function.returns = None
+    for arg in function.args.args + function.args.kwonlyargs:
+        arg.annotation = None
+    for arg in (function.args.vararg, function.args.kwarg):
+        if arg is not None:
+            arg.annotation = None
+    namespace = {
+        "discord": __import__("types").SimpleNamespace(HTTPException=FakeHTTPError),
+        "asyncio": __import__("types").SimpleNamespace(sleep=fake_sleep_factory(sleep_calls)),
+        "discord_retry_delay": load_discord_retry_delay(),
+        "print": lambda *args, **kwargs: None,
+    }
+    module = ast.Module(body=[function], type_ignores=[])
+    exec(compile(module, str(MAIN_SOURCE), "exec"), namespace)
+    return namespace["create_order_thread_with_retry"]
+
+
+def fake_sleep_factory(sleep_calls):
+    async def fake_sleep(delay):
+        sleep_calls.append(delay)
+    return fake_sleep
+
+
+class DiscordThreadRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_429_retries_then_returns_created_thread(self):
+        sleep_calls = []
+        retry = load_create_order_thread_with_retry(sleep_calls)
+        thread = FakeThread()
+        message = FakeMessage([
+            FakeHTTPError(429, {"Retry-After": "0.5"}),
+            thread,
+        ])
+        order = __import__("types").SimpleNamespace(order_id=42)
+
+        result = await retry(message, order)
+
+        self.assertIs(result, thread)
+        self.assertEqual(message.calls, 2)
+        self.assertEqual(sleep_calls, [1])
+
+    async def test_non_429_http_error_is_not_retried(self):
+        sleep_calls = []
+        retry = load_create_order_thread_with_retry(sleep_calls)
+        message = FakeMessage([FakeHTTPError(403)])
+        order = __import__("types").SimpleNamespace(order_id=43)
+
+        with self.assertRaises(FakeHTTPError):
+            await retry(message, order)
+
+        self.assertEqual(message.calls, 1)
+        self.assertEqual(sleep_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
