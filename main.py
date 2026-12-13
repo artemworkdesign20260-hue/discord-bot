@@ -15,7 +15,8 @@ from urllib.parse import quote
 
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,\n                        parse_retry_delay_seconds, provider_retry_delay_hint)
+from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
+                        parse_retry_delay_seconds, provider_retry_delay_hint)
 from ai_provider_config import (
     resolve_ai_provider_settings,
     build_chat_completion_request,
