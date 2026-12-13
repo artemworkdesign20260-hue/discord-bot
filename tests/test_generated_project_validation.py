@@ -786,6 +786,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         for source in (
             "import os as runtime\ngetattr(runtime, 'system')('echo unsafe')\n",
             "import builtins as runtime\ngetattr(runtime, 'exec')('print(1)')\n",
+            "import os as runtime\nname = 'system'\ngetattr(runtime, name)('echo unsafe')\n",
+            "import os as runtime\nlookup = getattr\nlookup(runtime, 'system')('echo unsafe')\n",
+            "import builtins as runtime\nfrom builtins import getattr as lookup\nlookup(runtime, 'exec')('print(1)')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
