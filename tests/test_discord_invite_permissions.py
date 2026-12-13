@@ -38,8 +38,8 @@ embed = discord.Embed(title="Info")
 
     def test_direct_embed_import_and_alias_get_embed_links(self):
         for source in (
-            "from discord import Embed\\nembed = Embed(title='Info')\\n",
-            "from discord import Embed as RichEmbed\\nembed = RichEmbed(title='Info')\\n",
+            "from discord import Embed\nembed = Embed(title='Info')\n",
+            "from discord import Embed as RichEmbed\nembed = RichEmbed(title='Info')\n",
         ):
             with self.subTest(source=source):
                 permissions = infer_invite_permissions({"main.py": source})
@@ -47,8 +47,8 @@ embed = discord.Embed(title="Info")
 
     def test_direct_file_import_and_alias_get_attach_files(self):
         for source in (
-            "from discord import File\\nfile = File('report.txt')\\n",
-            "from discord import File as Upload\\nfile = Upload('report.txt')\\n",
+            "from discord import File\nfile = File('report.txt')\n",
+            "from discord import File as Upload\nfile = Upload('report.txt')\n",
         ):
             with self.subTest(source=source):
                 permissions = infer_invite_permissions({"main.py": source})
