@@ -829,18 +829,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_discord_token_read_through_environment_alias(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'token = os.getenv("DISCORD_TOKEN")',
-            'env = os.environ\ntoken = env["DISCORD_TOKEN"]',
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'env = os.environ\ntoken = env["DISCORD_TOKEN"]\n    await bot.start(token)',
         )
+        self.assertIn('env = os.environ', files["main.py"])
+        self.assertIn('await bot.start(token)', files["main.py"])
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("не читає токен із DISCORD_TOKEN" in error for error in errors))
+        self.assertFalse(any("саме з DISCORD_TOKEN" in error for error in errors))
 
     def test_accepts_discord_token_read_with_keyword_argument(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'token = os.getenv("DISCORD_TOKEN")',
-            'token = os.getenv(key="DISCORD_TOKEN")',
+            'await bot.start(os.getenv("DISCORD_TOKEN"))',
+            'await bot.start(os.getenv(key="DISCORD_TOKEN"))',
         )
+        self.assertIn('os.getenv(key="DISCORD_TOKEN")', files["main.py"])
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("не читає токен із DISCORD_TOKEN" in error for error in errors))
 
