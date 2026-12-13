@@ -40,8 +40,10 @@ SELECT setval(
     true
 );
 
--- The runtime uses CREATE TABLE IF NOT EXISTS during startup.
-GRANT USAGE, CREATE ON SCHEMA public TO grox_runtime;
+-- Runtime only needs to resolve and access the explicitly granted objects.
+-- Remove any legacy CREATE grant left by earlier versions of this migration.
+GRANT USAGE ON SCHEMA public TO grox_runtime;
+REVOKE CREATE ON SCHEMA public FROM grox_runtime;
 
 -- Future objects created by the database owner receive no automatic
 -- privileges for the runtime role. Grant only the exact permissions needed
