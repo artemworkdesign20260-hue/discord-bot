@@ -10,13 +10,13 @@ def _has_positive_platform_mention(task: str, aliases: tuple[str, ...]) -> bool:
         r"\bне\b|\bбез\b|\bне\s+потріб\w*\b|\bне\s+використов\w*\b)"
     )
     negative_suffix = re.compile(
-        r"^(?:\\s|[,;:!?-]){0,8}(?:not\\b|не\\b|не\\s+треба\\b|"
-        r"не\\s+потріб\\w*|не\\s+використов\\w*|не\\s+підтримув\\w*|"
-        r"не\\s+(?:додава\\w*|роби\\w*|створюй\\w*)|"
-        r"(?:is|are)\\s+not\\s+(?:needed|required|wanted|supported|included)\\b|"
-        r"(?:isn['’]?t|aren['’]?t)\\s+(?:needed|required|wanted|supported|included)\\b|"
-        r"don['’]?t\\s+(?:add|include|use|support)\\w*|"
-        r"do\\s+not\\s+(?:add|include|use|support)\\w*)"
+        r"^(?:\s|[,;:!?-]){0,8}(?:not\b|не\b|не\s+треба\b|"
+        r"не\s+потріб\w*|не\s+використов\w*|не\s+підтримув\w*|"
+        r"не\s+(?:додава\w*|роби\w*|створюй\w*)|"
+        r"(?:is|are)\s+not\s+(?:needed|required|wanted|supported|included)\b|"
+        r"(?:isn['’]?t|aren['’]?t)\s+(?:needed|required|wanted|supported|included)\b|"
+        r"don['’]?t\s+(?:add|include|use|support)\w*|"
+        r"do\s+not\s+(?:add|include|use|support)\w*)"
     )
     for alias in aliases:
         for match in re.finditer(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", text):
