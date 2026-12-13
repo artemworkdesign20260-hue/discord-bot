@@ -177,5 +177,35 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("\\n", files[".gitignore"])
 
 
+    async def test_empty_continuation_discards_candidate_and_restarts_generation(self):
+        valid_source = (
+            "import discord\\n"
+            "from discord.ext import commands\\n"
+            "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
+        )
+        responses = [
+            {"content": valid_source, "finish_reason": "length"},
+            {"content": "", "finish_reason": "stop"},
+            {"content": valid_source, "finish_reason": "stop"},
+        ]
+        calls = []
+
+        async def fake_provider_request(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            return responses.pop(0)
+
+        files = await generate_discord_project(
+            client_task="Створи простого Discord-бота.",
+            groq_request=fake_provider_request,
+            validate_project=lambda files, bot2, require_discord: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=12000,
+        )
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(files["main.py"], valid_source)
+
+
 if __name__ == "__main__":
     unittest.main()
