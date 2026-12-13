@@ -16,7 +16,7 @@ from urllib.parse import quote
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
-from ai_provider_config import resolve_ai_provider_settings
+from ai_provider_config import resolve_ai_provider_settings, build_chat_completion_request
 from project_generation import generate_discord_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
@@ -941,15 +941,9 @@ async def _groq_request_unlocked(
             available_output_tokens,
         )
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        ("max_tokens" if is_zai else "max_completion_tokens"): current_max_output_tokens,
-    }
+    endpoint, headers, payload = build_chat_completion_request(
+        provider, model, prompt, current_max_output_tokens, api_key
+    )
     timeout = aiohttp.ClientTimeout(total=GROQ_API_TIMEOUT_SECONDS)
 
     for attempt in range(1, total_attempts + 1):
@@ -965,7 +959,7 @@ async def _groq_request_unlocked(
 
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
-                    (f"{ZAI_API_BASE_URL}/chat/completions" if is_zai else "https://api.groq.com/openai/v1/chat/completions"),
+                    endpoint,
                     headers=headers,
                     json=payload,
                 ) as response:
