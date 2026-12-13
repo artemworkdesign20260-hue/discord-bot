@@ -61,6 +61,18 @@ class DiscordRetryDelayTests(unittest.TestCase):
         error = FakeHTTPError(403, {"Retry-After": "4000"})
         self.assertEqual(self.retry_delay(error, 1)[0], 4000)
 
+    def test_cloudflare_1015_without_retry_after_uses_long_cooldown(self):
+        error = FakeHTTPError(429, message="Cloudflare 1015 rate limited")
+        self.assertEqual(self.retry_delay(error, 1)[0], 1800)
+
+    def test_authentication_error_without_retry_after_uses_long_cooldown(self):
+        error = FakeHTTPError(403)
+        self.assertEqual(self.retry_delay(error, 1)[0], 3600)
+
+    def test_other_http_error_without_retry_after_uses_bounded_backoff(self):
+        error = FakeHTTPError(500)
+        self.assertEqual(self.retry_delay(error, 1)[0], 15)
+
 
 
 class FakeThread:
