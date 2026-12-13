@@ -118,7 +118,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     "finish_reason": "length",
                 }
-            raise RuntimeError("temporary Groq continuation failure")
+            raise RuntimeError("temporary AI provider continuation failure")
 
         with self.assertRaisesRegex(RuntimeError, "не зміг продовжити"):
             await generate_discord_project(
@@ -132,7 +132,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(calls), 2)
 
-    async def test_groq_continuation_is_joined_with_real_newlines(self):
+    async def test_provider_continuation_is_joined_with_real_newlines(self):
         responses = [
             {
                 "content": (
