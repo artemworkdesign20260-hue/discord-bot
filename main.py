@@ -2864,6 +2864,7 @@ def validate_generated_project(
         dangerous_os_aliases = set()
         dangerous_builtin_aliases = set()
         builtins_aliases = {"builtins"}
+        getattr_aliases = {"getattr"}
         importlib_aliases = set()
         import_module_aliases = set()
         for node in ast.walk(tree):
@@ -2891,6 +2892,8 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name in dangerous_builtin_functions:
                         dangerous_builtin_aliases.add(alias.asname or alias.name)
+                    elif alias.name == "getattr":
+                        getattr_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "asyncio":
                 for alias in node.names:
                     if alias.name in dangerous_process_call_names:
@@ -2918,6 +2921,8 @@ def validate_generated_project(
                         alias_kind = "dangerous_os"
                     elif value.attr in dangerous_builtin_functions and owner in builtins_aliases:
                         alias_kind = "dangerous_builtin"
+                    elif value.attr == "getattr" and owner in builtins_aliases:
+                        alias_kind = "getattr"
                 elif isinstance(value, ast.Name):
                     source = value.id
                     if source in os_aliases:
@@ -2932,6 +2937,8 @@ def validate_generated_project(
                         alias_kind = "dangerous_os"
                     elif source in dangerous_builtin_aliases:
                         alias_kind = "dangerous_builtin"
+                    elif source in getattr_aliases:
+                        alias_kind = "getattr"
                 if alias_kind:
                     target_names = [target.id for target in targets if isinstance(target, ast.Name)]
                     target_sets = {
@@ -2939,6 +2946,7 @@ def validate_generated_project(
                         "getenv": getenv_aliases,
                         "dangerous_os": dangerous_os_aliases,
                         "dangerous_builtin": dangerous_builtin_aliases,
+                        "getattr": getattr_aliases,
                         "os_module": os_aliases,
                         "builtins_module": builtins_aliases,
                     }
@@ -2988,13 +2996,27 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через import_module().")
                 if (
                     isinstance(function, ast.Name)
-                    and function.id == "getattr"
+                    and function.id in getattr_aliases
                     and len(node.args) >= 2
-                    and isinstance(node.args[1], ast.Constant)
-                    and isinstance(node.args[1].value, str)
                     and (
-                        (isinstance(node.args[0], ast.Name) and node.args[0].id in os_aliases and node.args[1].value in dangerous_os_functions)
-                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in builtins_aliases and node.args[1].value in dangerous_builtin_functions)
+                        (
+                            isinstance(node.args[0], ast.Name)
+                            and node.args[0].id in os_aliases
+                            and (
+                                not isinstance(node.args[1], ast.Constant)
+                                or not isinstance(node.args[1].value, str)
+                                or node.args[1].value in dangerous_os_functions
+                            )
+                        )
+                        or (
+                            isinstance(node.args[0], ast.Name)
+                            and node.args[0].id in builtins_aliases
+                            and (
+                                not isinstance(node.args[1], ast.Constant)
+                                or not isinstance(node.args[1].value, str)
+                                or node.args[1].value in dangerous_builtin_functions
+                            )
+                        )
                     )
                 ):
                     errors.append(f"У {filename} заборонено обходити перевірки небезпечних функцій через getattr().")
