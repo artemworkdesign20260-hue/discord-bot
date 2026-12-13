@@ -36,6 +36,24 @@ embed = discord.Embed(title="Info")
         self.assertEqual(permissions, 93254)
         self.assertEqual(permissions & (1 << 3), 0)  # Administrator
 
+    def test_direct_embed_import_and_alias_get_embed_links(self):
+        for source in (
+            "from discord import Embed\\nembed = Embed(title='Info')\\n",
+            "from discord import Embed as RichEmbed\\nembed = RichEmbed(title='Info')\\n",
+        ):
+            with self.subTest(source=source):
+                permissions = infer_invite_permissions({"main.py": source})
+                self.assertEqual(permissions, 68608 + (1 << 14))
+
+    def test_direct_file_import_and_alias_get_attach_files(self):
+        for source in (
+            "from discord import File\\nfile = File('report.txt')\\n",
+            "from discord import File as Upload\\nfile = Upload('report.txt')\\n",
+        ):
+            with self.subTest(source=source):
+                permissions = infer_invite_permissions({"main.py": source})
+                self.assertEqual(permissions, 68608 + (1 << 15))
+
     def test_add_reaction_permission_is_included_when_used(self):
         permissions = infer_invite_permissions({"main.py": "await message.add_reaction('✅')"})
         self.assertEqual(permissions, 68608 + 64)
