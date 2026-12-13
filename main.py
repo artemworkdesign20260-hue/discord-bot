@@ -3540,6 +3540,70 @@ def validate_generated_project(
                         "на тому самому intents-об'єкті, який передається bot/client."
                     )
 
+                def intent_is_enabled(intent_name):
+                    return any(
+                        isinstance(node, (ast.Assign, ast.AnnAssign))
+                        and isinstance(node.value, ast.Constant)
+                        and node.value.value is True
+                        and (
+                            any(
+                                isinstance(target, ast.Attribute)
+                                and target.attr == intent_name
+                                and isinstance(target.value, ast.Name)
+                                and target.value.id in bot_intent_names
+                                for target in node.targets
+                            )
+                            if isinstance(node, ast.Assign)
+                            else isinstance(node.target, ast.Attribute)
+                            and node.target.attr == intent_name
+                            and isinstance(node.target.value, ast.Name)
+                            and node.target.value.id in bot_intent_names
+                        )
+                        for node in ast.walk(discord_tree)
+                    )
+
+                # Member and presence events are privileged Discord Gateway
+                # intents. Default intents do not enable either one.
+                member_event_names = {
+                    "on_member_join", "on_member_remove", "on_member_update",
+                    "on_member_ban", "on_member_unban",
+                }
+                uses_member_events = any(
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name in member_event_names
+                    for node in ast.walk(discord_tree)
+                )
+                uses_member_cache = any(
+                    isinstance(node, ast.Attribute)
+                    and node.attr in {"members", "fetch_members", "chunk", "get_member", "get_member_named"}
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id.casefold() in {"guild", "server"}
+                    for node in ast.walk(discord_tree)
+                )
+                if (uses_member_events or uses_member_cache) and not intent_is_enabled("members"):
+                    errors.append(
+                        "Код використовує події або кеш учасників Discord, але не вмикає "
+                        "intents.members на тому самому intents-об'єкті, який передається bot/client."
+                    )
+
+                uses_presence_events = any(
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == "on_presence_update"
+                    for node in ast.walk(discord_tree)
+                )
+                uses_presence_data = any(
+                    isinstance(node, ast.Attribute)
+                    and node.attr in {"status", "activities", "raw_status"}
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id.casefold() in {"member", "user", "before", "after"}
+                    for node in ast.walk(discord_tree)
+                )
+                if (uses_presence_events or uses_presence_data) and not intent_is_enabled("presences"):
+                    errors.append(
+                        "Код використовує події або дані присутності Discord, але не вмикає "
+                        "intents.presences на тому самому intents-об'єкті, який передається bot/client."
+                    )
+
                 bot_variable_names = set()
                 bot_constructors = {"Bot", "Client", "AutoShardedBot"}
                 for candidate in ast.walk(discord_tree):
