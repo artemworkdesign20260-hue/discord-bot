@@ -187,18 +187,18 @@ class StartupRecoveryPersistenceTests(unittest.TestCase):
             and handler.type.id == "ThreadCreationUncertainError"
         )
         assignments = {
-            target.attr: node.value.value
+            target.attr: node.value
             for node in handler.body
             if isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Constant)
             for target in node.targets
             if isinstance(target, ast.Attribute)
             and isinstance(target.value, ast.Name)
             and target.value.id == "order"
         }
-        self.assertEqual(assignments.get("status"), "INTERRUPTED")
-        self.assertEqual(assignments.get("processing_stage"), "thread_create_uncertain")
-        self.assertEqual(assignments.get("error_stage"), "create_thread")
+        self.assertEqual(assignments["status"].value, "INTERRUPTED")
+        self.assertEqual(assignments["processing_stage"].value, "thread_create_uncertain")
+        self.assertIsInstance(assignments["error_stage"], ast.Name)
+        self.assertEqual(assignments["error_stage"].id, "current_stage")
 
 
 
