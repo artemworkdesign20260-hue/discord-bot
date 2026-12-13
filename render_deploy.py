@@ -15,6 +15,10 @@ _ALLOWED_GENERATED_ENV = {
 
 
 
+class RenderServiceConflictError(RuntimeError):
+    pass
+
+
 class RenderServiceCreationError(RuntimeError):
     """Render creation failure with an explicit service-creation certainty flag."""
 
@@ -247,7 +251,7 @@ def find_existing_render_service(
     if not named:
         return None
     if len(named) != 1:
-        raise RuntimeError("Multiple Render services use the expected service name.")
+        raise RenderServiceConflictError("Multiple Render services use the expected service name.")
 
     service = named[0]
     expected_repo = _normalize_github_repository(repo)
@@ -262,7 +266,7 @@ def find_existing_render_service(
         or service.get("branch") != branch
         or service.get("rootDir") != root_dir
     ):
-        raise RuntimeError(
+        raise RenderServiceConflictError(
             "A Render service with this name exists, but its owner or source configuration differs."
         )
     return service
