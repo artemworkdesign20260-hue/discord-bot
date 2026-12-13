@@ -26,6 +26,7 @@ from project_generation import generate_discord_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
+from order_recovery import mark_order_interrupted
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
@@ -306,6 +307,7 @@ class Order:
     render_service_id: str | None = None
 
     status: str = "WAITING_TZ"
+    interrupted_from_status: str | None = None
 
     # Safe diagnostic metadata for future failed orders (no raw exception text).
     error_type: str | None = None
@@ -383,7 +385,27 @@ async def initialize_database():
             """
             UPDATE grox_orders
             SET status = 'INTERRUPTED',
-                payload = jsonb_set(payload, '{status}', to_jsonb('INTERRUPTED'::text), true),
+                payload = jsonb_set(
+                    jsonb_set(
+                        jsonb_set(
+                            jsonb_set(
+                                payload,
+                                '{status}',
+                                to_jsonb('INTERRUPTED'::text),
+                                true
+                            ),
+                            '{interrupted_from_status}',
+                            to_jsonb(status),
+                            true
+                        ),
+                        '{error_type}',
+                        to_jsonb('ProcessInterrupted'::text),
+                        true
+                    ),
+                    '{error_stage}',
+                    to_jsonb('process_restart'::text),
+                    true
+                ),
                 updated_at = NOW()
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
             """
@@ -6080,15 +6102,8 @@ async def process_order(
     finally:
         if "order" in locals() and order is not None:
             current_task = asyncio.current_task()
-            if (
-                current_task is not None
-                and current_task.cancelling()
-                and order.status not in {
-                    "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
-                    "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
-                }
-            ):
-                order.status = "INTERRUPTED"
+            if current_task is not None and current_task.cancelling():
+                mark_order_interrupted(order, current_stage)
             try:
                 await save_order(order)
             except Exception as persist_error:
