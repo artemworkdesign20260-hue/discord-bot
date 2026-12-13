@@ -198,10 +198,10 @@ class RenderPayloadTests(unittest.TestCase):
 
     def test_detects_keyword_form_zai_environment_reads(self):
         self.assertTrue(requires_zai_api_key({
-            "main.py": 'import os\\nkey = os.getenv(key="ZAI_API_KEY")'
+            "main.py": 'import os\nkey = os.getenv(key="ZAI_API_KEY")'
         }))
         self.assertTrue(requires_zai_api_key({
-            "main.py": 'import os\\nkey = os.environ.get(key="ZAI_API_KEY")'
+            "main.py": 'import os\nkey = os.environ.get(key="ZAI_API_KEY")'
         }))
 
     def test_detects_zai_key_reads_through_aliases(self):
