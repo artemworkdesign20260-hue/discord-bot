@@ -64,6 +64,16 @@ class PlatformDetectionTests(unittest.TestCase):
             "Discord",
         )
 
+    def test_platform_mentions_with_english_not_needed_are_negated(self):
+        self.assertEqual(
+            detect_bot_platform("Create a Discord bot; Telegram is not needed."),
+            "Discord",
+        )
+        self.assertEqual(
+            detect_bot_platform("Create a Discord bot; Telegram isn't required."),
+            "Discord",
+        )
+
     def test_telegram_only_request_is_not_misclassified(self):
         self.assertEqual(
             detect_bot_platform("Створи Telegram-бота."),
