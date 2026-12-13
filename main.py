@@ -5247,7 +5247,7 @@ async def deploy_project_to_render(
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
     project_branch: str | None = None,
-    on_creation_request_started=None,
+    on_render_service_may_exist=None,
 ):
     if not RENDER_API_KEY:
         raise RenderServiceCreationError(
@@ -5395,6 +5395,8 @@ async def deploy_project_to_render(
                 creation_uncertain=False,
             ) from error
         if existing_service is not None:
+            if callable(on_render_service_may_exist):
+                on_render_service_may_exist()
             try:
                 return normalize_render_service_response(
                     {"service": existing_service}, service_name
@@ -5405,8 +5407,8 @@ async def deploy_project_to_render(
                 ) from error
 
         try:
-            if callable(on_creation_request_started):
-                on_creation_request_started()
+            if callable(on_render_service_may_exist):
+                on_render_service_may_exist()
             async with session.post(
                 f"{api_url}/services",
                 headers=headers,
@@ -5742,11 +5744,11 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
-    render_creation_started = False
+    render_service_may_exist = False
 
-    def mark_render_creation_started():
-        nonlocal render_creation_started
-        render_creation_started = True
+    def mark_render_service_may_exist():
+        nonlocal render_service_may_exist
+        render_service_may_exist = True
 
     try:
         render_info = await deploy_project_to_render(
@@ -5755,16 +5757,16 @@ async def build_and_deploy_software_bot(
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
-            on_creation_request_started=mark_render_creation_started,
+            on_render_service_may_exist=mark_render_service_may_exist,
         )
     except asyncio.CancelledError:
-        if not render_creation_started:
+        if not render_service_may_exist:
             # Cancellation occurred during owner/service lookup or validation;
             # the POST was not issued, so no Render service can be running.
             await release_token_before_render()
         else:
             print(
-                "[RENDER CREATE CANCELLED] POST may have reached Render; "
+                "[RENDER CREATE CANCELLED] A matching service exists or POST may have reached Render; "
                 "Discord token reservation retained for reconciliation."
             )
         raise
