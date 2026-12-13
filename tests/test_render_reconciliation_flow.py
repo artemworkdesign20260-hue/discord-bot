@@ -77,5 +77,37 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         self.assertIn("creation_uncertain=True", source)
 
 
+    def test_creation_started_callback_runs_before_render_post(self):
+        post_call = next(
+            node for node in ast.walk(self.deploy)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "session"
+            and node.func.attr == "post"
+        )
+        callback_call = next(
+            node for node in ast.walk(self.deploy)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "on_creation_request_started"
+        )
+        self.assertLess(callback_call.lineno, post_call.lineno)
+
+    def test_render_preflight_cancellation_releases_token_but_post_cancellation_retains_it(self):
+        source = ast.unparse(self.build_function())
+        self.assertIn("if not render_creation_started", source)
+        self.assertIn("await release_token_before_render()", source)
+        self.assertIn("Discord token reservation retained for reconciliation", source)
+
+    def build_function(self):
+        return next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "build_and_deploy_software_bot"
+        )
+
+
+
 if __name__ == "__main__":
     unittest.main()
