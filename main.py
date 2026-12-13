@@ -5901,7 +5901,7 @@ async def on_ready():
     )
 
     print(
-        f"🧠 Groq model: {GROQ_MODEL}"
+        f"🧠 AI provider: {AI_PROVIDER} | model: {AI_MODEL}"
     )
 
     print(
