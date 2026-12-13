@@ -1,6 +1,6 @@
 import unittest
 
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage
 
 
 class RenderCreationOutcomeTests(unittest.TestCase):
@@ -177,6 +177,39 @@ class RenderPayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
+
+    def test_render_payload_allows_explicit_zai_api_key(self):
+        args = self.valid_args()
+        args["extra_env"]["ZAI_API_KEY"] = "dedicated-zai-key"
+        payload = build_render_service_payload(**args)
+        zai_env = next(item for item in payload["envVars"] if item["key"] == "ZAI_API_KEY")
+        self.assertEqual(zai_env["value"], "dedicated-zai-key")
+
+    def test_requires_zai_key_when_python_reads_it(self):
+        self.assertTrue(requires_zai_api_key({
+            "main.py": 'import os\\nkey = os.getenv("ZAI_API_KEY")'
+        }))
+        self.assertTrue(requires_zai_api_key({
+            "main.py": 'import os\\nkey = os.environ.get("ZAI_API_KEY")'
+        }))
+        self.assertTrue(requires_zai_api_key({
+            "main.py": 'import os\\nkey = os.environ["ZAI_API_KEY"]'
+        }))
+
+    def test_detects_zai_key_reads_through_aliases(self):
+        self.assertTrue(requires_zai_api_key({
+            "main.py": (
+                "from os import getenv as read_env\\n"
+                "KEY_NAME = 'ZAI_API_KEY'\\n"
+                "key = read_env(KEY_NAME)\\n"
+            )
+        }))
+
+    def test_does_not_require_zai_key_for_readme_or_comment(self):
+        self.assertFalse(requires_zai_api_key({
+            "README.md": "Set ZAI_API_KEY if needed",
+            "main.py": "# ZAI_API_KEY\\nprint('hello')",
+        }))
 
     def test_requires_groq_key_when_python_reads_it(self):
         self.assertTrue(requires_groq_api_key({"main.py": 'import os\nkey = os.getenv("GROQ_API_KEY")'}))
