@@ -354,6 +354,74 @@ class RenderResponseTests(unittest.TestCase):
             )
 
 
+
+class ExistingRenderServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.expected = {
+            "service": {
+                "id": "srv_expected123",
+                "name": "grox-order-1001-ab12cd",
+                "ownerId": "owner_123",
+                "type": "web_service",
+                "repo": "https://github.com/owner/grox-projects.git",
+                "branch": "grox/order-1001",
+                "rootDir": "generated_projects/order_1001_ab12cd",
+            },
+            "cursor": "opaque-cursor",
+        }
+
+    def find(self, data):
+        from render_deploy import find_existing_render_service
+        return find_existing_render_service(
+            data,
+            service_name="grox-order-1001-ab12cd",
+            owner_id="owner_123",
+            repo="owner/grox-projects",
+            branch="grox/order-1001",
+            root_dir="generated_projects/order_1001_ab12cd",
+        )
+
+    def test_finds_exact_wrapped_service(self):
+        result = self.find([self.expected])
+        self.assertEqual(result["id"], "srv_expected123")
+
+    def test_accepts_github_ssh_repository_url(self):
+        record = {"service": dict(self.expected["service"], repo="git@github.com:owner/grox-projects.git")}
+        self.assertEqual(self.find([record])["id"], "srv_expected123")
+
+    def test_returns_none_when_service_name_is_absent(self):
+        record = {"service": dict(self.expected["service"], name="some-other-service")}
+        self.assertIsNone(self.find([record]))
+
+    def test_rejects_same_name_with_wrong_owner(self):
+        record = {"service": dict(self.expected["service"], ownerId="another_owner")}
+        with self.assertRaises(RuntimeError):
+            self.find([record])
+
+    def test_rejects_same_name_with_wrong_repository(self):
+        record = {"service": dict(self.expected["service"], repo="https://github.com/other/project")}
+        with self.assertRaises(RuntimeError):
+            self.find([record])
+
+    def test_rejects_same_name_with_wrong_branch(self):
+        record = {"service": dict(self.expected["service"], branch="main")}
+        with self.assertRaises(RuntimeError):
+            self.find([record])
+
+    def test_rejects_same_name_with_wrong_root_directory(self):
+        record = {"service": dict(self.expected["service"], rootDir="generated_projects/other")}
+        with self.assertRaises(RuntimeError):
+            self.find([record])
+
+    def test_rejects_duplicate_exact_names(self):
+        with self.assertRaises(RuntimeError):
+            self.find([self.expected, self.expected])
+
+    def test_rejects_unexpected_list_shape(self):
+        with self.assertRaises(RuntimeError):
+            self.find({"services": "not-a-list"})
+
+
 if __name__ == "__main__":
     unittest.main()
 
