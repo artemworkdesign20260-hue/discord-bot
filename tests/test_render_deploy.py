@@ -12,7 +12,7 @@ class RenderCreationOutcomeTests(unittest.TestCase):
 
     def test_timeout_rate_limit_and_server_errors_are_ambiguous(self):
         from render_deploy import render_creation_outcome_uncertain
-        for status in (408, 429, 500, 502, 503):
+        for status in (408, 409, 429, 500, 502, 503):
             with self.subTest(status=status):
                 self.assertTrue(render_creation_outcome_uncertain(status))
 
