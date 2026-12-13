@@ -1082,7 +1082,14 @@ async def _groq_request_unlocked(
                 re.IGNORECASE,
             )
             if status_match:
-                temporary = is_retryable_groq_status(int(status_match.group(1)))
+                http_status = int(status_match.group(1))
+                # Z.ai HTTP 413 indicates this request is too large; retrying
+                # the identical payload cannot fix it. Groq keeps its separate
+                # TPM-aware 413 reduction logic above.
+                temporary = (
+                    is_retryable_groq_status(http_status)
+                    and not (is_zai and http_status == 413)
+                )
             else:
                 temporary = isinstance(
                     error,
