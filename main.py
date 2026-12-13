@@ -3006,6 +3006,7 @@ def validate_generated_project(
                                 not isinstance(node.args[1], ast.Constant)
                                 or not isinstance(node.args[1].value, str)
                                 or node.args[1].value in dangerous_os_functions
+                                or node.args[1].value in {"getenv", "environ"}
                             )
                         )
                         or (
@@ -3017,9 +3018,19 @@ def validate_generated_project(
                                 or node.args[1].value in dangerous_builtin_functions
                             )
                         )
+                        or (
+                            isinstance(node.args[0], ast.Attribute)
+                            and node.args[0].attr == "environ"
+                            and isinstance(node.args[0].value, ast.Name)
+                            and node.args[0].value.id in os_aliases
+                        )
+                        or (
+                            isinstance(node.args[0], ast.Name)
+                            and node.args[0].id in environ_aliases
+                        )
                     )
                 ):
-                    errors.append(f"У {filename} заборонено обходити перевірки небезпечних функцій через getattr().")
+                    errors.append(f"У {filename} заборонено обходити перевірки небезпечних функцій або доступу до захищених змінних середовища через getattr().")
                 if (
                     isinstance(function, ast.Attribute)
                     and function.attr in dangerous_process_call_names
