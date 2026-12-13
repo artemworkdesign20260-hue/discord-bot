@@ -147,7 +147,8 @@ GROQ_MODEL = os.getenv(
     "GROQ_MODEL",
     "openai/gpt-oss-120b"
 )
-# Groq remains the default until Z.ai passes a live API smoke test.
+# Z.ai becomes the default after its live API smoke test passed. Production
+# remains explicitly pinned to Groq through AI_PROVIDER=groq until switched.
 AI_PROVIDER, AI_MODEL = resolve_ai_provider_settings(os.environ)
 ZAI_MODEL = AI_MODEL if AI_PROVIDER == "zai" else os.getenv("ZAI_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
 
