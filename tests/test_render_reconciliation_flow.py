@@ -21,7 +21,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             and node.name == "find_existing_service"
         )
         source = ast.unparse(lookup)
-        for expected in ('("name", service_name)', '("ownerId", owner_id)', '("type", "web_service")', '("limit", "100")'):
+        for expected in ("('name', service_name)", "('ownerId', owner_id)", "('type', 'web_service')", "('limit', '100')"):
             with self.subTest(expected=expected):
                 self.assertIn(expected, source)
         self.assertIn("find_existing_render_service", source)
