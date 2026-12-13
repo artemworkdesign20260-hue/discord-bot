@@ -797,10 +797,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_protected_environment_access_through_getattr(self):
         for source in (
-            'import os\\nlookup = getattr(os, "getenv")\\ntoken = lookup("GITHUB_TOKEN")\\n',
-            'import os\\nlookup = getattr(os.environ, "get")\\ntoken = lookup("RENDER_API_KEY")\\n',
-            'import os\\ntoken = getattr(os.environ, "get")("GITHUB_TOKEN")\\n',
-            'import os\\nenv = os.environ\\nlookup = getattr(env, "get")\\ntoken = lookup("GITHUB_TOKEN")\\n',
+            'import os\nlookup = getattr(os, "getenv")\ntoken = lookup("GITHUB_TOKEN")\n',
+            'import os\nlookup = getattr(os.environ, "get")\ntoken = lookup("RENDER_API_KEY")\n',
+            'import os\ntoken = getattr(os.environ, "get")("GITHUB_TOKEN")\n',
+            'import os\nenv = os.environ\nlookup = getattr(env, "get")\ntoken = lookup("GITHUB_TOKEN")\n',
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
