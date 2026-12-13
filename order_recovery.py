@@ -20,5 +20,6 @@ def mark_order_interrupted(order, stage: str) -> bool:
     order.interrupted_from_status = previous_status
     order.status = "INTERRUPTED"
     order.error_type = "ProcessInterrupted"
-    order.error_stage = (stage or "unknown")[:120]
+    saved_stage = getattr(order, "processing_stage", None)
+    order.error_stage = (saved_stage or stage or "unknown")[:120]
     return True
