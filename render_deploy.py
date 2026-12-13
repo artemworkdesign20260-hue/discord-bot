@@ -264,12 +264,19 @@ def requires_environment_api_key(files: dict[str, str], variable_name: str) -> b
                     elif value.attr == "getenv" and value.value.id in os_aliases:
                         alias_kind = "getenv"
                 elif isinstance(value, ast.Name):
-                    if value.id in environ_aliases:
+                    if value.id in os_aliases:
+                        alias_kind = "os_module"
+                    elif value.id in environ_aliases:
                         alias_kind = "environ"
                     elif value.id in getenv_aliases:
                         alias_kind = "getenv"
                 if alias_kind:
-                    target_set = environ_aliases if alias_kind == "environ" else getenv_aliases
+                    target_sets = {
+                        "os_module": os_aliases,
+                        "environ": environ_aliases,
+                        "getenv": getenv_aliases,
+                    }
+                    target_set = target_sets[alias_kind]
                     for target in targets:
                         if isinstance(target, ast.Name) and target.id not in target_set:
                             target_set.add(target.id)
