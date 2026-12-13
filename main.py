@@ -2896,8 +2896,8 @@ def validate_generated_project(
                     if alias.name in dangerous_process_call_names:
                         dangerous_process_aliases.add(alias.asname or alias.name)
 
-        # Track common aliases such as env = os.environ and read_env = os.getenv.
-        # Iterate to a fixed point so simple alias chains are covered as well.
+        # Track aliases for environment access and dangerous functions.
+        # Resolve chains such as run = os.system; launch = run.
         assignment_nodes = [
             node for node in ast.walk(tree)
             if isinstance(node, (ast.Assign, ast.AnnAssign))
@@ -2906,25 +2906,43 @@ def validate_generated_project(
             aliases_changed = False
             for assignment in assignment_nodes:
                 value = assignment.value
-                targets = (
-                    assignment.targets
-                    if isinstance(assignment, ast.Assign)
-                    else [assignment.target]
-                )
+                targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
                 alias_kind = None
                 if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
-                    if value.attr == "environ" and value.value.id in os_aliases:
+                    owner = value.value.id
+                    if value.attr == "environ" and owner in os_aliases:
                         alias_kind = "environ"
-                    elif value.attr == "getenv" and value.value.id in os_aliases:
+                    elif value.attr == "getenv" and owner in os_aliases:
                         alias_kind = "getenv"
+                    elif value.attr in dangerous_os_functions and owner in os_aliases:
+                        alias_kind = "dangerous_os"
+                    elif value.attr in dangerous_builtin_functions and owner in builtins_aliases:
+                        alias_kind = "dangerous_builtin"
                 elif isinstance(value, ast.Name):
-                    if value.id in environ_aliases:
+                    source = value.id
+                    if source in os_aliases:
+                        alias_kind = "os_module"
+                    elif source in builtins_aliases:
+                        alias_kind = "builtins_module"
+                    elif source in environ_aliases:
                         alias_kind = "environ"
-                    elif value.id in getenv_aliases:
+                    elif source in getenv_aliases:
                         alias_kind = "getenv"
+                    elif source in dangerous_os_aliases:
+                        alias_kind = "dangerous_os"
+                    elif source in dangerous_builtin_aliases:
+                        alias_kind = "dangerous_builtin"
                 if alias_kind:
                     target_names = [target.id for target in targets if isinstance(target, ast.Name)]
-                    target_set = environ_aliases if alias_kind == "environ" else getenv_aliases
+                    target_sets = {
+                        "environ": environ_aliases,
+                        "getenv": getenv_aliases,
+                        "dangerous_os": dangerous_os_aliases,
+                        "dangerous_builtin": dangerous_builtin_aliases,
+                        "os_module": os_aliases,
+                        "builtins_module": builtins_aliases,
+                    }
+                    target_set = target_sets[alias_kind]
                     for target_name in target_names:
                         if target_name not in target_set:
                             target_set.add(target_name)
