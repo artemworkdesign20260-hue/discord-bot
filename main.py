@@ -16,7 +16,11 @@ from urllib.parse import quote
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
-from ai_provider_config import resolve_ai_provider_settings, build_chat_completion_request
+from ai_provider_config import (
+    resolve_ai_provider_settings,
+    build_chat_completion_request,
+    is_retryable_provider_status,
+)
 from project_generation import generate_discord_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
@@ -1086,10 +1090,7 @@ async def _groq_request_unlocked(
                 # Z.ai HTTP 413 indicates this request is too large; retrying
                 # the identical payload cannot fix it. Groq keeps its separate
                 # TPM-aware 413 reduction logic above.
-                temporary = (
-                    is_retryable_groq_status(http_status)
-                    and not (is_zai and http_status == 413)
-                )
+                temporary = is_retryable_provider_status(provider, http_status)
             else:
                 temporary = isinstance(
                     error,
