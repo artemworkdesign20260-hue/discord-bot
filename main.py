@@ -5649,10 +5649,14 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    await notify_order_progress(
-        thread,
-        f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
-    )
+    try:
+        await notify_order_progress(
+            thread,
+            f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
+        )
+    except asyncio.CancelledError:
+        await release_token_before_render()
+        raise
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
