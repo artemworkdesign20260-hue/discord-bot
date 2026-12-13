@@ -310,7 +310,7 @@ os.getenv("DISCORD_TOKEN").
                 f"{max_continuations} додаткових фрагментів."
             ]
             continue
-        if errors and errors[0] == "Groq не повернув продовження обрізаного main.py.":
+        if errors and errors[0] == "AI-провайдер не повернув продовження обрізаного main.py.":
             continue
         try:
             ast.parse(source, filename="main.py")
