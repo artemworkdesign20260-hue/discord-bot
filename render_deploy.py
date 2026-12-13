@@ -207,6 +207,7 @@ def requires_environment_api_key(files: dict[str, str], variable_name: str) -> b
         os_aliases = {"os"}
         getenv_aliases = set()
         environ_aliases = set()
+        getattr_aliases = {"getattr"}
         string_constants = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
@@ -241,6 +242,10 @@ def requires_environment_api_key(files: dict[str, str], variable_name: str) -> b
                         getenv_aliases.add(alias.asname or "getenv")
                     elif alias.name == "environ":
                         environ_aliases.add(alias.asname or "environ")
+            elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
+                for alias in node.names:
+                    if alias.name == "getattr":
+                        getattr_aliases.add(alias.asname or "getattr")
 
         # Resolve aliases such as env = os.environ, read_env = os.getenv,
         # including chains (first = env; second = first).
@@ -258,7 +263,24 @@ def requires_environment_api_key(files: dict[str, str], variable_name: str) -> b
                     else [assignment.target]
                 )
                 alias_kind = None
-                if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id in getattr_aliases
+                    and len(value.args) >= 2
+                    and isinstance(value.args[1], ast.Constant)
+                    and isinstance(value.args[1].value, str)
+                ):
+                    owner, attribute = value.args[0], value.args[1].value
+                    if attribute == "getenv" and isinstance(owner, ast.Name) and owner.id in os_aliases:
+                        alias_kind = "getenv"
+                    elif attribute == "get" and (
+                        (isinstance(owner, ast.Attribute) and owner.attr == "environ"
+                         and isinstance(owner.value, ast.Name) and owner.value.id in os_aliases)
+                        or (isinstance(owner, ast.Name) and owner.id in environ_aliases)
+                    ):
+                        alias_kind = "getenv"
+                elif isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
                     if value.attr == "environ" and value.value.id in os_aliases:
                         alias_kind = "environ"
                     elif value.attr == "getenv" and value.value.id in os_aliases:
@@ -266,6 +288,8 @@ def requires_environment_api_key(files: dict[str, str], variable_name: str) -> b
                 elif isinstance(value, ast.Name):
                     if value.id in os_aliases:
                         alias_kind = "os_module"
+                    elif value.id in getattr_aliases:
+                        alias_kind = "getattr"
                     elif value.id in environ_aliases:
                         alias_kind = "environ"
                     elif value.id in getenv_aliases:
@@ -275,6 +299,7 @@ def requires_environment_api_key(files: dict[str, str], variable_name: str) -> b
                         "os_module": os_aliases,
                         "environ": environ_aliases,
                         "getenv": getenv_aliases,
+                        "getattr": getattr_aliases,
                     }
                     target_set = target_sets[alias_kind]
                     for target in targets:
