@@ -29,7 +29,7 @@ class RenderServiceCreationError(RuntimeError):
 
 def render_creation_outcome_uncertain(status: int) -> bool:
     """Treat timeouts, rate limits, and server errors as potentially ambiguous."""
-    return status in {408, 429} or status >= 500
+    return status in {408, 409, 429} or status >= 500
 
 
 def normalize_discord_token(value: str | None) -> str | None:
