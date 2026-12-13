@@ -1016,7 +1016,7 @@ async def _groq_request_unlocked(
                     usage = data.get("usage")
                     if isinstance(usage, dict):
                         print(
-                            "f"[{provider_name}] Usage: "
+                            f"[{provider_name}] Usage: "
                             f"prompt={usage.get('prompt_tokens', 'unknown')} "
                             f"completion={usage.get('completion_tokens', 'unknown')} "
                             f"total={usage.get('total_tokens', 'unknown')}"
@@ -1032,7 +1032,7 @@ async def _groq_request_unlocked(
                         # requirement analysis, website fixes, and chat replies).
                         if not return_metadata:
                             raise RuntimeError(
-                                " "Відповідь обрізана за лімітом токенів; "
+                                "Відповідь обрізана за лімітом токенів; "
                                 "неповний результат відхилено."
                             )
 
