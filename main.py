@@ -16,6 +16,7 @@ from urllib.parse import quote
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
+from ai_provider_config import resolve_ai_provider_settings
 from project_generation import generate_discord_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
@@ -42,10 +43,7 @@ from playwright.async_api import async_playwright
 DISCORD_TOKEN = normalize_discord_token(os.getenv("DISCORD_TOKEN"))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 ZAI_API_KEY = os.getenv("ZAI_API_KEY")
-ZAI_MODEL = os.getenv("ZAI_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
 ZAI_API_BASE_URL = "https://api.z.ai/api/paas/v4"
-# Keep Groq as the safe default until Z.ai passes a live smoke test.
-AI_PROVIDER = os.getenv("AI_PROVIDER", "groq").strip().lower()
 VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 
 # Optional GitHub/Render integration for generated Discord bots.
@@ -144,6 +142,9 @@ GROQ_MODEL = os.getenv(
     "GROQ_MODEL",
     "openai/gpt-oss-120b"
 )
+# Groq remains the default until Z.ai passes a live API smoke test.
+AI_PROVIDER, AI_MODEL = resolve_ai_provider_settings(os.environ)
+ZAI_MODEL = AI_MODEL if AI_PROVIDER == "zai" else os.getenv("ZAI_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
 
 # Keep provider HTTP waits separate from the 10-minute client task timeout.
 GROQ_API_TIMEOUT_SECONDS = parse_int_setting(os.getenv("GROQ_API_TIMEOUT_SECONDS"), 120, minimum=10, maximum=600)
@@ -921,7 +922,7 @@ async def _groq_request_unlocked(
     is_zai = provider == "zai"
     provider_name = "Z.ai" if is_zai else "Groq"
     api_key = ZAI_API_KEY if is_zai else GROQ_API_KEY
-    model = ZAI_MODEL if is_zai else GROQ_MODEL
+    model = AI_MODEL
     last_error = None
     total_attempts = max(1, GROQ_RETRIES + 1)
     estimated_input_tokens = estimate_groq_prompt_tokens(prompt)
