@@ -41,6 +41,10 @@ from playwright.async_api import async_playwright
 
 DISCORD_TOKEN = normalize_discord_token(os.getenv("DISCORD_TOKEN"))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+ZAI_API_KEY = os.getenv("ZAI_API_KEY")
+ZAI_MODEL = os.getenv("ZAI_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
+ZAI_API_BASE_URL = os.getenv("ZAI_API_BASE_URL", "https://api.z.ai/api/paas/v4").rstrip("/")
+AI_PROVIDER = os.getenv("AI_PROVIDER", "zai" if ZAI_API_KEY else "groq").strip().lower()
 VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 
 # Optional GitHub/Render integration for generated Discord bots.
@@ -193,7 +197,7 @@ MAX_ACTIVE_ORDERS_PER_USER = parse_int_setting(os.getenv("MAX_ACTIVE_ORDERS_PER_
 
 required_variables = {
     "DISCORD_TOKEN": DISCORD_TOKEN,
-    "GROQ_API_KEY": GROQ_API_KEY,
+    "AI_PROVIDER_KEY": (ZAI_API_KEY if AI_PROVIDER == "zai" else GROQ_API_KEY),
     "CLIENT_CHANNEL_ID": CLIENT_CHANNEL_ID,
     "GROX_OWNER_ID": GROX_OWNER_ID,
     "GROX_DATABASE_URL": GROX_DATABASE_URL,
@@ -231,10 +235,14 @@ except ValueError:
 # GROQ CLIENT CONFIGURATION
 # ============================================================
 
-if not GROQ_API_KEY:
-    raise RuntimeError("Відсутня Environment Variable: GROQ_API_KEY")
+if AI_PROVIDER not in {"zai", "groq"}:
+    raise RuntimeError("AI_PROVIDER повинен бути zai або groq.")
+if AI_PROVIDER == "zai" and not ZAI_API_KEY:
+    raise RuntimeError("Для AI_PROVIDER=zai потрібна Environment Variable: ZAI_API_KEY")
+if AI_PROVIDER == "groq" and not GROQ_API_KEY:
+    raise RuntimeError("Для AI_PROVIDER=groq потрібна Environment Variable: GROQ_API_KEY")
 
-print(f"[GROQ] API configured. Model: {GROQ_MODEL}")
+print(f"[AI] Provider configured: {AI_PROVIDER}; model: {ZAI_MODEL if AI_PROVIDER == 'zai' else GROQ_MODEL}")
 
 print("[SECURITY] Owner-only mode enabled.")
 
@@ -903,45 +911,39 @@ async def _groq_request_unlocked(
     return_metadata: bool = False,
 ):
     if not isinstance(prompt, str) or not prompt.strip():
-        raise ValueError("Порожній запит до Groq.")
+        raise ValueError("Порожній запит до AI-провайдера.")
 
+    provider = AI_PROVIDER
+    is_zai = provider == "zai"
+    provider_name = "Z.ai" if is_zai else "Groq"
+    api_key = ZAI_API_KEY if is_zai else GROQ_API_KEY
+    model = ZAI_MODEL if is_zai else GROQ_MODEL
     last_error = None
     total_attempts = max(1, GROQ_RETRIES + 1)
-
-    # Leave headroom for estimation error and concurrent requests using the
-    # same organization-level TPM quota.
     estimated_input_tokens = estimate_groq_prompt_tokens(prompt)
-    available_output_tokens = (
-        GROQ_TPM_LIMIT - GROQ_TPM_RESERVE - estimated_input_tokens
-    )
-    if available_output_tokens < GROQ_MIN_COMPLETION_TOKENS:
-        raise RuntimeError(
-            "Запит до Groq завеликий для поточного ліміту TPM. "
-            "Потрібно скоротити вхідний контекст або розбити завдання на частини. "
-            f"Оцінка вхідних токенів: {estimated_input_tokens}; "
-            f"ліміт: {GROQ_TPM_LIMIT}; резерв: {GROQ_TPM_RESERVE}."
-        )
 
-    current_max_output_tokens = min(
-        max(GROQ_MIN_COMPLETION_TOKENS, int(max_output_tokens)),
-        available_output_tokens,
-    )
-    if current_max_output_tokens < max_output_tokens:
-        print(
-            f"[GROQ] Output cap adjusted: requested={max_output_tokens}, "
-            f"using={current_max_output_tokens}, "
-            f"estimated_input={estimated_input_tokens}, "
-            f"TPM_limit={GROQ_TPM_LIMIT}"
+    if is_zai:
+        current_max_output_tokens = max(256, int(max_output_tokens))
+    else:
+        available_output_tokens = GROQ_TPM_LIMIT - GROQ_TPM_RESERVE - estimated_input_tokens
+        if available_output_tokens < GROQ_MIN_COMPLETION_TOKENS:
+            raise RuntimeError(
+                "Запит до Groq завеликий для поточного ліміту TPM. "
+                "Скороти контекст або розбий завдання на частини."
+            )
+        current_max_output_tokens = min(
+            max(GROQ_MIN_COMPLETION_TOKENS, int(max_output_tokens)),
+            available_output_tokens,
         )
 
     headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
     payload = {
-        "model": GROQ_MODEL,
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "max_completion_tokens": current_max_output_tokens,
+        ("max_tokens" if is_zai else "max_completion_tokens"): current_max_output_tokens,
     }
     timeout = aiohttp.ClientTimeout(total=GROQ_API_TIMEOUT_SECONDS)
 
@@ -950,18 +952,15 @@ async def _groq_request_unlocked(
         try:
             # Count every retry attempt: failed/413 requests can still consume
             # provider-side rate budget. Leave the configured reserve for other usage.
-            await reserve_groq_tpm_capacity(
-                estimated_input_tokens + int(payload["max_completion_tokens"])
-            )
-            print(
-                f"[GROQ] Attempt {attempt}/{total_attempts} "
-                f"model={GROQ_MODEL} "
-                f"max_completion_tokens={payload['max_completion_tokens']}"
-            )
+            if not is_zai:
+                await reserve_groq_tpm_capacity(
+                    estimated_input_tokens + int(payload["max_completion_tokens"])
+                )
+            print(f"[{provider_name}] Attempt {attempt}/{total_attempts} model={model}")
 
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
+                    (f"{ZAI_API_BASE_URL}/chat/completions" if is_zai else "https://api.groq.com/openai/v1/chat/completions"),
                     headers=headers,
                     json=payload,
                 ) as response:
@@ -994,15 +993,15 @@ async def _groq_request_unlocked(
                                 or 60
                             )
                         raise RuntimeError(
-                            f"Groq API HTTP {response.status}: {error_message[:500]}"
+                            f"{provider_name} API HTTP {response.status}: {error_message[:500]}"
                         )
 
                     if not isinstance(data, dict):
-                        raise RuntimeError("Groq API повернув JSON неочікуваного формату.")
+                        raise RuntimeError("{provider_name} API повернув JSON неочікуваного формату.")
 
                     choices = data.get("choices")
                     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-                        raise RuntimeError("Groq API не повернув список choices у відповіді.")
+                        raise RuntimeError("{provider_name} API не повернув список choices у відповіді.")
 
                     response_choice = choices[0]
                     response_message = response_choice.get("message")
@@ -1012,7 +1011,7 @@ async def _groq_request_unlocked(
                         else None
                     )
                     if not isinstance(content, str) or not content.strip():
-                        raise RuntimeError("Groq повернув порожню або некоректну відповідь.")
+                        raise RuntimeError("{provider_name} повернув порожню або некоректну відповідь.")
 
                     usage = data.get("usage")
                     if isinstance(usage, dict):
@@ -1048,14 +1047,14 @@ async def _groq_request_unlocked(
         except Exception as error:
             last_error = error
             print(
-                f"[GROQ ERROR] Attempt {attempt}/{total_attempts}: "
+                f"[{provider_name} ERROR] Attempt {attempt}/{total_attempts}: "
                 f"{safe_error_detail(error)}"
             )
             error_text = str(error).lower()
 
             # A 413 from Groq can mean the reserved completion budget would
             # exceed TPM. Reduce the output reservation before retrying.
-            if "413" in error_text and payload["max_completion_tokens"] > GROQ_MIN_COMPLETION_TOKENS:
+            if not is_zai and "413" in error_text and payload["max_completion_tokens"] > GROQ_MIN_COMPLETION_TOKENS:
                 requested_match = re.search(r"Requested\s+(\d+)", str(error), re.IGNORECASE)
                 limit_match = re.search(r"Limit\s+(\d+)", str(error), re.IGNORECASE)
                 if requested_match and limit_match:
@@ -1120,7 +1119,7 @@ async def _groq_request_unlocked(
         else "невідома помилка"
     )
     raise RuntimeError(
-        f"Groq тимчасово недоступний після {total_attempts} спроб. "
+        f"{provider_name} тимчасово недоступний після {total_attempts} спроб. "
         f"Остання помилка: {last_error_detail}"
     )
 
