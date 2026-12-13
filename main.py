@@ -305,6 +305,7 @@ class Order:
     project_branch: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
+    render_service_name: str | None = None
 
     status: str = "WAITING_TZ"
     interrupted_from_status: str | None = None
@@ -5557,18 +5558,16 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
+    order.render_service_name = service_name
     try:
         await save_order(order)
-    except Exception:
-        try:
-            await release_generated_discord_token(
-                order.order_id, GENERATED_DISCORD_TOKEN
-            )
-        except Exception as release_error:
-            print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
-            )
+    except Exception as persist_error:
+        # GitHub publication has already succeeded. Keep the token reserved:
+        # releasing it could allow a second Render service to run the same bot.
+        print(
+            f"[GITHUB PUBLISHED, ORDER SAVE FAILED] {type(persist_error).__name__}; "
+            "Discord token reservation retained for manual reconciliation."
+        )
         raise
     await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
