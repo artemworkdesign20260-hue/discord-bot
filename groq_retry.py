@@ -37,6 +37,20 @@ def parse_retry_delay_seconds(value: str | None) -> int | None:
     return _ceil_retry_delay(total)
 
 
+def provider_retry_delay_hint(headers, provider: str, status: int, *, is_tpm_limit: bool = False) -> int | None:
+    """Read provider Retry-After hints for every retryable response."""
+    headers = headers or {}
+    retry_after = headers.get("Retry-After") or headers.get("retry-after")
+    delay = parse_retry_delay_seconds(retry_after)
+    if provider == "groq" and (status == 429 or is_tpm_limit):
+        delay = delay or parse_retry_delay_seconds(
+            headers.get("x-ratelimit-reset-tokens")
+        )
+    if status == 429 and delay is None:
+        return 60
+    return delay
+
+
 def is_groq_tpm_limit_error(status: int, message: str) -> bool:
     """Recognize only provider errors that explicitly identify a TPM limit."""
     if status not in {413, 429} or not isinstance(message, str):
