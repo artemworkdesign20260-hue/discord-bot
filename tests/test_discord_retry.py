@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import pathlib
 import unittest
 
@@ -92,12 +93,21 @@ class FakeMessage:
         return outcome
 
 
+class FakeNetworkError(Exception):
+    pass
+
+
 def load_create_order_thread_with_retry(sleep_calls):
     tree = ast.parse(MAIN_SOURCE.read_text(encoding="utf-8"))
     function = next(
         node for node in tree.body
         if isinstance(node, ast.AsyncFunctionDef)
         and node.name == "create_order_thread_with_retry"
+    )
+    error_class = next(
+        node for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        and node.name == "ThreadCreationUncertainError"
     )
     function.returns = None
     for arg in function.args.args + function.args.kwonlyargs:
@@ -107,13 +117,17 @@ def load_create_order_thread_with_retry(sleep_calls):
             arg.annotation = None
     namespace = {
         "discord": __import__("types").SimpleNamespace(HTTPException=FakeHTTPError),
-        "asyncio": __import__("types").SimpleNamespace(sleep=fake_sleep_factory(sleep_calls)),
+        "asyncio": __import__("types").SimpleNamespace(
+            sleep=fake_sleep_factory(sleep_calls),
+            TimeoutError=asyncio.TimeoutError,
+        ),
+        "aiohttp": __import__("types").SimpleNamespace(ClientError=FakeNetworkError),
         "discord_retry_delay": load_discord_retry_delay(),
         "print": lambda *args, **kwargs: None,
     }
-    module = ast.Module(body=[function], type_ignores=[])
+    module = ast.Module(body=[error_class, function], type_ignores=[])
     exec(compile(module, str(MAIN_SOURCE), "exec"), namespace)
-    return namespace["create_order_thread_with_retry"]
+    return namespace["create_order_thread_with_retry"], namespace["ThreadCreationUncertainError"]
 
 
 def fake_sleep_factory(sleep_calls):
@@ -125,7 +139,7 @@ def fake_sleep_factory(sleep_calls):
 class DiscordThreadRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_429_retries_then_returns_created_thread(self):
         sleep_calls = []
-        retry = load_create_order_thread_with_retry(sleep_calls)
+        retry, _uncertain = load_create_order_thread_with_retry(sleep_calls)
         thread = FakeThread()
         message = FakeMessage([
             FakeHTTPError(429, {"Retry-After": "0.5"}),
@@ -141,7 +155,7 @@ class DiscordThreadRetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_non_429_http_error_is_not_retried(self):
         sleep_calls = []
-        retry = load_create_order_thread_with_retry(sleep_calls)
+        retry, _uncertain = load_create_order_thread_with_retry(sleep_calls)
         message = FakeMessage([FakeHTTPError(403)])
         order = __import__("types").SimpleNamespace(order_id=43)
 
@@ -150,6 +164,41 @@ class DiscordThreadRetryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(message.calls, 1)
         self.assertEqual(sleep_calls, [])
+
+
+    async def test_5xx_response_is_uncertain_and_not_retried(self):
+        sleep_calls = []
+        retry, uncertain = load_create_order_thread_with_retry(sleep_calls)
+        message = FakeMessage([FakeHTTPError(500)])
+
+        with self.assertRaises(uncertain):
+            await retry(message, __import__("types").SimpleNamespace(order_id=44))
+
+        self.assertEqual(message.calls, 1)
+        self.assertEqual(sleep_calls, [])
+
+    async def test_timeout_is_uncertain_and_not_retried(self):
+        sleep_calls = []
+        retry, uncertain = load_create_order_thread_with_retry(sleep_calls)
+        message = FakeMessage([asyncio.TimeoutError()])
+
+        with self.assertRaises(uncertain):
+            await retry(message, __import__("types").SimpleNamespace(order_id=45))
+
+        self.assertEqual(message.calls, 1)
+        self.assertEqual(sleep_calls, [])
+
+    async def test_network_error_is_uncertain_and_not_retried(self):
+        sleep_calls = []
+        retry, uncertain = load_create_order_thread_with_retry(sleep_calls)
+        message = FakeMessage([FakeNetworkError("connection lost")])
+
+        with self.assertRaises(uncertain):
+            await retry(message, __import__("types").SimpleNamespace(order_id=46))
+
+        self.assertEqual(message.calls, 1)
+        self.assertEqual(sleep_calls, [])
+
 
 
 if __name__ == "__main__":
