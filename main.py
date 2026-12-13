@@ -337,7 +337,7 @@ db_pool: asyncpg.Pool | None = None
 
 
 async def initialize_database():
-    """Create Grox's own tables and restore saved order records."""
+    """Validate owner-provisioned tables and restore saved order records."""
     global db_pool
 
     if not GROX_DATABASE_URL:
