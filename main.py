@@ -5689,7 +5689,12 @@ async def build_and_deploy_software_bot(
         # so no second Gateway session can exist. Release the token reservation.
         await release_token_before_render()
         raise
-    await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
+    try:
+        await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
+    except asyncio.CancelledError:
+        # Render's POST has not started yet; the reservation is still unused.
+        await release_token_before_render()
+        raise
 
     render_env: dict[str, str] = {}
 
