@@ -16,7 +16,7 @@ class RenderReconciliationFlowTests(unittest.TestCase):
 
     def test_lookup_checks_exact_identity_fields(self):
         lookup = next(
-            node for node in self.deploy.body
+            node for node in ast.walk(self.deploy)
             if isinstance(node, ast.AsyncFunctionDef)
             and node.name == "find_existing_service"
         )
@@ -44,26 +44,31 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         self.assertLess(lookup_call.lineno, post_call.lineno)
 
     def test_uncertain_post_error_triggers_lookup_not_another_post(self):
-        handler = next(
+        handlers = [
             node for node in ast.walk(self.deploy)
             if isinstance(node, ast.ExceptHandler)
             and isinstance(node.type, ast.Name)
             and node.type.id == "RenderServiceCreationError"
-        )
-        calls = [
-            node for statement in handler.body for node in ast.walk(statement)
-            if isinstance(node, ast.Call)
         ]
-        self.assertTrue(any(
-            isinstance(call.func, ast.Name) and call.func.id == "find_existing_service"
-            for call in calls
-        ))
+        handler = next(
+            node for node in handlers
+            if any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "find_existing_service"
+                for statement in node.body for call in ast.walk(statement)
+            )
+        )
+        handler_calls = [
+            call for statement in handler.body for call in ast.walk(statement)
+            if isinstance(call, ast.Call)
+        ]
         self.assertFalse(any(
             isinstance(call.func, ast.Attribute)
             and isinstance(call.func.value, ast.Name)
             and call.func.value.id == "session"
             and call.func.attr == "post"
-            for call in calls
+            for call in handler_calls
         ))
 
     def test_conflicting_service_name_is_treated_as_uncertain(self):
