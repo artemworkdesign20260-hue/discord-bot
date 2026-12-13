@@ -5878,8 +5878,12 @@ async def build_and_deploy_software_bot(
     return True
 
 
+class ThreadCreationUncertainError(RuntimeError):
+    """Discord may have created the thread even though Grox missed the response."""
+
+
 async def create_order_thread_with_retry(message: discord.Message, order: Order):
-    """Create the order thread, patiently retrying Discord 429s without losing the order."""
+    """Retry explicit 429s; never repeat an ambiguous thread-creation request."""
     attempt = 0
     while True:
         try:
@@ -5888,17 +5892,26 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
                 auto_archive_duration=1440,
             )
         except discord.HTTPException as error:
-            if error.status != 429:
-                raise
-            attempt += 1
-            delay, reason = discord_retry_delay(error, attempt)
-            print(
-                f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
-                f"retrying in {delay}s (attempt {attempt})."
-            )
-            # Keep the saved order and active slot. Do not mark it ERROR or
-            # create another order just because Discord temporarily blocks API calls.
-            await asyncio.sleep(delay)
+            status = getattr(error, "status", None)
+            if status == 429:
+                attempt += 1
+                delay, reason = discord_retry_delay(error, attempt)
+                print(
+                    f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
+                    f"retrying in {delay}s (attempt {attempt})."
+                )
+                # A definite 429 response means the create request was rejected.
+                await asyncio.sleep(delay)
+                continue
+            if status in (408, 425) or (isinstance(status, int) and status >= 500):
+                raise ThreadCreationUncertainError(
+                    f"Discord returned an ambiguous HTTP {status} response."
+                ) from error
+            raise
+        except (asyncio.TimeoutError, aiohttp.ClientError) as error:
+            raise ThreadCreationUncertainError(
+                "Discord thread creation ended without a definitive response."
+            ) from error
 
 
 # ============================================================
@@ -5950,8 +5963,26 @@ async def process_order(
         # ====================================================
 
         current_stage = "create_thread"
+        order.processing_stage = "thread_create"
+        await save_order(order)
         try:
             thread = await create_order_thread_with_retry(message, order)
+
+        except ThreadCreationUncertainError as error:
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
+            order.processing_stage = "thread_create_uncertain"
+            await save_order(order)
+            await retry_discord_request(
+                message.channel.send,
+                f"{message.author.mention}, Discord не підтвердив результат "
+                f"створення гілки для замовлення #{order.order_id}. "
+                f"Я зупинив повтор, щоб не створити дублікат. "
+                f"Перевір, чи існує гілка «Grox Order #{order.order_id}», "
+                f"перш ніж запускати замовлення знову."
+            )
+            return
 
         except discord.Forbidden as error:
             await retry_discord_request(message.channel.send,
@@ -5986,6 +6017,7 @@ async def process_order(
             return
 
         order.thread_id = thread.id
+        order.processing_stage = "thread_created"
         await save_order(order)
 
         print(
