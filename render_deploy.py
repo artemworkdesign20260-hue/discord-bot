@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 _ALLOWED_GENERATED_ENV = {
     "DISCORD_TOKEN",
     "GROQ_API_KEY",
+    "ZAI_API_KEY",
     "BOT2_MODE",
     "BOT2_MIN_GUILD_MEMBERS",
     "DATABASE_URL",
@@ -191,8 +192,8 @@ def normalize_render_service_response(data, service_name: str) -> dict:
 
 
 
-def requires_groq_api_key(files: dict[str, str]) -> bool:
-    """Detect actual Python reads of GROQ_API_KEY, not README mentions or comments."""
+def requires_environment_api_key(files: dict[str, str], variable_name: str) -> bool:
+    """Detect Python reads of a named API-key environment variable."""
     import ast
 
     for filename, source in files.items():
@@ -220,13 +221,13 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
             ):
                 string_constants[node.target.id] = node.value.value
 
-        def is_groq_key_expression(expression):
+        def is_key_expression(expression):
             return (
                 isinstance(expression, ast.Constant)
-                and expression.value == "GROQ_API_KEY"
+                and expression.value == variable_name
             ) or (
                 isinstance(expression, ast.Name)
-                and string_constants.get(expression.id) == "GROQ_API_KEY"
+                and string_constants.get(expression.id) == variable_name
             )
 
         for node in ast.walk(tree):
@@ -271,7 +272,7 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 )
                 if (is_getenv or is_environ_get) and node.args:
                     first = node.args[0]
-                    if is_groq_key_expression(first):
+                    if is_key_expression(first):
                         return True
             if isinstance(node, ast.Subscript):
                 value = node.value
@@ -285,6 +286,16 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     and value.id in environ_aliases
                 )
                 key = node.slice
-                if is_os_environ and is_groq_key_expression(key):
+                if is_os_environ and is_key_expression(key):
                     return True
     return False
+
+
+def requires_groq_api_key(files: dict[str, str]) -> bool:
+    """Detect actual Python reads of GROQ_API_KEY."""
+    return requires_environment_api_key(files, "GROQ_API_KEY")
+
+
+def requires_zai_api_key(files: dict[str, str]) -> bool:
+    """Detect actual Python reads of ZAI_API_KEY."""
+    return requires_environment_api_key(files, "ZAI_API_KEY")
