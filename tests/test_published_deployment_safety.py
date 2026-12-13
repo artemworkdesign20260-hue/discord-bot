@@ -40,7 +40,7 @@ class PublishedDeploymentSafetyTests(unittest.TestCase):
             for node in self.order_model.body
         ))
 
-    def test_does_not_release_token_after_github_publish_if_order_save_fails(self):
+    def test_releases_token_when_order_save_fails_before_render_creation(self):
         metadata_assignment = next(
             node for node in ast.walk(self.build)
             if isinstance(node, ast.Assign)
@@ -75,7 +75,7 @@ class PublishedDeploymentSafetyTests(unittest.TestCase):
             and isinstance(child.func, ast.Name)
             and child.func.id == "release_generated_discord_token"
         ]
-        self.assertEqual(release_calls, [])
+        self.assertEqual(len(release_calls), 1)
 
 
 if __name__ == "__main__":
