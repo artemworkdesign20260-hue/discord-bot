@@ -41,9 +41,20 @@ class PublishedDeploymentSafetyTests(unittest.TestCase):
         ))
 
     def test_does_not_release_token_after_github_publish_if_order_save_fails(self):
+        metadata_assignment = next(
+            node for node in ast.walk(self.build)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "order"
+                and target.attr == "project_repo_path"
+                for target in node.targets
+            )
+        )
         post_publish_save = None
         for node in ast.walk(self.build):
-            if not isinstance(node, ast.Try):
+            if not isinstance(node, ast.Try) or node.lineno <= metadata_assignment.lineno:
                 continue
             has_save = any(
                 isinstance(child, ast.Call)
@@ -53,17 +64,8 @@ class PublishedDeploymentSafetyTests(unittest.TestCase):
                 for child in ast.walk(statement)
             )
             if has_save and node.handlers:
-                has_publish_metadata = any(
-                    isinstance(child, ast.Attribute)
-                    and isinstance(child.value, ast.Name)
-                    and child.value.id == "order"
-                    and child.attr == "project_repo_path"
-                    for statement in node.body
-                    for child in ast.walk(statement)
-                )
-                if has_publish_metadata:
-                    post_publish_save = node
-                    break
+                post_publish_save = node
+                break
         self.assertIsNotNone(post_publish_save)
         release_calls = [
             child for handler in post_publish_save.handlers
