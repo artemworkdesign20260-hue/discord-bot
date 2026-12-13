@@ -799,7 +799,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         ):
             with self.subTest(expression=expression):
                 files = self.valid_files()
-                files["helpers.py"] = "import os\\nkey = " + expression + "\\n"
+                files["helpers.py"] = "import os\nkey = " + expression + "\n"
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("захищену змінну" in error for error in errors))
 
