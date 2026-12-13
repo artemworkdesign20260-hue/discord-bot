@@ -140,5 +140,67 @@ class StartupRecoveryPersistenceTests(unittest.TestCase):
 
 
 
+    def test_thread_creation_is_checkpointed_before_and_after_discord_call(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        process = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        create_call = next(
+            node for node in ast.walk(process)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "create_order_thread_with_retry"
+        )
+        stages = [
+            node for node in ast.walk(process)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "order"
+                and target.attr == "processing_stage"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Constant)
+        ]
+        before = next(node for node in stages if node.value.value == "thread_create")
+        after = next(node for node in stages if node.value.value == "thread_created")
+        self.assertLess(before.lineno, create_call.lineno)
+        self.assertGreater(after.lineno, create_call.lineno)
+
+    def test_ambiguous_thread_creation_marks_order_interrupted(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        process = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        handler = next(
+            handler for node in ast.walk(process)
+            if isinstance(node, ast.Try)
+            for handler in node.handlers
+            if isinstance(handler.type, ast.Name)
+            and handler.type.id == "ThreadCreationUncertainError"
+        )
+        assignments = {
+            target.attr: node.value.value
+            for node in handler.body
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Constant)
+            for target in node.targets
+            if isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "order"
+        }
+        self.assertEqual(assignments.get("status"), "INTERRUPTED")
+        self.assertEqual(assignments.get("processing_stage"), "thread_create_uncertain")
+        self.assertEqual(assignments.get("error_stage"), "create_thread")
+
+
+
 if __name__ == "__main__":
     unittest.main()
