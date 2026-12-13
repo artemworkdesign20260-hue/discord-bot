@@ -197,18 +197,31 @@ async def publish_files_atomically(
     # Publish only after the complete commit exists. Existing branches use a
     # non-forced compare-and-swap update; new project branches are created at
     # the finished commit, so no empty/partial branch becomes visible.
-    if branch_exists:
-        await request_json(
-            "PATCH",
-            f"{base_url}/refs/heads/{branch_ref}",
-            payload={"sha": new_commit_sha, "force": False},
-        )
-    else:
-        await request_json(
-            "POST",
-            f"{base_url}/refs",
-            payload={"ref": f"refs/heads/{branch}", "sha": new_commit_sha},
-        )
+    try:
+        if branch_exists:
+            await request_json(
+                "PATCH",
+                f"{base_url}/refs/heads/{branch_ref}",
+                payload={"sha": new_commit_sha, "force": False},
+            )
+        else:
+            await request_json(
+                "POST",
+                f"{base_url}/refs",
+                payload={"ref": f"refs/heads/{branch}", "sha": new_commit_sha},
+            )
+    except Exception as publish_error:
+        # A timeout or lost response can happen after GitHub committed the ref.
+        # Reconcile by reading the exact branch before reporting failure.
+        try:
+            observed_ref = await request_json(
+                "GET", f"{base_url}/ref/heads/{branch_ref}"
+            )
+            observed_sha = (observed_ref.get("object") or {}).get("sha")
+        except Exception:
+            raise publish_error
+        if observed_sha != new_commit_sha:
+            raise publish_error
 
     return {
         "commit": new_commit_sha,
