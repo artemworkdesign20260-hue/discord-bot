@@ -23,7 +23,7 @@ from ai_provider_config import (
     is_retryable_provider_status,
 )
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, find_existing_render_service, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, find_existing_render_service, RenderServiceConflictError, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_recovery import mark_order_interrupted
@@ -5382,6 +5382,11 @@ async def deploy_project_to_render(
         # an earlier successful creation before issuing another POST.
         try:
             existing_service = await find_existing_service()
+        except RenderServiceConflictError as error:
+            raise RenderServiceCreationError(
+                "A Render service name conflict requires manual reconciliation.",
+                creation_uncertain=True,
+            ) from error
         except RuntimeError as error:
             raise RenderServiceCreationError(
                 "Could not safely check for an existing Render service.",
@@ -5451,8 +5456,15 @@ async def deploy_project_to_render(
     try:
         return normalize_render_service_response(data, service_name)
     except RuntimeError as error:
-        # A successful POST with an unusable response may still have created
-        # a live service; do not release its Discord token automatically.
+        # Even a malformed success body may hide a successfully created service.
+        try:
+            existing_service = await find_existing_service()
+            if existing_service is not None:
+                return normalize_render_service_response(
+                    {"service": existing_service}, service_name
+                )
+        except RuntimeError:
+            pass
         raise RenderServiceCreationError(
             str(error), creation_uncertain=True
         ) from error
