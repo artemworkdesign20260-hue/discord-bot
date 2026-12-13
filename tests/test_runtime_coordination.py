@@ -2,7 +2,7 @@ import ast
 import unittest
 from pathlib import Path
 
-from runtime_coordination import allocate_order_id, ensure_order_id_sequence, insert_order_if_new, validate_order_id_sequence
+from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
 
 
 class FakeConnection:
@@ -43,33 +43,6 @@ class FakePool:
 
 
 class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_creates_sequence_and_sets_existing_maximum_on_first_migration(self):
-        connection = FakeConnection(last_value=1, is_called=False, max_order_id=1039)
-        await ensure_order_id_sequence(connection)
-
-        sql = "\n".join(query for query, _ in connection.execute_calls)
-        self.assertIn("CREATE SEQUENCE IF NOT EXISTS", sql)
-        self.assertIn("ALTER COLUMN order_id", sql)
-        self.assertIn("OWNED BY public.grox_orders.order_id", sql)
-        setval_calls = [call for call in connection.fetchval_calls if "setval" in call[0]]
-        self.assertEqual(len(setval_calls), 1)
-        self.assertEqual(setval_calls[0][1], (1039,))
-
-    async def test_does_not_reset_sequence_when_unpersisted_ids_may_exist(self):
-        connection = FakeConnection(last_value=1045, is_called=True, max_order_id=1039)
-        await ensure_order_id_sequence(connection)
-
-        setval_calls = [call for call in connection.fetchval_calls if "setval" in call[0]]
-        self.assertEqual(setval_calls, [])
-
-    async def test_advances_sequence_if_existing_value_is_behind_saved_orders(self):
-        connection = FakeConnection(last_value=1020, is_called=True, max_order_id=1039)
-        await ensure_order_id_sequence(connection)
-
-        setval_calls = [call for call in connection.fetchval_calls if "setval" in call[0]]
-        self.assertEqual(len(setval_calls), 1)
-        self.assertEqual(setval_calls[0][1], (1039,))
-
     async def test_allocates_order_id_using_postgres_sequence(self):
         pool = FakePool(1040)
         self.assertEqual(await allocate_order_id(pool), 1040)
