@@ -708,6 +708,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = "import os\nos.popen('id')\n"
         self.assertTrue(any("os.popen()" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_protected_secret_read_through_os_module_alias(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "import os\n"
+            "runtime = os\n"
+            "token = runtime.getenv('GITHUB_TOKEN')\n"
+        )
+        self.assertTrue(any(
+            "захищену змінну GITHUB_TOKEN" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_os_process_function_assigned_to_alias(self):
         for source in (
             "import os\nrun_command = os.system\nrun_command('id')\n",
