@@ -23,7 +23,7 @@ from ai_provider_config import (
     is_retryable_provider_status,
 )
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, find_existing_render_service, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_recovery import mark_order_interrupted
@@ -5340,6 +5340,63 @@ async def deploy_project_to_render(
                 creation_uncertain=False,
             ) from error
 
+        async def find_existing_service():
+            try:
+                async with session.get(
+                    f"{api_url}/services",
+                    headers=headers,
+                    params=[
+                        ("name", service_name),
+                        ("ownerId", owner_id),
+                        ("type", "web_service"),
+                        ("limit", "100"),
+                    ],
+                ) as response:
+                    body = await response.text()
+                    if response.status != 200:
+                        raise RuntimeError(
+                            f"Render service lookup failed HTTP {response.status}."
+                        )
+            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                raise RuntimeError(
+                    "Render service lookup did not return a definitive response."
+                ) from error
+
+            try:
+                records = json.loads(body)
+            except json.JSONDecodeError as error:
+                raise RuntimeError(
+                    "Render service lookup returned invalid JSON."
+                ) from error
+
+            return find_existing_render_service(
+                records,
+                service_name=service_name,
+                owner_id=owner_id,
+                repo=repo,
+                branch=project_branch or GITHUB_BRANCH,
+                root_dir=root_dir,
+            )
+
+        # A persisted service name is deterministic for this order. Check for
+        # an earlier successful creation before issuing another POST.
+        try:
+            existing_service = await find_existing_service()
+        except RuntimeError as error:
+            raise RenderServiceCreationError(
+                "Could not safely check for an existing Render service.",
+                creation_uncertain=False,
+            ) from error
+        if existing_service is not None:
+            try:
+                return normalize_render_service_response(
+                    {"service": existing_service}, service_name
+                )
+            except RuntimeError as error:
+                raise RenderServiceCreationError(
+                    str(error), creation_uncertain=True
+                ) from error
+
         try:
             async with session.post(
                 f"{api_url}/services",
@@ -5361,15 +5418,35 @@ async def deploy_project_to_render(
                         "Render service creation повернув некоректний JSON; відповідь API приховано.",
                         creation_uncertain=True,
                     ) from error
-        except RenderServiceCreationError:
-            raise
+        except RenderServiceCreationError as error:
+            if not error.creation_uncertain:
+                raise
+            # The POST may have succeeded even though its response was lost.
+            # Reconcile by exact name + owner + repository + branch + rootDir;
+            # never issue a second POST based on a timeout alone.
+            try:
+                existing_service = await find_existing_service()
+                if existing_service is not None:
+                    return normalize_render_service_response(
+                        {"service": existing_service}, service_name
+                    )
+            except RuntimeError:
+                pass
+            raise error
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-            # The request may have reached Render even if the client did not
-            # receive its response. Keep the token reserved until reconciled.
-            raise RenderServiceCreationError(
+            ambiguous_error = RenderServiceCreationError(
                 "Render service creation request ended without a definitive response.",
                 creation_uncertain=True,
-            ) from error
+            )
+            try:
+                existing_service = await find_existing_service()
+                if existing_service is not None:
+                    return normalize_render_service_response(
+                        {"service": existing_service}, service_name
+                    )
+            except RuntimeError:
+                pass
+            raise ambiguous_error from error
 
     try:
         return normalize_render_service_response(data, service_name)
