@@ -1,6 +1,8 @@
-"""Configuration helpers for the Grox AI provider."""
+"""Configuration and request construction for Grox AI providers."""
 
 ZAI_FREE_MODEL = "glm-4.7-flash"
+ZAI_API_BASE_URL = "https://api.z.ai/api/paas/v4"
+GROQ_API_BASE_URL = "https://api.groq.com/openai/v1"
 
 
 def resolve_ai_provider_settings(env):
@@ -21,3 +23,43 @@ def resolve_ai_provider_settings(env):
             raise ValueError("GROQ_MODEL must not be empty.")
 
     return provider, model
+
+
+def build_chat_completion_request(provider, model, prompt, max_output_tokens, api_key):
+    """Build the exact OpenAI-compatible HTTP request for the selected provider."""
+    provider = str(provider).strip().lower()
+    if provider not in {"zai", "groq"}:
+        raise ValueError("Unsupported AI provider.")
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("AI model must not be empty.")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("AI prompt must not be empty.")
+    if not isinstance(api_key, str) or not api_key.strip():
+        raise ValueError("AI API key must not be empty.")
+    try:
+        token_limit = int(max_output_tokens)
+    except (TypeError, ValueError) as error:
+        raise ValueError("max_output_tokens must be a positive integer.") from error
+    if token_limit < 1:
+        raise ValueError("max_output_tokens must be a positive integer.")
+
+    if provider == "zai":
+        if model != ZAI_FREE_MODEL:
+            raise ValueError(f"Only {ZAI_FREE_MODEL} is allowed for Z.ai.")
+        endpoint = f"{ZAI_API_BASE_URL}/chat/completions"
+        token_field = "max_tokens"
+        token_limit = max(256, token_limit)
+    else:
+        endpoint = f"{GROQ_API_BASE_URL}/chat/completions"
+        token_field = "max_completion_tokens"
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        token_field: token_limit,
+    }
+    return endpoint, headers, payload
