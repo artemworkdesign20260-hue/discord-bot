@@ -90,13 +90,13 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             node for node in ast.walk(self.deploy)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "on_creation_request_started"
+            and node.func.id == "on_render_service_may_exist"
         )
         self.assertLess(callback_call.lineno, post_call.lineno)
 
     def test_render_preflight_cancellation_releases_token_but_post_cancellation_retains_it(self):
         source = ast.unparse(self.build_function())
-        self.assertIn("if not render_creation_started", source)
+        self.assertIn("if not render_service_may_exist", source)
         self.assertIn("await release_token_before_render()", source)
         self.assertIn("Discord token reservation retained for reconciliation", source)
 
