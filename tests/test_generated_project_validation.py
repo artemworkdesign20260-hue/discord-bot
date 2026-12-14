@@ -1301,9 +1301,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_slash_command_without_interaction_parameter(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='hello')\\n"
-            "async def hello():\\n"
-            "    pass\\n"
+            "\n@bot.tree.command(name='hello')\n"
+            "async def hello():\n"
+            "    pass\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
