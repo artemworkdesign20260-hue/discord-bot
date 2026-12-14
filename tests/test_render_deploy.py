@@ -3,6 +3,24 @@ import unittest
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, validate_dedicated_provider_key
 
 
+class Bot2DatabaseIsolationTests(unittest.TestCase):
+    def test_rejects_same_grox_database_even_with_different_query_parameters(self):
+        grox_url = "postgresql://grox:secret@db.example:5432/grox?sslmode=require"
+        bot2_url = "postgres://grox:secret@db.example/grox?application_name=bot2"
+        with self.assertRaisesRegex(ValueError, "must not point to Grox"):
+            validate_bot2_storage(True, bot2_url, grox_url)
+
+    def test_accepts_a_distinct_bot2_database(self):
+        validate_bot2_storage(
+            True,
+            "postgresql://bot2:secret@db.example:5432/bot2",
+            "postgresql://grox:secret@db.example:5432/grox",
+        )
+
+    def test_non_bot2_service_does_not_need_database_url(self):
+        validate_bot2_storage(False, None, "postgresql://grox:secret@db.example/grox")
+
+
 class DedicatedProviderCredentialTests(unittest.TestCase):
     def test_rejects_reusing_grox_provider_key(self):
         for value in ("same-key", " same-key "):
