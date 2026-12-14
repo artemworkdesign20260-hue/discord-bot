@@ -35,6 +35,31 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"sub\\main.py": "bad"})
 
+    def test_rejects_sensitive_environment_and_private_key_files(self):
+        for filename in (
+            ".env",
+            ".env.production",
+            "config/.ENV.local",
+            "private.pem",
+            "credentials.key",
+            "identity.p12",
+            "certificate.pfx",
+            ".git/config",
+            "src/.git/HEAD",
+        ):
+            with self.subTest(filename=filename):
+                with self.assertRaisesRegex(ValueError, "секретного файлу"):
+                    build_github_tree_entries(
+                        "generated_projects/order_1_x", {filename: "sensitive"}
+                    )
+
+    def test_allows_explicit_env_example_template(self):
+        entries = build_github_tree_entries(
+            "generated_projects/order_1_x",
+            {".env.example": "DISCORD_TOKEN=\n"},
+        )
+        self.assertEqual(entries[0]["path"], "generated_projects/order_1_x/.env.example")
+
     def test_rejects_non_text_content(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"main.py": b"bytes"})
