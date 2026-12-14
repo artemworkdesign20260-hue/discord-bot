@@ -307,8 +307,8 @@ os.getenv("DISCORD_TOKEN").
             ensure_supported_finish_reason(
                 continuation_finish_reason, "продовження коду Discord-бота"
             )
-            continuation = (result.get("content") or "").strip()
-            if not continuation:
+            continuation = (result.get("content") or "")
+            if not continuation.strip():
                 errors = ["AI-провайдер не повернув продовження обрізаного main.py."]
                 continuation_failed = True
                 break
