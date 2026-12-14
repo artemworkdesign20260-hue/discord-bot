@@ -3468,6 +3468,20 @@ def validate_generated_project(
                         continue
                     slash_command_handlers.append((candidate, interaction_name))
 
+                def handler_body_nodes(handler):
+                    # Do not let a nested helper function satisfy the outer
+                    # slash command's interaction-response requirement.
+                    pending = list(handler.body)
+                    while pending:
+                        node = pending.pop()
+                        yield node
+                        if isinstance(
+                            node,
+                            (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef),
+                        ):
+                            continue
+                        pending.extend(ast.iter_child_nodes(node))
+
                 for handler, interaction_name in slash_command_handlers:
                     if not isinstance(handler, ast.AsyncFunctionDef):
                         errors.append(
@@ -3483,7 +3497,7 @@ def validate_generated_project(
                         and node.func.value.attr == "response"
                         and isinstance(node.func.value.value, ast.Name)
                         and node.func.value.value.id == interaction_name
-                        for node in ast.walk(handler)
+                        for node in handler_body_nodes(handler)
                     )
                     if not has_initial_response:
                         errors.append(
@@ -3512,7 +3526,7 @@ def validate_generated_project(
                             and node.func.value.attr == "followup"
                             and isinstance(node.func.value.value, ast.Name)
                             and node.func.value.value.id == interaction_name
-                            for node in ast.walk(handler)
+                            for node in handler_body_nodes(handler)
                         )
                         if not has_followup:
                             errors.append(
