@@ -1302,14 +1302,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_kick_guards_hidden_in_docstring(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def kick(interaction, member, guild, bot_member):\\n"
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
             "    \"\"\"interaction.user.guild_permissions.kick_members "
             "bot_member.guild_permissions.kick_members "
             "member.top_role >= bot_member.top_role "
             "member.top_role >= interaction.user.top_role "
             "member.id in (guild.owner_id, bot_member.id, interaction.user.id) "
-            "guild.owner_id bot.user.id interaction.user.id\"\"\"\\n"
-            "    await member.kick()\\n"
+            "guild.owner_id bot.user.id interaction.user.id\"\"\"\n"
+            "    await member.kick()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Команда /kick не має повного захисту" in error for error in errors))
@@ -1317,10 +1317,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_clear_guards_hidden_in_docstring(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def clear(interaction, count, bot_member):\\n"
+            "\nasync def clear(interaction, count, bot_member):\n"
             "    \"\"\"count < 1 count > 100 manage_messages "
-            "bot_member.guild_permissions.manage_messages bulk=True 50034\"\"\"\\n"
-            "    await interaction.channel.purge(limit=count, bulk=True)\\n"
+            "bot_member.guild_permissions.manage_messages bulk=True 50034\"\"\"\n"
+            "    await interaction.channel.purge(limit=count, bulk=True)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Команда /clear" in error for error in errors))
@@ -1328,11 +1328,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_unban_guards_hidden_in_docstring(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def unban(interaction, user_id, bot_member):\\n"
+            "\nasync def unban(interaction, user_id, bot_member):\n"
             "    \"\"\"interaction.user.guild_permissions.ban_members "
             "bot_member.guild_permissions.ban_members "
-            "user_id.isdigit() 17 <= len(user_id) <= 20 fetch_ban\"\"\"\\n"
-            "    await interaction.guild.unban(int(user_id))\\n"
+            "user_id.isdigit() 17 <= len(user_id) <= 20 fetch_ban\"\"\"\n"
+            "    await interaction.guild.unban(int(user_id))\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Ban Members" in error for error in errors))
