@@ -1259,7 +1259,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "Команда /kick (remove_member) не має повного захисту" in error
+            "Команда /kick не має повного захисту (remove_member)" in error
             for error in errors
         ))
 
@@ -1271,7 +1271,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "Команда /ban (remove_user) не має повного захисту" in error
+            "Команда /ban не має повного захисту (remove_user)" in error
             for error in errors
         ))
 
