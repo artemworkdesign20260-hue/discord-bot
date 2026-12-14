@@ -93,5 +93,15 @@ class DiscordIdentityApiTests(unittest.IsolatedAsyncioTestCase):
                 await fetch_generated_discord_bot_identity("private-token")
 
 
+    async def test_network_failure_does_not_expose_token(self):
+        from urllib.error import URLError
+
+        with patch("discord_identity.build_opener") as build_opener:
+            build_opener.return_value.open.side_effect = URLError("private-token")
+            with self.assertRaisesRegex(RuntimeError, "Could not independently verify") as raised:
+                await fetch_generated_discord_bot_identity("private-token")
+        self.assertNotIn("private-token", str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
