@@ -68,6 +68,15 @@ class GitHubAtomicPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_github_tree_entries("../outside", {"main.py": "bad"})
 
+    def test_rejects_git_metadata_in_generated_branch_root(self):
+        for root in (
+            "generated_projects/.git/order_1_x",
+            "generated_projects/order_1_x/.GIT",
+        ):
+            with self.subTest(root=root):
+                with self.assertRaisesRegex(ValueError, "захищений"):
+                    generated_project_branch(root)
+
     def test_rejects_git_directory_in_project_root(self):
         for root in (
             "generated_projects/.git/order_1_x",
