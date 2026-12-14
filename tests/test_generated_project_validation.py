@@ -1236,9 +1236,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_slash_command_without_initial_interaction_response(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='hello')\\n"
-            "async def hello(interaction):\\n"
-            "    print('hello')\\n"
+            "\n@bot.tree.command(name='hello')\n"
+            "async def hello(interaction):\n"
+            "    print('hello')\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -1249,9 +1249,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_slash_command_with_initial_response(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='hello')\\n"
-            "async def hello(interaction):\\n"
-            "    await interaction.response.send_message('hello')\\n"
+            "\n@bot.tree.command(name='hello')\n"
+            "async def hello(interaction):\n"
+            "    await interaction.response.send_message('hello')\n"
         )
         self.assertEqual(
             validate_generated_project(files, require_discord=True),
@@ -1261,10 +1261,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_deferred_slash_command_without_followup(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='long_task')\\n"
-            "async def long_task(interaction):\\n"
-            "    await interaction.response.defer()\\n"
-            "    print('finished')\\n"
+            "\n@bot.tree.command(name='long_task')\n"
+            "async def long_task(interaction):\n"
+            "    await interaction.response.defer()\n"
+            "    print('finished')\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -1275,10 +1275,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_deferred_slash_command_with_followup(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='long_task')\\n"
-            "async def long_task(interaction):\\n"
-            "    await interaction.response.defer()\\n"
-            "    await interaction.followup.send('finished')\\n"
+            "\n@bot.tree.command(name='long_task')\n"
+            "async def long_task(interaction):\n"
+            "    await interaction.response.defer()\n"
+            "    await interaction.followup.send('finished')\n"
         )
         self.assertEqual(
             validate_generated_project(files, require_discord=True),
