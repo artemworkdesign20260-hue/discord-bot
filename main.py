@@ -20,6 +20,7 @@ from github_atomic_publish import publish_files_atomically, generated_project_br
 from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
                         parse_retry_delay_seconds, provider_retry_delay_hint)
 from ai_response_validation import ensure_supported_finish_reason
+from provider_request_lock import run_provider_request
 from discord_identity import fetch_generated_discord_bot_identity, discord_bot_identity_matches
 from ai_provider_config import (
     resolve_ai_provider_settings,
@@ -1195,13 +1196,15 @@ async def groq_request(
     max_output_tokens: int,
     return_metadata: bool = False,
 ):
-    """Serialize requests and retries against the shared organization TPM quota."""
-    async with GROQ_REQUEST_LOCK:
-        return await _groq_request_unlocked(
-            prompt,
-            max_output_tokens,
-            return_metadata=return_metadata,
-        )
+    """Apply Groq's shared TPM lock only to Groq requests."""
+    return await run_provider_request(
+        AI_PROVIDER,
+        GROQ_REQUEST_LOCK,
+        _groq_request_unlocked,
+        prompt,
+        max_output_tokens,
+        return_metadata=return_metadata,
+    )
 
 
 # ============================================================
