@@ -3515,7 +3515,7 @@ def validate_generated_project(
                         and node.func.value.attr == "response"
                         and isinstance(node.func.value.value, ast.Name)
                         and node.func.value.value.id == interaction_name
-                        for node in ast.walk(handler)
+                        for node in handler_body_nodes(handler)
                     )
                     if has_defer:
                         has_followup = any(
