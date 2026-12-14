@@ -168,6 +168,17 @@ class RenderPayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
+    def test_rejects_git_metadata_root_path(self):
+        for root in (
+            "generated_projects/.git/order_1001_ab12cd",
+            "generated_projects/order_1001_ab12cd/.GIT",
+        ):
+            with self.subTest(root=root):
+                args = self.valid_args()
+                args["root_dir"] = root
+                with self.assertRaisesRegex(ValueError, "захищений"):
+                    build_render_service_payload(**args)
+
     def test_rejects_dot_only_root_path(self):
         args = self.valid_args()
         args["root_dir"] = "."
