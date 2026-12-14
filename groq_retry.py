@@ -77,3 +77,32 @@ def is_retryable_groq_status(status: int) -> bool:
     if isinstance(status, bool) or not isinstance(status, int):
         return False
     return status in {408, 413, 425, 429, 500, 502, 503, 504}
+
+
+def select_retry_delay_seconds(
+    backoff_seconds: float,
+    provider_delay_seconds: float | None,
+    *,
+    max_provider_delay_seconds: float = 3600,
+) -> float:
+    """Respect provider retry hints; fail closed instead of retrying too early."""
+    backoff = float(backoff_seconds)
+    if not math.isfinite(backoff) or backoff < 0:
+        raise ValueError("backoff_seconds must be finite and non-negative.")
+    if provider_delay_seconds is None:
+        return min(120.0, backoff)
+
+    provider_delay = float(provider_delay_seconds)
+    maximum = float(max_provider_delay_seconds)
+    if (
+        not math.isfinite(provider_delay)
+        or not math.isfinite(maximum)
+        or provider_delay < 0
+        or maximum < 0
+    ):
+        raise ValueError("Retry delay values must be finite and non-negative.")
+    if provider_delay > maximum:
+        raise ValueError(
+            "Provider retry delay exceeds the safe maximum; refusing an early retry."
+        )
+    return max(backoff, provider_delay)
