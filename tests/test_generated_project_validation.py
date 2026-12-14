@@ -1275,6 +1275,25 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_aliased_kick_method_without_moderation_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def remove_member(interaction, member):\n"
+            "    action = member.kick\n"
+            "    await action()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/kick" in error for error in errors))
+
+    def test_rejects_dynamic_ban_method_without_moderation_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def remove_user(interaction, member):\n"
+            "    await getattr(member, 'ban')()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/ban" in error for error in errors))
+
     def test_rejects_renamed_clear_handler_without_guards(self):
         files = self.valid_files()
         files["main.py"] += (
