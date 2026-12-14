@@ -52,11 +52,14 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
                 f"Публікацію потенційно секретного файлу заборонено: {filename!r}."
             )
         full_path = str(root / relative)
-        if full_path in seen:
-            raise ValueError(f"Повторний шлях файлу проєкту: {full_path}.")
+        normalized_path = full_path.casefold()
+        if normalized_path in seen:
+            raise ValueError(
+                f"Повторний або case-insensitive конфлікт шляху файлу проєкту: {full_path}."
+            )
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
-        seen.add(full_path)
+        seen.add(normalized_path)
         entries.append({
             "path": full_path,
             "mode": "100644",
