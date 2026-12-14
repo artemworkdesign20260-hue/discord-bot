@@ -243,5 +243,50 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(files["main.py"], valid_source)
 
 
+    async def test_non_stop_finish_reason_rejects_candidate_before_validation(self):
+        validated = []
+        async def filtered_provider(prompt, max_output_tokens, return_metadata):
+            return {
+                "content": "import discord\nfrom discord.ext import commands\n",
+                "finish_reason": "content_filter",
+            }
+
+        with self.assertRaisesRegex(RuntimeError, "не опубліковано"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=filtered_provider,
+                validate_project=lambda *args, **kwargs: validated.append(True) or [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=12000,
+            )
+        self.assertEqual(validated, [])
+
+    async def test_non_stop_finish_reason_rejects_continuation(self):
+        calls = []
+        async def provider(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            if len(calls) == 1:
+                return {
+                    "content": "import discord\nfrom discord.ext import commands\n",
+                    "finish_reason": "length",
+                }
+            return {
+                "content": "bot = None",
+                "finish_reason": "content_filter",
+            }
+
+        with self.assertRaisesRegex(RuntimeError, "продовження"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=provider,
+                validate_project=lambda *args, **kwargs: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=12000,
+            )
+        self.assertEqual(len(calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
