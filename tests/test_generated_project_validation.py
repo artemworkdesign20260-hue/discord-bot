@@ -955,7 +955,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             ):
                 with self.subTest(name=name, expression=expression):
                     files = self.valid_files()
-                    files["helpers.py"] = "import os\\nsecret = " + expression + "\\n"
+                    files["helpers.py"] = "import os\nsecret = " + expression + "\n"
                     errors = validate_generated_project(files, require_discord=True)
                     self.assertTrue(
                         any("захищену змінну" in error and name in error for error in errors)
@@ -969,8 +969,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "GROX_BUILDER_ZAI_API_KEY",
         ):
             source = (
-                "import os\\nenv = os.environ\\n"
-                f'secret = env["{name}"]\\n'
+                "import os\nenv = os.environ\n"
+                f'secret = env["{name}"]\n'
             )
             with self.subTest(name=name):
                 files = self.valid_files()
