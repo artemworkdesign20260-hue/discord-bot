@@ -3036,7 +3036,7 @@ def validate_generated_project(
             # builder-only credential names anywhere in generated Python.
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in forbidden_secrets:
                 errors.append(
-                    f"У {filename} заборонено використовувати назву захищеної змінної {node.value}."
+                    f"У {filename} заборонено використовувати захищену змінну {node.value}."
                 )
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
