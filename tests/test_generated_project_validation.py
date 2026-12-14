@@ -1067,11 +1067,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_clear_without_bot_manage_messages_permission(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def clear(interaction, count, bot_member):\\n"
-            "    if count < 1 or count > 100: return\\n"
-            "    if not interaction.user.guild_permissions.manage_messages: return\\n"
-            "    await interaction.channel.purge(limit=count, bulk=True)\\n"
-            "    if error.code == 50034: pass\\n"
+            "\nasync def clear(interaction, count, bot_member):\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+            "    await interaction.channel.purge(limit=count, bulk=True)\n"
+            "    if error.code == 50034: pass\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("право Manage Messages у бота" in error for error in errors))
