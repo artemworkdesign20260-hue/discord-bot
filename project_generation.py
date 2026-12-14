@@ -153,14 +153,30 @@ async def generate_discord_project(client_task, groq_request, validate_project,
 перезаписувати команди інших екземплярів/проєктів із тим самим Application ID.
 Синхронізуй команди ТІЛЬКИ через await bot.tree.sync(guild=guild)
 у sync_guild_commands(guild) для кожного сервера.
-async on_ready через @bot.event має послідовно викликати
-await sync_guild_commands(guild) для кожного guild у bot.guilds, і лише
-після успішної синхронізації встановлювати discord_ready=True.
-Створи @bot.event async on_guild_join(guild), який одразу викликає
-await sync_guild_commands(guild), щоб команди реєструвалися і тоді,
-коли бота запросили на сервер уже після запуску процесу.
-Не ковтай помилки синхронізації. Не встановлюй discord_ready=True,
-якщо синхронізація наявних серверів завершилася помилкою.
+Створи на рівні модуля guild_sync_lock = asyncio.Lock().
+async on_ready через @bot.event має:
+- оголосити global discord_ready, commands_synced;
+- виконувати повний цикл синхронізації всіх bot.guilds всередині
+  async with guild_sync_lock:;
+- перед циклом встановити discord_ready=False та commands_synced=False;
+- лише після успішної синхронізації всіх guild встановити
+  commands_synced=True, а потім discord_ready=True.
+Створи @bot.event async on_guild_join(guild), який:
+- оголошує global discord_ready, commands_synced;
+- виконує синхронізацію всередині того самого async with guild_sync_lock:;
+- перед await sync_guild_commands(guild) встановлює
+  discord_ready=False та commands_synced=False;
+- після успішного await встановлює commands_synced=True,
+  а потім discord_ready=True.
+Якщо синхронізація нового сервера завершується помилкою, не перехоплюй
+її та не повертай прапорці готовності в True: обидва мають лишитися False.
+Спільний lock обов'язковий, щоб on_ready та on_guild_join не перезаписували
+стан готовності під час паралельної синхронізації.
+async on_resumed через @bot.event оголошує global discord_ready і
+відновлює discord_ready=commands_synced тільки всередині
+async with guild_sync_lock:, щоб не перетнутися з синхронізацією серверів.
+Не встановлюй discord_ready=True, якщо синхронізація будь-якого сервера
+завершилася помилкою.
 async on_disconnect через @bot.event скидає discord_ready=False.
 async on_resumed через @bot.event оголошує global discord_ready і встановлює
 discord_ready = commands_synced; не позначай бота готовим, якщо on_ready
