@@ -2922,6 +2922,8 @@ def validate_generated_project(
         python_trees[filename] = tree
 
         os_aliases = {"os"}
+        sys_aliases = {"sys"}
+        sys_modules_aliases = set()
         getenv_aliases = set()
         environ_aliases = set()
         dangerous_os_functions = {
@@ -2950,6 +2952,8 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "os":
                         os_aliases.add(alias.asname or "os")
+                    elif alias.name == "sys":
+                        sys_aliases.add(alias.asname or "sys")
                     elif alias.name == "builtins":
                         builtins_aliases.add(alias.asname or "builtins")
                     elif alias.name == "importlib" or alias.name.startswith("importlib."):
@@ -2958,6 +2962,10 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "import_module":
                         import_module_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+                for alias in node.names:
+                    if alias.name == "modules":
+                        sys_modules_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "os":
                 for alias in node.names:
                     if alias.name == "getenv":
@@ -3037,6 +3045,23 @@ def validate_generated_project(
                 break
 
         for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "modules"
+                and isinstance(node.value, ast.Name)
+                and node.value.id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено обходити контроль імпортів через sys.modules."
+                )
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in sys_modules_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено обходити контроль імпортів через sys.modules."
+                )
             # Reject even indirect/aliased reads by flagging references to
             # builder-only credential names anywhere in generated Python.
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in forbidden_secrets:
