@@ -168,6 +168,38 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(calls), 2)
 
+    async def test_provider_continuation_preserves_leading_python_indentation(self):
+        responses = [
+            {
+                "content": (
+                    "import discord\\n"
+                    "from discord.ext import commands\\n"
+                    "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())\\n"
+                    "async def on_ready():"
+                ),
+                "finish_reason": "length",
+            },
+            {
+                "content": "    print('ready')\\n",
+                "finish_reason": "stop",
+            },
+        ]
+        async def fake_provider_request(prompt, max_output_tokens, return_metadata):
+            return responses.pop(0)
+
+        files = await generate_discord_project(
+            client_task="Створи простого Discord-бота.",
+            groq_request=fake_provider_request,
+            validate_project=lambda files, bot2, require_discord: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=12000,
+        )
+
+        self.assertIn("\\n    print('ready')", files["main.py"])
+        self.assertNotIn("\\nprint('ready')", files["main.py"])
+
+
     async def test_provider_continuation_is_joined_with_real_newlines(self):
         responses = [
             {
