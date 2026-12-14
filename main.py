@@ -4721,6 +4721,23 @@ def validate_generated_project(
             node.name: node for node in ast.walk(main_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+
+        class _RemoveStringLiterals(ast.NodeTransformer):
+            def visit_Constant(self, node):
+                if isinstance(node.value, str):
+                    return ast.copy_location(ast.Constant(value=None), node)
+                return node
+
+        def moderation_code_without_strings(handler):
+            source = ast.get_source_segment(main_code, handler) or ""
+            try:
+                tree = ast.parse(source)
+                tree = _RemoveStringLiterals().visit(tree)
+                ast.fix_missing_locations(tree)
+                return ast.unparse(tree)
+            except (SyntaxError, ValueError):
+                return ""
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
@@ -4728,7 +4745,7 @@ def validate_generated_project(
             handler = function_map.get(command_name)
             if handler is None:
                 continue
-            handler_source = _remove_python_comments(ast.get_source_segment(main_code, handler) or "")
+            handler_source = moderation_code_without_strings(handler)
             performs_action = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -4762,7 +4779,7 @@ def validate_generated_project(
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
-            clear_source = _remove_python_comments(ast.get_source_segment(main_code, clear_handler) or "")
+            clear_source = moderation_code_without_strings(clear_handler)
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -4789,7 +4806,7 @@ def validate_generated_project(
 
         unban_handler = function_map.get("unban")
         if unban_handler is not None:
-            unban_source = _remove_python_comments(ast.get_source_segment(main_code, unban_handler) or "")
+            unban_source = moderation_code_without_strings(unban_handler)
             performs_unban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
