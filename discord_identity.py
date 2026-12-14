@@ -2,10 +2,28 @@
 
 import asyncio
 import json
-
-import aiohttp
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from render_deploy import normalize_discord_token
+
+
+def _request_discord_identity(token: str) -> tuple[int, bytes]:
+    """Perform the small Discord identity request without logging its credential."""
+    request = Request(
+        "https://discord.com/api/v10/users/@me",
+        headers={"Authorization": "Bot " + token},
+        method="GET",
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            return response.status, response.read()
+    except HTTPError as error:
+        return error.code, b""
+    except (URLError, TimeoutError, OSError) as error:
+        raise RuntimeError(
+            "Could not independently verify the generated Discord bot identity."
+        ) from error
 
 
 async def fetch_generated_discord_bot_identity(token: str) -> int:
@@ -14,21 +32,16 @@ async def fetch_generated_discord_bot_identity(token: str) -> int:
     if not normalized:
         raise RuntimeError("Generated Discord bot token is missing.")
 
-    timeout = aiohttp.ClientTimeout(total=15)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                "https://discord.com/api/v10/users/@me",
-                headers={"Authorization": "Bot " + normalized},
-            ) as response:
-                if response.status != 200:
-                    raise RuntimeError(
-                        f"Discord rejected the generated bot token (HTTP {response.status})."
-                    )
-                payload = await response.json(content_type=None)
-    except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
+    status, body = await asyncio.to_thread(_request_discord_identity, normalized)
+    if status != 200:
         raise RuntimeError(
-            "Could not independently verify the generated Discord bot identity."
+            f"Discord rejected the generated bot token (HTTP {status})."
+        )
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise RuntimeError(
+            "Discord did not return valid JSON for the bot identity."
         ) from error
 
     if (
