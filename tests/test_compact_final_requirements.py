@@ -59,8 +59,8 @@ class CompactFinalRequirementsTests(unittest.TestCase):
             "finish_reason": "stop",
         })
         result = asyncio.run(compact(
-            "Клієнт: Створи бота з /ping.\\n\\n"
-            "Grox: Чи потрібна команда /ban?\\n\\n"
+            "Клієнт: Створи бота з /ping.\n\n"
+            "Grox: Чи потрібна команда /ban?\n\n"
             "Клієнт: Ні, лише /ping.",
             "Чернетка: /ping",
         ))
