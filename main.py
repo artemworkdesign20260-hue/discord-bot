@@ -3262,7 +3262,7 @@ def validate_generated_project(
     def is_unsafe_requirement(requirement: str) -> bool:
         normalized = requirement.strip().lower()
         return (
-            normalized.startswith(("-", ".", "/", "\\\\"))
+            normalized.startswith(("-", ".", "/", chr(92)))
             or "://" in normalized
             or normalized.startswith("file:")
             or " @ " in normalized
