@@ -1,6 +1,26 @@
 import unittest
 
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, validate_dedicated_provider_key
+
+
+class DedicatedProviderCredentialTests(unittest.TestCase):
+    def test_rejects_reusing_grox_provider_key(self):
+        for value in ("same-key", " same-key "):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    validate_dedicated_provider_key(value, "same-key", "ZAI_API_KEY")
+
+    def test_accepts_a_distinct_dedicated_provider_key(self):
+        self.assertEqual(
+            validate_dedicated_provider_key(" dedicated-key ", "grox-key", "GROQ_API_KEY"),
+            "dedicated-key",
+        )
+
+    def test_accepts_dedicated_key_when_grox_provider_key_is_unset(self):
+        self.assertEqual(
+            validate_dedicated_provider_key("dedicated-key", None, "ZAI_API_KEY"),
+            "dedicated-key",
+        )
 
 
 class RenderCreationOutcomeTests(unittest.TestCase):
