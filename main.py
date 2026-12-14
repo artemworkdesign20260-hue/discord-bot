@@ -4872,11 +4872,18 @@ def validate_generated_project(
             nodes = list(ast.walk(handler))
             action_aliases = set()
             getattr_aliases = {"getattr"}
+            builtins_aliases = {"builtins"}
             methodcaller_aliases = set()
             partial_aliases = {"partial"}
             for import_node in ast.walk(main_tree):
                 if isinstance(import_node, ast.ImportFrom):
-                    if import_node.module == "functools":
+                    if import_node.module == "builtins":
+                        getattr_aliases.update(
+                            alias.asname or alias.name
+                            for alias in import_node.names
+                            if alias.name == "getattr"
+                        )
+                    elif import_node.module == "functools":
                         partial_aliases.update(
                             alias.asname or alias.name
                             for alias in import_node.names
@@ -4888,6 +4895,10 @@ def validate_generated_project(
                             for alias in import_node.names
                             if alias.name == "methodcaller"
                         )
+                elif isinstance(import_node, ast.Import):
+                    for alias in import_node.names:
+                        if alias.name == "builtins":
+                            builtins_aliases.add(alias.asname or alias.name)
 
             def assignment_targets(node):
                 return node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -4907,11 +4918,16 @@ def validate_generated_project(
                     return value.id in action_aliases
                 if not isinstance(value, ast.Call):
                     return False
-                if (
+                is_getattr_call = (
                     isinstance(value.func, ast.Name)
                     and value.func.id in getattr_aliases
-                    and has_action_name(value)
-                ):
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "getattr"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in builtins_aliases
+                )
+                if is_getattr_call and has_action_name(value):
                     return True
                 is_partial_call = (
                     isinstance(value.func, ast.Name)
