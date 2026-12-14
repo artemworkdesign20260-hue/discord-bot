@@ -68,6 +68,7 @@ class StartupRecoveryPersistenceTests(unittest.TestCase):
         )
         self.assertIn("payload->>'processing_stage'", sql)
         self.assertIn("'process_restart'", sql)
+        self.assertIn("NULLIF(payload->>'processing_stage', '')", sql)
         self.assertIn("interrupted_from_status", sql)
 
 
