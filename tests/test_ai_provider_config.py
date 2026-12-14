@@ -54,6 +54,7 @@ class AIProviderRequestTests(unittest.TestCase):
         self.assertEqual(payload["model"], ZAI_FREE_MODEL)
         self.assertEqual(payload["max_tokens"], 256)
         self.assertNotIn("max_completion_tokens", payload)
+        self.assertEqual(payload["thinking"], {"type": "enabled"})
 
     def test_groq_request_keeps_groq_endpoint_and_token_field(self):
         endpoint, _, payload = build_chat_completion_request(
