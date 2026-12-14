@@ -1037,18 +1037,35 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_ready_flag_before_guild_command_sync(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "    for guild in bot.guilds:" + chr(10)
-            + "        await sync_guild_commands(guild)" + chr(10)
-            + "    commands_synced = True" + chr(10)
-            + "    discord_ready = True",
-            "    discord_ready = True" + chr(10)
-            + "    for guild in bot.guilds:" + chr(10)
-            + "        await sync_guild_commands(guild)" + chr(10)
-            + "    commands_synced = True",
+            "        for guild in bot.guilds:",
+            "        discord_ready = True" + chr(10) + "        for guild in bot.guilds:",
+            1,
         )
-        self.assertIn("    discord_ready = True" + chr(10) + "    for guild in bot.guilds", files["main.py"])
         self.assertTrue(any(
             "on_ready()" in error or "commands_synced" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_guild_join_without_clearing_readiness_before_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "        discord_ready = False" + chr(10)
+            + "        commands_synced = False" + chr(10)
+            + "        await sync_guild_commands(guild)",
+            "        await sync_guild_commands(guild)",
+        )
+        self.assertTrue(any(
+            "on_guild_join()" in error and "прапорці" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_guild_join_without_shared_lock(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "guild_sync_lock = asyncio.Lock()" + chr(10), ""
+        ).replace("    async with guild_sync_lock:" + chr(10), "")
+        self.assertTrue(any(
+            "guild_sync_lock" in error
             for error in validate_generated_project(files, require_discord=True)
         ))
 
