@@ -1307,7 +1307,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "обов'язкового параметра interaction" in error and "hello" in error
+            "перший позиційний параметр" in error and "hello" in error
             for error in errors
         ))
 
