@@ -4890,7 +4890,7 @@ def validate_generated_project(
                     missing.append("owner/bot protection")
                 if missing:
                     errors.append(
-                        f"Команда /{command_name} ({handler.name}) не має повного захисту: "
+                        f"Команда /{command_name} не має повного захисту ({handler.name}): "
                         + ", ".join(sorted(set(missing))) + "."
                     )
 
