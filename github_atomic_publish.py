@@ -57,6 +57,15 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             raise ValueError(
                 f"Повторний або case-insensitive конфлікт шляху файлу проєкту: {full_path}."
             )
+        ancestors = normalized_path.split("/")[:-1]
+        if any("/".join(ancestors[:index]) in seen for index in range(1, len(ancestors) + 1)):
+            raise ValueError(
+                f"Шлях файлу конфліктує з уже оголошеним файлом-каталогом: {full_path}."
+            )
+        if any(existing.startswith(normalized_path + "/") for existing in seen):
+            raise ValueError(
+                f"Шлях файлу перекриває вже оголошений каталог: {full_path}."
+            )
         if not isinstance(content, str):
             raise ValueError(f"Вміст файлу {filename!r} має бути текстом.")
         seen.add(normalized_path)
