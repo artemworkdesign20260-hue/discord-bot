@@ -1,5 +1,6 @@
 """Quota-aware generation of Discord bot projects."""
 import ast
+from ai_response_validation import ensure_supported_finish_reason
 
 def _extract_python(raw):
     """Extract Python without dropping valid module-level code before imports."""
@@ -268,11 +269,7 @@ os.getenv("DISCORD_TOKEN").
                 "Проєкт не опубліковано."
             ) from error
         finish_reason = result.get("finish_reason")
-        if finish_reason not in {"stop", "length"}:
-            raise RuntimeError(
-                "AI-провайдер завершив генерацію з непідтримуваною причиною "
-                f"'{finish_reason}'. Неповний або відфільтрований проєкт не опубліковано."
-            )
+        ensure_supported_finish_reason(finish_reason, "генерацію Discord-бота")
         source = _extract_python(result.get("content", ""))
 
         # A length finish is recoverable: ask the selected AI provider for the missing suffix in
@@ -307,11 +304,9 @@ os.getenv("DISCORD_TOKEN").
                     "вбудованих повторних спроб. Проєкт не опубліковано."
                 ) from error
             continuation_finish_reason = result.get("finish_reason")
-            if continuation_finish_reason not in {"stop", "length"}:
-                raise RuntimeError(
-                    "AI-провайдер завершив продовження з непідтримуваною причиною "
-                    f"'{continuation_finish_reason}'. Неповний проєкт не опубліковано."
-                )
+            ensure_supported_finish_reason(
+                continuation_finish_reason, "продовження коду Discord-бота"
+            )
             continuation = (result.get("content") or "").strip()
             if not continuation:
                 errors = ["AI-провайдер не повернув продовження обрізаного main.py."]
