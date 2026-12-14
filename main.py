@@ -3467,10 +3467,10 @@ def validate_generated_project(
                         if len(positional_arguments) > interaction_index
                         else None
                     )
-                    if interaction_name != "interaction":
+                    if interaction_name is None:
                         errors.append(
-                            f"Slash-команда {candidate.name} повинна мати interaction "
-                            "першим позиційним параметром (після self/cls для методу класу)."
+                            f"Slash-команда {candidate.name} повинна мати перший "
+                            "позиційний параметр для Interaction (після self/cls для методу класу)."
                         )
                         continue
                     slash_command_handlers.append((candidate, interaction_name))
