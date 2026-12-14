@@ -1345,6 +1345,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/kick" in error for error in errors))
 
+    def test_rejects_partial_wrapped_kick_without_moderation_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nfrom functools import partial\n"
+            "async def remove_member(interaction, member):\n"
+            "    action = partial(member.kick)\n"
+            "    await action()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/kick" in error for error in errors))
+
     def test_rejects_dynamic_ban_method_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
