@@ -1,4 +1,6 @@
 import unittest
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 
 from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
                         parse_retry_delay_seconds, provider_retry_delay_hint)
@@ -13,6 +15,26 @@ class GroqRetryHelpersTests(unittest.TestCase):
         self.assertEqual(parse_retry_delay_seconds("1m30s"), 90)
         self.assertEqual(parse_retry_delay_seconds("2h"), 7200)
         self.assertEqual(parse_retry_delay_seconds("500ms"), 1)
+
+    def test_parses_standard_http_date_retry_after(self):
+        retry_at = datetime.now(timezone.utc) + timedelta(seconds=30)
+        value = format_datetime(retry_at, usegmt=True)
+        delay = parse_retry_delay_seconds(value)
+        self.assertIsNotNone(delay)
+        self.assertGreaterEqual(delay, 1)
+        self.assertLessEqual(delay, 30)
+
+    def test_past_http_date_retry_after_is_bounded_to_one_second(self):
+        value = "Wed, 21 Oct 2015 07:28:00 GMT"
+        self.assertEqual(parse_retry_delay_seconds(value), 1)
+
+    def test_provider_retry_after_http_date_is_honored_for_zai_5xx(self):
+        retry_at = datetime.now(timezone.utc) + timedelta(seconds=30)
+        value = format_datetime(retry_at, usegmt=True)
+        delay = provider_retry_delay_hint({"Retry-After": value}, "zai", 503)
+        self.assertIsNotNone(delay)
+        self.assertGreaterEqual(delay, 1)
+        self.assertLessEqual(delay, 30)
 
     def test_bounds_extremely_large_numeric_retry_values(self):
         maximum = 2_147_483_647
