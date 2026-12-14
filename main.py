@@ -4909,12 +4909,31 @@ def validate_generated_project(
             def assignment_targets(node):
                 return node.targets if isinstance(node, ast.Assign) else [node.target]
 
+            def static_string(node):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    return node.value
+                if (
+                    isinstance(node, ast.BinOp)
+                    and isinstance(node.op, ast.Add)
+                ):
+                    left = static_string(node.left)
+                    right = static_string(node.right)
+                    if left is not None and right is not None:
+                        return left + right
+                if isinstance(node, ast.JoinedStr):
+                    parts = []
+                    for value in node.values:
+                        if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+                            return None
+                        parts.append(value.value)
+                    return "".join(parts)
+                return None
+
             def has_action_name(call):
                 return (
                     isinstance(call, ast.Call)
                     and len(call.args) >= 2
-                    and isinstance(call.args[1], ast.Constant)
-                    and call.args[1].value == action_name
+                    and static_string(call.args[1]) == action_name
                 )
 
             def is_action_reference(value):
@@ -4945,8 +4964,7 @@ def validate_generated_project(
                 if (
                     is_attrgetter_call
                     and value.args
-                    and isinstance(value.args[0], ast.Constant)
-                    and value.args[0].value == action_name
+                    and static_string(value.args[0]) == action_name
                 ):
                     return True
                 is_partial_call = (
