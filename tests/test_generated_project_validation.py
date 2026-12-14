@@ -1233,5 +1233,58 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Команда /ban не має повного захисту" in error for error in errors))
 
+    def test_rejects_slash_command_without_initial_interaction_response(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='hello')\\n"
+            "async def hello(interaction):\\n"
+            "    print('hello')\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "початкову відповідь" in error and "hello" in error
+            for error in errors
+        ))
+
+    def test_accepts_slash_command_with_initial_response(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='hello')\\n"
+            "async def hello(interaction):\\n"
+            "    await interaction.response.send_message('hello')\\n"
+        )
+        self.assertEqual(
+            validate_generated_project(files, require_discord=True),
+            [],
+        )
+
+    def test_rejects_deferred_slash_command_without_followup(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='long_task')\\n"
+            "async def long_task(interaction):\\n"
+            "    await interaction.response.defer()\\n"
+            "    print('finished')\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "followup.send()" in error and "long_task" in error
+            for error in errors
+        ))
+
+    def test_accepts_deferred_slash_command_with_followup(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='long_task')\\n"
+            "async def long_task(interaction):\\n"
+            "    await interaction.response.defer()\\n"
+            "    await interaction.followup.send('finished')\\n"
+        )
+        self.assertEqual(
+            validate_generated_project(files, require_discord=True),
+            [],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
