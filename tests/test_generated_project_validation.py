@@ -1352,10 +1352,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_detects_aliased_app_commands_module(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nfrom discord import app_commands as ac\\n"
-            "@ac.command(name='hello')\\n"
-            "async def hello(ctx):\\n"
-            "    pass\\n"
+            "\nfrom discord import app_commands as ac\n"
+            "@ac.command(name='hello')\n"
+            "async def hello(ctx):\n"
+            "    pass\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -1366,10 +1366,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_detects_aliased_slash_command_decorator(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nfrom discord.app_commands import command as slash_command\\n"
-            "@slash_command(name='hello')\\n"
-            "async def hello(ctx):\\n"
-            "    pass\\n"
+            "\nfrom discord.app_commands import command as slash_command\n"
+            "@slash_command(name='hello')\n"
+            "async def hello(ctx):\n"
+            "    pass\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
