@@ -17,6 +17,7 @@ import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
                         parse_retry_delay_seconds, provider_retry_delay_hint)
+from ai_response_validation import ensure_supported_finish_reason
 from ai_provider_config import (
     resolve_ai_provider_settings,
     build_chat_completion_request,
@@ -1254,6 +1255,9 @@ FINAL_TZ: ...
         max_output_tokens=3000,
         return_metadata=True,
     )
+    ensure_supported_finish_reason(
+        generation.get("finish_reason"), "формування технічного завдання"
+    )
     result = generation["content"]
 
     # Continue only when the selected AI provider reports finish_reason="length".
@@ -1286,6 +1290,9 @@ FINAL_TZ: ...
             continuation_prompt,
             max_output_tokens=2200,
             return_metadata=True,
+        )
+        ensure_supported_finish_reason(
+            generation.get("finish_reason"), "продовження технічного завдання"
         )
         continuation = generation.get("content", "")
         if not isinstance(continuation, str) or not continuation.strip():
