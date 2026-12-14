@@ -3449,21 +3449,28 @@ def validate_generated_project(
                             break
                     if not is_slash_command:
                         continue
-                    argument_names = {
-                        argument.arg
-                        for argument in (
-                            candidate.args.posonlyargs
-                            + candidate.args.args
-                            + candidate.args.kwonlyargs
-                        )
-                    }
-                    interaction_name = next(
-                        (name for name in argument_names if name == "interaction"),
+                    # discord.py consumes the first callback parameter as
+                    # Interaction. For methods defined directly in a class it
+                    # consumes self/cls first, then Interaction.
+                    positional_arguments = candidate.args.posonlyargs + candidate.args.args
+                    parent = next(
+                        (
+                            node for node in ast.walk(discord_tree)
+                            if isinstance(node, ast.ClassDef)
+                            and candidate in node.body
+                        ),
                         None,
                     )
-                    if not interaction_name:
+                    interaction_index = 1 if parent is not None else 0
+                    interaction_name = (
+                        positional_arguments[interaction_index].arg
+                        if len(positional_arguments) > interaction_index
+                        else None
+                    )
+                    if interaction_name != "interaction":
                         errors.append(
-                            f"Slash-команда {candidate.name} не має обов'язкового параметра interaction."
+                            f"Slash-команда {candidate.name} повинна мати interaction "
+                            "першим позиційним параметром (після self/cls для методу класу)."
                         )
                         continue
                     slash_command_handlers.append((candidate, interaction_name))
