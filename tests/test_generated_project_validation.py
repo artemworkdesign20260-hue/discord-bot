@@ -1311,6 +1311,32 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_slash_command_with_interaction_after_option(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='hello')\\n"
+            "async def hello(name: str, interaction):\\n"
+            "    await interaction.response.send_message('hello')\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "першим позиційним параметром" in error and "hello" in error
+            for error in errors
+        ))
+
+    def test_rejects_keyword_only_interaction_parameter(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='hello')\\n"
+            "async def hello(*, interaction):\\n"
+            "    await interaction.response.send_message('hello')\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "першим позиційним параметром" in error and "hello" in error
+            for error in errors
+        ))
+
     def test_rejects_response_hidden_in_nested_helper(self):
         files = self.valid_files()
         files["main.py"] += (
