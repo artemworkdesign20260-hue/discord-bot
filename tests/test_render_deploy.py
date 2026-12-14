@@ -4,6 +4,15 @@ from render_deploy import build_render_service_payload, normalize_render_service
 
 
 class RenderCreationOutcomeTests(unittest.TestCase):
+    def test_permanent_render_api_errors_should_not_be_retried_by_polling(self):
+        from render_deploy import is_permanent_render_api_error
+        for status in (400, 401, 403, 404, 422):
+            with self.subTest(status=status):
+                self.assertTrue(is_permanent_render_api_error(status))
+        for status in (200, 408, 429, 500, 503):
+            with self.subTest(status=status):
+                self.assertFalse(is_permanent_render_api_error(status))
+
     def test_definitive_client_errors_are_not_ambiguous(self):
         from render_deploy import render_creation_outcome_uncertain
         for status in (400, 401, 403, 404, 422):
