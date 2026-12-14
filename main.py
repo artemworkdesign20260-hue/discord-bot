@@ -4893,6 +4893,29 @@ def validate_generated_project(
             _ScopeVisitor().visit(handler)
             return nodes
 
+        def condition_guarantees_expression(condition, expression):
+            if ast.unparse(condition) == expression:
+                return True
+            # For a denial branch, A or B still blocks whenever A is true;
+            # A and B does not. Do not accept weakened conjunctions.
+            if isinstance(condition, ast.BoolOp) and isinstance(condition.op, ast.Or):
+                return any(
+                    condition_guarantees_expression(value, expression)
+                    for value in condition.values
+                )
+            return False
+
+        def has_blocking_moderation_guard(handler, expression):
+            return any(
+                isinstance(node, ast.If)
+                and any(
+                    isinstance(statement, (ast.Return, ast.Raise))
+                    for statement in node.body
+                )
+                and condition_guarantees_expression(node.test, expression)
+                for node in moderation_scope_nodes(handler)
+            )
+
         def has_negated_moderation_guard(handler, expression):
             for node in moderation_scope_nodes(handler):
                 if not isinstance(node, ast.If):
@@ -5181,12 +5204,13 @@ def validate_generated_project(
                 required_guards = {
                     "bot role hierarchy": "member.top_role >= bot_member.top_role",
                     "actor role hierarchy": "member.top_role >= interaction.user.top_role",
-                    "self/owner/bot protection": "member.id in (",
                 }
                 missing = [
-                    label for label, token in required_guards.items()
-                    if token not in handler_source
+                    label for label, expression in required_guards.items()
+                    if not has_blocking_moderation_guard(handler, expression)
                 ]
+                if "member.id in (" not in handler_source:
+                    missing.append("self/owner/bot protection")
                 for label, expression in (
                     (
                         "actor permission",
