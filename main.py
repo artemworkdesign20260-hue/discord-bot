@@ -4930,11 +4930,15 @@ def validate_generated_project(
                 return None
 
             def has_action_name(call):
-                return (
-                    isinstance(call, ast.Call)
-                    and len(call.args) >= 2
-                    and static_string(call.args[1]) == action_name
+                if not isinstance(call, ast.Call):
+                    return False
+                name_node = (
+                    call.args[1] if len(call.args) >= 2 else next(
+                        (keyword.value for keyword in call.keywords if keyword.arg == "name"),
+                        None,
+                    )
                 )
+                return static_string(name_node) == action_name
 
             def is_action_reference(value):
                 if isinstance(value, ast.Attribute):
