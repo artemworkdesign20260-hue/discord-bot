@@ -37,6 +37,7 @@ jobs:
                   {"role": "user", "content": "Reply with exactly: GROX_ZAI_OK"}
               ],
               "max_tokens": 256,
+              "thinking": {"type": "enabled"},
               "stream": False,
           }).encode("utf-8")
 
