@@ -1075,6 +1075,9 @@ async def _groq_request_unlocked(
                             f"total={usage.get('total_tokens', 'unknown')}"
                         )
                     finish_reason = response_choice.get("finish_reason")
+                    ensure_supported_finish_reason(
+                        finish_reason, f"{provider_name} completion"
+                    )
                     if finish_reason == "length":
                         print(
                             f"[{provider_name}] WARNING: response reached the output token limit; "
