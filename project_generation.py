@@ -178,12 +178,6 @@ async with guild_sync_lock:, щоб не перетнутися з синхро�
 Не встановлюй discord_ready=True, якщо синхронізація будь-якого сервера
 завершилася помилкою.
 async on_disconnect через @bot.event скидає discord_ready=False.
-async on_resumed через @bot.event оголошує global discord_ready і встановлює
-discord_ready = commands_synced; не позначай бота готовим, якщо on_ready
-ще не завершив синхронізацію команд.
-on_ready оголошує global discord_ready, commands_synced; після успішної
-синхронізації всіх guild встановлює commands_synced=True, а потім
-discord_ready=True.
 aiohttp health handler на "/" повертає web.json_response(...) зі status="ok", discord_ready,
 bot_id як числовий JSON integer (bot.user.id або None до Gateway-ready; не str) та
 guild_count (len(bot.guilds)). Не підставляй вигадані ID чи кількість серверів. Для Bot 2 обов’язково зареєструй цей самий health_handler також на маршруті "/health" через app.router.add_get("/health", health_handler); звичайним Discord-ботам достатньо маршруту "/".
