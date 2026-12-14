@@ -51,6 +51,12 @@ class AnalyzeRequirementsCredentialTests(unittest.TestCase):
         )
         self.assertFalse(result["ready"])
         self.assertIn("ключова функція", result["question"])
+    def test_key_function_request_wording_is_not_a_credential_request(self):
+        result = self.run_analysis(
+            "Надайте ключову функцію для головного меню."
+        )
+        self.assertFalse(result["ready"])
+        self.assertIn("ключову функцію", result["question"])
 
     def test_explicit_api_key_request_is_blocked_even_if_github_token_exists(self):
         result = self.run_analysis(
