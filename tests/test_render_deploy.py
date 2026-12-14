@@ -439,12 +439,13 @@ class ReadinessMessageTests(unittest.TestCase):
     def test_readiness_requires_identity_returned_by_discord_api(self):
         from pathlib import Path
 
-        source = (
-            Path(__file__).resolve().parents[1] / "main.py"
-        ).read_text(encoding="utf-8")
-        self.assertIn("https://discord.com/api/v10/users/@me", source)
-        self.assertIn("discord_bot_identity_matches(expected_bot_id, bot_id)", source)
-        self.assertIn("ID, отриманим напряму від Discord API", source)
-        self.assertIn("expected_bot_id=expected_generated_bot_id", source)
+        root = Path(__file__).resolve().parents[1]
+        main_source = (root / "main.py").read_text(encoding="utf-8")
+        identity_source = (root / "discord_identity.py").read_text(encoding="utf-8")
+        self.assertIn("_request_discord_identity", identity_source)
+        self.assertIn("https://discord.com/api/v10/users/@me", identity_source)
+        self.assertIn("discord_bot_identity_matches(expected_bot_id, bot_id)", main_source)
+        self.assertIn("ID, отриманим напряму від Discord API", main_source)
+        self.assertIn("expected_bot_id=expected_generated_bot_id", main_source)
 
 
