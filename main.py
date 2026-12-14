@@ -29,7 +29,7 @@ from ai_provider_config import (
     is_retryable_provider_status,
 )
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, find_existing_render_service, RenderServiceConflictError, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, is_permanent_render_api_error
+from render_deploy import build_render_service_payload, normalize_render_service_response, find_existing_render_service, RenderServiceConflictError, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_dedicated_provider_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, is_permanent_render_api_error
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_recovery import mark_order_interrupted
@@ -6430,6 +6430,18 @@ async def build_and_deploy_software_bot(
             )
             return False
 
+        try:
+            generated_groq_key = validate_dedicated_provider_key(
+                generated_groq_key, GROQ_API_KEY, "GROQ_API_KEY"
+            )
+        except ValueError:
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Ключ Groq для нового бота збігається з ключем самого Grox.**\n\n"
+                "Створи окремий GROX_BUILDER_GROQ_API_KEY. Публікацію зупинено."
+            )
+            return False
+
     # A generated project must never inherit Grox's own Z.ai credential.
     generated_zai_key = None
     if requires_zai_api_key(files):
@@ -6439,6 +6451,17 @@ async def build_and_deploy_software_bot(
                 "🔒 **Проєкт запитує ZAI_API_KEY, але окремий ключ для створених ботів не налаштований.**\n\n"
                 "Я зупинив створення до публікації. Ключ самого Grox не передаватиму іншому проєкту. "
                 "За потреби налаштуй окремий GROX_BUILDER_ZAI_API_KEY у Render Environment."
+            )
+            return False
+        try:
+            generated_zai_key = validate_dedicated_provider_key(
+                generated_zai_key, ZAI_API_KEY, "ZAI_API_KEY"
+            )
+        except ValueError:
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Ключ Z.ai для нового бота збігається з ключем самого Grox.**\n\n"
+                "Створи окремий GROX_BUILDER_ZAI_API_KEY. Публікацію зупинено."
             )
             return False
 
