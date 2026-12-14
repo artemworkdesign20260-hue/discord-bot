@@ -99,6 +99,9 @@ async def start_health_server():
 async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
+
+if __name__ == "__main__":
+    asyncio.run(main())
 '''
 
 
