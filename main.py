@@ -4849,6 +4849,50 @@ def validate_generated_project(
             except (SyntaxError, ValueError):
                 return ""
 
+        def calls_moderation_action(handler, action_name):
+            nodes = list(ast.walk(handler))
+            action_aliases = set()
+            for node in nodes:
+                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = node.value
+                is_action_reference = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == action_name
+                ) or (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "getattr"
+                    and len(value.args) >= 2
+                    and isinstance(value.args[1], ast.Constant)
+                    and value.args[1].value == action_name
+                )
+                if not is_action_reference:
+                    continue
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                action_aliases.update(
+                    target.id for target in targets if isinstance(target, ast.Name)
+                )
+
+            for node in nodes:
+                if not isinstance(node, ast.Call):
+                    continue
+                function = node.func
+                if isinstance(function, ast.Attribute) and function.attr == action_name:
+                    return True
+                if isinstance(function, ast.Name) and function.id in action_aliases:
+                    return True
+                if (
+                    isinstance(function, ast.Call)
+                    and isinstance(function.func, ast.Name)
+                    and function.func.id == "getattr"
+                    and len(function.args) >= 2
+                    and isinstance(function.args[1], ast.Constant)
+                    and function.args[1].value == action_name
+                ):
+                    return True
+            return False
+
         # Inspect every function that performs a moderation action, not
         # only functions literally named kick/ban. Generated code can rename
         # callbacks or delegate the action to a helper.
@@ -4861,12 +4905,7 @@ def validate_generated_project(
                 ("kick", "kick_members"),
                 ("ban", "ban_members"),
             ):
-                performs_action = any(
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == action_name
-                    for node in ast.walk(handler)
-                )
+                performs_action = calls_moderation_action(handler, action_name)
                 if not performs_action:
                     continue
                 command_name = action_name
@@ -4896,12 +4935,7 @@ def validate_generated_project(
 
         for moderation_handler in moderation_functions:
             clear_source = moderation_code_without_strings(moderation_handler)
-            performs_purge = any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "purge"
-                for node in ast.walk(moderation_handler)
-            )
+            performs_purge = calls_moderation_action(moderation_handler, "purge")
             if performs_purge:
                 for guard in ("count < 1", "count > 100", "manage_messages"):
                     if guard not in clear_source:
@@ -4921,12 +4955,7 @@ def validate_generated_project(
                         "видалення по одному лише для Discord error 50034."
                     )
 
-            performs_unban = any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "unban"
-                for node in ast.walk(moderation_handler)
-            )
+            performs_unban = calls_moderation_action(moderation_handler, "unban")
             if performs_unban:
                 unban_source = clear_source
                 if not (
