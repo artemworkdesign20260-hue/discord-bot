@@ -20,6 +20,7 @@ from github_atomic_publish import publish_files_atomically, generated_project_br
 from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
                         parse_retry_delay_seconds, provider_retry_delay_hint)
 from ai_response_validation import ensure_supported_finish_reason
+from discord_identity import discord_bot_identity_matches
 from ai_provider_config import (
     resolve_ai_provider_settings,
     build_chat_completion_request,
@@ -4927,18 +4928,6 @@ async def fetch_generated_discord_bot_identity(token: str) -> int:
     ):
         raise RuntimeError("Discord did not return a valid bot identity.")
     return int(payload["id"])
-
-
-def discord_bot_identity_matches(expected_bot_id, reported_bot_id) -> bool:
-    """Compare Discord API identity with the generated service health report."""
-    return (
-        isinstance(expected_bot_id, int)
-        and not isinstance(expected_bot_id, bool)
-        and expected_bot_id > 0
-        and isinstance(reported_bot_id, int)
-        and not isinstance(reported_bot_id, bool)
-        and reported_bot_id == expected_bot_id
-    )
 
 
 async def wait_for_generated_service_ready(
