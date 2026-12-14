@@ -1275,6 +1275,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_accepts_nested_kick_helper_when_parent_checks_all_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def remove_member(interaction, member, bot_member):\\n"
+            "    if not interaction.user.guild_permissions.kick_members: return\\n"
+            "    if not bot_member.guild_permissions.kick_members: return\\n"
+            "    if member.top_role >= bot_member.top_role: return\\n"
+            "    if member.top_role >= interaction.user.top_role: return\\n"
+            "    if member.id in (interaction.guild.owner_id, bot.user.id, interaction.user.id): return\\n"
+            "    async def perform_removal():\\n"
+            "        await member.kick()\\n"
+            "    await perform_removal()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Команда /kick" in error for error in errors))
+
+    def test_rejects_nested_kick_helper_when_parent_lacks_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def remove_member(interaction, member):\\n"
+            "    async def perform_removal():\\n"
+            "        await member.kick()\\n"
+            "    await perform_removal()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /kick" in error for error in errors))
+
     def test_rejects_aliased_kick_method_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
