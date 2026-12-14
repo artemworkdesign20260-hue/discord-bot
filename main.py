@@ -4547,6 +4547,24 @@ def validate_generated_project(
                 errors.append(
                     "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
                 )
+            if performs_unban:
+                validates_id_digits = "isdigit()" in unban_source
+                validates_id_length = (
+                    "len(" in unban_source
+                    and ("17" in unban_source and "20" in unban_source)
+                )
+                validates_id_pattern = (
+                    "fullmatch" in unban_source
+                    and ("17,20" in unban_source or "17, 20" in unban_source)
+                )
+                if not (
+                    validates_id_digits and validates_id_length
+                    or validates_id_pattern
+                ):
+                    errors.append(
+                        "Команда /unban має перевіряти, що Discord ID містить лише цифри "
+                        "та має довжину 17–20 символів."
+                    )
 
     if not bot2 or not main_code:
         return errors
