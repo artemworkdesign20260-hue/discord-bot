@@ -1,5 +1,7 @@
 import ast
+import io
 import re
+import tokenize
 import unittest
 from pathlib import Path
 
@@ -7,14 +9,19 @@ from pathlib import Path
 def load_validator():
     source = Path(__file__).resolve().parents[1].joinpath("main.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
+    helper = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_remove_python_comments"
+    )
     function = next(
         node for node in tree.body
         if isinstance(node, ast.FunctionDef)
         and node.name == "validate_generated_project"
     )
-    isolated = ast.Module(body=[function], type_ignores=[])
+    isolated = ast.Module(body=[helper, function], type_ignores=[])
     import sys
-    namespace = {"ast": ast, "re": re, "sys": sys}
+    namespace = {"ast": ast, "io": io, "re": re, "sys": sys, "tokenize": tokenize}
     exec(compile(isolated, "main.py", "exec"), namespace)
     return namespace["validate_generated_project"]
 
