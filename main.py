@@ -4868,6 +4868,22 @@ def validate_generated_project(
             except (SyntaxError, ValueError):
                 return ""
 
+        def moderation_guard_source(handler):
+            # A permission/role token in a comment, assignment, or no-op
+            # expression is not a guard. Count these checks only when they
+            # participate in an actual conditional branch.
+            tests = [
+                node.test for node in ast.walk(handler)
+                if isinstance(node, ast.If)
+            ]
+            tree = ast.Module(
+                body=[ast.Expr(value=test) for test in tests],
+                type_ignores=[],
+            )
+            tree = _RemoveStringLiterals().visit(tree)
+            ast.fix_missing_locations(tree)
+            return ast.unparse(tree)
+
         def calls_moderation_action(handler, action_name):
             nodes = list(ast.walk(handler))
             action_aliases = set()
@@ -5114,7 +5130,7 @@ def validate_generated_project(
                 if not performs_action:
                     continue
                 command_name = action_name
-                handler_source = moderation_code_without_strings(handler)
+                handler_source = moderation_guard_source(handler)
                 required_guards = {
                     "actor permission": f"interaction.user.guild_permissions.{permission_name}",
                     "bot permission": f"bot_member.guild_permissions.{permission_name}",
@@ -5140,16 +5156,17 @@ def validate_generated_project(
 
         for moderation_handler in moderation_functions:
             clear_source = moderation_code_without_strings(moderation_handler)
+            clear_guard_source = moderation_guard_source(moderation_handler)
             performs_purge = calls_moderation_action(moderation_handler, "purge")
             if performs_purge:
                 for guard in ("count < 1", "count > 100", "manage_messages"):
-                    if guard not in clear_source:
+                    if guard not in clear_guard_source:
                         errors.append(
                             f"Команда /clear ({moderation_handler.name}) має перевіряти "
                             "межі кількості 1–100 та право Manage Messages."
                         )
                         break
-                if "bot_member.guild_permissions.manage_messages" not in clear_source:
+                if "bot_member.guild_permissions.manage_messages" not in clear_guard_source:
                     errors.append(
                         f"Команда /clear ({moderation_handler.name}) має окремо "
                         "перевіряти право Manage Messages у бота."
@@ -5175,20 +5192,21 @@ def validate_generated_project(
                     "bot_member.guild_permissions.ban_members",
                 )
                 for permission_check in required_unban_permissions:
-                    if permission_check not in unban_source:
+                    if permission_check not in moderation_guard_source(moderation_handler):
                         errors.append(
                             f"Команда /unban ({moderation_handler.name}) має окремо "
                             "перевіряти право Ban Members у викликувача та бота."
                         )
                         break
-                validates_id_digits = "isdigit()" in unban_source
+                unban_guard_source = moderation_guard_source(moderation_handler)
+                validates_id_digits = "isdigit()" in unban_guard_source
                 validates_id_length = (
-                    "len(" in unban_source
-                    and ("17" in unban_source and "20" in unban_source)
+                    "len(" in unban_guard_source
+                    and ("17" in unban_guard_source and "20" in unban_guard_source)
                 )
                 validates_id_pattern = (
-                    "fullmatch" in unban_source
-                    and ("17,20" in unban_source or "17, 20" in unban_source)
+                    "fullmatch" in unban_guard_source
+                    and ("17,20" in unban_guard_source or "17, 20" in unban_guard_source)
                 )
                 if not (
                     validates_id_digits and validates_id_length
