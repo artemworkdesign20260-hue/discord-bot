@@ -233,8 +233,15 @@ os.getenv("DISCORD_TOKEN").
             "Grox не обрізатиме вимоги мовчки; потрібно безпечно скоротити ТЗ."
         )
     special_limit = 4500 if bot2 else 500
+    special_text = special_requirements or ""
+    if len(special_text) > special_limit:
+        raise ValueError(
+            "Спеціальні вимоги довші за безпечний ліміт генератора "
+            f"({len(special_text)} > {special_limit} символів). "
+            "Grox не обрізатиме вимоги мовчки; потрібно безпечно скоротити їх."
+        )
     prompt = (rules + "\nТЕХНІЧНЕ ЗАВДАННЯ:\n" + client_task
-              + "\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + (special_requirements or "")[:special_limit])
+              + "\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + special_text)
     errors = []
     max_generation_attempts = 10
     for attempt in range(1, max_generation_attempts + 1):
