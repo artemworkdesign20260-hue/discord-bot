@@ -33,6 +33,18 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             or any(part in {"", ".", ".."} for part in relative.parts)
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
+        lowered_parts = tuple(part.casefold() for part in relative.parts)
+        basename = lowered_parts[-1]
+        sensitive_name = (
+            ".git" in lowered_parts
+            or basename == ".env"
+            or (basename.startswith(".env.") and basename != ".env.example")
+            or basename.endswith((".pem", ".key", ".p12", ".pfx"))
+        )
+        if sensitive_name:
+            raise ValueError(
+                f"Публікацію потенційно секретного файлу заборонено: {filename!r}."
+            )
         full_path = str(root / relative)
         if full_path in seen:
             raise ValueError(f"Повторний шлях файлу проєкту: {full_path}.")
