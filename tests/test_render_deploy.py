@@ -222,6 +222,25 @@ class RenderPayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
+    def test_rejects_all_grox_and_infrastructure_credentials_from_generated_services(self):
+        protected_names = (
+            "GROX_BUILDER_DISCORD_TOKEN",
+            "BUILDER_DISCORD_TOKEN",
+            "GROX_BUILDER_GROQ_API_KEY",
+            "GROX_BUILDER_ZAI_API_KEY",
+            "GROX_DATABASE_URL",
+            "BOT2_DATABASE_URL",
+            "RENDER_API_KEY",
+            "VERCEL_TOKEN",
+            "GITHUB_TOKEN",
+        )
+        for name in protected_names:
+            with self.subTest(name=name):
+                args = self.valid_args()
+                args["extra_env"][name] = "must-not-pass"
+                with self.assertRaises(ValueError):
+                    build_render_service_payload(**args)
+
     def test_requires_discord_token(self):
         args = self.valid_args()
         args["extra_env"] = {}
