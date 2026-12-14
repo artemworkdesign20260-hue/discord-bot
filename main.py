@@ -3259,9 +3259,22 @@ def validate_generated_project(
         for line in files.get("requirements.txt", "").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
+    unsafe_requirement_patterns = (
+        re.compile(r"^(?:-|\\.{1,2}/|/|\\\\)", re.IGNORECASE),
+        re.compile(r"(?:https?|git|hg|svn|bzr)\\+?://|file:", re.IGNORECASE),
+        re.compile(r"\\s@\\s"),
+    )
+    for requirement in requirement_lines:
+        if any(pattern.search(requirement) for pattern in unsafe_requirement_patterns):
+            errors.append(
+                "requirements.txt містить URL, Git-залежність, локальний шлях "
+                "або pip-опцію. Дозволені лише пакети з налаштованого індексу Python."
+            )
+
     declared_distributions = {
-        re.split(r"[<>=!~;\[]", line, maxsplit=1)[0].strip().lower().replace("_", "-")
+        re.split(r"[<>=!~;\\[]", line, maxsplit=1)[0].strip().lower().replace("_", "-")
         for line in requirement_lines
+        if not any(pattern.search(line) for pattern in unsafe_requirement_patterns)
     }
     import_to_distributions = {
         "aiohttp": {"aiohttp"},
