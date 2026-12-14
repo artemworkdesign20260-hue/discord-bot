@@ -1110,10 +1110,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_unban_checks_hidden_only_in_comments(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def unban(interaction, user_id):\\n"
-            "    # user_id.isdigit() and 17 <= len(user_id) <= 20\\n"
-            "    # await interaction.guild.fetch_ban(int(user_id))\\n"
-            "    await interaction.guild.unban(int(user_id))\\n"
+            "\nasync def unban(interaction, user_id):\n"
+            "    # user_id.isdigit() and 17 <= len(user_id) <= 20\n"
+            "    # await interaction.guild.fetch_ban(int(user_id))\n"
+            "    await interaction.guild.unban(int(user_id))\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("fetch_ban" in error for error in errors))
