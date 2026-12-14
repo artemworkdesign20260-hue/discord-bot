@@ -5204,13 +5204,15 @@ def validate_generated_project(
                 required_guards = {
                     "bot role hierarchy": "member.top_role >= bot_member.top_role",
                     "actor role hierarchy": "member.top_role >= interaction.user.top_role",
+                    "self/owner/bot protection": (
+                        "member.id in (interaction.guild.owner_id, bot.user.id, "
+                        "interaction.user.id)"
+                    ),
                 }
                 missing = [
                     label for label, expression in required_guards.items()
                     if not has_blocking_moderation_guard(handler, expression)
                 ]
-                if "member.id in (" not in handler_source:
-                    missing.append("self/owner/bot protection")
                 for label, expression in (
                     (
                         "actor permission",
