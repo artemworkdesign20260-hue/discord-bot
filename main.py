@@ -4871,27 +4871,77 @@ def validate_generated_project(
         def calls_moderation_action(handler, action_name):
             nodes = list(ast.walk(handler))
             action_aliases = set()
-            for node in nodes:
-                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                    continue
-                value = node.value
-                is_action_reference = (
-                    isinstance(value, ast.Attribute)
-                    and value.attr == action_name
-                ) or (
-                    isinstance(value, ast.Call)
-                    and isinstance(value.func, ast.Name)
-                    and value.func.id == "getattr"
-                    and len(value.args) >= 2
-                    and isinstance(value.args[1], ast.Constant)
-                    and value.args[1].value == action_name
+            getattr_aliases = {"getattr"}
+            methodcaller_aliases = set()
+
+            def assignment_targets(node):
+                return node.targets if isinstance(node, ast.Assign) else [node.target]
+
+            def has_action_name(call):
+                return (
+                    isinstance(call, ast.Call)
+                    and len(call.args) >= 2
+                    and isinstance(call.args[1], ast.Constant)
+                    and call.args[1].value == action_name
                 )
-                if not is_action_reference:
-                    continue
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                action_aliases.update(
-                    target.id for target in targets if isinstance(target, ast.Name)
-                )
+
+            # Resolve simple chained aliases such as:
+            # action = getattr(member, "kick"); callback = action; await callback()
+            # and aliases of getattr/methodcaller. This is deliberately
+            # conservative static analysis, not full Python data-flow analysis.
+            changed = True
+            while changed:
+                changed = False
+                for node in nodes:
+                    if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    value = node.value
+                    targets = [
+                        target.id for target in assignment_targets(node)
+                        if isinstance(target, ast.Name)
+                    ]
+                    if not targets:
+                        continue
+
+                    is_action_reference = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in getattr_aliases
+                        )
+                        and has_action_name(value)
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in action_aliases
+                    )
+                    is_getattr_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in getattr_aliases
+                    )
+                    is_methodcaller_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in methodcaller_aliases
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "methodcaller"
+                        and value.args
+                        and isinstance(value.args[0], ast.Constant)
+                        and value.args[0].value == action_name
+                    )
+                    for target in targets:
+                        if is_action_reference and target not in action_aliases:
+                            action_aliases.add(target)
+                            changed = True
+                        if is_getattr_alias and target not in getattr_aliases:
+                            getattr_aliases.add(target)
+                            changed = True
+                        if is_methodcaller_alias and target not in methodcaller_aliases:
+                            methodcaller_aliases.add(target)
+                            changed = True
 
             for node in nodes:
                 if not isinstance(node, ast.Call):
@@ -4904,10 +4954,22 @@ def validate_generated_project(
                 if (
                     isinstance(function, ast.Call)
                     and isinstance(function.func, ast.Name)
-                    and function.func.id == "getattr"
-                    and len(function.args) >= 2
-                    and isinstance(function.args[1], ast.Constant)
-                    and function.args[1].value == action_name
+                    and function.func.id in getattr_aliases
+                    and has_action_name(function)
+                ):
+                    return True
+                if (
+                    isinstance(function, ast.Call)
+                    and isinstance(function.func, ast.Attribute)
+                    and function.func.attr == "methodcaller"
+                    and function.args
+                    and isinstance(function.args[0], ast.Constant)
+                    and function.args[0].value == action_name
+                ):
+                    return True
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in methodcaller_aliases
                 ):
                     return True
             return False
