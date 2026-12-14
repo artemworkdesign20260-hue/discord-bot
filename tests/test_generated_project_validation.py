@@ -1792,13 +1792,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_kick_when_permission_condition_does_not_block_action(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def renamed_handler(interaction, member, bot_member, bot):\\n"
-            "    if interaction.user.guild_permissions.kick_members: pass\\n"
-            "    if bot_member.guild_permissions.kick_members: pass\\n"
-            "    if member.top_role >= bot_member.top_role: pass\\n"
-            "    if member.top_role >= interaction.user.top_role: pass\\n"
-            "    if member.id in (interaction.guild.owner_id, bot.user.id, interaction.user.id): pass\\n"
-            "    await member.kick()\\n"
+            "\nasync def renamed_handler(interaction, member, bot_member, bot):\n"
+            "    if interaction.user.guild_permissions.kick_members: pass\n"
+            "    if bot_member.guild_permissions.kick_members: pass\n"
+            "    if member.top_role >= bot_member.top_role: pass\n"
+            "    if member.top_role >= interaction.user.top_role: pass\n"
+            "    if member.id in (interaction.guild.owner_id, bot.user.id, interaction.user.id): pass\n"
+            "    await member.kick()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
