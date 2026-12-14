@@ -924,6 +924,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("не нижче 2.7.1" in error for error in errors))
         self.assertTrue(any("aiohttp не нижче 3.14.5" in error for error in errors))
 
+    def test_rejects_google_api_key_literal_in_any_generated_text_file(self):
+        files = self.valid_files()
+        files["config.json"] = '{"api_key":"AIza' + "A" * 35 + '"}'
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("config.json" in error and "схожий на секрет" in error for error in errors))
+
     def test_rejects_secret_access_through_environ_get_in_helper(self):
         files = self.valid_files()
         files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
