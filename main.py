@@ -1342,27 +1342,33 @@ FINAL_TZ: ...
     question = question_match.group(1).strip() if question_match else ""
     final_tz = final_match.group(1).strip() if final_match else ""
 
-    # Never let the requirements model ask a client to disclose credentials.
-    # Integrations are configured by the owner in the server environment.
+    # Detect an actual request to disclose credentials, not every mention
+    # of words such as "key" or "token" in an ordinary project question.
+    credential_terms = (
+        r"(?:github\\s*(?:pat|token)|api\\s*key|access\\s*key|"
+        r"database\\s*url|\\.env|парол\\w*|токен\\w*|"
+        r"секрет\\w*|(?:api\\s*)?ключ\\w*)"
+    )
+    disclosure_verbs = (
+        r"(?:надішл\\w*|введ\\w*|вкаж\\w*|надай\\w*|"
+        r"поділ\\w*|встав\\w*|скопію\\w*|"
+        r"send|share|provide|enter|paste|supply)"
+    )
     credential_request = re.search(
-        r"(?i)\b(?:github\s*)?(?:pat|token|api\s*key|access\s*key|"
-        r"парол\w*|токен\w*|ключ\w*|секрет\w*|"
-        r"database\s*url|\.env)\b",
-        question
+        rf"(?:{disclosure_verbs}.{{0,100}}{credential_terms}|"
+        rf"{credential_terms}.{{0,80}}{disclosure_verbs})",
+        question,
+        re.IGNORECASE | re.DOTALL,
     )
     if credential_request:
-        if GITHUB_TOKEN:
-            # The credential is already configured server-side; it is not a
-            # client requirement. Continue using the provided task description.
-            ready = True
-            final_tz = final_tz or conversation
-        else:
-            # Do not expose a request for secrets to the client.
-            ready = False
-            question = (
-                "Внутрішня конфігурація інтеграції потребує перевірки "
-                "власником Grox. Будь ласка, продовжуйте описувати функції проєкту."
-            )
+        # Never ask the client for a secret and never infer that one configured
+        # integration (for example GitHub) satisfies another integration.
+        ready = False
+        final_tz = ""
+        question = (
+            "Внутрішня конфігурація інтеграції потребує перевірки "
+            "власником Grox. Секретні дані клієнта не потрібні."
+        )
 
     return {
         "ready": ready,
