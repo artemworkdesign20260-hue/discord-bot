@@ -4565,6 +4565,17 @@ def validate_generated_project(
                     "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
                 )
             if performs_unban:
+                required_unban_permissions = (
+                    "interaction.user.guild_permissions.ban_members",
+                    "bot_member.guild_permissions.ban_members",
+                )
+                for permission_check in required_unban_permissions:
+                    if permission_check not in unban_source:
+                        errors.append(
+                            "Команда /unban має окремо перевіряти право Ban Members "
+                            "у викликувача та бота."
+                        )
+                        break
                 validates_id_digits = "isdigit()" in unban_source
                 validates_id_length = (
                     "len(" in unban_source
