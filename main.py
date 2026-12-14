@@ -26,7 +26,7 @@ from ai_provider_config import (
     is_retryable_provider_status,
 )
 from project_generation import generate_discord_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, find_existing_render_service, RenderServiceConflictError, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, find_existing_render_service, RenderServiceConflictError, normalize_discord_token, requires_groq_api_key, requires_zai_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, is_permanent_render_api_error
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_recovery import mark_order_interrupted
@@ -4938,6 +4938,15 @@ async def wait_for_generated_service_ready(
                 async with session.get(deploys_url, headers=render_headers) as response:
                     if response.status != 200:
                         last_problem = f"Render Deploy API повернув HTTP {response.status}."
+                        if is_permanent_render_api_error(response.status):
+                            await notify_order_progress(
+                                thread,
+                                "❌ **Render API відхилив перевірку деплою.**\\n\\n"
+                                + last_problem
+                                + " Це не тимчасова помилка; повторні опитування не допоможуть. "
+                                + "Перевір RENDER_API_KEY та доступ до сервісу. Готовність не підтверджена."
+                            )
+                            return False
                         await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
                         continue
                     deploy_data = await response.json(content_type=None)
