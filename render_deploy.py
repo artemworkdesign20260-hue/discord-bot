@@ -65,8 +65,12 @@ def normalize_discord_token(value: str | None) -> str | None:
     return normalized or None
 
 
-def validate_bot2_storage(is_bot2_service: bool, database_url: str | None) -> None:
-    """Require a real PostgreSQL connection URL before deploying Bot 2."""
+def validate_bot2_storage(
+    is_bot2_service: bool,
+    database_url: str | None,
+    grox_database_url: str | None = None,
+) -> None:
+    """Require a PostgreSQL database dedicated to Bot 2, not Grox itself."""
     if not is_bot2_service:
         return
     if not isinstance(database_url, str) or not database_url.strip():
@@ -88,6 +92,32 @@ def validate_bot2_storage(is_bot2_service: bool, database_url: str | None) -> No
             "Bot 2 DATABASE_URL must use postgres:// or postgresql:// "
             "and include a database name."
         )
+
+    if isinstance(grox_database_url, str) and grox_database_url.strip():
+        try:
+            grox = urlsplit(grox_database_url.strip())
+            bot2_identity = (
+                parsed.hostname.casefold(),
+                parsed.port or 5432,
+                parsed.username,
+                parsed.password,
+                parsed.path.rstrip("/"),
+            )
+            grox_identity = (
+                grox.hostname.casefold() if grox.hostname else None,
+                grox.port or 5432,
+                grox.username,
+                grox.password,
+                grox.path.rstrip("/"),
+            )
+        except ValueError as error:
+            raise ValueError(
+                "Database URLs must be valid PostgreSQL connection URLs."
+            ) from error
+        if bot2_identity == grox_identity:
+            raise ValueError(
+                "Bot 2 DATABASE_URL must not point to Grox's own database."
+            )
 
 
 def build_render_service_payload(
