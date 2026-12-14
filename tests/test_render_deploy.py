@@ -39,7 +39,7 @@ class RenderPayloadTests(unittest.TestCase):
             "service_name": "grox-order-1001-ab12cd",
             "owner_id": "owner_123",
             "repo": "owner/grox-projects",
-            "branch": "main",
+            "branch": "generated-projects/order_1001_ab12cd",
             "root_dir": "generated_projects/order_1001_ab12cd",
             "extra_env": {"DISCORD_TOKEN": "unique-discord-token"},
         }
@@ -92,7 +92,7 @@ class RenderPayloadTests(unittest.TestCase):
         payload = build_render_service_payload(**self.valid_args())
         self.assertEqual(payload["type"], "web_service")
         self.assertEqual(payload["repo"], "https://github.com/owner/grox-projects.git")
-        self.assertEqual(payload["branch"], "main")
+        self.assertEqual(payload["branch"], "generated-projects/order_1001_ab12cd")
         self.assertEqual(payload["rootDir"], "generated_projects/order_1001_ab12cd")
         self.assertEqual(payload["serviceDetails"]["healthCheckPath"], "/")
         self.assertEqual(payload["serviceDetails"]["envSpecificDetails"]["startCommand"], "python main.py")
@@ -177,6 +177,37 @@ class RenderPayloadTests(unittest.TestCase):
                 args = self.valid_args()
                 args["root_dir"] = root
                 with self.assertRaisesRegex(ValueError, "захищений"):
+                    build_render_service_payload(**args)
+
+    def test_rejects_render_branch_for_another_generated_project(self):
+        args = self.valid_args()
+        args["branch"] = "generated-projects/order_1002_cdef12"
+        with self.assertRaisesRegex(ValueError, "не відповідає"):
+            build_render_service_payload(**args)
+
+    def test_rejects_render_root_outside_generated_projects(self):
+        for root in (
+            "main.py",
+            "other_projects/order_1001_ab12cd",
+            "generated_projects/nested/order_1001_ab12cd",
+        ):
+            with self.subTest(root=root):
+                args = self.valid_args()
+                args["root_dir"] = root
+                with self.assertRaises(ValueError):
+                    build_render_service_payload(**args)
+
+    def test_rejects_unscoped_or_malformed_render_branch(self):
+        for branch in (
+            "main",
+            "generated-projects/../order_1001_ab12cd",
+            "generated-projects//order_1001_ab12cd",
+            "generated-projects/-order_1001_ab12cd",
+        ):
+            with self.subTest(branch=branch):
+                args = self.valid_args()
+                args["branch"] = branch
+                with self.assertRaises(ValueError):
                     build_render_service_payload(**args)
 
     def test_rejects_dot_only_root_path(self):
