@@ -842,9 +842,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_sys_modules_dynamic_import_bypass(self):
         for source in (
-            'import sys\\nmodule = sys.modules["os"]\\nvalue = module.environ.get("GITHUB_TOKEN")\\n',
-            'import sys as runtime\\nmodule = runtime.modules["os"]\\n',
-            'from sys import modules as loaded\\nmodule = loaded["os"]\\n',
+            'import sys\nmodule = sys.modules["os"]\nvalue = module.environ.get("GITHUB_TOKEN")\n',
+            'import sys as runtime\nmodule = runtime.modules["os"]\n',
+            'from sys import modules as loaded\nmodule = loaded["os"]\n',
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
