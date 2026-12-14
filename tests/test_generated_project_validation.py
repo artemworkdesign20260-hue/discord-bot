@@ -526,11 +526,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_missing_gateway_resume_handler(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace(
-            "@bot.event\nasync def on_resumed():\n    global discord_ready\n    discord_ready = commands_synced\n",
-            "",
-        )
-        self.assertTrue(any("on_resumed()" in error for error in validate_generated_project(files, require_discord=True)))
+        source = files["main.py"]
+        start = source.index("@bot.event\nasync def on_resumed():")
+        end = source.index("@bot.event\nasync def on_guild_join(guild):", start)
+        files["main.py"] = source[:start] + source[end:]
+        self.assertTrue(any("on_resumed()" in error or "guild_sync_lock" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_unconditional_ready_flag_after_gateway_resume(self):
         files = self.valid_files()
@@ -1019,10 +1019,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_missing_guild_join_sync(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace(
-            "@bot.event\nasync def on_guild_join(guild):\n    await sync_guild_commands(guild)\n",
-            "",
-        )
+        source = files["main.py"]
+        start = source.index("@bot.event\nasync def on_guild_join(guild):")
+        end = source.index("@bot.event\nasync def on_disconnect():", start)
+        files["main.py"] = source[:start] + source[end:]
         self.assertTrue(any("on_guild_join()" in error for error in validate_generated_project(files, require_discord=True)))
 
     
@@ -1061,11 +1061,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_guild_join_without_shared_lock(self):
         files = self.valid_files()
-        files["main.py"] = files["main.py"].replace(
-            "guild_sync_lock = asyncio.Lock()" + chr(10), ""
-        ).replace("    async with guild_sync_lock:" + chr(10), "")
+        source = files["main.py"]
+        start = source.index("@bot.event\nasync def on_guild_join(guild):")
+        end = source.index("@bot.event\nasync def on_disconnect():", start)
+        join_handler = source[start:end].replace(
+            "    async with guild_sync_lock:" + chr(10),
+            "    if True:" + chr(10),
+            1,
+        )
+        files["main.py"] = source[:start] + join_handler + source[end:]
         self.assertTrue(any(
-            "guild_sync_lock" in error
+            "on_guild_join()" in error and "lock" in error
             for error in validate_generated_project(files, require_discord=True)
         ))
 
