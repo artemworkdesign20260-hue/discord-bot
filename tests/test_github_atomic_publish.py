@@ -69,6 +69,15 @@ class GitHubAtomicPublishTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "case-insensitive"):
                     build_github_tree_entries("generated_projects/order_1_x", files)
 
+    def test_rejects_file_directory_path_collisions(self):
+        for files in (
+            {"config": "not a directory", "config/settings.py": "x = 1"},
+            {"src/module.py": "x = 1", "src": "not a directory"},
+        ):
+            with self.subTest(files=files):
+                with self.assertRaisesRegex(ValueError, "конфлікт"):
+                    build_github_tree_entries("generated_projects/order_1_x", files)
+
     def test_rejects_non_text_content(self):
         with self.assertRaises(ValueError):
             build_github_tree_entries("generated_projects/order_1_x", {"main.py": b"bytes"})
