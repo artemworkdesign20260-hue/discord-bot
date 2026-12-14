@@ -3,9 +3,16 @@
 import asyncio
 import json
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from render_deploy import normalize_discord_token
+
+
+class _RejectDiscordRedirects(HTTPRedirectHandler):
+    """Never forward a bot Authorization header to a redirect target."""
+
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        return None
 
 
 def _request_discord_identity(token: str) -> tuple[int, bytes]:
@@ -15,10 +22,12 @@ def _request_discord_identity(token: str) -> tuple[int, bytes]:
         headers={"Authorization": "Bot " + token},
         method="GET",
     )
+    opener = build_opener(_RejectDiscordRedirects)
     try:
-        with urlopen(request, timeout=15) as response:
+        with opener.open(request, timeout=15) as response:
             return response.status, response.read()
     except HTTPError as error:
+        # Includes redirects: do not follow them with a credential-bearing request.
         return error.code, b""
     except (URLError, TimeoutError, OSError) as error:
         raise RuntimeError(
