@@ -1086,6 +1086,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("/unban" in error and "fetch_ban" in error for error in errors))
 
 
+    def test_rejects_unban_without_discord_id_format_validation(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def unban(interaction, user_id):\\n"
+            "    user = await interaction.guild.fetch_ban(int(user_id))\\n"
+            "    await interaction.guild.unban(user.user)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("довжину 17–20" in error for error in errors))
+
+    def test_accepts_unban_with_discord_id_format_validation(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def unban(interaction, user_id):\\n"
+            "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\\n"
+            "    user = await interaction.guild.fetch_ban(int(user_id))\\n"
+            "    await interaction.guild.unban(user.user)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("довжину 17–20" in error for error in errors))
+
     def test_rejects_chat_history_without_async_lock(self):
         files = self.valid_files()
         files["main.py"] += (
