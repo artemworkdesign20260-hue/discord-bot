@@ -165,6 +165,18 @@ class DiscordThreadRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message.calls, 1)
         self.assertEqual(sleep_calls, [])
 
+    async def test_repeated_429_responses_stop_after_eight_rejected_attempts(self):
+        sleep_calls = []
+        retry, _uncertain = load_create_order_thread_with_retry(sleep_calls)
+        message = FakeMessage([FakeHTTPError(429) for _ in range(8)])
+        order = __import__("types").SimpleNamespace(order_id=47)
+
+        with self.assertRaises(FakeHTTPError):
+            await retry(message, order)
+
+        self.assertEqual(message.calls, 8)
+        self.assertEqual(len(sleep_calls), 7)
+
 
     async def test_5xx_response_is_uncertain_and_not_retried(self):
         sleep_calls = []
