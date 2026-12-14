@@ -1315,10 +1315,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_chained_kick_alias_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def remove_member(interaction, member):\\n"
-            "    action = member.kick\\n"
-            "    callback = action\\n"
-            "    await callback()\\n"
+            "\nasync def remove_member(interaction, member):\n"
+            "    action = member.kick\n"
+            "    callback = action\n"
+            "    await callback()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/kick" in error for error in errors))
@@ -1326,10 +1326,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_aliased_getattr_ban_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def remove_user(interaction, member):\\n"
-            "    getter = getattr\\n"
-            "    action = getter(member, 'ban')\\n"
-            "    await action()\\n"
+            "\nasync def remove_user(interaction, member):\n"
+            "    getter = getattr\n"
+            "    action = getter(member, 'ban')\n"
+            "    await action()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/ban" in error for error in errors))
@@ -1337,10 +1337,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_methodcaller_kick_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nimport operator\\n"
-            "async def remove_member(interaction, member):\\n"
-            "    kick_member = operator.methodcaller('kick')\\n"
-            "    kick_member(member)\\n"
+            "\nimport operator\n"
+            "async def remove_member(interaction, member):\n"
+            "    kick_member = operator.methodcaller('kick')\n"
+            "    kick_member(member)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/kick" in error for error in errors))
