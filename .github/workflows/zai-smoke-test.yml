@@ -25,9 +25,11 @@ jobs:
           import urllib.request
 
           api_key = os.environ.get("ZAI_API_KEY")
-          if not api_key:
-              print("SKIPPED: add repository secret ZAI_API_KEY, then re-run this workflow.")
-              raise SystemExit(0)
+          if not api_key or not api_key.strip():
+              raise SystemExit(
+                  "ZAI_API_KEY is missing. Configure the repository secret; "
+                  "a live API test cannot be skipped."
+              )
 
           payload = json.dumps({
               "model": "glm-4.7-flash",
@@ -54,23 +56,37 @@ jobs:
                   result = json.loads(response.read().decode("utf-8"))
           except urllib.error.HTTPError as error:
               # Never print the response body: it may contain provider diagnostics.
-              raise SystemExit(f"Z.ai returned HTTP {error.code}. Check key, model access, and quota.")
+              raise SystemExit(
+                  f"Z.ai returned HTTP {error.code}. Check key, model access, and quota."
+              )
           except urllib.error.URLError as error:
               raise SystemExit(f"Could not reach Z.ai: {type(error.reason).__name__}.")
           except TimeoutError:
               raise SystemExit("Z.ai request timed out.")
 
+          if not isinstance(result, dict):
+              raise SystemExit("Z.ai returned an invalid JSON response.")
+
           choices = result.get("choices")
           if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
               raise SystemExit("Z.ai response did not contain a valid choices list.")
 
-          message = choices[0].get("message")
+          choice = choices[0]
+          if choice.get("finish_reason") != "stop":
+              raise SystemExit(
+                  "Z.ai response did not finish normally; live smoke test failed."
+              )
+
+          message = choice.get("message")
           answer = message.get("content") if isinstance(message, dict) else None
-          if not isinstance(answer, str) or not answer.strip():
-              raise SystemExit("Z.ai returned an empty response.")
+          if not isinstance(answer, str) or answer.strip() != "GROX_ZAI_OK":
+              raise SystemExit("Z.ai response did not match the exact expected text.")
 
           usage = result.get("usage")
           total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else "unknown"
-          print(f"Z.ai API smoke test passed (HTTP {status}, model glm-4.7-flash, total_tokens={total_tokens}).")
+          print(
+              f"Z.ai API smoke test passed (HTTP {status}, "
+              f"model glm-4.7-flash, total_tokens={total_tokens})."
+          )
           print("The API key was not printed or written to the workflow output.")
           PY
