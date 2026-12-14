@@ -51,9 +51,10 @@ If a required integration is not configured, the corresponding publishing step c
 - `ZAI_MODEL` — only `glm-4.7-flash` is accepted for the Z.ai configuration.
 - `GROQ_MODEL` — defaults to `openai/gpt-oss-120b` when `AI_PROVIDER=groq`.
 - `GROQ_RETRIES` — retry count for temporary AI-provider failures (default 4); the setting name is retained for compatibility.
-- `GROQ_TPM_LIMIT` — conservative rolling 60-second token budget (default 8000).
-- `GROQ_TPM_RESERVE` — tokens kept free for other workspace usage (default 700).
-- `GROQ_MIN_COMPLETION_TOKENS` — minimum allowed completion reservation (default 256).
+- `GROQ_TPM_LIMIT` — conservative rolling 60-second token budget for Groq only (default 8000).
+- `GROQ_TPM_RESERVE` — tokens kept free for other Groq workspace usage (default 700).
+- `GROQ_MIN_COMPLETION_TOKENS` — minimum Groq completion reservation (default 256).
+- `GROQ_API_TIMEOUT_SECONDS` — HTTP timeout for the selected AI provider (default 120 seconds).
 - `CLIENT_TIMEOUT` — seconds to wait for an owner reply (default 600).
 - `MAX_REQUIREMENT_ROUNDS` — maximum clarification rounds (default 3).
 - `MAX_TASK_LENGTH` — maximum task/message size (default 12000).
