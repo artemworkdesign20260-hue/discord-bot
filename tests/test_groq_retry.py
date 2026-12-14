@@ -3,7 +3,8 @@ from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 
 from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
-                        parse_retry_delay_seconds, provider_retry_delay_hint)
+                        parse_retry_delay_seconds, provider_retry_delay_hint,
+                        select_retry_delay_seconds)
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
