@@ -4875,6 +4875,10 @@ def validate_generated_project(
             tests = [
                 node.test for node in ast.walk(handler)
                 if isinstance(node, ast.If)
+                and any(
+                    isinstance(statement, (ast.Return, ast.Raise))
+                    for statement in node.body
+                )
             ]
             tree = ast.Module(
                 body=[ast.Expr(value=test) for test in tests],
