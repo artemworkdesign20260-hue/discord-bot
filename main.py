@@ -4874,7 +4874,7 @@ def validate_generated_project(
             getattr_aliases = {"getattr"}
             methodcaller_aliases = set()
             partial_aliases = {"partial"}
-            for import_node in ast.walk(handler):
+            for import_node in ast.walk(main_tree):
                 if isinstance(import_node, ast.ImportFrom):
                     if import_node.module == "functools":
                         partial_aliases.update(
