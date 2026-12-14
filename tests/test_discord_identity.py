@@ -7,39 +7,6 @@ from discord_identity import (
 )
 
 
-class FakeDiscordResponse:
-    def __init__(self, status, payload):
-        self.status = status
-        self.payload = payload
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc, traceback):
-        return False
-
-    async def json(self, content_type=None):
-        return self.payload
-
-
-class FakeDiscordSession:
-    def __init__(self, response):
-        self.response = response
-        self.request_url = None
-        self.request_headers = None
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc, traceback):
-        return False
-
-    def get(self, url, headers):
-        self.request_url = url
-        self.request_headers = headers
-        return self.response
-
-
 class DiscordBotIdentityTests(unittest.TestCase):
     def test_accepts_matching_positive_discord_snowflake_ids(self):
         self.assertTrue(discord_bot_identity_matches(123456789012345678, 123456789012345678))
@@ -64,49 +31,57 @@ class DiscordBotIdentityTests(unittest.TestCase):
 
 class DiscordIdentityApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetches_bot_identity_from_discord_and_trims_token(self):
-        response = FakeDiscordResponse(
-            200, {"id": "123456789012345678", "bot": True}
-        )
-        session = FakeDiscordSession(response)
-        with patch("discord_identity.aiohttp.ClientSession", return_value=session):
+        with patch(
+            "discord_identity._request_discord_identity",
+            return_value=(200, b'{"id":"123456789012345678","bot":true}'),
+        ) as request:
             result = await fetch_generated_discord_bot_identity("  secret-token  ")
 
         self.assertEqual(result, 123456789012345678)
-        self.assertEqual(
-            session.request_url, "https://discord.com/api/v10/users/@me"
-        )
-        self.assertEqual(
-            session.request_headers, {"Authorization": "Bot secret-token"}
-        )
+        request.assert_called_once_with("secret-token")
 
     async def test_rejects_missing_token_without_making_request(self):
-        with self.assertRaisesRegex(RuntimeError, "token is missing"):
-            await fetch_generated_discord_bot_identity("  ")
+        with patch("discord_identity._request_discord_identity") as request:
+            with self.assertRaisesRegex(RuntimeError, "token is missing"):
+                await fetch_generated_discord_bot_identity("  ")
+        request.assert_not_called()
 
     async def test_rejects_discord_api_error_without_exposing_token(self):
-        session = FakeDiscordSession(FakeDiscordResponse(401, {"message": "Unauthorized"}))
-        with patch("discord_identity.aiohttp.ClientSession", return_value=session):
+        with patch(
+            "discord_identity._request_discord_identity",
+            return_value=(401, b""),
+        ) as request:
             with self.assertRaisesRegex(RuntimeError, "HTTP 401") as raised:
                 await fetch_generated_discord_bot_identity("private-token")
         self.assertNotIn("private-token", str(raised.exception))
+        request.assert_called_once_with("private-token")
 
     async def test_rejects_user_identity_instead_of_bot_identity(self):
-        session = FakeDiscordSession(
-            FakeDiscordResponse(200, {"id": "123456789012345678", "bot": False})
-        )
-        with patch("discord_identity.aiohttp.ClientSession", return_value=session):
+        with patch(
+            "discord_identity._request_discord_identity",
+            return_value=(200, b'{"id":"123456789012345678","bot":false}'),
+        ):
             with self.assertRaisesRegex(RuntimeError, "valid bot identity"):
                 await fetch_generated_discord_bot_identity("private-token")
 
     async def test_rejects_non_ascii_or_non_numeric_discord_ids(self):
         for bot_id in ("１２３４５６", "abc123", ""):
-            session = FakeDiscordSession(
-                FakeDiscordResponse(200, {"id": bot_id, "bot": True})
-            )
+            body = ('{"id":"' + bot_id + '","bot":true}').encode()
             with self.subTest(bot_id=bot_id):
-                with patch("discord_identity.aiohttp.ClientSession", return_value=session):
+                with patch(
+                    "discord_identity._request_discord_identity",
+                    return_value=(200, body),
+                ):
                     with self.assertRaisesRegex(RuntimeError, "valid bot identity"):
                         await fetch_generated_discord_bot_identity("private-token")
+
+    async def test_rejects_invalid_json_from_discord(self):
+        with patch(
+            "discord_identity._request_discord_identity",
+            return_value=(200, b"not-json"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "valid JSON"):
+                await fetch_generated_discord_bot_identity("private-token")
 
 
 if __name__ == "__main__":
