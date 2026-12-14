@@ -20,7 +20,9 @@ Grox is an owner-only Discord assistant for one configured owner. It is not a pu
 |---|---|
 | `DISCORD_TOKEN` | Token of the Grox Discord application |
 | `GROX_OWNER_ID` | Numeric Discord user ID of the only person allowed to use Grox |
-| `GROQ_API_KEY` | API key used for code generation and requirement analysis |
+| `AI_PROVIDER` | Selected AI provider: `zai` (default) or `groq` |
+| `ZAI_API_KEY` | Required when `AI_PROVIDER=zai`; used with the `glm-4.7-flash` model |
+| `GROQ_API_KEY` | Required when `AI_PROVIDER=groq`; used for code generation and requirement analysis |
 | `CLIENT_CHANNEL_ID` | Numeric ID of the Discord text channel where the owner starts tasks |
 | `GROX_DATABASE_URL` | Dedicated Neon PostgreSQL connection string for Grox's saved tasks and order history |
 
@@ -46,8 +48,9 @@ If a required integration is not configured, the corresponding publishing step c
 
 ## Optional behavior settings
 
-- `GROQ_MODEL` — defaults to `openai/gpt-oss-120b`.
-- `GROQ_RETRIES` — retry count for temporary Groq failures (default 4).
+- `ZAI_MODEL` — only `glm-4.7-flash` is accepted for the Z.ai configuration.
+- `GROQ_MODEL` — defaults to `openai/gpt-oss-120b` when `AI_PROVIDER=groq`.
+- `GROQ_RETRIES` — retry count for temporary AI-provider failures (default 4); the setting name is retained for compatibility.
 - `GROQ_TPM_LIMIT` — conservative rolling 60-second token budget (default 8000).
 - `GROQ_TPM_RESERVE` — tokens kept free for other workspace usage (default 700).
 - `GROQ_MIN_COMPLETION_TOKENS` — minimum allowed completion reservation (default 256).
@@ -69,7 +72,7 @@ If a required integration is not configured, the corresponding publishing step c
 3. Invite the bot to your private server with permission to view the task channel, send messages, create public threads, and send messages in threads.
 4. Enable Developer Mode in Discord, copy your own user ID, and set that numeric value as `GROX_OWNER_ID`.
 5. Copy the task channel ID into `CLIENT_CHANNEL_ID`.
-6. Add the bot token and Groq API key to Render Environment variables.
+6. Add the bot token and the API key for the selected provider to Render Environment variables. The default provider is Z.ai; set `AI_PROVIDER=groq` explicitly to use Groq.
 
 Grox ignores messages from every Discord account except the configured owner ID.
 
