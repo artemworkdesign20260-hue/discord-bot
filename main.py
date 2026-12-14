@@ -3461,8 +3461,12 @@ def validate_generated_project(
                         (name for name in argument_names if name == "interaction"),
                         None,
                     )
-                    if interaction_name:
-                        slash_command_handlers.append((candidate, interaction_name))
+                    if not interaction_name:
+                        errors.append(
+                            f"Slash-команда {candidate.name} не має обов'язкового параметра interaction."
+                        )
+                        continue
+                    slash_command_handlers.append((candidate, interaction_name))
 
                 for handler, interaction_name in slash_command_handlers:
                     if not isinstance(handler, ast.AsyncFunctionDef):
