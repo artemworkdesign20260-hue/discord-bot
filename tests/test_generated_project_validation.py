@@ -1311,6 +1311,37 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_response_hidden_in_nested_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='hello')\n"
+            "async def hello(interaction):\n"
+            "    async def helper():\n"
+            "        await interaction.response.send_message('hidden')\n"
+            "    return None\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "початкову відповідь" in error and "hello" in error
+            for error in errors
+        ))
+
+    def test_rejects_followup_hidden_in_nested_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='long_task')\n"
+            "async def long_task(interaction):\n"
+            "    await interaction.response.defer()\n"
+            "    async def helper():\n"
+            "        await interaction.followup.send('hidden')\n"
+            "    return None\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "followup.send()" in error and "long_task" in error
+            for error in errors
+        ))
+
     def test_accepts_slash_command_with_initial_response(self):
         files = self.valid_files()
         files["main.py"] += (
