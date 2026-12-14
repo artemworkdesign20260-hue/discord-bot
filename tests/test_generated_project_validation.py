@@ -1278,14 +1278,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_kick_when_guards_exist_only_in_unrelated_nested_function(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def remove_member(interaction, member, bot_member):\\n"
-            "    async def unrelated_checks():\\n"
-            "        if not interaction.user.guild_permissions.kick_members: return\\n"
-            "        if not bot_member.guild_permissions.kick_members: return\\n"
-            "        if member.top_role >= bot_member.top_role: return\\n"
-            "        if member.top_role >= interaction.user.top_role: return\\n"
-            "        if member.id in (interaction.guild.owner_id, bot.user.id, interaction.user.id): return\\n"
-            "    await member.kick()\\n"
+            "\nasync def remove_member(interaction, member, bot_member):\n"
+            "    async def unrelated_checks():\n"
+            "        if not interaction.user.guild_permissions.kick_members: return\n"
+            "        if not bot_member.guild_permissions.kick_members: return\n"
+            "        if member.top_role >= bot_member.top_role: return\n"
+            "        if member.top_role >= interaction.user.top_role: return\n"
+            "        if member.id in (interaction.guild.owner_id, bot.user.id, interaction.user.id): return\n"
+            "    await member.kick()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
