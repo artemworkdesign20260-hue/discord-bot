@@ -1254,8 +1254,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_renamed_kick_handler_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def remove_member(interaction, member):\\n"
-            "    await member.kick()\\n"
+            "\nasync def remove_member(interaction, member):\n"
+            "    await member.kick()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -1266,8 +1266,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_renamed_ban_handler_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def remove_user(interaction, member):\\n"
-            "    await member.ban()\\n"
+            "\nasync def remove_user(interaction, member):\n"
+            "    await member.ban()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
