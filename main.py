@@ -2875,6 +2875,10 @@ def validate_generated_project(
     forbidden_secrets = {
         "GITHUB_TOKEN", "RENDER_API_KEY",
         "VERCEL_TOKEN", "GROX_DATABASE_URL",
+        # These credentials belong to Grox's builder process, never to a
+        # generated bot. Generated bots receive only their own scoped tokens.
+        "GROX_BUILDER_DISCORD_TOKEN", "BUILDER_DISCORD_TOKEN",
+        "GROX_BUILDER_GROQ_API_KEY", "GROX_BUILDER_ZAI_API_KEY",
     }
     secret_literal_patterns = (
         re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
