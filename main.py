@@ -3276,7 +3276,7 @@ def validate_generated_project(
             )
 
     declared_distributions = {
-        re.split(r"[<>=!~;\\[]", line, maxsplit=1)[0].strip().lower().replace("_", "-")
+        re.match(r"^[A-Za-z0-9_.-]+", line).group(0).strip().lower().replace("_", "-")
         for line in requirement_lines
         if not is_unsafe_requirement(line)
     }
