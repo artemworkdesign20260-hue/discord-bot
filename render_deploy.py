@@ -99,13 +99,31 @@ def build_render_service_payload(
         raise ValueError("Каталог проєкту порожній.")
     root = PurePosixPath(root_dir)
     if (
-        not root.parts
+        len(root.parts) != 2
         or root.is_absolute()
+        or root.parts[0] != "generated_projects"
         or any(part in {"", ".", ".."} for part in root.parts)
         or "\\" in root_dir
         or ".git" in {part.casefold() for part in root.parts}
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", root.parts[-1])
     ):
         raise ValueError("Некоректний або захищений rootDir для Render.")
+
+    if not isinstance(branch, str) or branch.strip() != branch:
+        raise ValueError("Некоректна GitHub branch для Render.")
+    branch_parts = branch.split("/")
+    if (
+        len(branch_parts) < 2
+        or any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", part)
+            or ".." in part
+            or part.endswith(".")
+            or part.endswith(".lock")
+            for part in branch_parts
+        )
+        or branch_parts[-1] != root.parts[-1]
+    ):
+        raise ValueError("Гілка GitHub не відповідає каталогу цього проєкту.")
 
     supplied = extra_env or {}
     if not isinstance(supplied, dict):
