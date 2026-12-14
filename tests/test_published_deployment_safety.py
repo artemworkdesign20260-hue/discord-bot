@@ -18,6 +18,18 @@ class PublishedDeploymentSafetyTests(unittest.TestCase):
             if isinstance(node, ast.ClassDef) and node.name == "Order"
         )
 
+    def test_non_discord_readiness_does_not_claim_discord_gateway_verification(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        readiness = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "wait_for_generated_service_ready"
+        )
+        source_text = ast.unparse(readiness)
+        self.assertIn("if require_discord_ready", source_text)
+        self.assertIn("health endpoint підтверджує status=ok", source_text)
+        self.assertIn("bot_id збігається з ID", source_text)
     def test_render_service_name_is_persisted_with_published_project_metadata(self):
         assignments = [
             node for node in ast.walk(self.build)
