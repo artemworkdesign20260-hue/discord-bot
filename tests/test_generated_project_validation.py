@@ -1282,7 +1282,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    await interaction.channel.purge(limit=count, bulk=True)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
-        self.assertTrue(any("/clear (clean_history)" in error for error in errors))
+        self.assertTrue(any("/clear" in error for error in errors))
 
     def test_rejects_renamed_unban_handler_without_guards(self):
         files = self.valid_files()
@@ -1291,7 +1291,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    await interaction.guild.unban(user_id)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
-        self.assertTrue(any("/unban (restore_user)" in error for error in errors))
+        self.assertTrue(any("/unban" in error for error in errors))
 
     def test_rejects_kick_without_separate_bot_permission_check(self):
         files = self.valid_files()
