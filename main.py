@@ -3388,7 +3388,7 @@ def validate_generated_project(
                             and owner.id == "app_commands"
                         ) or (
                             isinstance(owner, ast.Attribute)
-                            and owner.attr == "tree"
+                            and owner.attr in {"tree", "app_commands"}
                         ):
                             is_slash_command = True
                             break
