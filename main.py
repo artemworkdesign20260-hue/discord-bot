@@ -3425,6 +3425,24 @@ def validate_generated_project(
                 if not imported_discord:
                     errors.append("Discord-проєкт не імпортує бібліотеку discord.py.")
 
+                # Resolve common import aliases for app_commands decorators.
+                app_commands_aliases = {"app_commands"}
+                slash_command_aliases = set()
+                for import_node in ast.walk(discord_tree):
+                    if isinstance(import_node, ast.Import):
+                        for alias in import_node.names:
+                            if alias.name == "discord.app_commands":
+                                app_commands_aliases.add(alias.asname or "discord")
+                    elif isinstance(import_node, ast.ImportFrom):
+                        if import_node.module == "discord":
+                            for alias in import_node.names:
+                                if alias.name == "app_commands":
+                                    app_commands_aliases.add(alias.asname or "app_commands")
+                        elif import_node.module == "discord.app_commands":
+                            for alias in import_node.names:
+                                if alias.name == "command":
+                                    slash_command_aliases.add(alias.asname or "command")
+
                 # Validate every registered slash-command callback that
                 # accepts an interaction. A callback that returns without an
                 # initial response leaves Discord's interaction unanswered.
@@ -3435,15 +3453,25 @@ def validate_generated_project(
                     is_slash_command = False
                     for decorator in candidate.decorator_list:
                         target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                        if isinstance(target, ast.Name):
+                            if target.id in slash_command_aliases:
+                                is_slash_command = True
+                                break
+                            continue
                         if not isinstance(target, ast.Attribute) or target.attr != "command":
                             continue
                         owner = target.value
                         if (
                             isinstance(owner, ast.Name)
-                            and owner.id == "app_commands"
+                            and owner.id in app_commands_aliases
                         ) or (
                             isinstance(owner, ast.Attribute)
-                            and owner.attr in {"tree", "app_commands"}
+                            and (
+                                owner.attr == "tree"
+                                or owner.attr == "app_commands"
+                                and isinstance(owner.value, ast.Name)
+                                and owner.value.id in app_commands_aliases
+                            )
                         ):
                             is_slash_command = True
                             break
