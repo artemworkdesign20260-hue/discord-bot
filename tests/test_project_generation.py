@@ -49,6 +49,42 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("GET / повертає", readme)
 
 
+    async def test_long_special_requirements_are_rejected_without_silent_truncation(self):
+        calls = []
+
+        async def fake_provider_request(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            return {"content": "unused", "finish_reason": "stop"}
+
+        with self.assertRaisesRegex(ValueError, "не обрізатиме вимоги мовчки"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=fake_provider_request,
+                validate_project=lambda files, bot2, require_discord: [],
+                bot2=False,
+                special_requirements="x" * 501,
+                max_task_length=12000,
+            )
+        self.assertEqual(calls, [])
+
+    async def test_bot2_long_special_requirements_are_rejected(self):
+        calls = []
+
+        async def fake_provider_request(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            return {"content": "unused", "finish_reason": "stop"}
+
+        with self.assertRaisesRegex(ValueError, r"4501 > 4500"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=fake_provider_request,
+                validate_project=lambda files, bot2, require_discord: [],
+                bot2=True,
+                special_requirements="x" * 4501,
+                max_task_length=12000,
+            )
+        self.assertEqual(calls, [])
+
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
 
