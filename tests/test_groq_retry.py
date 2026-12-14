@@ -88,5 +88,16 @@ class GroqRetryHelpersTests(unittest.TestCase):
         self.assertFalse(is_retryable_groq_status("500"))
 
 
+    def test_provider_retry_hint_longer_than_120_seconds_is_not_truncated(self):
+        self.assertEqual(select_retry_delay_seconds(60, 300), 300)
+
+    def test_local_backoff_remains_capped_without_provider_hint(self):
+        self.assertEqual(select_retry_delay_seconds(300, None), 120)
+
+    def test_excessive_provider_retry_hint_fails_closed(self):
+        with self.assertRaises(ValueError):
+            select_retry_delay_seconds(30, 3601)
+
+
 if __name__ == "__main__":
     unittest.main()
