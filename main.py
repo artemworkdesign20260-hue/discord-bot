@@ -3226,6 +3226,7 @@ def validate_generated_project(
         "pymongo": {"pymongo"},
         "motor": {"motor"},
         "cryptography": {"cryptography"},
+        "Crypto": {"pycryptodome"},
         "jwt": {"pyjwt"},
         "apscheduler": {"apscheduler"},
         "dateutil": {"python-dateutil"},
