@@ -5743,9 +5743,14 @@ async def wait_for_generated_service_ready(
                                     invite_prompt_sent = True
                                 last_problem = "Бот ще не доданий на Discord-сервер (guild_count=0)."
                             else:
-                                await notify_order_progress(thread,
-                                    "✅ **Render deploy live; health endpoint підтверджує Discord Gateway, а bot_id збігається з ID, отриманим напряму від Discord API; бот є щонайменше на одному сервері.**"
+                                success_message = (
+                                    "✅ **Render deploy live; health endpoint підтверджує Discord Gateway, "
+                                    "а bot_id збігається з ID, отриманим напряму від Discord API; "
+                                    "бот є щонайменше на одному сервері.**"
+                                    if require_discord_ready
+                                    else "✅ **Render deploy live; health endpoint підтверджує status=ok.**"
                                 )
+                                await notify_order_progress(thread, success_message)
                                 return True
                         else:
                             last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
