@@ -53,6 +53,23 @@ class CompactFinalRequirementsTests(unittest.TestCase):
         self.assertIn("перевагу має повідомлення клієнта", calls[0])
         self.assertIn("залишай лише підтверджене", calls[0])
 
+    def test_fallback_excludes_grox_questions_and_keeps_client_messages(self):
+        compact, calls = load_compactor({
+            "content": "NEEDS_MORE_SPACE",
+            "finish_reason": "stop",
+        })
+        result = asyncio.run(compact(
+            "Клієнт: Створи бота з /ping.\\n\\n"
+            "Grox: Чи потрібна команда /ban?\\n\\n"
+            "Клієнт: Ні, лише /ping.",
+            "Чернетка: /ping",
+        ))
+
+        self.assertIn("Створи бота з /ping.", result)
+        self.assertIn("Ні, лише /ping.", result)
+        self.assertNotIn("Чи потрібна команда /ban?", result)
+        self.assertNotIn("Grox:", result)
+
     def test_prompt_keeps_conversation_as_single_source_of_truth(self):
         compact, calls = load_compactor({
             "content": "FINAL_TZ:\n- Лише підтверджена функція",
