@@ -4874,6 +4874,20 @@ def validate_generated_project(
             getattr_aliases = {"getattr"}
             methodcaller_aliases = set()
             partial_aliases = {"partial"}
+            for import_node in ast.walk(handler):
+                if isinstance(import_node, ast.ImportFrom):
+                    if import_node.module == "functools":
+                        partial_aliases.update(
+                            alias.asname or alias.name
+                            for alias in import_node.names
+                            if alias.name == "partial"
+                        )
+                    elif import_node.module == "operator":
+                        methodcaller_aliases.update(
+                            alias.asname or alias.name
+                            for alias in import_node.names
+                            if alias.name == "methodcaller"
+                        )
 
             def assignment_targets(node):
                 return node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -4938,8 +4952,16 @@ def validate_generated_project(
                         and value.id in methodcaller_aliases
                     ) or (
                         isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Attribute)
-                        and value.func.attr == "methodcaller"
+                        and (
+                            (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "methodcaller"
+                            )
+                            or (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in methodcaller_aliases
+                            )
+                        )
                         and value.args
                         and isinstance(value.args[0], ast.Constant)
                         and value.args[0].value == action_name
@@ -4973,8 +4995,16 @@ def validate_generated_project(
                     if is_action_reference(function):
                         return True
                     if (
-                        isinstance(function.func, ast.Attribute)
-                        and function.func.attr == "methodcaller"
+                        (
+                            (
+                                isinstance(function.func, ast.Attribute)
+                                and function.func.attr == "methodcaller"
+                            )
+                            or (
+                                isinstance(function.func, ast.Name)
+                                and function.func.id in methodcaller_aliases
+                            )
+                        )
                         and function.args
                         and isinstance(function.args[0], ast.Constant)
                         and function.args[0].value == action_name
