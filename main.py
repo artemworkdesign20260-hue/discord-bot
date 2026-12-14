@@ -1472,11 +1472,18 @@ FINAL_TZ:
             last_error = type(error).__name__
             print(f"[REQUIREMENTS] Compact attempt {attempt + 1} failed: {last_error}")
 
-    # Safe fallback: the complete conversation is the source of truth and
-    # already passed the input-size guard. Never truncate or silently drop it.
-    if conversation.strip() and len(conversation) <= target_limit:
-        print("[REQUIREMENTS] Using complete conversation as safe fallback.")
-        return conversation.strip()
+    # Safe fallback: retain only client-authored messages. Grox questions and
+    # service messages are context, not requirements, and must not enter the spec.
+    client_messages = re.findall(
+        r"(?ims)^Клієнт:\\s*(.*?)(?=^(?:Grox|Клієнт):|\\Z)",
+        conversation,
+    )
+    client_only = "\\n\\n".join(
+        message.strip() for message in client_messages if message.strip()
+    )
+    if client_only and len(client_only) <= target_limit:
+        print("[REQUIREMENTS] Using client-only conversation as safe fallback.")
+        return client_only
     raise RuntimeError(
         "Не вдалося безпечно стиснути фінальне ТЗ без втрати вимог."
     ) from (last_error if isinstance(last_error, Exception) else None)
