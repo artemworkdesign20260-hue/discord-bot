@@ -4872,6 +4872,11 @@ def validate_generated_project(
             for node in ast.walk(handler):
                 if not isinstance(node, ast.If):
                     continue
+                if not any(
+                    isinstance(statement, (ast.Return, ast.Raise))
+                    for statement in node.body
+                ):
+                    continue
                 for test_node in ast.walk(node.test):
                     if (
                         isinstance(test_node, ast.UnaryOp)
