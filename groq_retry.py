@@ -1,4 +1,6 @@
-"""Helpers for interpreting Groq rate-limit reset hints."""
+"""Helpers for interpreting provider retry hints."""
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import math
 import re
 
@@ -14,27 +16,38 @@ def _ceil_retry_delay(seconds: float) -> int:
 
 
 def parse_retry_delay_seconds(value: str | None) -> int | None:
-    """Parse numeric seconds or compound values such as 1m30s."""
+    """Parse Retry-After seconds, HTTP dates, or provider durations like 1m30s."""
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip().lower()
 
-    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+    if re.fullmatch(r"\\d+(?:\\.\\d+)?", text):
         try:
             return _ceil_retry_delay(float(text))
         except (OverflowError, ValueError):
             return _MAX_RETRY_DELAY_SECONDS
 
-    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", text)
-    if not parts or "".join(number + unit for number, unit in parts) != text:
-        return None
+    parts = re.findall(r"(\\d+(?:\\.\\d+)?)(ms|s|m|h)", text)
+    if parts and "".join(number + unit for number, unit in parts) == text:
+        multipliers = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+        try:
+            total = sum(float(number) * multipliers[unit] for number, unit in parts)
+        except (OverflowError, ValueError):
+            return _MAX_RETRY_DELAY_SECONDS
+        return _ceil_retry_delay(total)
 
-    multipliers = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+    # RFC 9110 also permits an HTTP-date in Retry-After. Provider-specific
+    # reset headers may still use the numeric/compound formats above.
     try:
-        total = sum(float(number) * multipliers[unit] for number, unit in parts)
-    except (OverflowError, ValueError):
-        return _MAX_RETRY_DELAY_SECONDS
-    return _ceil_retry_delay(total)
+        retry_at = parsedate_to_datetime(value.strip())
+        if retry_at is None:
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+        return _ceil_retry_delay(max(0.0, delay))
+    except (OverflowError, TypeError, ValueError):
+        return None
 
 
 def provider_retry_delay_hint(headers, provider: str, status: int, *, is_tpm_limit: bool = False) -> int | None:
@@ -56,7 +69,7 @@ def is_groq_tpm_limit_error(status: int, message: str) -> bool:
     if status not in {413, 429} or not isinstance(message, str):
         return False
     normalized = message.casefold()
-    return "tokens per minute" in normalized or re.search(r"\btpm\b", normalized) is not None
+    return "tokens per minute" in normalized or re.search(r"\\btpm\\b", normalized) is not None
 
 
 def is_retryable_groq_status(status: int) -> bool:
