@@ -2846,7 +2846,13 @@ def _remove_python_comments(source: str) -> str:
     """Remove COMMENT tokens so comments cannot satisfy source safety checks."""
     tokens = tokenize.generate_tokens(io.StringIO(source).readline)
     return tokenize.untokenize(
-        (token.type, "" if token.type == tokenize.COMMENT else token.string)
+        tokenize.TokenInfo(
+            token.type,
+            "" if token.type == tokenize.COMMENT else token.string,
+            token.start,
+            token.end,
+            token.line,
+        )
         for token in tokens
     )
 
