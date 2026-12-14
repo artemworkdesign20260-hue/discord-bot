@@ -1,5 +1,7 @@
 import asyncio
 import ast
+import io
+import tokenize
 import os
 import re
 import uuid
@@ -2840,6 +2842,15 @@ from DISCORD_TOKEN, and never print or commit secrets.
 """
 
 
+def _remove_python_comments(source: str) -> str:
+    """Remove COMMENT tokens so comments cannot satisfy source safety checks."""
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    return tokenize.untokenize(
+        (token.type, "" if token.type == tokenize.COMMENT else token.string)
+        for token in tokens
+    )
+
+
 def validate_generated_project(
     files: dict[str, str],
     bot2: bool = False,
@@ -4473,7 +4484,7 @@ def validate_generated_project(
             handler = function_map.get(command_name)
             if handler is None:
                 continue
-            handler_source = ast.get_source_segment(main_code, handler) or ""
+            handler_source = _remove_python_comments(ast.get_source_segment(main_code, handler) or "")
             performs_action = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -4507,7 +4518,7 @@ def validate_generated_project(
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
-            clear_source = ast.get_source_segment(main_code, clear_handler) or ""
+            clear_source = _remove_python_comments(ast.get_source_segment(main_code, clear_handler) or "")
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -4534,7 +4545,7 @@ def validate_generated_project(
 
         unban_handler = function_map.get("unban")
         if unban_handler is not None:
-            unban_source = ast.get_source_segment(main_code, unban_handler) or ""
+            unban_source = _remove_python_comments(ast.get_source_segment(main_code, unban_handler) or "")
             performs_unban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
