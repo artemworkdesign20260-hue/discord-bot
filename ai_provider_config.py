@@ -62,6 +62,10 @@ def build_chat_completion_request(provider, model, prompt, max_output_tokens, ap
         "messages": [{"role": "user", "content": prompt}],
         token_field: token_limit,
     }
+    if provider == "zai":
+        # GLM-4.7-Flash supports explicit turn-level thinking control.
+        # Keep reasoning enabled for Grox's multi-step requirements and code tasks.
+        payload["thinking"] = {"type": "enabled"}
     return endpoint, headers, payload
 
 
