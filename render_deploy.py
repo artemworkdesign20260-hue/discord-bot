@@ -98,8 +98,14 @@ def build_render_service_payload(
     if not isinstance(root_dir, str) or not root_dir.strip():
         raise ValueError("Каталог проєкту порожній.")
     root = PurePosixPath(root_dir)
-    if not root.parts or root.is_absolute() or any(part in {"", ".", ".."} for part in root.parts) or "\\" in root_dir:
-        raise ValueError("Некоректний rootDir для Render.")
+    if (
+        not root.parts
+        or root.is_absolute()
+        or any(part in {"", ".", ".."} for part in root.parts)
+        or "\\" in root_dir
+        or ".git" in {part.casefold() for part in root.parts}
+    ):
+        raise ValueError("Некоректний або захищений rootDir для Render.")
 
     supplied = extra_env or {}
     if not isinstance(supplied, dict):
