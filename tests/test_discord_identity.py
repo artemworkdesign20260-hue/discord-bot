@@ -4,6 +4,7 @@ from unittest.mock import patch
 from discord_identity import (
     discord_bot_identity_matches,
     fetch_generated_discord_bot_identity,
+    _RejectDiscordRedirects,
 )
 
 
@@ -30,6 +31,14 @@ class DiscordBotIdentityTests(unittest.TestCase):
 
 
 class DiscordIdentityApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_redirects_are_not_followed_for_authorization_header(self):
+        handler = _RejectDiscordRedirects()
+        self.assertIsNone(
+            handler.redirect_request(
+                None, None, 302, "Found", {}, "https://attacker.example/collect"
+            )
+        )
+
     async def test_fetches_bot_identity_from_discord_and_trims_token(self):
         with patch(
             "discord_identity._request_discord_identity",
