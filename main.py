@@ -4874,6 +4874,7 @@ def validate_generated_project(
             getattr_aliases = {"getattr"}
             builtins_aliases = {"builtins"}
             methodcaller_aliases = set()
+            attrgetter_aliases = set()
             partial_aliases = {"partial"}
             for import_node in ast.walk(main_tree):
                 if isinstance(import_node, ast.ImportFrom):
@@ -4894,6 +4895,11 @@ def validate_generated_project(
                             alias.asname or alias.name
                             for alias in import_node.names
                             if alias.name == "methodcaller"
+                        )
+                        attrgetter_aliases.update(
+                            alias.asname or alias.name
+                            for alias in import_node.names
+                            if alias.name == "attrgetter"
                         )
                 elif isinstance(import_node, ast.Import):
                     for alias in import_node.names:
@@ -4928,6 +4934,20 @@ def validate_generated_project(
                     and value.func.value.id in builtins_aliases
                 )
                 if is_getattr_call and has_action_name(value):
+                    return True
+                is_attrgetter_call = (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in attrgetter_aliases
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "attrgetter"
+                )
+                if (
+                    is_attrgetter_call
+                    and value.args
+                    and isinstance(value.args[0], ast.Constant)
+                    and value.args[0].value == action_name
+                ):
                     return True
                 is_partial_call = (
                     isinstance(value.func, ast.Name)
