@@ -323,9 +323,9 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_generation_prompt_has_one_consistent_locked_ready_lifecycle(self):
         prompts = []
         source = (
-            "import discord\n"
-            "from discord.ext import commands\n"
-            "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
+            "import discord" + chr(10)
+            + "from discord.ext import commands" + chr(10)
+            + "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
         )
 
         async def fake_provider_request(prompt, max_output_tokens, return_metadata):
