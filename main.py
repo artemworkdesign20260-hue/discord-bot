@@ -4868,6 +4868,19 @@ def validate_generated_project(
             except (SyntaxError, ValueError):
                 return ""
 
+        def has_negated_moderation_guard(handler, expression):
+            for node in ast.walk(handler):
+                if not isinstance(node, ast.If):
+                    continue
+                for test_node in ast.walk(node.test):
+                    if (
+                        isinstance(test_node, ast.UnaryOp)
+                        and isinstance(test_node.op, ast.Not)
+                        and ast.unparse(test_node.operand) == expression
+                    ):
+                        return True
+            return False
+
         def moderation_guard_source(handler):
             # A permission/role token in a comment, assignment, or no-op
             # expression is not a guard. Count these checks only when they
@@ -5136,8 +5149,6 @@ def validate_generated_project(
                 command_name = action_name
                 handler_source = moderation_guard_source(handler)
                 required_guards = {
-                    "actor permission": f"interaction.user.guild_permissions.{permission_name}",
-                    "bot permission": f"bot_member.guild_permissions.{permission_name}",
                     "bot role hierarchy": "member.top_role >= bot_member.top_role",
                     "actor role hierarchy": "member.top_role >= interaction.user.top_role",
                     "self/owner/bot protection": "member.id in (",
@@ -5146,6 +5157,18 @@ def validate_generated_project(
                     label for label, token in required_guards.items()
                     if token not in handler_source
                 ]
+                for label, expression in (
+                    (
+                        "actor permission",
+                        f"interaction.user.guild_permissions.{permission_name}",
+                    ),
+                    (
+                        "bot permission",
+                        f"bot_member.guild_permissions.{permission_name}",
+                    ),
+                ):
+                    if not has_negated_moderation_guard(handler, expression):
+                        missing.append(label)
                 if (
                     "guild.owner_id" not in handler_source
                     or "bot.user.id" not in handler_source
