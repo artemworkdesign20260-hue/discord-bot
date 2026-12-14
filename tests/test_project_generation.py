@@ -323,39 +323,6 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_generation_prompt_has_one_consistent_locked_ready_lifecycle(self):
         prompts = []
         source = (
-            "import discord\\n"
-            "from discord.ext import commands\\n"
-            "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
-        )
-
-        async def fake_provider_request(prompt, max_output_tokens, return_metadata):
-            prompts.append(prompt)
-            return {"content": source, "finish_reason": "stop"}
-
-        await generate_discord_project(
-            client_task="Створи простого Discord-бота.",
-            groq_request=fake_provider_request,
-            validate_project=lambda files, bot2, require_discord: [],
-            bot2=False,
-            special_requirements="",
-            max_task_length=12000,
-        )
-
-        self.assertEqual(len(prompts), 1)
-        prompt = prompts[0]
-        self.assertEqual(prompt.count("async on_resumed через @bot.event"), 1)
-        self.assertIn("тільки всередині\\nasync with guild_sync_lock:", prompt)
-        self.assertIn("async with guild_sync_lock:", prompt)
-        self.assertNotIn(
-            "discord_ready = commands_synced; не позначай бота готовим",
-            prompt,
-        )
-
-
-
-    async def test_generation_prompt_has_one_consistent_locked_ready_lifecycle(self):
-        prompts = []
-        source = (
             "import discord" + chr(10)
             + "from discord.ext import commands" + chr(10)
             + "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
