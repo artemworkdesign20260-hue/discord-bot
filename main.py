@@ -4873,6 +4873,7 @@ def validate_generated_project(
             action_aliases = set()
             getattr_aliases = {"getattr"}
             methodcaller_aliases = set()
+            partial_aliases = {"partial"}
 
             def assignment_targets(node):
                 return node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -4885,10 +4886,34 @@ def validate_generated_project(
                     and call.args[1].value == action_name
                 )
 
-            # Resolve simple chained aliases such as:
-            # action = getattr(member, "kick"); callback = action; await callback()
-            # and aliases of getattr/methodcaller. This is deliberately
-            # conservative static analysis, not full Python data-flow analysis.
+            def is_action_reference(value):
+                if isinstance(value, ast.Attribute):
+                    return value.attr == action_name
+                if isinstance(value, ast.Name):
+                    return value.id in action_aliases
+                if not isinstance(value, ast.Call):
+                    return False
+                if (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in getattr_aliases
+                    and has_action_name(value)
+                ):
+                    return True
+                is_partial_call = (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in partial_aliases
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "partial"
+                )
+                return (
+                    is_partial_call
+                    and bool(value.args)
+                    and is_action_reference(value.args[0])
+                )
+
+            # Resolve simple chained aliases, getattr aliases, methodcaller,
+            # and functools.partial wrappers around moderation methods.
             changed = True
             while changed:
                 changed = False
@@ -4903,20 +4928,7 @@ def validate_generated_project(
                     if not targets:
                         continue
 
-                    is_action_reference = (
-                        isinstance(value, ast.Attribute)
-                        and value.attr == action_name
-                    ) or (
-                        isinstance(value, ast.Call)
-                        and (
-                            isinstance(value.func, ast.Name)
-                            and value.func.id in getattr_aliases
-                        )
-                        and has_action_name(value)
-                    ) or (
-                        isinstance(value, ast.Name)
-                        and value.id in action_aliases
-                    )
+                    is_action = is_action_reference(value)
                     is_getattr_alias = (
                         isinstance(value, ast.Name)
                         and value.id in getattr_aliases
@@ -4932,16 +4944,20 @@ def validate_generated_project(
                         and isinstance(value.args[0], ast.Constant)
                         and value.args[0].value == action_name
                     )
+                    is_partial_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in partial_aliases
+                    )
                     for target in targets:
-                        if is_action_reference and target not in action_aliases:
-                            action_aliases.add(target)
-                            changed = True
-                        if is_getattr_alias and target not in getattr_aliases:
-                            getattr_aliases.add(target)
-                            changed = True
-                        if is_methodcaller_alias and target not in methodcaller_aliases:
-                            methodcaller_aliases.add(target)
-                            changed = True
+                        for aliases, condition in (
+                            (action_aliases, is_action),
+                            (getattr_aliases, is_getattr_alias),
+                            (methodcaller_aliases, is_methodcaller_alias),
+                            (partial_aliases, is_partial_alias),
+                        ):
+                            if condition and target not in aliases:
+                                aliases.add(target)
+                                changed = True
 
             for node in nodes:
                 if not isinstance(node, ast.Call):
@@ -4949,29 +4965,21 @@ def validate_generated_project(
                 function = node.func
                 if isinstance(function, ast.Attribute) and function.attr == action_name:
                     return True
-                if isinstance(function, ast.Name) and function.id in action_aliases:
-                    return True
-                if (
-                    isinstance(function, ast.Call)
-                    and isinstance(function.func, ast.Name)
-                    and function.func.id in getattr_aliases
-                    and has_action_name(function)
+                if isinstance(function, ast.Name) and (
+                    function.id in action_aliases or function.id in methodcaller_aliases
                 ):
                     return True
-                if (
-                    isinstance(function, ast.Call)
-                    and isinstance(function.func, ast.Attribute)
-                    and function.func.attr == "methodcaller"
-                    and function.args
-                    and isinstance(function.args[0], ast.Constant)
-                    and function.args[0].value == action_name
-                ):
-                    return True
-                if (
-                    isinstance(function, ast.Name)
-                    and function.id in methodcaller_aliases
-                ):
-                    return True
+                if isinstance(function, ast.Call):
+                    if is_action_reference(function):
+                        return True
+                    if (
+                        isinstance(function.func, ast.Attribute)
+                        and function.func.attr == "methodcaller"
+                        and function.args
+                        and isinstance(function.args[0], ast.Constant)
+                        and function.args[0].value == action_name
+                    ):
+                        return True
             return False
 
         # Inspect every function that performs a moderation action, not
