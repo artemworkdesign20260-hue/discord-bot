@@ -1259,7 +1259,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "Обробник /kick (remove_member) не має повного захисту" in error
+            "Команда /kick (remove_member) не має повного захисту" in error
             for error in errors
         ))
 
@@ -1271,9 +1271,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "Обробник /ban (remove_user) не має повного захисту" in error
+            "Команда /ban (remove_user) не має повного захисту" in error
             for error in errors
         ))
+
+    def test_rejects_renamed_clear_handler_without_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clean_history(interaction, count, bot_member):\n"
+            "    await interaction.channel.purge(limit=count, bulk=True)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear (clean_history)" in error for error in errors))
+
+    def test_rejects_renamed_unban_handler_without_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def restore_user(interaction, user_id, bot_member):\n"
+            "    await interaction.guild.unban(user_id)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban (restore_user)" in error for error in errors))
 
     def test_rejects_kick_without_separate_bot_permission_check(self):
         files = self.valid_files()
