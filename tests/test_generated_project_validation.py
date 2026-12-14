@@ -1106,13 +1106,26 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_unban_with_discord_id_format_validation(self):
         files = self.valid_files()
         files["main.py"] += (
+            "\nasync def unban(interaction, user_id, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\n"
+            "    user = await interaction.guild.fetch_ban(int(user_id))\n"
+            "    await interaction.guild.unban(user.user)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("/unban" in error for error in errors))
+
+    def test_rejects_unban_without_actor_and_bot_permissions(self):
+        files = self.valid_files()
+        files["main.py"] += (
             "\nasync def unban(interaction, user_id):\n"
             "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\n"
             "    user = await interaction.guild.fetch_ban(int(user_id))\n"
             "    await interaction.guild.unban(user.user)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
-        self.assertFalse(any("довжину 17–20" in error for error in errors))
+        self.assertTrue(any("Ban Members" in err for err in errors))
 
     def test_rejects_unban_checks_hidden_only_in_comments(self):
         files = self.valid_files()
