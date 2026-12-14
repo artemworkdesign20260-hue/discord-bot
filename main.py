@@ -2894,13 +2894,18 @@ def validate_generated_project(
     # Scan every generated text file, including .env, JSON, and configuration
     # files, rather than looking for credential literals only in Python.
     for filename, source in files.items():
-        if isinstance(source, str) and any(
-            pattern.search(source) for pattern in secret_literal_patterns
-        ):
+        if not isinstance(source, str):
+            continue
+        if any(pattern.search(source) for pattern in secret_literal_patterns):
             errors.append(
                 f"У {filename} знайдено рядок, схожий на секрет або приватний ключ. "
                 "Видали його та використовуй Environment Variables."
             )
+        for secret_name in forbidden_secrets:
+            if secret_name in source:
+                errors.append(
+                    f"У {filename} заборонено читати захищену змінну {secret_name}."
+                )
 
     # Validate every Python file, not just main.py. A syntax error in a helper
     # module or an obvious committed credential can break/leak the whole app.
