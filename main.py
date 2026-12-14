@@ -20,7 +20,7 @@ from github_atomic_publish import publish_files_atomically, generated_project_br
 from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
                         parse_retry_delay_seconds, provider_retry_delay_hint)
 from ai_response_validation import ensure_supported_finish_reason
-from discord_identity import discord_bot_identity_matches
+from discord_identity import fetch_generated_discord_bot_identity, discord_bot_identity_matches
 from ai_provider_config import (
     resolve_ai_provider_settings,
     build_chat_completion_request,
@@ -4898,37 +4898,6 @@ async def generate_software_project(client_task: str):
         validate_project=validate_generated_project, bot2=bot2,
         special_requirements=special_requirements, max_task_length=MAX_TASK_LENGTH,
     )
-
-async def fetch_generated_discord_bot_identity(token: str) -> int:
-    """Ask Discord which bot owns the supplied token; never log or return the token."""
-    normalized = normalize_discord_token(token)
-    if not normalized:
-        raise RuntimeError("Generated Discord bot token is missing.")
-    timeout = aiohttp.ClientTimeout(total=15)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                "https://discord.com/api/v10/users/@me",
-                headers={"Authorization": "Bot " + normalized},
-            ) as response:
-                if response.status != 200:
-                    raise RuntimeError(
-                        f"Discord rejected the generated bot token (HTTP {response.status})."
-                    )
-                payload = await response.json(content_type=None)
-    except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
-        raise RuntimeError(
-            "Could not independently verify the generated Discord bot identity."
-        ) from error
-    if (
-        not isinstance(payload, dict)
-        or payload.get("bot") is not True
-        or not isinstance(payload.get("id"), str)
-        or not payload["id"].isdigit()
-    ):
-        raise RuntimeError("Discord did not return a valid bot identity.")
-    return int(payload["id"])
-
 
 async def wait_for_generated_service_ready(
     service_url: str,
