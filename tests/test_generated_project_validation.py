@@ -99,36 +99,6 @@ async def start_health_server():
 async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
-    def test_rejects_direct_url_git_and_local_path_dependencies(self):
-        unsafe_requirements = (
-            "danger-pkg @ https://example.invalid/danger.whl",
-            "git+https://example.invalid/attacker/package.git",
-            "file:///tmp/attacker.whl",
-            "../local-package",
-        )
-        for requirement in unsafe_requirements:
-            with self.subTest(requirement=requirement):
-                files = self.valid_files()
-                files["requirements.txt"] += requirement + "\\n"
-                errors = validate_generated_project(files, require_discord=True)
-                self.assertTrue(any("URL, Git-залежність" in error for error in errors))
-
-    def test_rejects_pip_index_and_install_options(self):
-        for option in ("--index-url https://example.invalid/simple", "--extra-index-url https://example.invalid/simple", "-e git+https://example.invalid/package.git"):
-            with self.subTest(option=option):
-                files = self.valid_files()
-                files["requirements.txt"] += option + "\\n"
-                errors = validate_generated_project(files, require_discord=True)
-                self.assertTrue(any("pip-опцію" in error for error in errors))
-
-    def test_accepts_normal_package_specifiers_and_environment_markers(self):
-        files = self.valid_files()
-        files["requirements.txt"] += "httpx>=0.27,<1; python_version >= '3.12'\\n"
-        self.assertEqual(validate_generated_project(files, require_discord=True), [])
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
 '''
 
 
@@ -1417,6 +1387,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("Ban Members" in error for error in errors))
         self.assertTrue(any("fetch_ban" in error for error in errors))
         self.assertTrue(any("довжину 17–20" in error for error in errors))
+
+    def test_rejects_direct_url_git_and_local_path_dependencies(self):
+        unsafe_requirements = (
+            "danger-pkg @ https://example.invalid/danger.whl",
+            "git+https://example.invalid/attacker/package.git",
+            "file:///tmp/attacker.whl",
+            "../local-package",
+        )
+        for requirement in unsafe_requirements:
+            with self.subTest(requirement=requirement):
+                files = self.valid_files()
+                files["requirements.txt"] += requirement + "\n"
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("URL, Git-залежність" in error for error in errors))
+
+    def test_rejects_pip_index_and_install_options(self):
+        for option in ("--index-url https://example.invalid/simple", "--extra-index-url https://example.invalid/simple", "-e git+https://example.invalid/package.git"):
+            with self.subTest(option=option):
+                files = self.valid_files()
+                files["requirements.txt"] += option + "\n"
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("pip-опцію" in error for error in errors))
+
+    def test_accepts_normal_package_specifiers_and_environment_markers(self):
+        files = self.valid_files()
+        files["requirements.txt"] += "httpx>=0.27,<1; python_version >= '3.12'\n"
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
 
 if __name__ == "__main__":
