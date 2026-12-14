@@ -10,6 +10,12 @@ class Bot2DatabaseIsolationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must not point to Grox"):
             validate_bot2_storage(True, bot2_url, grox_url)
 
+    def test_rejects_same_database_even_with_different_database_user(self):
+        grox_url = "postgresql://grox_owner:one@db.example:5432/grox"
+        bot2_url = "postgresql://bot2_user:two@db.example:5432/grox"
+        with self.assertRaisesRegex(ValueError, "must not point to Grox"):
+            validate_bot2_storage(True, bot2_url, grox_url)
+
     def test_accepts_a_distinct_bot2_database(self):
         validate_bot2_storage(
             True,
