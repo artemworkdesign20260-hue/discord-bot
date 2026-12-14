@@ -344,7 +344,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(prompts), 1)
         prompt = prompts[0]
         self.assertEqual(prompt.count("async on_resumed через @bot.event"), 1)
-        self.assertIn("тільки всередині\nasync with guild_sync_lock:", prompt)
+        self.assertIn("тільки всередині\n  async with guild_sync_lock:", prompt)
         self.assertIn("async with guild_sync_lock:", prompt)
         self.assertNotIn(
             "discord_ready = commands_synced; не позначай бота готовим",
