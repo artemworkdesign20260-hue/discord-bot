@@ -405,7 +405,7 @@ async def initialize_database():
                         true
                     ),
                     '{error_stage}',
-                    to_jsonb(COALESCE(payload->>'processing_stage', 'process_restart')::text),
+                    to_jsonb(COALESCE(NULLIF(payload->>'processing_stage', ''), 'process_restart')::text),
                     true
                 ),
                 updated_at = NOW()
