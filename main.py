@@ -4868,8 +4868,33 @@ def validate_generated_project(
             except (SyntaxError, ValueError):
                 return ""
 
+        def moderation_scope_nodes(handler):
+            # Nested functions are separate execution scopes. Their checks
+            # must not be borrowed to protect an action in the parent.
+            nodes = []
+
+            class _ScopeVisitor(ast.NodeVisitor):
+                def visit_FunctionDef(self, node):
+                    if node is not handler:
+                        nodes.append(node)
+                        return
+                    self.generic_visit(node)
+
+                def visit_AsyncFunctionDef(self, node):
+                    if node is not handler:
+                        nodes.append(node)
+                        return
+                    self.generic_visit(node)
+
+                def generic_visit(self, node):
+                    nodes.append(node)
+                    super().generic_visit(node)
+
+            _ScopeVisitor().visit(handler)
+            return nodes
+
         def has_negated_moderation_guard(handler, expression):
-            for node in ast.walk(handler):
+            for node in moderation_scope_nodes(handler):
                 if not isinstance(node, ast.If):
                     continue
                 if not any(
@@ -4891,7 +4916,7 @@ def validate_generated_project(
             # expression is not a guard. Count these checks only when they
             # participate in an actual conditional branch.
             tests = [
-                node.test for node in ast.walk(handler)
+                node.test for node in moderation_scope_nodes(handler)
                 if isinstance(node, ast.If)
                 and any(
                     isinstance(statement, (ast.Return, ast.Raise))
