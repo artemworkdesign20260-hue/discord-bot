@@ -4890,53 +4890,52 @@ def validate_generated_project(
                     missing.append("owner/bot protection")
                 if missing:
                     errors.append(
-                        f"Обробник /{command_name} ({handler.name}) не має повного захисту: "
+                        f"Команда /{command_name} ({handler.name}) не має повного захисту: "
                         + ", ".join(sorted(set(missing))) + "."
                     )
 
-        clear_handler = function_map.get("clear")
-        if clear_handler is not None:
-            clear_source = moderation_code_without_strings(clear_handler)
+        for moderation_handler in moderation_functions:
+            clear_source = moderation_code_without_strings(moderation_handler)
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "purge"
-                for node in ast.walk(clear_handler)
+                for node in ast.walk(moderation_handler)
             )
             if performs_purge:
                 for guard in ("count < 1", "count > 100", "manage_messages"):
                     if guard not in clear_source:
                         errors.append(
-                            "Команда /clear має перевіряти межі кількості 1–100 "
-                            "та право Manage Messages."
+                            f"Команда /clear ({moderation_handler.name}) має перевіряти "
+                            "межі кількості 1–100 та право Manage Messages."
                         )
                         break
                 if "bot_member.guild_permissions.manage_messages" not in clear_source:
                     errors.append(
-                        "Команда /clear має окремо перевіряти право Manage Messages у бота."
+                        f"Команда /clear ({moderation_handler.name}) має окремо "
+                        "перевіряти право Manage Messages у бота."
                     )
                 if "bulk=True" in clear_source and "50034" not in clear_source:
                     errors.append(
-                        "Команда /clear має повторювати видалення по одному "
-                        "лише для Discord error 50034 (повідомлення старші за 14 днів)."
+                        f"Команда /clear ({moderation_handler.name}) має повторювати "
+                        "видалення по одному лише для Discord error 50034."
                     )
 
-        unban_handler = function_map.get("unban")
-        if unban_handler is not None:
-            unban_source = moderation_code_without_strings(unban_handler)
             performs_unban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
-                for node in ast.walk(unban_handler)
+                for node in ast.walk(moderation_handler)
             )
-            if performs_unban and not (
-                "fetch_ban" in unban_source or ".bans(" in unban_source
-            ):
-                errors.append(
-                    "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
-                )
             if performs_unban:
+                unban_source = clear_source
+                if not (
+                    "fetch_ban" in unban_source or ".bans(" in unban_source
+                ):
+                    errors.append(
+                        f"Команда /unban ({moderation_handler.name}) має перевіряти "
+                        "існування бану через fetch_ban() або bans()."
+                    )
                 required_unban_permissions = (
                     "interaction.user.guild_permissions.ban_members",
                     "bot_member.guild_permissions.ban_members",
@@ -4944,8 +4943,8 @@ def validate_generated_project(
                 for permission_check in required_unban_permissions:
                     if permission_check not in unban_source:
                         errors.append(
-                            "Команда /unban має окремо перевіряти право Ban Members "
-                            "у викликувача та бота."
+                            f"Команда /unban ({moderation_handler.name}) має окремо "
+                            "перевіряти право Ban Members у викликувача та бота."
                         )
                         break
                 validates_id_digits = "isdigit()" in unban_source
@@ -4962,8 +4961,8 @@ def validate_generated_project(
                     or validates_id_pattern
                 ):
                     errors.append(
-                        "Команда /unban має перевіряти, що Discord ID містить лише цифри "
-                        "та має довжину 17–20 символів."
+                        f"Команда /unban ({moderation_handler.name}) має перевіряти, "
+                        "що Discord ID містить лише цифри та має довжину 17–20 символів."
                     )
 
     if not bot2 or not main_code:
