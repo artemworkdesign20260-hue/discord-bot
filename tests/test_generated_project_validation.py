@@ -1251,6 +1251,30 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertFalse(any("asyncio.Lock" in error for error in errors))
 
 
+    def test_rejects_renamed_kick_handler_without_moderation_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def remove_member(interaction, member):\\n"
+            "    await member.kick()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Обробник /kick (remove_member) не має повного захисту" in error
+            for error in errors
+        ))
+
+    def test_rejects_renamed_ban_handler_without_moderation_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def remove_user(interaction, member):\\n"
+            "    await member.ban()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Обробник /ban (remove_user) не має повного захисту" in error
+            for error in errors
+        ))
+
     def test_rejects_kick_without_separate_bot_permission_check(self):
         files = self.valid_files()
         files["main.py"] += (
