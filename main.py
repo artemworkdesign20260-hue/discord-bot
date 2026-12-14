@@ -343,7 +343,7 @@ db_pool: asyncpg.Pool | None = None
 
 
 async def initialize_database():
-    """Validate owner-provisioned tables and restore saved order records."""
+    """Validate the database and mark active orders interrupted after restart."""
     global db_pool
 
     if not GROX_DATABASE_URL:
