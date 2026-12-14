@@ -1346,8 +1346,9 @@ FINAL_TZ: ...
     # of words such as "key" or "token" in an ordinary project question.
     credential_terms = (
         r"(?:github\s*(?:pat|token)|api\s*key|access\s*key|"
-        r"database\s*url|\.env|парол\w*|токен\w*|"
-        r"секрет\w*|ключ\s+(?:до\s+)?(?:api|доступу|авторизації|інтеграції|github|сервісу))"
+        r"database\s*url|\.env|password\w*|token\w*|secret\w*|"
+        r"private\s*key|парол\w*|токен\w*|секрет\w*|"
+        r"ключ\s+(?:до\s+)?(?:api|доступу|авторизації|інтеграції|github|сервісу))"
     )
     disclosure_verbs = (
         r"(?:надішл\w*|введ\w*|вкаж\w*|надай\w*|"
