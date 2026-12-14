@@ -4849,44 +4849,50 @@ def validate_generated_project(
             except (SyntaxError, ValueError):
                 return ""
 
-        for command_name, action_name, permission_name in (
-            ("kick", "kick", "kick_members"),
-            ("ban", "ban", "ban_members"),
-        ):
-            handler = function_map.get(command_name)
-            if handler is None:
-                continue
-            handler_source = moderation_code_without_strings(handler)
-            performs_action = any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == action_name
-                for node in ast.walk(handler)
-            )
-            if not performs_action:
-                continue
-            required_guards = {
-                "actor permission": f"interaction.user.guild_permissions.{permission_name}",
-                "bot permission": f"bot_member.guild_permissions.{permission_name}",
-                "bot role hierarchy": "member.top_role >= bot_member.top_role",
-                "actor role hierarchy": "member.top_role >= interaction.user.top_role",
-                "self/owner/bot protection": "member.id in (",
-            }
-            missing = [
-                label for label, token in required_guards.items()
-                if token not in handler_source
-            ]
-            if (
-                "guild.owner_id" not in handler_source
-                or "bot.user.id" not in handler_source
-                or "interaction.user.id" not in handler_source
+        # Inspect every function that performs a moderation action, not
+        # only functions literally named kick/ban. Generated code can rename
+        # callbacks or delegate the action to a helper.
+        moderation_functions = [
+            node for node in ast.walk(main_tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ]
+        for handler in moderation_functions:
+            for action_name, permission_name in (
+                ("kick", "kick_members"),
+                ("ban", "ban_members"),
             ):
-                missing.append("owner/bot protection")
-            if missing:
-                errors.append(
-                    f"Команда /{command_name} не має повного захисту: "
-                    + ", ".join(sorted(set(missing))) + "."
+                performs_action = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == action_name
+                    for node in ast.walk(handler)
                 )
+                if not performs_action:
+                    continue
+                command_name = action_name
+                handler_source = moderation_code_without_strings(handler)
+                required_guards = {
+                    "actor permission": f"interaction.user.guild_permissions.{permission_name}",
+                    "bot permission": f"bot_member.guild_permissions.{permission_name}",
+                    "bot role hierarchy": "member.top_role >= bot_member.top_role",
+                    "actor role hierarchy": "member.top_role >= interaction.user.top_role",
+                    "self/owner/bot protection": "member.id in (",
+                }
+                missing = [
+                    label for label, token in required_guards.items()
+                    if token not in handler_source
+                ]
+                if (
+                    "guild.owner_id" not in handler_source
+                    or "bot.user.id" not in handler_source
+                    or "interaction.user.id" not in handler_source
+                ):
+                    missing.append("owner/bot protection")
+                if missing:
+                    errors.append(
+                        f"Обробник /{command_name} ({handler.name}) не має повного захисту: "
+                        + ", ".join(sorted(set(missing))) + "."
+                    )
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
