@@ -4828,10 +4828,29 @@ def validate_generated_project(
     # are not forced to implement unrelated commands.
     main_tree = python_trees.get("main.py")
     if main_tree is not None:
-        function_map = {
-            node.name: node for node in ast.walk(main_tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        }
+        class _NestedFunctionCollector(ast.NodeVisitor):
+            def __init__(self):
+                self.depth = 0
+                self.nested_ids = set()
+
+            def visit_FunctionDef(self, node):
+                if self.depth:
+                    self.nested_ids.add(id(node))
+                self.depth += 1
+                for child in node.body:
+                    self.visit(child)
+                self.depth -= 1
+
+            def visit_AsyncFunctionDef(self, node):
+                if self.depth:
+                    self.nested_ids.add(id(node))
+                self.depth += 1
+                for child in node.body:
+                    self.visit(child)
+                self.depth -= 1
+
+        nested_functions = _NestedFunctionCollector()
+        nested_functions.visit(main_tree)
 
         class _RemoveStringLiterals(ast.NodeTransformer):
             def visit_Constant(self, node):
@@ -4899,6 +4918,7 @@ def validate_generated_project(
         moderation_functions = [
             node for node in ast.walk(main_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and id(node) not in nested_functions.nested_ids
         ]
         for handler in moderation_functions:
             for action_name, permission_name in (
