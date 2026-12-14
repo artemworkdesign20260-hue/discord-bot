@@ -4941,7 +4941,7 @@ async def wait_for_generated_service_ready(
                         if is_permanent_render_api_error(response.status):
                             await notify_order_progress(
                                 thread,
-                                "❌ **Render API відхилив перевірку деплою.**\\n\\n"
+                                "❌ **Render API відхилив перевірку деплою.**\n\n"
                                 + last_problem
                                 + " Це не тимчасова помилка; повторні опитування не допоможуть. "
                                 + "Перевір RENDER_API_KEY та доступ до сервісу. Готовність не підтверджена."
