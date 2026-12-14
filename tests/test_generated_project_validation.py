@@ -1177,5 +1177,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("bot permission" in error for error in errors))
 
+    def test_rejects_ban_without_separate_bot_permission_check(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def ban(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (guild.owner_id, bot_member.id, interaction.user.id): return\n"
+            "    await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("bot permission" in error for error in errors))
+
+    def test_rejects_ban_without_role_and_self_protection(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def ban(interaction, member):\n"
+            "    await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Команда /ban не має повного захисту" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
