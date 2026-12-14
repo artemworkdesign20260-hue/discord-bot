@@ -1432,6 +1432,9 @@ FINAL_TZ:
                 max_output_tokens=2200 if attempt == 0 else 2600,
                 return_metadata=True,
             )
+            ensure_supported_finish_reason(
+                result.get("finish_reason"), "стиснення фінального технічного завдання"
+            )
             content = (result.get("content") or "").strip()
             if result.get("finish_reason") == "length":
                 raise RuntimeError("Відповідь редактора обрізана.")
