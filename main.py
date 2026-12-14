@@ -1475,10 +1475,10 @@ FINAL_TZ:
     # Safe fallback: retain only client-authored messages. Grox questions and
     # service messages are context, not requirements, and must not enter the spec.
     client_messages = re.findall(
-        r"(?ims)^Клієнт:\\s*(.*?)(?=^(?:Grox|Клієнт):|\\Z)",
+        r"(?ims)^Клієнт:\\s*(.*?)(?=^(?:Grox|Клієнт):|\Z)",
         conversation,
     )
-    client_only = "\\n\\n".join(
+    client_only = "\n\n".join(
         message.strip() for message in client_messages if message.strip()
     )
     if client_only and len(client_only) <= target_limit:
