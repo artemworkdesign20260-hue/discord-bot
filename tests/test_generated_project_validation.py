@@ -940,6 +940,46 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("захищену змінну" in error for error in errors))
 
+    def test_rejects_reads_of_grox_builder_credentials(self):
+        protected_names = (
+            "GROX_BUILDER_DISCORD_TOKEN",
+            "BUILDER_DISCORD_TOKEN",
+            "GROX_BUILDER_GROQ_API_KEY",
+            "GROX_BUILDER_ZAI_API_KEY",
+        )
+        for name in protected_names:
+            for expression in (
+                f'os.getenv("{name}")',
+                f'os.environ.get("{name}")',
+                f'os.environ["{name}"]',
+            ):
+                with self.subTest(name=name, expression=expression):
+                    files = self.valid_files()
+                    files["helpers.py"] = "import os\\nsecret = " + expression + "\\n"
+                    errors = validate_generated_project(files, require_discord=True)
+                    self.assertTrue(
+                        any("захищену змінну" in error and name in error for error in errors)
+                    )
+
+    def test_rejects_reads_of_grox_builder_credentials_through_aliases(self):
+        for name in (
+            "GROX_BUILDER_DISCORD_TOKEN",
+            "BUILDER_DISCORD_TOKEN",
+            "GROX_BUILDER_GROQ_API_KEY",
+            "GROX_BUILDER_ZAI_API_KEY",
+        ):
+            source = (
+                "import os\\nenv = os.environ\\n"
+                f'secret = env["{name}"]\\n'
+            )
+            with self.subTest(name=name):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(
+                    any("захищену змінну" in error and name in error for error in errors)
+                )
+
     def test_rejects_hardcoded_groq_key_pattern(self):
         files = self.valid_files()
         files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
