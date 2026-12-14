@@ -267,6 +267,12 @@ os.getenv("DISCORD_TOKEN").
                 "AI-провайдер не зміг згенерувати main.py після вбудованих повторних спроб. "
                 "Проєкт не опубліковано."
             ) from error
+        finish_reason = result.get("finish_reason")
+        if finish_reason not in {"stop", "length"}:
+            raise RuntimeError(
+                "AI-провайдер завершив генерацію з непідтримуваною причиною "
+                f"'{finish_reason}'. Неповний або відфільтрований проєкт не опубліковано."
+            )
         source = _extract_python(result.get("content", ""))
 
         # A length finish is recoverable: ask the selected AI provider for the missing suffix in
@@ -300,6 +306,12 @@ os.getenv("DISCORD_TOKEN").
                     "AI-провайдер не зміг продовжити обрізаний main.py після "
                     "вбудованих повторних спроб. Проєкт не опубліковано."
                 ) from error
+            continuation_finish_reason = result.get("finish_reason")
+            if continuation_finish_reason not in {"stop", "length"}:
+                raise RuntimeError(
+                    "AI-провайдер завершив продовження з непідтримуваною причиною "
+                    f"'{continuation_finish_reason}'. Неповний проєкт не опубліковано."
+                )
             continuation = (result.get("content") or "").strip()
             if not continuation:
                 errors = ["AI-провайдер не повернув продовження обрізаного main.py."]
