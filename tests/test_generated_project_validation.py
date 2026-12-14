@@ -1345,6 +1345,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/kick" in error for error in errors))
 
+    def test_rejects_imported_builtin_getattr_alias_without_moderation_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nfrom builtins import getattr as read_attr\n"
+            "async def remove_member(interaction, member):\n"
+            "    action = read_attr(member, 'kick')\n"
+            "    await action()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/kick" in error for error in errors))
+
+    def test_rejects_builtins_module_getattr_alias_without_moderation_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nimport builtins as bi\n"
+            "async def remove_user(interaction, member):\n"
+            "    action = bi.getattr(member, 'ban')\n"
+            "    await action()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/ban" in error for error in errors))
+
     def test_rejects_aliased_partial_ban_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
