@@ -3427,11 +3427,14 @@ def validate_generated_project(
 
                 # Resolve common import aliases for app_commands decorators.
                 app_commands_aliases = {"app_commands"}
+                discord_module_aliases = {"discord"}
                 slash_command_aliases = set()
                 for import_node in ast.walk(discord_tree):
                     if isinstance(import_node, ast.Import):
                         for alias in import_node.names:
-                            if alias.name == "discord.app_commands":
+                            if alias.name == "discord":
+                                discord_module_aliases.add(alias.asname or "discord")
+                            elif alias.name == "discord.app_commands":
                                 app_commands_aliases.add(alias.asname or "discord")
                     elif isinstance(import_node, ast.ImportFrom):
                         if import_node.module == "discord":
@@ -3470,7 +3473,7 @@ def validate_generated_project(
                                 owner.attr == "tree"
                                 or owner.attr == "app_commands"
                                 and isinstance(owner.value, ast.Name)
-                                and owner.value.id in app_commands_aliases
+                                and owner.value.id in discord_module_aliases
                             )
                         ):
                             is_slash_command = True
