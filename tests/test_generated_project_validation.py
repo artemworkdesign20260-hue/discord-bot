@@ -1875,5 +1875,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_weakened_self_owner_protection_guard(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_handler(interaction, member, bot_member, bot):\n"
+            "    if not interaction.user.guild_permissions.kick_members: return\n"
+            "    if not bot_member.guild_permissions.kick_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.guild.owner_id, bot.user.id, interaction.user.id) and member.id == 123: return\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            for error in errors
+        ))
+
 if __name__ == "__main__":
     unittest.main()
