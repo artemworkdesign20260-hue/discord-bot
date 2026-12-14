@@ -4898,6 +4898,49 @@ async def generate_software_project(client_task: str):
         special_requirements=special_requirements, max_task_length=MAX_TASK_LENGTH,
     )
 
+async def fetch_generated_discord_bot_identity(token: str) -> int:
+    """Ask Discord which bot owns the supplied token; never log or return the token."""
+    normalized = normalize_discord_token(token)
+    if not normalized:
+        raise RuntimeError("Generated Discord bot token is missing.")
+    timeout = aiohttp.ClientTimeout(total=15)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                "https://discord.com/api/v10/users/@me",
+                headers={"Authorization": "Bot " + normalized},
+            ) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"Discord rejected the generated bot token (HTTP {response.status})."
+                    )
+                payload = await response.json(content_type=None)
+    except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
+        raise RuntimeError(
+            "Could not independently verify the generated Discord bot identity."
+        ) from error
+    if (
+        not isinstance(payload, dict)
+        or payload.get("bot") is not True
+        or not isinstance(payload.get("id"), str)
+        or not payload["id"].isdigit()
+    ):
+        raise RuntimeError("Discord did not return a valid bot identity.")
+    return int(payload["id"])
+
+
+def discord_bot_identity_matches(expected_bot_id, reported_bot_id) -> bool:
+    """Compare Discord API identity with the generated service health report."""
+    return (
+        isinstance(expected_bot_id, int)
+        and not isinstance(expected_bot_id, bool)
+        and expected_bot_id > 0
+        and isinstance(reported_bot_id, int)
+        and not isinstance(reported_bot_id, bool)
+        and reported_bot_id == expected_bot_id
+    )
+
+
 async def wait_for_generated_service_ready(
     service_url: str,
     thread: discord.Thread,
@@ -4905,10 +4948,21 @@ async def wait_for_generated_service_ready(
     require_discord_ready: bool = False,
     health_path: str = "/",
     invite_permissions: int = 68608,
+    expected_bot_id: int | None = None,
 ) -> bool:
     """Require a live Render deploy and a healthy application endpoint."""
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
+    if require_discord_ready and (
+        not isinstance(expected_bot_id, int)
+        or isinstance(expected_bot_id, bool)
+        or expected_bot_id <= 0
+    ):
+        await notify_order_progress(
+            thread,
+            "⚠️ Не вдалося незалежно підтвердити ID Discord-бота. Готовність не підтверджена."
+        )
+        return False
     if not service_url or not service_id or not RENDER_API_KEY:
         await notify_order_progress(thread,
             "⚠️ Render створив сервіс без повного набору даних для перевірки "
@@ -5000,11 +5054,12 @@ async def wait_for_generated_service_ready(
                                     or not isinstance(guild_count, int)
                                     or isinstance(guild_count, bool)
                                     or guild_count < 0
+                                    or not discord_bot_identity_matches(expected_bot_id, bot_id)
                                 )
                             ):
                                 last_problem = (
-                                    "Discord підключений, але health endpoint не повернув "
-                                    "коректні bot_id та guild_count. Готовність не підтверджена."
+                                    "Health endpoint не підтвердив Discord Gateway або ID бота "
+                                    "не збігається з незалежною відповіддю Discord API. Готовність не підтверджена."
                                 )
                             elif require_discord_ready and guild_count == 0:
                                 invite_url = (
@@ -5631,6 +5686,19 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    try:
+        expected_generated_bot_id = await fetch_generated_discord_bot_identity(
+            GENERATED_DISCORD_TOKEN
+        )
+    except RuntimeError as error:
+        print(f"[GENERATED BOT IDENTITY CHECK] {type(error).__name__}; generation stopped before publication.")
+        await retry_discord_request(
+            thread.send,
+            "🔒 **Не вдалося перевірити токен нового Discord-бота через Discord API.**\n\n"
+            "Я зупинив створення до публікації в GitHub і запуску Render. Перевір токен у Discord Developer Portal та онови GROX_BUILDER_DISCORD_TOKEN. Токен не виводиться в чат."
+        )
+        return False
+
     await notify_order_progress(thread,
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
@@ -5910,6 +5978,7 @@ async def build_and_deploy_software_bot(
             require_discord_ready=True,
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
+            expected_bot_id=expected_generated_bot_id,
         )
         if not ready:
             return False
@@ -5927,6 +5996,7 @@ async def build_and_deploy_software_bot(
         service_id=order.render_service_id,
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
+        expected_bot_id=expected_generated_bot_id,
     )
     if not ready:
         return False
