@@ -3370,6 +3370,97 @@ def validate_generated_project(
                 if not imported_discord:
                     errors.append("Discord-проєкт не імпортує бібліотеку discord.py.")
 
+                # Validate every registered slash-command callback that
+                # accepts an interaction. A callback that returns without an
+                # initial response leaves Discord's interaction unanswered.
+                slash_command_handlers = []
+                for candidate in ast.walk(discord_tree):
+                    if not isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    is_slash_command = False
+                    for decorator in candidate.decorator_list:
+                        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                        if not isinstance(target, ast.Attribute) or target.attr != "command":
+                            continue
+                        owner = target.value
+                        if (
+                            isinstance(owner, ast.Name)
+                            and owner.id == "app_commands"
+                        ) or (
+                            isinstance(owner, ast.Attribute)
+                            and owner.attr == "tree"
+                        ):
+                            is_slash_command = True
+                            break
+                    if not is_slash_command:
+                        continue
+                    argument_names = {
+                        argument.arg
+                        for argument in (
+                            candidate.args.posonlyargs
+                            + candidate.args.args
+                            + candidate.args.kwonlyargs
+                        )
+                    }
+                    interaction_name = next(
+                        (name for name in argument_names if name == "interaction"),
+                        None,
+                    )
+                    if interaction_name:
+                        slash_command_handlers.append((candidate, interaction_name))
+
+                for handler, interaction_name in slash_command_handlers:
+                    if not isinstance(handler, ast.AsyncFunctionDef):
+                        errors.append(
+                            f"Slash-команда {handler.name} має бути async def."
+                        )
+                        continue
+
+                    has_initial_response = any(
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in {"send_message", "defer"}
+                        and isinstance(node.func.value, ast.Attribute)
+                        and node.func.value.attr == "response"
+                        and isinstance(node.func.value.value, ast.Name)
+                        and node.func.value.value.id == interaction_name
+                        for node in ast.walk(handler)
+                    )
+                    if not has_initial_response:
+                        errors.append(
+                            f"Slash-команда {handler.name} не надсилає початкову "
+                            "відповідь і не викликає interaction.response.defer()."
+                        )
+
+                    # A deferred interaction must send its eventual result
+                    # through followup, not attempt a second initial response.
+                    has_defer = any(
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "defer"
+                        and isinstance(node.func.value, ast.Attribute)
+                        and node.func.value.attr == "response"
+                        and isinstance(node.func.value.value, ast.Name)
+                        and node.func.value.value.id == interaction_name
+                        for node in ast.walk(handler)
+                    )
+                    if has_defer:
+                        has_followup = any(
+                            isinstance(node, ast.Call)
+                            and isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "send"
+                            and isinstance(node.func.value, ast.Attribute)
+                            and node.func.value.attr == "followup"
+                            and isinstance(node.func.value.value, ast.Name)
+                            and node.func.value.value.id == interaction_name
+                            for node in ast.walk(handler)
+                        )
+                        if not has_followup:
+                            errors.append(
+                                f"Slash-команда {handler.name} викликає defer(), "
+                                "але не має interaction.followup.send() для результату."
+                            )
+
                 token_os_aliases = {"os"}
                 token_getenv_aliases = set()
                 token_environ_aliases = set()
