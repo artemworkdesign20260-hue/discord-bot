@@ -18,7 +18,8 @@ from urllib.parse import quote
 import aiohttp
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import (is_groq_tpm_limit_error, is_retryable_groq_status,
-                        parse_retry_delay_seconds, provider_retry_delay_hint)
+                        parse_retry_delay_seconds, provider_retry_delay_hint,
+                        select_retry_delay_seconds)
 from ai_response_validation import ensure_supported_finish_reason
 from provider_request_lock import run_provider_request
 from discord_identity import fetch_generated_discord_bot_identity, discord_bot_identity_matches
@@ -1179,7 +1180,7 @@ async def _groq_request_unlocked(
                 delay = max(delay, provider_delay + random.uniform(0.25, 0.75))
             if retry_delay_hint is not None:
                 delay = max(delay, float(retry_delay_hint))
-            delay = min(120, delay)
+            delay = select_retry_delay_seconds(delay, retry_delay_hint)
             print(f"[{provider_name}] Тимчасова помилка. Повтор через {delay:.1f}s...")
             await asyncio.sleep(delay)
 
