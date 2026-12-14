@@ -4522,6 +4522,10 @@ def validate_generated_project(
                             "та право Manage Messages."
                         )
                         break
+                if "bot_member.guild_permissions.manage_messages" not in clear_source:
+                    errors.append(
+                        "Команда /clear має окремо перевіряти право Manage Messages у бота."
+                    )
                 if "bulk=True" in clear_source and "50034" not in clear_source:
                     errors.append(
                         "Команда /clear має повторювати видалення по одному "
