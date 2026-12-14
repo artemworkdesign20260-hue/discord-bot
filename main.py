@@ -4909,15 +4909,42 @@ def validate_generated_project(
             def assignment_targets(node):
                 return node.targets if isinstance(node, ast.Assign) else [node.target]
 
-            def static_string(node):
+            # Resolve only module-level ALL_CAPS string constants. This
+            # catches common indirection without treating arbitrary mutable
+            # local variables as trusted compile-time values.
+            constant_string_aliases = {}
+            for statement in main_tree.body:
+                if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = statement.value
+                targets = (
+                    statement.targets
+                    if isinstance(statement, ast.Assign)
+                    else [statement.target]
+                )
+                if not isinstance(value, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Name)):
+                    continue
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id.isupper():
+                        constant_string_aliases[target.id] = value
+
+            def static_string(node, seen=None):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     return node.value
+                if isinstance(node, ast.Name) and node.id in constant_string_aliases:
+                    seen = set() if seen is None else seen
+                    if node.id in seen:
+                        return None
+                    return static_string(
+                        constant_string_aliases[node.id],
+                        seen | {node.id},
+                    )
                 if (
                     isinstance(node, ast.BinOp)
                     and isinstance(node.op, ast.Add)
                 ):
-                    left = static_string(node.left)
-                    right = static_string(node.right)
+                    left = static_string(node.left, seen)
+                    right = static_string(node.right, seen)
                     if left is not None and right is not None:
                         return left + right
                 if isinstance(node, ast.JoinedStr):
