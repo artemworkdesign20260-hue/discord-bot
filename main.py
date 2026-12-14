@@ -35,6 +35,7 @@ from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
 from env_config import normalize_groq_tpm_settings, parse_int_setting
+from qa_diagnostics import safe_qa_url
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
 import asyncpg
 from aiohttp import web
@@ -2231,8 +2232,9 @@ async def deploy_to_vercel(
 # ============================================================
 
 async def test_website(url: str):
+    safe_url = safe_qa_url(url)
     print(
-        f"[QA] Starting website test: {url}"
+        f"[QA] Starting website test: {safe_url}"
     )
 
     errors = []
@@ -2267,9 +2269,7 @@ async def test_website(url: str):
                     ).lower():
                         return
 
-                    console_errors.append(
-                        msg.text
-                    )
+                    console_errors.append("JavaScript console error (details withheld)")
 
             page.on(
                 "console",
@@ -2282,8 +2282,8 @@ async def test_website(url: str):
 
             def handle_request_failed(request):
                 failed_requests.append(
-                    f"{request.method} {request.url} "
-                    f"-> {request.failure}"
+                    f"{request.method} {safe_qa_url(request.url)} "
+                    f"-> {request.failure or 'unknown'}"
                 )
 
             page.on(
@@ -2296,9 +2296,7 @@ async def test_website(url: str):
             # ------------------------------------------------
 
             def handle_page_error(error):
-                errors.append(
-                    f"JavaScript page error: {error}"
-                )
+                errors.append("JavaScript page error (details withheld)")
 
             page.on(
                 "pageerror",
@@ -2534,7 +2532,7 @@ async def test_website(url: str):
     )
 
     report_lines = [
-        f"URL: {url}",
+        f"URL: {safe_url}",
         f"Title: {title}",
         f"Кнопок знайдено: {button_count}",
         "Кнопки автоматично не натискалися (безпечна read-only перевірка).",
