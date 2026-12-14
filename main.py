@@ -5893,12 +5893,19 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             status = getattr(error, "status", None)
             if status == 429:
                 attempt += 1
+                if attempt >= 8:
+                    print(
+                        f"[THREAD RATE LIMIT] order=#{order.order_id}; "
+                        "stopping after 8 rejected create attempts."
+                    )
+                    raise
                 delay, reason = discord_retry_delay(error, attempt)
                 print(
                     f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
-                    f"retrying in {delay}s (attempt {attempt})."
+                    f"retrying in {delay}s (attempt {attempt}/8)."
                 )
-                # A definite 429 response means the create request was rejected.
+                # A definite 429 means this create request was rejected.
+                # Bound retries so a persistent rate limit cannot hold an order forever.
                 await asyncio.sleep(delay)
                 continue
             if status in (408, 425) or (isinstance(status, int) and status >= 500):
