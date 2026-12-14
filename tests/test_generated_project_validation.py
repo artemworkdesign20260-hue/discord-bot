@@ -41,6 +41,7 @@ intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
 discord_ready = False
 commands_synced = False
+guild_sync_lock = asyncio.Lock()
 
 async def sync_guild_commands(guild):
     bot.tree.copy_global_to(guild=guild)
@@ -50,19 +51,29 @@ async def sync_guild_commands(guild):
 @bot.event
 async def on_ready():
     global discord_ready, commands_synced
-    for guild in bot.guilds:
-        await sync_guild_commands(guild)
-    commands_synced = True
-    discord_ready = True
+    async with guild_sync_lock:
+        discord_ready = False
+        commands_synced = False
+        for guild in bot.guilds:
+            await sync_guild_commands(guild)
+        commands_synced = True
+        discord_ready = True
 
 @bot.event
 async def on_resumed():
     global discord_ready
-    discord_ready = commands_synced
+    async with guild_sync_lock:
+        discord_ready = commands_synced
 
 @bot.event
 async def on_guild_join(guild):
-    await sync_guild_commands(guild)
+    global discord_ready, commands_synced
+    async with guild_sync_lock:
+        discord_ready = False
+        commands_synced = False
+        await sync_guild_commands(guild)
+        commands_synced = True
+        discord_ready = True
 
 @bot.event
 async def on_disconnect():
