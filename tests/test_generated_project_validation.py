@@ -360,9 +360,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_pycryptodome_import_when_declared(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "import asyncio\\n", "import asyncio\\nfrom Crypto.Cipher import AES\\n"
+            "import asyncio\n", "import asyncio\nfrom Crypto.Cipher import AES\n"
         )
-        files["requirements.txt"] += "pycryptodome==3.23.0\\n"
+        files["requirements.txt"] += "pycryptodome==3.23.0\n"
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
     def test_accepts_known_third_party_import_when_declared(self):
