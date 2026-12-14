@@ -1336,12 +1336,28 @@ FINAL_TZ: ...
         re.IGNORECASE | re.DOTALL
     )
 
-    ready = bool(
-        ready_match
-        and ready_match.group(1).upper() == "YES"
-    )
+    if not ready_match:
+        raise RuntimeError(
+            "AI-провайдер повернув некоректний формат аналізу вимог; "
+            "створення проєкту зупинено."
+        )
+
+    ready = ready_match.group(1).upper() == "YES"
     question = question_match.group(1).strip() if question_match else ""
     final_tz = final_match.group(1).strip() if final_match else ""
+
+    # Enforce the response contract instead of trusting contradictory model
+    # output (for example READY: YES with an unanswered clarification).
+    if ready and (not final_tz or question):
+        raise RuntimeError(
+            "AI-провайдер повернув суперечливе READY/QUESTION/FINAL_TZ; "
+            "створення проєкту зупинено."
+        )
+    if not ready and (not question or final_tz):
+        raise RuntimeError(
+            "AI-провайдер повернув суперечливе READY/QUESTION/FINAL_TZ; "
+            "створення проєкту зупинено."
+        )
 
     # Detect an actual request to disclose credentials, not every mention
     # of words such as "key" or "token" in an ordinary project question.
