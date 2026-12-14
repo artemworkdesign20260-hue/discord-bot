@@ -1474,12 +1474,23 @@ FINAL_TZ:
 
     # Safe fallback: retain only client-authored messages. Grox questions and
     # service messages are context, not requirements, and must not enter the spec.
-    client_messages = re.findall(
-        r"(?ims)^Клієнт:\\s*(.*?)(?=^(?:Grox|Клієнт):|\Z)",
-        conversation,
-    )
+    client_messages = []
+    current_client_message = None
+    for line in conversation.splitlines():
+        if line.startswith("Клієнт:"):
+            if current_client_message is not None:
+                client_messages.append("\n".join(current_client_message).strip())
+            current_client_message = [line.partition(":")[2].lstrip()]
+        elif line.startswith("Grox:"):
+            if current_client_message is not None:
+                client_messages.append("\n".join(current_client_message).strip())
+                current_client_message = None
+        elif current_client_message is not None:
+            current_client_message.append(line)
+    if current_client_message is not None:
+        client_messages.append("\n".join(current_client_message).strip())
     client_only = "\n\n".join(
-        message.strip() for message in client_messages if message.strip()
+        message for message in client_messages if message
     )
     if client_only and len(client_only) <= target_limit:
         print("[REQUIREMENTS] Using client-only conversation as safe fallback.")
