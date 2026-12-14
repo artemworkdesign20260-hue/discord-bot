@@ -172,15 +172,15 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         responses = [
             {
                 "content": (
-                    "import discord\\n"
-                    "from discord.ext import commands\\n"
-                    "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())\\n"
+                    "import discord\n"
+                    "from discord.ext import commands\n"
+                    "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())\n"
                     "async def on_ready():"
                 ),
                 "finish_reason": "length",
             },
             {
-                "content": "    print('ready')\\n",
+                "content": "    print('ready')\n",
                 "finish_reason": "stop",
             },
         ]
@@ -196,8 +196,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             max_task_length=12000,
         )
 
-        self.assertIn("\\n    print('ready')", files["main.py"])
-        self.assertNotIn("\\nprint('ready')", files["main.py"])
+        self.assertIn("\n    print('ready')", files["main.py"])
+        self.assertNotIn("\nprint('ready')", files["main.py"])
 
 
     async def test_provider_continuation_is_joined_with_real_newlines(self):
