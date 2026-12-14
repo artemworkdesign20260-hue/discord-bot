@@ -32,6 +32,15 @@ def render_creation_outcome_uncertain(status: int) -> bool:
     return status in {408, 409, 429} or status >= 500
 
 
+def is_permanent_render_api_error(status: int) -> bool:
+    """Identify Render API responses that will not improve by polling again."""
+    return (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and status in {400, 401, 403, 404, 422}
+    )
+
+
 def normalize_discord_token(value: str | None) -> str | None:
     """Trim accidental whitespace and treat an empty Discord token as missing."""
     if value is None:
