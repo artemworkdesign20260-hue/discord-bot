@@ -1789,6 +1789,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_kick_when_permission_check_returns_for_authorized_user(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def renamed_handler(interaction, member, bot_member, bot):\\n"
+            "    if interaction.user.guild_permissions.kick_members: return\\n"
+            "    if bot_member.guild_permissions.kick_members: return\\n"
+            "    if member.top_role >= bot_member.top_role: return\\n"
+            "    if member.top_role >= interaction.user.top_role: return\\n"
+            "    if member.id in (interaction.guild.owner_id, bot.user.id, interaction.user.id): return\\n"
+            "    await member.kick()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            for error in errors
+        ))
+
     def test_rejects_kick_when_permission_condition_does_not_block_action(self):
         files = self.valid_files()
         files["main.py"] += (
