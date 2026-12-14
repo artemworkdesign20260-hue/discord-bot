@@ -1758,5 +1758,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
 
+    def test_rejects_getattr_moderation_action_via_module_string_constant(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nACTION_NAME = \"ki\" + \"ck\"\\n"
+            "async def renamed_handler(interaction, member):\\n"
+            "    action = getattr(member, ACTION_NAME)\\n"
+            "    await action()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            for error in errors
+        ))
+
 if __name__ == "__main__":
     unittest.main()
