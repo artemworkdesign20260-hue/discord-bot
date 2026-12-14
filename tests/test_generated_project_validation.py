@@ -1345,6 +1345,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/kick" in error for error in errors))
 
+    def test_rejects_concatenated_getattr_action_name_without_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def remove_member(interaction, member):\n"
+            "    action = getattr(member, 'ki' + 'ck')\n"
+            "    await action()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/kick" in error for error in errors))
+
+    def test_rejects_concatenated_attrgetter_action_name_without_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nimport operator\n"
+            "async def remove_user(interaction, member):\n"
+            "    action = operator.attrgetter('ba' + 'n')\n"
+            "    await action(member)()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/ban" in error for error in errors))
+
     def test_rejects_imported_attrgetter_alias_without_moderation_guards(self):
         files = self.valid_files()
         files["main.py"] += (
