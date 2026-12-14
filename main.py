@@ -5070,7 +5070,7 @@ async def wait_for_generated_service_ready(
                                 last_problem = "Бот ще не доданий на Discord-сервер (guild_count=0)."
                             else:
                                 await notify_order_progress(thread,
-                                    "✅ **Render deploy live, Discord Gateway готовий, health endpoint підтверджує bot_id та наявність бота щонайменше на одному сервері.**"
+                                    "✅ **Render deploy live; health endpoint підтверджує Discord Gateway, а bot_id збігається з ID, отриманим напряму від Discord API; бот є щонайменше на одному сервері.**"
                                 )
                                 return True
                         else:
