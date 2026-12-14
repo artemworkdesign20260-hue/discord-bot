@@ -67,6 +67,23 @@ class AnalyzeRequirementsCredentialTests(unittest.TestCase):
         self.assertEqual(result["final_tz"], "")
         self.assertIn("Секретні дані клієнта не потрібні", result["question"])
 
+
+    def test_english_password_request_is_blocked(self):
+        result = self.run_analysis("Please provide your password.")
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["final_tz"], "")
+        self.assertIn("Секретні дані клієнта не потрібні", result["question"])
+
+    def test_english_token_request_is_blocked(self):
+        result = self.run_analysis("Send me your token.")
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["final_tz"], "")
+
+    def test_english_secret_request_is_blocked(self):
+        result = self.run_analysis("Please share the secret.")
+        self.assertFalse(result["ready"])
+        self.assertEqual(result["final_tz"], "")
+
     def test_explicit_password_request_is_blocked(self):
         result = self.run_analysis("Введіть пароль від сервісу.")
         self.assertFalse(result["ready"])
