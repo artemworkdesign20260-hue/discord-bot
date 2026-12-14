@@ -41,6 +41,20 @@ def is_permanent_render_api_error(status: int) -> bool:
     )
 
 
+def validate_dedicated_provider_key(
+    generated_key: str,
+    grox_key: str | None,
+    variable_name: str,
+) -> str:
+    """Reject accidentally reusing Grox's own provider credential in a generated bot."""
+    if not isinstance(generated_key, str) or not generated_key.strip():
+        raise ValueError(f"{variable_name} for the generated bot is missing.")
+    normalized = generated_key.strip()
+    if isinstance(grox_key, str) and grox_key.strip() and normalized == grox_key.strip():
+        raise ValueError(f"Generated bot {variable_name} must be a dedicated key, not Grox's own key.")
+    return normalized
+
+
 def normalize_discord_token(value: str | None) -> str | None:
     """Trim accidental whitespace and treat an empty Discord token as missing."""
     if value is None:
