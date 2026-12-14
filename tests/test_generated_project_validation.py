@@ -1320,7 +1320,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "першим позиційним параметром" in error and "hello" in error
+            "початкову відповідь" in error and "hello" in error
             for error in errors
         ))
 
@@ -1333,9 +1333,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "першим позиційним параметром" in error and "hello" in error
+            "перший позиційний параметр" in error and "hello" in error
             for error in errors
         ))
+
+    def test_accepts_slash_command_with_nonstandard_interaction_name(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='hello')\\n"
+            "async def hello(ctx):\\n"
+            "    await ctx.response.send_message('hello')\\n"
+        )
+        self.assertEqual(
+            validate_generated_project(files, require_discord=True),
+            [],
+        )
 
     def test_rejects_response_hidden_in_nested_helper(self):
         files = self.valid_files()
