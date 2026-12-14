@@ -4106,6 +4106,152 @@ def validate_generated_project(
                         "на новому сервері."
                     )
 
+                # Guild joins and reconnect readiness must not race. A failed
+                # sync must leave both readiness flags False until a later
+                # complete on_ready pass succeeds.
+                guild_sync_lock_initialized = any(
+                    isinstance(node, ast.Assign)
+                    and any(
+                        isinstance(target, ast.Name)
+                        and target.id == "guild_sync_lock"
+                        for target in node.targets
+                    )
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Attribute)
+                    and node.value.func.attr == "Lock"
+                    and isinstance(node.value.func.value, ast.Name)
+                    and node.value.func.value.id == "asyncio"
+                    for node in discord_tree.body
+                )
+                if not guild_sync_lock_initialized:
+                    errors.append(
+                        "Discord-проєкт має створити спільний guild_sync_lock = asyncio.Lock()."
+                    )
+
+                def has_locked_guild_sync(handler, *, loop_required=False):
+                    return any(
+                        isinstance(node, ast.AsyncWith)
+                        and any(
+                            isinstance(item.context_expr, ast.Name)
+                            and item.context_expr.id == "guild_sync_lock"
+                            for item in node.items
+                        )
+                        and any(
+                            isinstance(child, ast.Await)
+                            and isinstance(child.value, ast.Call)
+                            and isinstance(child.value.func, ast.Name)
+                            and child.value.func.id == "sync_guild_commands"
+                            for child in ast.walk(node)
+                        )
+                        and (
+                            not loop_required
+                            or any(
+                                isinstance(child, ast.For)
+                                and isinstance(child.iter, ast.Attribute)
+                                and child.iter.attr == "guilds"
+                                for child in ast.walk(node)
+                            )
+                        )
+                        for node in ast.walk(handler)
+                    )
+
+                if not any(
+                    has_locked_guild_sync(handler, loop_required=True)
+                    for handler in ready_handlers_for_sync
+                ):
+                    errors.append(
+                        "on_ready() має синхронізувати всі сервери всередині async with guild_sync_lock."
+                    )
+
+                for handler in guild_join_handlers:
+                    sync_lines = [
+                        node.lineno for node in ast.walk(handler)
+                        if isinstance(node, ast.Await)
+                        and isinstance(node.value, ast.Call)
+                        and isinstance(node.value.func, ast.Name)
+                        and node.value.func.id == "sync_guild_commands"
+                    ]
+                    false_ready_lines = [
+                        node.lineno for node in ast.walk(handler)
+                        if isinstance(node, ast.Assign)
+                        and any(
+                            isinstance(target, ast.Name)
+                            and target.id == "discord_ready"
+                            for target in node.targets
+                        )
+                        and isinstance(node.value, ast.Constant)
+                        and node.value.value is False
+                    ]
+                    false_sync_lines = [
+                        node.lineno for node in ast.walk(handler)
+                        if isinstance(node, ast.Assign)
+                        and any(
+                            isinstance(target, ast.Name)
+                            and target.id == "commands_synced"
+                            for target in node.targets
+                        )
+                        and isinstance(node.value, ast.Constant)
+                        and node.value.value is False
+                    ]
+                    true_sync_lines = [
+                        node.lineno for node in ast.walk(handler)
+                        if isinstance(node, ast.Assign)
+                        and any(
+                            isinstance(target, ast.Name)
+                            and target.id == "commands_synced"
+                            for target in node.targets
+                        )
+                        and isinstance(node.value, ast.Constant)
+                        and node.value.value is True
+                    ]
+                    true_ready_lines = [
+                        node.lineno for node in ast.walk(handler)
+                        if isinstance(node, ast.Assign)
+                        and any(
+                            isinstance(target, ast.Name)
+                            and target.id == "discord_ready"
+                            for target in node.targets
+                        )
+                        and isinstance(node.value, ast.Constant)
+                        and node.value.value is True
+                    ]
+                    if not sync_lines or not (
+                        has_locked_guild_sync(handler)
+                        and false_ready_lines
+                        and false_sync_lines
+                        and true_sync_lines
+                        and true_ready_lines
+                        and max(false_ready_lines) < min(sync_lines)
+                        and max(false_sync_lines) < min(sync_lines)
+                        and min(true_sync_lines) > max(sync_lines)
+                        and min(true_ready_lines) > max(true_sync_lines)
+                    ):
+                        errors.append(
+                            "on_guild_join() має під спільним lock скидати обидва прапорці перед синхронізацією "
+                            "і відновлювати їх лише після її успіху."
+                        )
+
+                resume_handlers_for_lock = [
+                    node for node in ast.walk(discord_tree)
+                    if isinstance(node, ast.AsyncFunctionDef)
+                    and node.name == "on_resumed"
+                ]
+                if not any(
+                    any(
+                        isinstance(node, ast.AsyncWith)
+                        and any(
+                            isinstance(item.context_expr, ast.Name)
+                            and item.context_expr.id == "guild_sync_lock"
+                            for item in node.items
+                        )
+                        for node in ast.walk(handler)
+                    )
+                    for handler in resume_handlers_for_lock
+                ):
+                    errors.append(
+                        "on_resumed() має використовувати guild_sync_lock перед відновленням прапорця готовності."
+                    )
+
                 invalid_event_callbacks = [
                     node for node in ast.walk(discord_tree)
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
