@@ -6358,7 +6358,7 @@ async def build_and_deploy_software_bot(
     generated_platform = "Discord" if bot2 else detect_bot_platform(order.task)
 
     try:
-        validate_bot2_storage(bot2, BOT2_DATABASE_URL)
+        validate_bot2_storage(bot2, BOT2_DATABASE_URL, GROX_DATABASE_URL)
     except ValueError:
         await retry_discord_request(thread.send,
             "🔒 **Bot 2 потребує окрему постійну базу PostgreSQL.**\n\n"
