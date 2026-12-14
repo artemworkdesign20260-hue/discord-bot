@@ -99,15 +99,11 @@ def validate_bot2_storage(
             bot2_identity = (
                 parsed.hostname.casefold(),
                 parsed.port or 5432,
-                parsed.username,
-                parsed.password,
                 parsed.path.rstrip("/"),
             )
             grox_identity = (
                 grox.hostname.casefold() if grox.hostname else None,
                 grox.port or 5432,
-                grox.username,
-                grox.password,
                 grox.path.rstrip("/"),
             )
         except ValueError as error:
