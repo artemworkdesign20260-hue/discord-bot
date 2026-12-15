@@ -24,5 +24,12 @@ class DualBrainReviewTests(unittest.TestCase):
             parse_review_response('{"issues": []}')
 
 
+    def test_rejects_approved_review_with_unresolved_issues(self):
+        with self.assertRaises(ValueError):
+            parse_review_response(
+                '{"approved": true, "issues": ["Still broken"]}'
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
