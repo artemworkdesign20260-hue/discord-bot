@@ -260,7 +260,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_code(prompt, max_output_tokens, return_metadata):
             captured["prompt"] = prompt
-            return {"content": "import discord\\n"}
+            return {"content": "import discord\n"}
 
         async def fake_review(**kwargs):
             return {"approved": True, "issues": []}
