@@ -4948,6 +4948,36 @@ def validate_generated_project(
             _ScopeVisitor().visit(handler)
             return nodes
 
+        def has_reachable_action_call(handler, action_name):
+            # Ignore calls in statically unreachable constant branches. This is
+            # important for checks such as fetch_ban(): a dead-code call must
+            # not satisfy the ban-existence precondition.
+            found = False
+
+            def visit(node):
+                nonlocal found
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not handler:
+                    return
+                if isinstance(node, ast.If):
+                    visit(node.test)
+                    if isinstance(node.test, ast.Constant) and isinstance(node.test.value, bool):
+                        for statement in (node.body if node.test.value else node.orelse):
+                            visit(statement)
+                    else:
+                        for statement in node.body + node.orelse:
+                            visit(statement)
+                    return
+                if isinstance(node, ast.Call) and (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == action_name
+                ):
+                    found = True
+                for child in ast.iter_child_nodes(node):
+                    visit(child)
+
+            visit(handler)
+            return found
+
         def condition_guarantees_expression(condition, expression):
             if ast.unparse(condition) == expression:
                 return True
@@ -5330,7 +5360,8 @@ def validate_generated_project(
             if performs_unban:
                 unban_source = clear_source
                 if not (
-                    "fetch_ban" in unban_source or ".bans(" in unban_source
+                    has_reachable_action_call(moderation_handler, "fetch_ban")
+                    or has_reachable_action_call(moderation_handler, "bans")
                 ):
                     errors.append(
                         f"Команда /unban ({moderation_handler.name}) має перевіряти "
