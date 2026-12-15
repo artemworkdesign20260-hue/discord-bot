@@ -1690,6 +1690,32 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_slash_response_hidden_in_short_circuit_expression(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='short_circuit')\\n"
+            "async def short_circuit(interaction, allowed):\\n"
+            "    allowed and await interaction.response.send_message('yes')\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "на кожному шляху" in error and "short_circuit" in error
+            for error in errors
+        ))
+
+    def test_rejects_slash_response_hidden_in_conditional_expression(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='conditional_expr')\\n"
+            "async def conditional_expr(interaction, allowed):\\n"
+            "    await interaction.response.send_message('yes') if allowed else None\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "на кожному шляху" in error and "conditional_expr" in error
+            for error in errors
+        ))
+
     def test_accepts_slash_command_responding_in_both_dynamic_branches(self):
         files = self.valid_files()
         files["main.py"] += (
