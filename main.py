@@ -5297,14 +5297,25 @@ def validate_generated_project(
             clear_guard_source = moderation_guard_source(moderation_handler)
             performs_purge = calls_moderation_action(moderation_handler, "purge")
             if performs_purge:
-                for guard in ("count < 1", "count > 100", "manage_messages"):
-                    if guard not in clear_guard_source:
-                        errors.append(
-                            f"Команда /clear ({moderation_handler.name}) має перевіряти "
-                            "межі кількості 1–100 та право Manage Messages."
-                        )
-                        break
-                if "bot_member.guild_permissions.manage_messages" not in clear_guard_source:
+                # Each invalid count must independently trigger an early exit.
+                # Searching for both tokens in a combined expression is unsafe:
+                # "count < 1 and count > 100" can never be true.
+                if not (
+                    has_blocking_moderation_guard(moderation_handler, "count < 1")
+                    and has_blocking_moderation_guard(moderation_handler, "count > 100")
+                    and has_negated_moderation_guard(
+                        moderation_handler,
+                        "interaction.user.guild_permissions.manage_messages",
+                    )
+                ):
+                    errors.append(
+                        f"Команда /clear ({moderation_handler.name}) має перевіряти "
+                        "межі кількості 1–100 та право Manage Messages у викликувача."
+                    )
+                if not has_negated_moderation_guard(
+                    moderation_handler,
+                    "bot_member.guild_permissions.manage_messages",
+                ):
                     errors.append(
                         f"Команда /clear ({moderation_handler.name}) має окремо "
                         "перевіряти право Manage Messages у бота."
@@ -5330,17 +5341,23 @@ def validate_generated_project(
                     "bot_member.guild_permissions.ban_members",
                 )
                 for permission_check in required_unban_permissions:
-                    if permission_check not in moderation_guard_source(moderation_handler):
+                    if not has_negated_moderation_guard(
+                        moderation_handler,
+                        permission_check,
+                    ):
                         errors.append(
                             f"Команда /unban ({moderation_handler.name}) має окремо "
                             "перевіряти право Ban Members у викликувача та бота."
                         )
                         break
                 unban_guard_source = moderation_guard_source(moderation_handler)
-                validates_id_digits = "isdigit()" in unban_guard_source
-                validates_id_length = (
-                    "len(" in unban_guard_source
-                    and ("17" in unban_guard_source and "20" in unban_guard_source)
+                validates_id_digits = has_blocking_moderation_guard(
+                    moderation_handler,
+                    "not user_id.isdigit()",
+                )
+                validates_id_length = has_blocking_moderation_guard(
+                    moderation_handler,
+                    "not 17 <= len(user_id) <= 20",
                 )
                 validates_id_pattern = (
                     "fullmatch" in unban_guard_source
