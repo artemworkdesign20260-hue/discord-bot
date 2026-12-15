@@ -3562,18 +3562,41 @@ def validate_generated_project(
                     slash_command_handlers.append((candidate, interaction_name))
 
                 def handler_body_nodes(handler):
-                    # Do not let a nested helper function satisfy the outer
-                    # slash command's interaction-response requirement.
-                    pending = list(handler.body)
-                    while pending:
-                        node = pending.pop()
+                    # Inspect only reachable statements. Do not count a response
+                    # hidden in "if False" or after an unconditional return/raise.
+                    # Dynamic branches are both explored; this is reachability,
+                    # not a proof that every runtime path responds.
+                    def visit_node(node):
                         yield node
                         if isinstance(
                             node,
                             (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef),
                         ):
-                            continue
-                        pending.extend(ast.iter_child_nodes(node))
+                            return
+                        if isinstance(node, ast.If):
+                            yield from visit_node(node.test)
+                            if (
+                                isinstance(node.test, ast.Constant)
+                                and isinstance(node.test.value, bool)
+                            ):
+                                selected = node.body if node.test.value else node.orelse
+                                yield from visit_block(selected)
+                            else:
+                                yield from visit_block(node.body)
+                                yield from visit_block(node.orelse)
+                            return
+                        if isinstance(node, (ast.Return, ast.Raise)):
+                            return
+                        for child in ast.iter_child_nodes(node):
+                            yield from visit_node(child)
+
+                    def visit_block(statements):
+                        for statement in statements:
+                            yield from visit_node(statement)
+                            if isinstance(statement, (ast.Return, ast.Raise)):
+                                break
+
+                    yield from visit_block(handler.body)
 
                 for handler, interaction_name in slash_command_handlers:
                     if not isinstance(handler, ast.AsyncFunctionDef):
@@ -4949,33 +4972,44 @@ def validate_generated_project(
             return nodes
 
         def has_reachable_action_call(handler, action_name):
-            # Ignore calls in statically unreachable constant branches. This is
-            # important for checks such as fetch_ban(): a dead-code call must
-            # not satisfy the ban-existence precondition.
+            # Ignore dead branches and statements after an unconditional
+            # return/raise. This is a conservative reachability check, not
+            # complete control-flow or exception analysis.
             found = False
 
-            def visit(node):
+            def visit_node(node):
                 nonlocal found
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not handler:
-                    return
-                if isinstance(node, ast.If):
-                    visit(node.test)
-                    if isinstance(node.test, ast.Constant) and isinstance(node.test.value, bool):
-                        for statement in (node.body if node.test.value else node.orelse):
-                            visit(statement)
-                    else:
-                        for statement in node.body + node.orelse:
-                            visit(statement)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)) and node is not handler:
                     return
                 if isinstance(node, ast.Call) and (
                     isinstance(node.func, ast.Attribute)
                     and node.func.attr == action_name
                 ):
                     found = True
+                if isinstance(node, ast.If):
+                    visit_node(node.test)
+                    if (
+                        isinstance(node.test, ast.Constant)
+                        and isinstance(node.test.value, bool)
+                    ):
+                        selected = node.body if node.test.value else node.orelse
+                        visit_block(selected)
+                    else:
+                        visit_block(node.body)
+                        visit_block(node.orelse)
+                    return
+                if isinstance(node, (ast.Return, ast.Raise)):
+                    return
                 for child in ast.iter_child_nodes(node):
-                    visit(child)
+                    visit_node(child)
 
-            visit(handler)
+            def visit_block(statements):
+                for statement in statements:
+                    visit_node(statement)
+                    if isinstance(statement, (ast.Return, ast.Raise)):
+                        break
+
+            visit_block(handler.body)
             return found
 
         def has_old_message_bulk_fallback(handler):
