@@ -14,6 +14,12 @@ class DualBrainChunkReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks[0][:10], "A" * 10)
         self.assertEqual(chunks[-1][-12:], "FINAL_MARKER")
 
+    def test_rejects_invalid_chunk_parameters(self):
+        with self.assertRaises(ValueError):
+            _text_chunks("source", chunk_size=10, overlap=10)
+        with self.assertRaises(ValueError):
+            _text_chunks("source", chunk_size=0, overlap=0)
+
     async def test_reviews_every_main_py_chunk_and_requirements(self):
         source = (
             "START_MARKER\n"
