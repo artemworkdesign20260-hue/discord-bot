@@ -4972,22 +4972,22 @@ def validate_generated_project(
             )
 
         def has_negated_moderation_guard(handler, expression):
-            for node in moderation_scope_nodes(handler):
-                if not isinstance(node, ast.If):
-                    continue
-                if not any(
+            # The denial condition must guarantee that missing permission
+            # causes an early exit. Merely finding "not permission" inside
+            # an AND expression is insufficient (e.g. "not permission and
+            # False" never blocks the action). An OR containing the exact
+            # negated permission is safe because it still exits whenever
+            # permission is absent.
+            denied_expression = f"not {expression}"
+            return any(
+                isinstance(node, ast.If)
+                and any(
                     isinstance(statement, (ast.Return, ast.Raise))
                     for statement in node.body
-                ):
-                    continue
-                for test_node in ast.walk(node.test):
-                    if (
-                        isinstance(test_node, ast.UnaryOp)
-                        and isinstance(test_node.op, ast.Not)
-                        and ast.unparse(test_node.operand) == expression
-                    ):
-                        return True
-            return False
+                )
+                and condition_guarantees_expression(node.test, denied_expression)
+                for node in moderation_scope_nodes(handler)
+            )
 
         def moderation_guard_source(handler):
             # A permission/role token in a comment, assignment, or no-op
