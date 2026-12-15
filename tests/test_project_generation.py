@@ -52,6 +52,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="x" * 5001,
                 groq_request=fake_groq_request,
+                code_request=fake_groq_request,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
                 bot2=False,
                 special_requirements="",
@@ -70,6 +72,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="x" * 3501,
                 groq_request=fake_groq_request,
+                code_request=fake_groq_request,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
                 bot2=True,
                 special_requirements="",
@@ -88,6 +92,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=failing_groq_request,
+                code_request=failing_groq_request,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
                 bot2=False,
                 special_requirements="",
@@ -116,6 +122,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=failing_continuation,
+                code_request=failing_continuation,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
                 bot2=False,
                 special_requirements="",
@@ -155,6 +163,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         files = await generate_discord_project(
             client_task="Створи простого Discord-бота.",
             groq_request=fake_groq_request,
+            code_request=fake_groq_request,
+            review_request=lambda **kwargs: {"approved": True, "issues": []},
             validate_project=lambda files, bot2, require_discord: [],
             bot2=False,
             special_requirements="",
@@ -168,6 +178,44 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("__pycache__/\n", files[".gitignore"])
         self.assertNotIn("\\n", files[".gitignore"])
 
+
+
+    async def test_missing_gemini_provider_fails_closed_without_using_groq(self):
+        groq_calls = []
+
+        async def fake_groq_request(*args, **kwargs):
+            groq_calls.append(args)
+            return {"content": "print('Groq must not write this')", "finish_reason": "stop"}
+
+        with self.assertRaisesRegex(RuntimeError, "Gemini code provider is required"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=fake_groq_request,
+                code_request=None,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
+                validate_project=lambda files, bot2, require_discord: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=12000,
+            )
+
+        self.assertEqual(groq_calls, [])
+
+    async def test_missing_groq_reviewer_fails_closed(self):
+        async def fake_gemini(*args, **kwargs):
+            return {"content": "print('code')", "finish_reason": "stop"}
+
+        with self.assertRaisesRegex(RuntimeError, "Groq code reviewer is required"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=lambda *args, **kwargs: None,
+                code_request=fake_gemini,
+                review_request=None,
+                validate_project=lambda files, bot2, require_discord: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=12000,
+            )
 
     async def test_gemini_generates_and_groq_review_requests_targeted_fix(self):
         generation_prompts = []
@@ -184,9 +232,12 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
                 return {"approved": False, "issues": ["Додай перевірку наявності DISCORD_TOKEN."]}
             return {"approved": True, "issues": []}
 
+        async def forbidden_groq_writer(*args, **kwargs):
+            raise AssertionError("Groq must not be used to write code")
+
         files = await generate_discord_project(
             client_task="Створи Discord-бота.",
-            groq_request=fake_gemini,
+            groq_request=forbidden_groq_writer,
             code_request=fake_gemini,
             review_request=fake_groq_review,
             validate_project=lambda files, bot2, require_discord: [],
