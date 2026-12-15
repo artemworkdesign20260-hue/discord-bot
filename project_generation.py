@@ -134,6 +134,7 @@ async def generate_discord_project(client_task, groq_request, validate_project,
                                    code_request=None, review_request=None):
     # Gemini writes/fixes code; Groq remains the independent reviewer and orchestrator.
     request_code = code_request or groq_request
+    code_provider_name = "Gemini" if code_request is not None else "Groq"
 
     rules = """
 Створи лише повний файл main.py для робочого Discord-бота на discord.py.
@@ -289,12 +290,12 @@ os.getenv("DISCORD_TOKEN").
                 # The shared Groq client has already exhausted its bounded
                 # retries; do not silently start another full generation loop.
                 raise RuntimeError(
-                    "Groq не зміг продовжити обрізаний main.py після "
+                    f"{code_provider_name} не зміг продовжити обрізаний main.py після "
                     "вбудованих повторних спроб. Проєкт не опубліковано."
                 ) from error
             continuation = (result.get("content") or "").strip()
             if not continuation:
-                errors = ["Groq не повернув продовження обрізаного main.py."]
+                errors = [f"{code_provider_name} не повернув продовження обрізаного main.py."]
                 break
             # Strip accidental Markdown fences without stripping Python lines.
             continuation_lines = continuation.splitlines()
@@ -306,7 +307,7 @@ os.getenv("DISCORD_TOKEN").
 
         if result.get("finish_reason") == "length":
             errors = [
-                "Groq продовжував обрізати main.py після "
+                f"{code_provider_name} продовжував обрізати main.py після "
                 f"{max_continuations} додаткових фрагментів."
             ]
             continue
