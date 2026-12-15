@@ -173,7 +173,7 @@ PORT = parse_int_setting(os.getenv("PORT"), 10000, minimum=1, maximum=65535)
 
 MAX_TASK_LENGTH = parse_int_setting(os.getenv("MAX_TASK_LENGTH"), 12000, minimum=256, maximum=12000)
 
-GROQ_RETRIES = parse_int_setting(os.getenv("GROQ_RETRIES", os.getenv("GEMINI_RETRIES")), 4, minimum=0, maximum=8)
+GROQ_RETRIES = parse_int_setting(os.getenv("GROQ_RETRIES"), 4, minimum=0, maximum=8)
 
 MAX_WEBSITE_FIX_ATTEMPTS = 4
 
