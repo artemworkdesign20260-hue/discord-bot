@@ -78,5 +78,25 @@ class DualBrainChunkReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LATE_CHUNK_MARKER", prompts[-1])
 
 
+    async def test_reviewer_receives_all_special_requirements_without_truncation(self):
+        prompts = []
+        special = "SPECIAL_REQUIREMENT_" * 180
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return {"content": '{"approved": true, "issues": []}'}
+
+        result = await review_generated_project(
+            client_task="Створи Discord-бота.",
+            files={"main.py": "import discord\\n"},
+            bot2=True,
+            special_requirements=special,
+            groq_request=fake_groq,
+        )
+
+        self.assertTrue(result["approved"])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn(special, prompts[0])
+
 if __name__ == "__main__":
     unittest.main()
