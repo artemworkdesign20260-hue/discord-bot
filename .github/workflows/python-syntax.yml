@@ -2,9 +2,9 @@ name: Python syntax check
 
 on:
   pull_request:
-    branches: [main, "fix/**"]
+    branches: [main, "fix/**", "restore/**"]
   push:
-    branches: [main, "grox/**", "fix/**"]
+    branches: [main, "grox/**", "fix/**", "restore/**"]
   workflow_dispatch:
 
 jobs:
