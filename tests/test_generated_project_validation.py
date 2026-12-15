@@ -1961,5 +1961,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("Ban Members" in error for error in errors))
         self.assertTrue(any("довжину 17–20" in error for error in errors))
 
+
+    def test_rejects_unban_check_hidden_in_unreachable_branch(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_unban(interaction, user_id, bot_member):\n"
+            "    if False:\n"
+            "        await interaction.guild.fetch_ban(int(user_id))\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\n"
+            "    await interaction.guild.unban(int(user_id))\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /unban" in error and "fetch_ban" in error
+            for error in errors
+        ))
+
 if __name__ == "__main__":
     unittest.main()
