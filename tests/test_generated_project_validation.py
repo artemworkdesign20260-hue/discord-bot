@@ -1979,5 +1979,37 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+
+    def test_rejects_clear_unrelated_50034_without_bulk_fallback(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_clear(interaction, count, bot_member):\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+            "    if not bot_member.guild_permissions.manage_messages: return\n"
+            "    if 50034 == 50034: pass\n"
+            "    await interaction.channel.purge(limit=count, bulk=True)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("50034" in error for error in errors))
+
+    def test_accepts_clear_real_50034_single_delete_fallback(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_clear(interaction, count, bot_member):\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+            "    if not bot_member.guild_permissions.manage_messages: return\n"
+            "    try:\n"
+            "        await interaction.channel.purge(limit=count, bulk=True)\n"
+            "    except discord.HTTPException as error:\n"
+            "        if error.code == 50034:\n"
+            "            await interaction.channel.purge(limit=count, bulk=False)\n"
+            "        else:\n"
+            "            raise\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("50034" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
