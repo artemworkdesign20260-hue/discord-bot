@@ -1693,9 +1693,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_slash_response_hidden_in_short_circuit_expression(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='short_circuit')\\n"
-            "async def short_circuit(interaction, allowed):\\n"
-            "    allowed and await interaction.response.send_message('yes')\\n"
+            "\n@bot.tree.command(name='short_circuit')\n"
+            "async def short_circuit(interaction, allowed):\n"
+            "    allowed and await interaction.response.send_message('yes')\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -1706,9 +1706,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_slash_response_hidden_in_conditional_expression(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='conditional_expr')\\n"
-            "async def conditional_expr(interaction, allowed):\\n"
-            "    await interaction.response.send_message('yes') if allowed else None\\n"
+            "\n@bot.tree.command(name='conditional_expr')\n"
+            "async def conditional_expr(interaction, allowed):\n"
+            "    await interaction.response.send_message('yes') if allowed else None\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
