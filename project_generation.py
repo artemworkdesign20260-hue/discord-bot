@@ -243,7 +243,7 @@ os.getenv("DISCORD_TOKEN").
         if errors:
             current_prompt += (
                 f"\nЦЕ СПРОБА ВИПРАВЛЕННЯ {attempt}/{max_generation_attempts}. "
-                "Попередня версія не пройшла сувору статичну перевірку. "
+                "Попередня версія не пройшла перевірку. "
                 "Усунь КОЖНУ наведену помилку, зберігаючи функціональність ТЗ. "
                 "Поверни повний main.py з нуля, не фрагмент. "
                 "Перед відповіддю перевір синтаксис, порядок ініціалізації, "
@@ -258,7 +258,7 @@ os.getenv("DISCORD_TOKEN").
             # Repeating the same failed API call up to ten more times here can
             # multiply TPM/rate-limit pressure without changing the prompt.
             raise RuntimeError(
-                "Groq не зміг згенерувати main.py після вбудованих повторних спроб. "
+                f"{code_provider_name} не зміг згенерувати main.py після вбудованих повторних спроб. "
                 "Проєкт не опубліковано."
             ) from error
         source = _extract_python(result.get("content", ""))
@@ -311,7 +311,7 @@ os.getenv("DISCORD_TOKEN").
                 f"{max_continuations} додаткових фрагментів."
             ]
             continue
-        if errors and errors[0] == "Groq не повернув продовження обрізаного main.py.":
+        if errors and errors[0] == f"{code_provider_name} не повернув продовження обрізаного main.py.":
             continue
         try:
             ast.parse(source, filename="main.py")
