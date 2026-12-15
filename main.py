@@ -3694,8 +3694,97 @@ def validate_generated_project(
                             "відповідь на кожному шляху виконання."
                         )
 
-                    # A deferred interaction must send its eventual result
-                    # through followup, not attempt a second initial response.
+                    # A deferred interaction must be completed on every
+                    # execution path that actually deferred. A normal initial
+                    # response on another branch does not satisfy this branch.
+                    def deferred_paths_complete(handler, interaction_name):
+                        def direct_calls(statement):
+                            pending = [statement]
+                            while pending:
+                                node = pending.pop()
+                                if isinstance(
+                                    node,
+                                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                                     ast.ClassDef, ast.If, ast.For, ast.AsyncFor,
+                                     ast.While, ast.Try, ast.With, ast.AsyncWith,
+                                     ast.Match, ast.IfExp, ast.BoolOp,
+                                     ast.ListComp, ast.SetComp, ast.DictComp,
+                                     ast.GeneratorExp),
+                                ):
+                                    continue
+                                if isinstance(node, ast.Call):
+                                    yield node
+                                pending.extend(ast.iter_child_nodes(node))
+
+                        def is_defer(call):
+                            return (
+                                isinstance(call.func, ast.Attribute)
+                                and call.func.attr == "defer"
+                                and isinstance(call.func.value, ast.Attribute)
+                                and call.func.value.attr == "response"
+                                and isinstance(call.func.value.value, ast.Name)
+                                and call.func.value.value.id == interaction_name
+                            )
+
+                        def is_completion(call):
+                            return (
+                                isinstance(call.func, ast.Attribute)
+                                and call.func.attr in {"send", "edit_original_response"}
+                                and (
+                                    (
+                                        isinstance(call.func.value, ast.Attribute)
+                                        and call.func.value.attr == "followup"
+                                        and isinstance(call.func.value.value, ast.Name)
+                                        and call.func.value.value.id == interaction_name
+                                    )
+                                    or (
+                                        call.func.attr == "edit_original_response"
+                                        and isinstance(call.func.value, ast.Name)
+                                        and call.func.value.id == interaction_name
+                                    )
+                                )
+                            )
+
+                        def walk_block(statements, states):
+                            current = list(states)
+                            for statement in statements:
+                                if isinstance(statement, ast.If):
+                                    body_states, body_ok = walk_block(statement.body, current)
+                                    else_states, else_ok = walk_block(
+                                        statement.orelse, current
+                                    ) if statement.orelse else (list(current), True)
+                                    if not body_ok or not else_ok:
+                                        return [], False
+                                    current = body_states + else_states
+                                    continue
+
+                                updated = []
+                                calls = list(direct_calls(statement))
+                                for deferred, completed in current:
+                                    next_deferred = deferred
+                                    next_completed = completed
+                                    for call in calls:
+                                        if is_defer(call):
+                                            next_deferred = True
+                                        elif is_completion(call) and next_deferred:
+                                            next_completed = True
+                                    if isinstance(statement, (ast.Return, ast.Raise)):
+                                        if next_deferred and not next_completed:
+                                            return [], False
+                                    else:
+                                        updated.append((next_deferred, next_completed))
+                                if isinstance(statement, (ast.Return, ast.Raise)):
+                                    current = updated
+                                    break
+                                current = updated
+
+                            if any(deferred and not completed for deferred, completed in current):
+                                return [], False
+                            return current, True
+
+                        _, valid = walk_block(handler.body, [(False, False)])
+                        return valid
+
                     has_defer = any(
                         isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Attribute)
@@ -3706,22 +3795,12 @@ def validate_generated_project(
                         and node.func.value.value.id == interaction_name
                         for node in handler_body_nodes(handler)
                     )
-                    if has_defer:
-                        has_followup = any(
-                            isinstance(node, ast.Call)
-                            and isinstance(node.func, ast.Attribute)
-                            and node.func.attr == "send"
-                            and isinstance(node.func.value, ast.Attribute)
-                            and node.func.value.attr == "followup"
-                            and isinstance(node.func.value.value, ast.Name)
-                            and node.func.value.value.id == interaction_name
-                            for node in handler_body_nodes(handler)
+                    if has_defer and not deferred_paths_complete(handler, interaction_name):
+                        errors.append(
+                            f"Slash-команда {handler.name} має шлях із defer(), "
+                            "який не завершується followup.send() або "
+                            "edit_original_response()."
                         )
-                        if not has_followup:
-                            errors.append(
-                                f"Slash-команда {handler.name} викликає defer(), "
-                                "але не має interaction.followup.send() для результату."
-                            )
 
                 token_os_aliases = {"os"}
                 token_getenv_aliases = set()
