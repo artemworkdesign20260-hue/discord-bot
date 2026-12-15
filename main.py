@@ -5024,6 +5024,47 @@ def validate_generated_project(
             visit_block(handler.body)
             return found
 
+        def has_safe_unban_lookup_before_action(handler):
+            # Keep this deliberately conservative: the ban lookup must be a
+            # direct statement in the handler, before the unban call, and not
+            # inside try/except where an exception could be swallowed.
+            lookup_index = None
+            unban_index = None
+
+            def contains_call(statement, method_name):
+                pending = [statement]
+                while pending:
+                    node = pending.pop()
+                    if isinstance(
+                        node,
+                        (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef),
+                    ):
+                        continue
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                        if node.func.attr == method_name:
+                            return True
+                    pending.extend(ast.iter_child_nodes(node))
+                return False
+
+            for index, statement in enumerate(handler.body):
+                if isinstance(statement, (ast.Try, ast.With, ast.AsyncWith, ast.If, ast.For, ast.AsyncFor, ast.While)):
+                    # Nested/conditional lookup and exception suppression need
+                    # a full control-flow proof; do not accept them here.
+                    if contains_call(statement, "fetch_ban") or contains_call(statement, "bans"):
+                        return False
+                if lookup_index is None and (
+                    contains_call(statement, "fetch_ban")
+                    or contains_call(statement, "bans")
+                ):
+                    lookup_index = index
+                if unban_index is None and contains_call(statement, "unban"):
+                    unban_index = index
+            return (
+                lookup_index is not None
+                and unban_index is not None
+                and lookup_index < unban_index
+            )
+
         def has_old_message_bulk_fallback(handler):
             # Bulk deletion must fall back to single-message deletion only
             # inside an HTTPException handler for Discord error 50034.
@@ -5455,13 +5496,10 @@ def validate_generated_project(
             performs_unban = calls_moderation_action(moderation_handler, "unban")
             if performs_unban:
                 unban_source = clear_source
-                if not (
-                    has_reachable_action_call(moderation_handler, "fetch_ban")
-                    or has_reachable_action_call(moderation_handler, "bans")
-                ):
+                if not has_safe_unban_lookup_before_action(moderation_handler):
                     errors.append(
-                        f"Команда /unban ({moderation_handler.name}) має перевіряти "
-                        "існування бану через fetch_ban() або bans()."
+                        f"Команда /unban ({moderation_handler.name}) має виконувати "
+                        "fetch_ban() або bans() перед unban() без придушення помилки перевірки."
                     )
                 required_unban_permissions = (
                     "interaction.user.guild_permissions.ban_members",
