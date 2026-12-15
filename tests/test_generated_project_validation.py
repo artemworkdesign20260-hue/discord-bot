@@ -1677,12 +1677,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_slash_command_with_unanswered_dynamic_branch(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='conditional')\\n"
-            "async def conditional(interaction, allowed):\\n"
-            "    if allowed:\\n"
-            "        await interaction.response.send_message('yes')\\n"
-            "    else:\\n"
-            "        return\\n"
+            "\n@bot.tree.command(name='conditional')\n"
+            "async def conditional(interaction, allowed):\n"
+            "    if allowed:\n"
+            "        await interaction.response.send_message('yes')\n"
+            "    else:\n"
+            "        return\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -1693,12 +1693,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_slash_command_responding_in_both_dynamic_branches(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='conditional_ok')\\n"
-            "async def conditional_ok(interaction, allowed):\\n"
-            "    if allowed:\\n"
-            "        await interaction.response.send_message('yes')\\n"
-            "    else:\\n"
-            "        await interaction.response.send_message('no')\\n"
+            "\n@bot.tree.command(name='conditional_ok')\n"
+            "async def conditional_ok(interaction, allowed):\n"
+            "    if allowed:\n"
+            "        await interaction.response.send_message('yes')\n"
+            "    else:\n"
+            "        await interaction.response.send_message('no')\n"
         )
         self.assertEqual(
             validate_generated_project(files, require_discord=True),
