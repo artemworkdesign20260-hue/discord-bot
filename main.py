@@ -14,9 +14,12 @@ from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
 import aiohttp
+from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
 from project_generation import generate_discord_project
+from gemini_provider import generate_gemini_text
+from dual_brain import review_generated_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
@@ -139,6 +142,16 @@ GROQ_MODEL = os.getenv(
     "GROQ_MODEL",
     "openai/gpt-oss-120b"
 )
+
+# Gemini is a dedicated code-generation/fix provider. Groq remains the
+# conversation, planning, orchestration, and independent code-review provider.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_RETRIES = parse_int_setting(os.getenv("GEMINI_RETRIES"), 3, minimum=0, maximum=6)
+GEMINI_API_TIMEOUT_SECONDS = parse_int_setting(
+    os.getenv("GEMINI_API_TIMEOUT_SECONDS"), 180, minimum=15, maximum=600
+)
+GEMINI_CLIENT = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # Keep provider HTTP waits separate from the 10-minute client task timeout.
 GROQ_API_TIMEOUT_SECONDS = parse_int_setting(os.getenv("GROQ_API_TIMEOUT_SECONDS"), 120, minimum=10, maximum=600)
@@ -4576,11 +4589,33 @@ async def generate_software_project(client_task: str):
     if platform != "Discord":
         raise RuntimeError("Grox зараз підтримує автоматичне створення лише Discord-ботів.")
     special_requirements = bot2_project_spec() if bot2 else ""
-    from project_generation import generate_discord_project
+
+    async def gemini_code_request(prompt, max_output_tokens, return_metadata=False):
+        return await generate_gemini_text(
+            GEMINI_CLIENT,
+            GEMINI_MODEL,
+            prompt,
+            max_output_tokens,
+            retries=GEMINI_RETRIES,
+            timeout_seconds=GEMINI_API_TIMEOUT_SECONDS,
+            return_metadata=return_metadata,
+        )
+
+    async def groq_code_review(**review_args):
+        return await review_generated_project(
+            **review_args,
+            groq_request=groq_request,
+        )
+
     return await generate_discord_project(
-        client_task=client_task, groq_request=groq_request,
-        validate_project=validate_generated_project, bot2=bot2,
-        special_requirements=special_requirements, max_task_length=MAX_TASK_LENGTH,
+        client_task=client_task,
+        groq_request=groq_request,
+        code_request=gemini_code_request,
+        review_request=groq_code_review,
+        validate_project=validate_generated_project,
+        bot2=bot2,
+        special_requirements=special_requirements,
+        max_task_length=MAX_TASK_LENGTH,
     )
 
 async def wait_for_generated_service_ready(
