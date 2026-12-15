@@ -255,5 +255,49 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("main.py", files)
 
 
+    async def test_full_special_requirements_are_passed_to_gemini(self):
+        captured = {}
+
+        async def fake_code(prompt, max_output_tokens, return_metadata):
+            captured["prompt"] = prompt
+            return {"content": "import discord\n"}
+
+        async def fake_review(**kwargs):
+            return {"approved": True, "issues": []}
+
+        special = "CUSTOM_REQUIREMENT_" * 40
+        await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=fake_code,
+            code_request=fake_code,
+            review_request=fake_review,
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements=special,
+            max_task_length=5000,
+        )
+        self.assertIn(special, captured["prompt"])
+
+    async def test_oversized_special_requirements_fail_instead_of_truncating(self):
+        async def unused_code(*args, **kwargs):
+            raise AssertionError("Gemini must not be called for oversized requirements")
+
+        async def unused_review(**kwargs):
+            raise AssertionError("Groq reviewer must not be called")
+
+        with self.assertRaisesRegex(ValueError, r"5001 > 5000"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=unused_code,
+                code_request=unused_code,
+                review_request=unused_review,
+                validate_project=lambda files, **kwargs: [],
+                bot2=False,
+                special_requirements="x" * 5001,
+                max_task_length=5000,
+            )
+
+
+
 if __name__ == "__main__":
     unittest.main()
