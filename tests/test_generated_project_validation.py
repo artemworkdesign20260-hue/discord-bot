@@ -1772,6 +1772,36 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
 
 
+    def test_rejects_defer_when_followup_exists_only_on_other_branch(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='branch_defer')\\n"
+            "async def branch_defer(interaction, allowed):\\n"
+            "    if allowed:\\n"
+            "        await interaction.response.defer()\\n"
+            "    else:\\n"
+            "        await interaction.response.send_message('no')\\n"
+            "        await interaction.followup.send('not deferred')\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "шлях із defer()" in error and "branch_defer" in error
+            for error in errors
+        ))
+
+    def test_accepts_defer_completed_with_edit_original_response(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\n@bot.tree.command(name='edit_deferred')\\n"
+            "async def edit_deferred(interaction):\\n"
+            "    await interaction.response.defer()\\n"
+            "    await interaction.edit_original_response(content='finished')\\n"
+        )
+        self.assertEqual(
+            validate_generated_project(files, require_discord=True),
+            [],
+        )
+
     def test_rejects_kick_guards_hidden_in_docstring(self):
         files = self.valid_files()
         files["main.py"] += (
