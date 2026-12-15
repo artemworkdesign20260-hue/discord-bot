@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass
 from urllib.parse import quote
 
 import aiohttp
+from google import genai
+from google.genai import types
 from github_atomic_publish import publish_files_atomically, generated_project_branch
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
 from project_generation import generate_discord_project
@@ -40,7 +42,7 @@ from playwright.async_api import async_playwright
 # ============================================================
 
 DISCORD_TOKEN = normalize_discord_token(os.getenv("DISCORD_TOKEN"))
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 
 # Optional GitHub/Render integration for generated Discord bots.
@@ -135,24 +137,8 @@ def safe_error_detail(error: Exception, limit: int = 1200) -> str:
 
 
 
-GROQ_MODEL = os.getenv(
-    "GROQ_MODEL",
-    "openai/gpt-oss-120b"
-)
-
-# Keep provider HTTP waits separate from the 10-minute client task timeout.
-GROQ_API_TIMEOUT_SECONDS = parse_int_setting(os.getenv("GROQ_API_TIMEOUT_SECONDS"), 120, minimum=10, maximum=600)
-
-# Groq TPM guard. Keep a safety margin because the provider counts input,
-# reserved output tokens, and other requests made during the same minute.
-GROQ_TPM_LIMIT = parse_int_setting(os.getenv("GROQ_TPM_LIMIT"), 8000, minimum=1024, maximum=1_000_000)
-GROQ_TPM_RESERVE = parse_int_setting(os.getenv("GROQ_TPM_RESERVE"), 700, minimum=0, maximum=100_000)
-GROQ_MIN_COMPLETION_TOKENS = parse_int_setting(os.getenv("GROQ_MIN_COMPLETION_TOKENS"), 256, minimum=64, maximum=3000)
-GROQ_TPM_LIMIT, GROQ_TPM_RESERVE, GROQ_MIN_COMPLETION_TOKENS = normalize_groq_tpm_settings(
-    GROQ_TPM_LIMIT,
-    GROQ_TPM_RESERVE,
-    GROQ_MIN_COMPLETION_TOKENS,
-)
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.7-flash")
+GEMINI_API_TIMEOUT_SECONDS = parse_int_setting(os.getenv("GEMINI_API_TIMEOUT_SECONDS"), 180, minimum=10, maximum=600)
 
 CLIENT_TIMEOUT = parse_int_setting(os.getenv("CLIENT_TIMEOUT"), 600, minimum=30, maximum=86400)
 
@@ -173,7 +159,7 @@ PORT = parse_int_setting(os.getenv("PORT"), 10000, minimum=1, maximum=65535)
 
 MAX_TASK_LENGTH = parse_int_setting(os.getenv("MAX_TASK_LENGTH"), 12000, minimum=256, maximum=12000)
 
-GROQ_RETRIES = parse_int_setting(os.getenv("GROQ_RETRIES", os.getenv("GEMINI_RETRIES")), 4, minimum=0, maximum=8)
+GEMINI_RETRIES = parse_int_setting(os.getenv("GEMINI_RETRIES"), 4, minimum=0, maximum=8)
 
 MAX_WEBSITE_FIX_ATTEMPTS = 4
 
@@ -193,7 +179,7 @@ MAX_ACTIVE_ORDERS_PER_USER = parse_int_setting(os.getenv("MAX_ACTIVE_ORDERS_PER_
 
 required_variables = {
     "DISCORD_TOKEN": DISCORD_TOKEN,
-    "GROQ_API_KEY": GROQ_API_KEY,
+    "GEMINI_API_KEY": GEMINI_API_KEY,
     "CLIENT_CHANNEL_ID": CLIENT_CHANNEL_ID,
     "GROX_OWNER_ID": GROX_OWNER_ID,
     "GROX_DATABASE_URL": GROX_DATABASE_URL,
@@ -228,13 +214,14 @@ except ValueError:
 
 
 # ============================================================
-# GROQ CLIENT CONFIGURATION
+# GEMINI CLIENT CONFIGURATION
 # ============================================================
 
-if not GROQ_API_KEY:
-    raise RuntimeError("Відсутня Environment Variable: GROQ_API_KEY")
+if not GEMINI_API_KEY:
+    raise RuntimeError("Відсутня Environment Variable: GEMINI_API_KEY")
 
-print(f"[GROQ] API configured. Model: {GROQ_MODEL}")
+gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+print(f"[GEMINI] API configured. Model: {GEMINI_MODEL}")
 
 print("[SECURITY] Owner-only mode enabled.")
 
@@ -845,282 +832,120 @@ def extract_budget(text: str):
 
 
 # ============================================================
-# GROQ REQUEST
+# GEMINI REQUEST
 # ============================================================
 
-GROQ_REQUEST_LOCK = asyncio.Lock()
-GROQ_TPM_RESERVATIONS: list[tuple[float, int]] = []
-GROQ_TPM_WINDOW_SECONDS = 60
+GEMINI_REQUEST_LOCK = asyncio.Lock()
 
 
-async def reserve_groq_tpm_capacity(tokens: int):
-    """Reserve a conservative rolling 60-second TPM budget before each API attempt."""
-    capacity = max(1, GROQ_TPM_LIMIT - GROQ_TPM_RESERVE)
-    if tokens > capacity:
-        raise RuntimeError(
-            "Один запит до Groq перевищує доступний бюджет TPM навіть без інших запитів."
-        )
-
-    while True:
-        now = time.monotonic()
-        cutoff = now - GROQ_TPM_WINDOW_SECONDS
-        GROQ_TPM_RESERVATIONS[:] = [
-            (timestamp, amount)
-            for timestamp, amount in GROQ_TPM_RESERVATIONS
-            if timestamp > cutoff
-        ]
-        used = sum(amount for _, amount in GROQ_TPM_RESERVATIONS)
-        if used + tokens <= capacity:
-            GROQ_TPM_RESERVATIONS.append((now, tokens))
-            return
-
-        oldest_timestamp = GROQ_TPM_RESERVATIONS[0][0]
-        delay = max(0.1, oldest_timestamp + GROQ_TPM_WINDOW_SECONDS - now + 0.1)
-        print(
-            f"[GROQ] Rolling TPM budget full ({used}/{capacity}); "
-            f"waiting {delay:.1f}s before next request."
-        )
-        await asyncio.sleep(delay)
-
-
-def estimate_groq_prompt_tokens(prompt: str) -> int:
-    """
-    Conservative local estimate without another tokenizer dependency.
-    Non-ASCII text is budgeted more heavily; ASCII code/punctuation also
-    gets a conservative allowance. This is a guard, not an exact tokenizer.
-    """
-    non_ascii = sum(1 for char in prompt if ord(char) > 127)
-    ascii_chars = len(prompt) - non_ascii
-    # Calibrated against token counts reported by Groq in live logs.
-    # The old character-per-token estimate was too high and left only
-    # 812 completion tokens for a complete multi-file project.
-    return max(200, int(non_ascii * 0.65 + ascii_chars * 0.4) + 200)
-
-
-async def _groq_request_unlocked(
+async def _gemini_request_unlocked(
     prompt: str,
     max_output_tokens: int,
     return_metadata: bool = False,
 ):
     if not isinstance(prompt, str) or not prompt.strip():
-        raise ValueError("Порожній запит до Groq.")
+        raise ValueError("Порожній запит до Gemini.")
 
     last_error = None
-    total_attempts = max(1, GROQ_RETRIES + 1)
-
-    # Leave headroom for estimation error and concurrent requests using the
-    # same organization-level TPM quota.
-    estimated_input_tokens = estimate_groq_prompt_tokens(prompt)
-    available_output_tokens = (
-        GROQ_TPM_LIMIT - GROQ_TPM_RESERVE - estimated_input_tokens
-    )
-    if available_output_tokens < GROQ_MIN_COMPLETION_TOKENS:
-        raise RuntimeError(
-            "Запит до Groq завеликий для поточного ліміту TPM. "
-            "Потрібно скоротити вхідний контекст або розбити завдання на частини. "
-            f"Оцінка вхідних токенів: {estimated_input_tokens}; "
-            f"ліміт: {GROQ_TPM_LIMIT}; резерв: {GROQ_TPM_RESERVE}."
-        )
-
-    current_max_output_tokens = min(
-        max(GROQ_MIN_COMPLETION_TOKENS, int(max_output_tokens)),
-        available_output_tokens,
-    )
-    if current_max_output_tokens < max_output_tokens:
-        print(
-            f"[GROQ] Output cap adjusted: requested={max_output_tokens}, "
-            f"using={current_max_output_tokens}, "
-            f"estimated_input={estimated_input_tokens}, "
-            f"TPM_limit={GROQ_TPM_LIMIT}"
-        )
-
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": GROQ_MODEL,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_completion_tokens": current_max_output_tokens,
-    }
-    timeout = aiohttp.ClientTimeout(total=GROQ_API_TIMEOUT_SECONDS)
+    total_attempts = max(1, GEMINI_RETRIES + 1)
+    timeout = GEMINI_API_TIMEOUT_SECONDS
 
     for attempt in range(1, total_attempts + 1):
-        retry_delay_hint = None
         try:
-            # Count every retry attempt: failed/413 requests can still consume
-            # provider-side rate budget. Leave the configured reserve for other usage.
-            await reserve_groq_tpm_capacity(
-                estimated_input_tokens + int(payload["max_completion_tokens"])
-            )
             print(
-                f"[GROQ] Attempt {attempt}/{total_attempts} "
-                f"model={GROQ_MODEL} "
-                f"max_completion_tokens={payload['max_completion_tokens']}"
+                f"[GEMINI] Attempt {attempt}/{total_attempts} "
+                f"model={GEMINI_MODEL} max_output_tokens={max_output_tokens}"
             )
+            response = await asyncio.wait_for(
+                asyncio.to_thread(
+                    gemini_client.models.generate_content,
+                    model=GEMINI_MODEL,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        max_output_tokens=max(1, int(max_output_tokens))
+                    ),
+                ),
+                timeout=timeout,
+            )
+            if response is None:
+                raise RuntimeError("Gemini повернув порожню відповідь.")
 
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers=headers,
-                    json=payload,
-                ) as response:
-                    response_text = await response.text()
-                    try:
-                        data = json.loads(response_text)
-                    except json.JSONDecodeError:
-                        data = {}
+            content = getattr(response, "text", None)
+            if not isinstance(content, str) or not content.strip():
+                raise RuntimeError("Gemini повернув порожню або некоректну відповідь.")
 
-                    if response.status >= 400:
-                        api_error = data.get("error") if isinstance(data, dict) else None
-                        if isinstance(api_error, dict):
-                            error_message = api_error.get("message") or response_text
-                        elif isinstance(api_error, str):
-                            error_message = api_error
-                        else:
-                            error_message = response_text or "порожня відповідь API"
-                        error_message = redact_sensitive_text(str(error_message))
-                        error_message = re.sub(
-                            r"(?i)(bearer\s+)[^\s]+",
-                            r"\1[REDACTED]",
-                            error_message,
-                        )
-                        if is_groq_tpm_limit_error(response.status, error_message):
-                            retry_delay_hint = (
-                                parse_retry_delay_seconds(response.headers.get("retry-after"))
-                                or parse_retry_delay_seconds(
-                                    response.headers.get("x-ratelimit-reset-tokens")
-                                )
-                                or 60
-                            )
-                        raise RuntimeError(
-                            f"Groq API HTTP {response.status}: {error_message[:500]}"
-                        )
+            candidates = getattr(response, "candidates", None) or []
+            finish_reason = None
+            if candidates:
+                reason = getattr(candidates[0], "finish_reason", None)
+                finish_reason = getattr(reason, "name", None) or (
+                    str(reason) if reason is not None else None
+                )
+            usage_metadata = getattr(response, "usage_metadata", None)
+            usage = {}
+            if usage_metadata is not None:
+                usage = {
+                    "prompt_token_count": getattr(usage_metadata, "prompt_token_count", None),
+                    "candidates_token_count": getattr(usage_metadata, "candidates_token_count", None),
+                    "total_token_count": getattr(usage_metadata, "total_token_count", None),
+                }
+                usage = {key: value for key, value in usage.items() if value is not None}
 
-                    if not isinstance(data, dict):
-                        raise RuntimeError("Groq API повернув JSON неочікуваного формату.")
+            truncated = str(finish_reason).upper() in {"MAX_TOKENS", "FINISHREASON.MAX_TOKENS"}
+            normalized_finish_reason = "length" if truncated else finish_reason
+            if truncated and not return_metadata:
+                raise RuntimeError(
+                    "Gemini обрізав відповідь за лімітом токенів; неповний результат відхилено."
+                )
 
-                    choices = data.get("choices")
-                    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-                        raise RuntimeError("Groq API не повернув список choices у відповіді.")
-
-                    response_choice = choices[0]
-                    response_message = response_choice.get("message")
-                    content = (
-                        response_message.get("content")
-                        if isinstance(response_message, dict)
-                        else None
-                    )
-                    if not isinstance(content, str) or not content.strip():
-                        raise RuntimeError("Groq повернув порожню або некоректну відповідь.")
-
-                    usage = data.get("usage")
-                    if isinstance(usage, dict):
-                        print(
-                            "[GROQ] Usage: "
-                            f"prompt={usage.get('prompt_tokens', 'unknown')} "
-                            f"completion={usage.get('completion_tokens', 'unknown')} "
-                            f"total={usage.get('total_tokens', 'unknown')}"
-                        )
-                    finish_reason = response_choice.get("finish_reason")
-                    if finish_reason == "length":
-                        print(
-                            "[GROQ] WARNING: response reached the output token limit; "
-                            "the generated content may be incomplete."
-                        )
-                        # Callers that do not explicitly handle response metadata
-                        # must never consume a truncated answer (notably HTML,
-                        # requirement analysis, website fixes, and chat replies).
-                        if not return_metadata:
-                            raise RuntimeError(
-                                "Groq обрізав відповідь за лімітом токенів; "
-                                "неповний результат відхилено."
-                            )
-
-                    if return_metadata:
-                        return {
-                            "content": content.strip(),
-                            "finish_reason": finish_reason,
-                            "usage": usage if isinstance(usage, dict) else {},
-                        }
-                    return content.strip()
+            if usage:
+                print(
+                    "[GEMINI] Usage: "
+                    f"prompt={usage.get('prompt_token_count', 'unknown')} "
+                    f"completion={usage.get('candidates_token_count', 'unknown')} "
+                    f"total={usage.get('total_token_count', 'unknown')}"
+                )
+            if return_metadata:
+                return {
+                    "content": content.strip(),
+                    "finish_reason": normalized_finish_reason,
+                    "usage": usage,
+                }
+            return content.strip()
 
         except Exception as error:
             last_error = error
-            print(
-                f"[GROQ ERROR] Attempt {attempt}/{total_attempts}: "
-                f"{safe_error_detail(error)}"
-            )
+            detail = safe_error_detail(error)
+            print(f"[GEMINI ERROR] Attempt {attempt}/{total_attempts}: {detail}")
             error_text = str(error).lower()
-
-            # A 413 from Groq can mean the reserved completion budget would
-            # exceed TPM. Reduce the output reservation before retrying.
-            if "413" in error_text and payload["max_completion_tokens"] > GROQ_MIN_COMPLETION_TOKENS:
-                requested_match = re.search(r"Requested\s+(\d+)", str(error), re.IGNORECASE)
-                limit_match = re.search(r"Limit\s+(\d+)", str(error), re.IGNORECASE)
-                if requested_match and limit_match:
-                    overage = max(
-                        1,
-                        int(requested_match.group(1)) - int(limit_match.group(1))
-                    )
-                    reduced = payload["max_completion_tokens"] - overage - 300
-                else:
-                    reduced = int(payload["max_completion_tokens"] * 0.65)
-
-                payload["max_completion_tokens"] = max(
-                    GROQ_MIN_COMPLETION_TOKENS,
-                    min(payload["max_completion_tokens"] - 1, reduced),
-                )
-                print(
-                    "[GROQ] HTTP 413: reduced max_completion_tokens to "
-                    f"{payload['max_completion_tokens']} and will retry."
-                )
-
-            # asyncio.TimeoutError and aiohttp network errors often have an
-            # EMPTY message, so the text check below cannot recognise them.
-            status_match = re.search(
-                r"\bHTTP\s+(\d{3})\b",
-                str(error),
-                re.IGNORECASE,
-            )
-            if status_match:
-                temporary = is_retryable_groq_status(int(status_match.group(1)))
-            else:
-                temporary = isinstance(
-                    error,
-                    (asyncio.TimeoutError, aiohttp.ClientError)
-                ) or any(marker in error_text for marker in (
+            status_match = re.search(r"\\b(408|425|429|500|502|503|504)\\b", error_text)
+            temporary = (
+                status_match is not None
+                or isinstance(error, (asyncio.TimeoutError, aiohttp.ClientError))
+                or any(marker in error_text for marker in (
                     "rate limit", "resource exhausted", "unavailable",
                     "temporarily", "deadline", "timeout", "overloaded",
-                    "service unavailable",
+                    "service unavailable", "high demand",
                 ))
+            )
             if not temporary:
-                print("[TRACEBACK OMITTED] Деталі помилки приховано, щоб виключити витік секретів.")
                 raise
             if attempt >= total_attempts:
                 break
             delay = min(60, (2 ** (attempt - 1)) + random.uniform(0.5, 2.0))
             retry_after_match = re.search(
-                r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s",
-                str(error),
-                re.IGNORECASE,
+                r"(?:try again in|retry after)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s",
+                error_text,
             )
             if retry_after_match:
-                provider_delay = float(retry_after_match.group(1))
-                delay = max(delay, provider_delay + random.uniform(0.25, 0.75))
-            if retry_delay_hint is not None:
-                delay = max(delay, float(retry_delay_hint))
+                delay = max(delay, float(retry_after_match.group(1)) + 0.5)
             delay = min(120, delay)
-            print(f"[GROQ] Тимчасова помилка. Повтор через {delay:.1f}s...")
+            print(f"[GEMINI] Тимчасова помилка. Повтор через {delay:.1f}s...")
             await asyncio.sleep(delay)
 
-    last_error_detail = (
-        safe_error_detail(last_error)
-        if last_error is not None
-        else "невідома помилка"
-    )
+    last_error_detail = safe_error_detail(last_error) if last_error else "невідома помилка"
     raise RuntimeError(
-        f"Groq тимчасово недоступний після {total_attempts} спроб. "
+        f"Gemini тимчасово недоступний після {total_attempts} спроб. "
         f"Остання помилка: {last_error_detail}"
     )
 
@@ -1130,9 +955,9 @@ async def groq_request(
     max_output_tokens: int,
     return_metadata: bool = False,
 ):
-    """Serialize requests and retries against the shared organization TPM quota."""
-    async with GROQ_REQUEST_LOCK:
-        return await _groq_request_unlocked(
+    """Compatibility entry point; all Grox reasoning and generation use Gemini."""
+    async with GEMINI_REQUEST_LOCK:
+        return await _gemini_request_unlocked(
             prompt,
             max_output_tokens,
             return_metadata=return_metadata,
@@ -5897,7 +5722,7 @@ async def on_ready():
     )
 
     print(
-        f"🧠 Groq model: {GROQ_MODEL}"
+        f"🧠 Gemini model: {GEMINI_MODEL}"
     )
 
     print(
