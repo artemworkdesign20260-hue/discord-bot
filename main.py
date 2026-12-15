@@ -5277,13 +5277,36 @@ def validate_generated_project(
                 )
             return False
 
+        def guard_exits_before_moderation_action(node):
+            # A denial guard is invalid if it performs a moderation action
+            # before returning/raising. This prevents a false positive such as
+            # "if not permission: await member.ban(); return".
+            action_methods = {
+                "ban", "kick", "unban", "purge", "delete_messages",
+                "timeout", "add_roles", "remove_roles",
+            }
+            for statement in node.body:
+                if isinstance(statement, (ast.Return, ast.Raise)):
+                    return True
+                pending = [statement]
+                while pending:
+                    candidate = pending.pop()
+                    if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                               ast.Lambda, ast.ClassDef)):
+                        continue
+                    if (
+                        isinstance(candidate, ast.Call)
+                        and isinstance(candidate.func, ast.Attribute)
+                        and candidate.func.attr in action_methods
+                    ):
+                        return False
+                    pending.extend(ast.iter_child_nodes(candidate))
+            return False
+
         def has_blocking_moderation_guard(handler, expression):
             return any(
                 isinstance(node, ast.If)
-                and any(
-                    isinstance(statement, (ast.Return, ast.Raise))
-                    for statement in node.body
-                )
+                and guard_exits_before_moderation_action(node)
                 and condition_guarantees_expression(node.test, expression)
                 for node in moderation_scope_nodes(handler)
             )
@@ -5298,10 +5321,7 @@ def validate_generated_project(
             denied_expression = f"not {expression}"
             return any(
                 isinstance(node, ast.If)
-                and any(
-                    isinstance(statement, (ast.Return, ast.Raise))
-                    for statement in node.body
-                )
+                and guard_exits_before_moderation_action(node)
                 and condition_guarantees_expression(node.test, denied_expression)
                 for node in moderation_scope_nodes(handler)
             )
@@ -5313,10 +5333,7 @@ def validate_generated_project(
             tests = [
                 node.test for node in moderation_scope_nodes(handler)
                 if isinstance(node, ast.If)
-                and any(
-                    isinstance(statement, (ast.Return, ast.Raise))
-                    for statement in node.body
-                )
+                and guard_exits_before_moderation_action(node)
             ]
             tree = ast.Module(
                 body=[ast.Expr(value=test) for test in tests],
