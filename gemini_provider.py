@@ -25,7 +25,7 @@ _TRANSIENT_MARKERS = (
 
 def _is_transient_error(error: Exception) -> bool:
     message = str(error).lower()
-    if re.search(r"\\b(408|425|429|500|502|503|504)\\b", message):
+    if re.search(r"\b(408|425|429|500|502|503|504)\b", message):
         return True
     return any(marker in message for marker in _TRANSIENT_MARKERS) or isinstance(
         error, (asyncio.TimeoutError, OSError)
@@ -121,7 +121,7 @@ async def generate_gemini_text(
                 raise
             delay = min(60, (2 ** (attempt - 1)) + random.uniform(0.5, 2.0))
             retry_match = re.search(
-                r"(?:try again in|retry after)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s",
+                r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s",
                 str(error),
                 re.IGNORECASE,
             )
