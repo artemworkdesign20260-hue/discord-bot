@@ -2011,5 +2011,63 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("50034" in error for error in errors))
 
+
+    def test_rejects_slash_response_hidden_in_false_branch(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='hidden')\n"
+            "async def hidden(interaction):\n"
+            "    if False:\n"
+            "        await interaction.response.send_message('never')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "початкову відповідь" in error and "hidden" in error
+            for error in errors
+        ))
+
+    def test_rejects_slash_response_after_unconditional_return(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='late')\n"
+            "async def late(interaction):\n"
+            "    return\n"
+            "    await interaction.response.send_message('too late')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "початкову відповідь" in error and "late" in error
+            for error in errors
+        ))
+
+    def test_accepts_slash_response_in_return_expression(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='return_response')\n"
+            "async def return_response(interaction):\n"
+            "    return await interaction.response.send_message('hello')\n"
+        )
+        self.assertEqual(
+            validate_generated_project(files, require_discord=True),
+            [],
+        )
+
+    def test_rejects_unban_lookup_after_unconditional_return(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_unban(interaction, user_id, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\n"
+            "    return\n"
+            "    await interaction.guild.fetch_ban(int(user_id))\n"
+            "    await interaction.guild.unban(int(user_id))\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /unban" in error and "fetch_ban" in error
+            for error in errors
+        ))
+
 if __name__ == "__main__":
     unittest.main()
