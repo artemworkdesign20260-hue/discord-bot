@@ -25,7 +25,7 @@ Grox is an owner-only Discord assistant for one configured owner. It is not a pu
 | `CLIENT_CHANNEL_ID` | Numeric ID of the Discord text channel where the owner starts tasks |
 | `GROX_DATABASE_URL` | Dedicated Neon PostgreSQL connection string for Grox's saved tasks and order history |
 
-Do not post tokens or API keys in Discord, GitHub, or this README. Set them only in the Render service's private Environment settings.
+Grox can start without `GEMINI_API_KEY`, but project generation stays disabled until the key is configured.\n\nDo not post tokens or API keys in Discord, GitHub, or this README. Set them only in the Render service's private Environment settings.
 
 ## Optional integrations
 
