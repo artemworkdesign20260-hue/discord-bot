@@ -1,6 +1,5 @@
 """Groq code-review helpers for the collaborative Groq + Gemini workflow."""
 import json
-import re
 
 
 def parse_review_response(content: str) -> dict:
@@ -9,8 +8,11 @@ def parse_review_response(content: str) -> dict:
         raise ValueError("Groq reviewer повернув порожню відповідь.")
     candidate = content.strip()
     if candidate.startswith("```"):
-        candidate = re.sub(r"^\`\`\`(?:json)?\\s*", "", candidate, flags=re.IGNORECASE)
-        candidate = re.sub(r"\\s*\`\`\`$", "", candidate)
+        lines = candidate.splitlines()
+        lines = lines[1:] if lines else []
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        candidate = "\n".join(lines).strip()
     if not candidate.startswith("{"):
         start, end = candidate.find("{"), candidate.rfind("}")
         if start < 0 or end <= start:
@@ -22,7 +24,10 @@ def parse_review_response(content: str) -> dict:
     issues = data.get("issues", [])
     if not isinstance(issues, list) or any(not isinstance(item, str) for item in issues):
         raise ValueError("Groq reviewer повернув некоректний список issues.")
-    return {"approved": data["approved"], "issues": [x.strip()[:500] for x in issues if x.strip()][:20]}
+    return {
+        "approved": data["approved"],
+        "issues": [item.strip()[:500] for item in issues if item.strip()][:20],
+    }
 
 
 async def review_generated_project(
@@ -48,5 +53,5 @@ async def review_generated_project(
         f"requirements.txt:\n{files.get('requirements.txt', '')[:3000]}"
     )
     response = await groq_request(prompt, max_output_tokens=1200, return_metadata=True)
-    content = response.get("content") if isinstance(response, dict) else response
-    return parse_review_response(content)
+    review_content = response.get("content") if isinstance(response, dict) else response
+    return parse_review_response(review_content)
