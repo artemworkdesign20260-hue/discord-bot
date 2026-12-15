@@ -132,9 +132,17 @@ def _readme(requirements, *, bot2=False, source=""):
 async def generate_discord_project(client_task, groq_request, validate_project,
                                    bot2, special_requirements, max_task_length,
                                    code_request=None, review_request=None):
-    # Gemini writes/fixes code; Groq remains the independent reviewer and orchestrator.
-    request_code = code_request or groq_request
-    code_provider_name = "Gemini" if code_request is not None else "Groq"
+    # Fail closed: Groq may orchestrate and review, but must never write project code.
+    if not callable(code_request):
+        raise RuntimeError(
+            "Gemini code provider is required; Groq is not allowed to generate project code."
+        )
+    if not callable(review_request):
+        raise RuntimeError(
+            "Groq code reviewer is required; project generation cannot skip independent review."
+        )
+    request_code = code_request
+    code_provider_name = "Gemini"
 
     rules = """
 Створи лише повний файл main.py для робочого Discord-бота на discord.py.
@@ -254,16 +262,15 @@ os.getenv("DISCORD_TOKEN").
             result = await request_code(current_prompt, max_output_tokens=3000,
                                         return_metadata=True)
         except Exception as error:
-            # groq_request() already performs bounded provider/network retries.
-            # Repeating the same failed API call up to ten more times here can
-            # multiply TPM/rate-limit pressure without changing the prompt.
+            # Gemini's adapter already performs bounded provider/network retries.
+            # Do not retry the same failed API call in this outer generation loop.
             raise RuntimeError(
                 f"{code_provider_name} не зміг згенерувати main.py після вбудованих повторних спроб. "
                 "Проєкт не опубліковано."
             ) from error
         source = _extract_python(result.get("content", ""))
 
-        # A length finish is recoverable: ask Groq for the missing suffix in
+        # A length finish is recoverable: ask Gemini for the missing suffix in
         # bounded chunks instead of discarding the entire generated project.
         continuation_round = 0
         max_continuations = 4
@@ -287,8 +294,8 @@ os.getenv("DISCORD_TOKEN").
                     return_metadata=True,
                 )
             except Exception as error:
-                # The shared Groq client has already exhausted its bounded
-                # retries; do not silently start another full generation loop.
+                # Gemini's adapter has already exhausted its bounded retries;
+                # do not silently start another full generation loop.
                 raise RuntimeError(
                     f"{code_provider_name} не зміг продовжити обрізаний main.py після "
                     "вбудованих повторних спроб. Проєкт не опубліковано."
