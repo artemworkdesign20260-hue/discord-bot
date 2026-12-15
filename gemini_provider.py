@@ -1,7 +1,6 @@
 """Gemini Developer API adapter for Grox code-generation tasks."""
 import asyncio
 import random
-import re
 
 from google.genai import types
 
@@ -14,11 +13,10 @@ _TRANSIENT_MARKERS = (
 
 def _is_transient_error(error: Exception) -> bool:
     message = str(error).lower()
-    if re.search(r"\\b(408|425|429|500|502|503|504)\\b", message):
-        return True
-    return any(marker in message for marker in _TRANSIENT_MARKERS) or isinstance(
-        error, (asyncio.TimeoutError, OSError)
-    )
+    status_markers = ("408", "425", "429", "500", "502", "503", "504")
+    return any(code in message for code in status_markers) or any(
+        marker in message for marker in _TRANSIENT_MARKERS
+    ) or isinstance(error, (asyncio.TimeoutError, OSError))
 
 
 def _response_metadata(response):
@@ -88,12 +86,6 @@ async def generate_gemini_text(
             if not _is_transient_error(error) or attempt >= attempts:
                 raise
             delay = min(45, (2 ** (attempt - 1)) + random.uniform(0.25, 1.5))
-            retry_match = re.search(
-                r"(?:try again in|retry after)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s",
-                str(error), re.IGNORECASE,
-            )
-            if retry_match:
-                delay = max(delay, float(retry_match.group(1)) + 0.5)
             await asyncio.sleep(min(90, delay))
     raise RuntimeError(
         f"Gemini недоступний після {attempts} спроб "
