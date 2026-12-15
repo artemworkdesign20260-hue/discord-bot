@@ -3604,6 +3604,69 @@ def validate_generated_project(
 
                     yield from visit_block(handler.body)
 
+                def has_initial_response_on_all_paths(handler, interaction_name):
+                    # Conservative path check: every dynamic if branch must
+                    # reach an initial response (send_message or defer) before
+                    # returning/raising or leaving the handler. Loops and
+                    # nested scopes are not treated as guaranteed execution.
+                    def is_response_call(node):
+                        return (
+                            isinstance(node, ast.Call)
+                            and isinstance(node.func, ast.Attribute)
+                            and node.func.attr in {"send_message", "defer"}
+                            and isinstance(node.func.value, ast.Attribute)
+                            and node.func.value.attr == "response"
+                            and isinstance(node.func.value.value, ast.Name)
+                            and node.func.value.value.id == interaction_name
+                        )
+
+                    def statement_has_response(statement):
+                        pending = [statement]
+                        while pending:
+                            node = pending.pop()
+                            if isinstance(
+                                node,
+                                (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef,
+                                 ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With,
+                                 ast.AsyncWith),
+                            ):
+                                continue
+                            if is_response_call(node):
+                                return True
+                            pending.extend(ast.iter_child_nodes(node))
+                        return False
+
+                    def block_responds(statements, already_responded):
+                        responded = already_responded
+                        for statement in statements:
+                            if isinstance(statement, ast.If):
+                                # A response in the condition is not relied on;
+                                # both possible branches must be safe.
+                                body_ok = block_responds(statement.body, responded)
+                                else_ok = block_responds(statement.orelse, responded)
+                                if not (body_ok and else_ok):
+                                    return False
+                                responded = True
+                                continue
+
+                            if statement_has_response(statement):
+                                responded = True
+
+                            if isinstance(statement, (ast.Return, ast.Raise)):
+                                return responded
+
+                            # A loop may execute zero times. Do not count
+                            # responses nested in loops/try/with as guaranteed.
+                            if isinstance(
+                                statement,
+                                (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith),
+                            ):
+                                continue
+
+                        return responded
+
+                    return block_responds(handler.body, False)
+
                 for handler, interaction_name in slash_command_handlers:
                     if not isinstance(handler, ast.AsyncFunctionDef):
                         errors.append(
@@ -3621,10 +3684,13 @@ def validate_generated_project(
                         and node.func.value.value.id == interaction_name
                         for node in handler_body_nodes(handler)
                     )
-                    if not has_initial_response:
+                    if (
+                        not has_initial_response
+                        or not has_initial_response_on_all_paths(handler, interaction_name)
+                    ):
                         errors.append(
-                            f"Slash-команда {handler.name} не надсилає початкову "
-                            "відповідь і не викликає interaction.response.defer()."
+                            f"Slash-команда {handler.name} не гарантує початкову "
+                            "відповідь на кожному шляху виконання."
                         )
 
                     # A deferred interaction must send its eventual result
