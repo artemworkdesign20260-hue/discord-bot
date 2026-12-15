@@ -136,7 +136,7 @@ def safe_error_detail(error: Exception, limit: int = 1200) -> str:
 
 
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.7-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 GEMINI_API_TIMEOUT_SECONDS = parse_int_setting(os.getenv("GEMINI_API_TIMEOUT_SECONDS"), 180, minimum=10, maximum=600)
 
 CLIENT_TIMEOUT = parse_int_setting(os.getenv("CLIENT_TIMEOUT"), 600, minimum=30, maximum=86400)
