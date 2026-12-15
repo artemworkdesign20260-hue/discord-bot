@@ -23,5 +23,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install project dependencies
         run: pip install -r requirements.txt
+      - name: Compile Grox runtime modules
+        run: python -m py_compile main.py gemini_provider.py
       - name: Run generated-project validation tests
         run: python -m unittest discover -s tests -v
