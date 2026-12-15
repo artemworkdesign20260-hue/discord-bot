@@ -130,7 +130,11 @@ def _readme(requirements, *, bot2=False, source=""):
     )
 
 async def generate_discord_project(client_task, groq_request, validate_project,
-                                   bot2, special_requirements, max_task_length):
+                                   bot2, special_requirements, max_task_length,
+                                   code_request=None, review_request=None):
+    # Gemini writes/fixes code; Groq remains the independent reviewer and orchestrator.
+    request_code = code_request or groq_request
+
     rules = """
 Створи лише повний файл main.py для робочого Discord-бота на discord.py.
 Код завершений, самодостатній і компактний (орієнтир до 200 рядків).
@@ -246,7 +250,7 @@ os.getenv("DISCORD_TOKEN").
                 + "\n- ".join(errors[:20])
             )
         try:
-            result = await groq_request(current_prompt, max_output_tokens=3000,
+            result = await request_code(current_prompt, max_output_tokens=3000,
                                         return_metadata=True)
         except Exception as error:
             # groq_request() already performs bounded provider/network retries.
@@ -276,7 +280,7 @@ os.getenv("DISCORD_TOKEN").
                 + previous_tail
             )
             try:
-                result = await groq_request(
+                result = await request_code(
                     continuation_prompt,
                     max_output_tokens=2200,
                     return_metadata=True,
@@ -326,6 +330,26 @@ os.getenv("DISCORD_TOKEN").
             "playwright/.cache/\ntest-results/\n"
         )
         errors = validate_project(files, bot2=bot2, require_discord=True)
+        if not errors and review_request is not None:
+            try:
+                review = await review_request(
+                    client_task=client_task,
+                    files=files,
+                    bot2=bot2,
+                    special_requirements=special_requirements,
+                )
+            except Exception as error:
+                raise RuntimeError(
+                    "Groq не зміг завершити незалежну перевірку Gemini-коду; "
+                    "проєкт не опубліковано."
+                ) from error
+            if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
+                raise RuntimeError("Groq reviewer повернув некоректний результат; проєкт не опубліковано.")
+            if not review["approved"]:
+                review_issues = review.get("issues")
+                if not isinstance(review_issues, list) or not review_issues:
+                    review_issues = ["Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."]
+                errors = [f"Перевірка Groq: {str(item)[:500]}" for item in review_issues[:20]]
         if not errors:
             return files
     raise RuntimeError(f"Проєкт не пройшов перевірку після {max_generation_attempts} спроб; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))
