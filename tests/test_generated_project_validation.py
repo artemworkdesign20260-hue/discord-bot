@@ -2069,5 +2069,73 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+
+    def test_rejects_unban_when_fetch_ban_exception_is_swallowed(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_unban(interaction, user_id, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\n"
+            "    try:\n"
+            "        await interaction.guild.fetch_ban(int(user_id))\n"
+            "    except discord.NotFound:\n"
+            "        pass\n"
+            "    await interaction.guild.unban(int(user_id))\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "придушення помилки" in error and "/unban" in error
+            for error in errors
+        ))
+
+    def test_rejects_unban_action_before_ban_lookup(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_unban(interaction, user_id, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\n"
+            "    await interaction.guild.unban(int(user_id))\n"
+            "    await interaction.guild.fetch_ban(int(user_id))\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "перед unban()" in error and "/unban" in error
+            for error in errors
+        ))
+
+    def test_rejects_unban_lookup_inside_conditional_branch(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_unban(interaction, user_id, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\n"
+            "    if user_id:\n"
+            "        await interaction.guild.fetch_ban(int(user_id))\n"
+            "    await interaction.guild.unban(int(user_id))\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "придушення помилки" in error and "/unban" in error
+            for error in errors
+        ))
+
+    def test_accepts_unban_with_lookup_before_action_and_uncaught_not_found(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def renamed_unban(interaction, user_id, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if not user_id.isdigit() or not 17 <= len(user_id) <= 20: return\n"
+            "    ban_entry = await interaction.guild.fetch_ban(int(user_id))\n"
+            "    await interaction.guild.unban(ban_entry.user)\n"
+        )
+        self.assertFalse(any(
+            "/unban" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
 if __name__ == "__main__":
     unittest.main()
