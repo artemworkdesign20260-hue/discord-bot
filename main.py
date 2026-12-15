@@ -3585,7 +3585,13 @@ def validate_generated_project(
                                 yield from visit_block(node.body)
                                 yield from visit_block(node.orelse)
                             return
-                        if isinstance(node, (ast.Return, ast.Raise)):
+                        if isinstance(node, ast.Return):
+                            if node.value is not None:
+                                yield from visit_node(node.value)
+                            return
+                        if isinstance(node, ast.Raise):
+                            if node.exc is not None:
+                                yield from visit_node(node.exc)
                             return
                         for child in ast.iter_child_nodes(node):
                             yield from visit_node(child)
@@ -4998,7 +5004,13 @@ def validate_generated_project(
                         visit_block(node.body)
                         visit_block(node.orelse)
                     return
-                if isinstance(node, (ast.Return, ast.Raise)):
+                if isinstance(node, ast.Return):
+                    if node.value is not None:
+                        visit_node(node.value)
+                    return
+                if isinstance(node, ast.Raise):
+                    if node.exc is not None:
+                        visit_node(node.exc)
                     return
                 for child in ast.iter_child_nodes(node):
                     visit_node(child)
