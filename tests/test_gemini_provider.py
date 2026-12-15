@@ -21,10 +21,10 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         )
         client, call = self.make_client(response=response)
         result = await generate_gemini_text(
-            client, "gemini-3.7-flash", "make a bot", 4096
+            client, "gemini-3.8-flash", "make a bot", 4096
         )
         self.assertEqual(result, "generated answer")
-        self.assertEqual(call.await_args.kwargs["model"], "gemini-3.7-flash")
+        self.assertEqual(call.await_args.kwargs["model"], "gemini-3.8-flash")
         self.assertEqual(call.await_args.kwargs["contents"], "make a bot")
         self.assertEqual(
             call.await_args.kwargs["config"].max_output_tokens, 4096
@@ -42,7 +42,7 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         )
         client, _ = self.make_client(response=response)
         result = await generate_gemini_text(
-            client, "gemini-3.7-flash", "prompt", 100, return_metadata=True
+            client, "gemini-3.8-flash", "prompt", 100, return_metadata=True
         )
         self.assertEqual(result["content"], "answer")
         self.assertEqual(result["finish_reason"], "STOP")
@@ -57,7 +57,7 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         client, _ = self.make_client(response=response)
         with self.assertRaisesRegex(RuntimeError, "обрізав відповідь"):
             await generate_gemini_text(
-                client, "gemini-3.7-flash", "prompt", 100
+                client, "gemini-3.8-flash", "prompt", 100
             )
 
     async def test_retries_temporary_429_then_succeeds(self):
@@ -67,7 +67,7 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch("gemini_provider.asyncio.sleep", new=AsyncMock()):
             result = await generate_gemini_text(
-                client, "gemini-3.7-flash", "prompt", 100, retries=1
+                client, "gemini-3.8-flash", "prompt", 100, retries=1
             )
         self.assertEqual(result, "ok")
         self.assertEqual(call.await_count, 2)
@@ -76,14 +76,14 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         client, call = self.make_client(side_effect=RuntimeError("HTTP 401 invalid API key"))
         with self.assertRaisesRegex(RuntimeError, "401"):
             await generate_gemini_text(
-                client, "gemini-3.7-flash", "prompt", 100, retries=4
+                client, "gemini-3.8-flash", "prompt", 100, retries=4
             )
         self.assertEqual(call.await_count, 1)
 
     async def test_rejects_empty_prompt(self):
         client, call = self.make_client()
         with self.assertRaisesRegex(ValueError, "Порожній запит"):
-            await generate_gemini_text(client, "gemini-3.7-flash", " ", 100)
+            await generate_gemini_text(client, "gemini-3.8-flash", " ", 100)
         call.assert_not_awaited()
 
 
