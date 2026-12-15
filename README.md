@@ -20,7 +20,8 @@ Grox is an owner-only Discord assistant for one configured owner. It is not a pu
 |---|---|
 | `DISCORD_TOKEN` | Token of the Grox Discord application |
 | `GROX_OWNER_ID` | Numeric Discord user ID of the only person allowed to use Grox |
-| `GROQ_API_KEY` | Grox conversations, requirement analysis, planning, orchestration, and independent code review |\n| `GEMINI_API_KEY` | Gemini API key used only to generate and repair project code; code generation fails closed if this key is missing (no fallback to Groq) |
+| `GROQ_API_KEY` | Grox conversations, requirement analysis, planning, orchestration, and independent code review |
+| `GEMINI_API_KEY` | Gemini API key used only to generate and repair project code; code generation fails closed if this key is missing (no fallback to Groq) |
 | `CLIENT_CHANNEL_ID` | Numeric ID of the Discord text channel where the owner starts tasks |
 | `GROX_DATABASE_URL` | Dedicated Neon PostgreSQL connection string for Grox's saved tasks and order history |
 
@@ -46,7 +47,10 @@ If a required integration is not configured, the corresponding publishing step c
 
 ## Optional behavior settings
 
-- `GROQ_MODEL` — defaults to `openai/gpt-oss-120b`.\n- `GEMINI_MODEL` — defaults to `gemini-3.8-flash`.\n- `GEMINI_RETRIES` — bounded Gemini retry count (default 3).\n- `GEMINI_API_TIMEOUT_SECONDS` — Gemini request timeout (default 180).
+- `GROQ_MODEL` — defaults to `openai/gpt-oss-120b`.
+- `GEMINI_MODEL` — defaults to `gemini-3.8-flash`.
+- `GEMINI_RETRIES` — bounded Gemini retry count (default 3).
+- `GEMINI_API_TIMEOUT_SECONDS` — Gemini request timeout (default 180).
 - `GROQ_RETRIES` — retry count for temporary Groq failures (default 4).
 - `GROQ_TPM_LIMIT` — conservative rolling 60-second token budget (default 8000).
 - `GROQ_TPM_RESERVE` — tokens kept free for other workspace usage (default 700).
