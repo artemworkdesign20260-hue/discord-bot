@@ -1916,5 +1916,50 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+
+    def test_rejects_clear_impossible_combined_count_guard(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def renamed_clear(interaction, count, bot_member):\\n"
+            "    if count < 1 and count > 100: return\\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\\n"
+            "    if not bot_member.guild_permissions.manage_messages: return\\n"
+            "    await interaction.channel.purge(limit=count, bulk=False)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear" in error and "межі кількості" in error
+            for error in errors
+        ))
+
+    def test_rejects_clear_permission_check_with_reversed_logic(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def renamed_clear(interaction, count, bot_member):\\n"
+            "    if count < 1 or count > 100: return\\n"
+            "    if interaction.user.guild_permissions.manage_messages: return\\n"
+            "    if not bot_member.guild_permissions.manage_messages: return\\n"
+            "    await interaction.channel.purge(limit=count, bulk=False)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear" in error and "викликувача" in error
+            for error in errors
+        ))
+
+    def test_rejects_unban_permission_and_id_checks_with_reversed_logic(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def renamed_unban(interaction, user_id, bot_member):\\n"
+            "    if interaction.user.guild_permissions.ban_members: return\\n"
+            "    if bot_member.guild_permissions.ban_members: return\\n"
+            "    if user_id.isdigit() and 17 <= len(user_id) <= 20: return\\n"
+            "    user = await interaction.guild.fetch_ban(int(user_id))\\n"
+            "    await interaction.guild.unban(user.user)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Ban Members" in error for error in errors))
+        self.assertTrue(any("довжину 17–20" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
