@@ -4978,6 +4978,56 @@ def validate_generated_project(
             visit(handler)
             return found
 
+        def has_old_message_bulk_fallback(handler):
+            # Bulk deletion must fall back to single-message deletion only
+            # inside an HTTPException handler for Discord error 50034.
+            for try_node in ast.walk(handler):
+                if not isinstance(try_node, ast.Try):
+                    continue
+                for exception_handler in try_node.handlers:
+                    exception_type = ast.unparse(exception_handler.type) if exception_handler.type else ""
+                    if "HTTPException" not in exception_type:
+                        continue
+                    error_name = exception_handler.name
+                    if not error_name:
+                        continue
+                    for branch in ast.walk(ast.Module(
+                        body=exception_handler.body,
+                        type_ignores=[],
+                    )):
+                        if not isinstance(branch, ast.If):
+                            continue
+                        is_old_message_error = any(
+                            isinstance(test, ast.Compare)
+                            and isinstance(test.left, ast.Attribute)
+                            and isinstance(test.left.value, ast.Name)
+                            and test.left.value.id == error_name
+                            and test.left.attr == "code"
+                            and any(
+                                isinstance(comparator, ast.Constant)
+                                and comparator.value == 50034
+                                for comparator in test.comparators
+                            )
+                            for test in ast.walk(branch.test)
+                        )
+                        if not is_old_message_error:
+                            continue
+                        if any(
+                            isinstance(call, ast.Call)
+                            and isinstance(call.func, ast.Attribute)
+                            and call.func.attr == "purge"
+                            and any(
+                                keyword.arg == "bulk"
+                                and isinstance(keyword.value, ast.Constant)
+                                and keyword.value.value is False
+                                for keyword in call.keywords
+                            )
+                            for statement in branch.body
+                            for call in ast.walk(statement)
+                        ):
+                            return True
+            return False
+
         def condition_guarantees_expression(condition, expression):
             if ast.unparse(condition) == expression:
                 return True
@@ -5350,7 +5400,7 @@ def validate_generated_project(
                         f"Команда /clear ({moderation_handler.name}) має окремо "
                         "перевіряти право Manage Messages у бота."
                     )
-                if "bulk=True" in clear_source and "50034" not in clear_source:
+                if "bulk=True" in clear_source and not has_old_message_bulk_fallback(moderation_handler):
                     errors.append(
                         f"Команда /clear ({moderation_handler.name}) має повторювати "
                         "видалення по одному лише для Discord error 50034."
