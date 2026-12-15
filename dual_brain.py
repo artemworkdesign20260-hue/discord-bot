@@ -91,7 +91,7 @@ async def review_generated_project(
                 f"BOT2: {bool(bot2)}\n"
                 f"ЧАСТИНА {reviewed_chunks}/{total_chunks}; ФАЙЛ {filename}; "
                 f"ФРАГМЕНТ {index}/{len(chunks)}\n"
-                f"ТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task[:1800]}\n"
+                f"ТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
                 f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}\n"
                 f"ВМІСТ ФАЙЛУ {filename}:\n{chunk}"
             )
