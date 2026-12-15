@@ -160,11 +160,14 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             calls.append(prompt)
             return responses.pop(0)
 
+        async def fake_groq_review(**kwargs):
+            return {"approved": True, "issues": []}
+
         files = await generate_discord_project(
             client_task="Створи простого Discord-бота.",
             groq_request=fake_groq_request,
             code_request=fake_groq_request,
-            review_request=lambda **kwargs: {"approved": True, "issues": []},
+            review_request=fake_groq_review,
             validate_project=lambda files, bot2, require_discord: [],
             bot2=False,
             special_requirements="",
