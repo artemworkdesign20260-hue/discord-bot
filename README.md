@@ -46,7 +46,7 @@ If a required integration is not configured, the corresponding publishing step c
 
 ## Optional behavior settings
 
-- `GEMINI_MODEL` — defaults to `gemini-3.7-flash`.
+- `GEMINI_MODEL` — defaults to `gemini-3.8-flash`.
 - `GEMINI_RETRIES` — retry count for temporary Gemini failures (default 4).
 - `GEMINI_API_TIMEOUT_SECONDS` — timeout for one Gemini API request (default 180 seconds).
 - `CLIENT_TIMEOUT` — seconds to wait for an owner reply (default 600).
