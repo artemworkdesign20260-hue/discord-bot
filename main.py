@@ -15,9 +15,7 @@ from urllib.parse import quote
 
 import aiohttp
 from google import genai
-from google.genai import types
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
 from grox_platform import detect_bot_platform, is_website_project
@@ -25,7 +23,7 @@ from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
-from env_config import normalize_groq_tpm_settings, parse_int_setting
+from env_config import parse_int_setting
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
 import asyncpg
 from aiohttp import web
@@ -34,6 +32,7 @@ import discord
 from discord.ext import commands
 
 from playwright.async_api import async_playwright
+from gemini_provider import generate_gemini_text
 
 
 
@@ -838,128 +837,20 @@ def extract_budget(text: str):
 GEMINI_REQUEST_LOCK = asyncio.Lock()
 
 
-async def _gemini_request_unlocked(
-    prompt: str,
-    max_output_tokens: int,
-    return_metadata: bool = False,
-):
-    if not isinstance(prompt, str) or not prompt.strip():
-        raise ValueError("Порожній запит до Gemini.")
-
-    last_error = None
-    total_attempts = max(1, GEMINI_RETRIES + 1)
-    timeout = GEMINI_API_TIMEOUT_SECONDS
-
-    for attempt in range(1, total_attempts + 1):
-        try:
-            print(
-                f"[GEMINI] Attempt {attempt}/{total_attempts} "
-                f"model={GEMINI_MODEL} max_output_tokens={max_output_tokens}"
-            )
-            response = await asyncio.wait_for(
-                asyncio.to_thread(
-                    gemini_client.models.generate_content,
-                    model=GEMINI_MODEL,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        max_output_tokens=max(1, int(max_output_tokens))
-                    ),
-                ),
-                timeout=timeout,
-            )
-            if response is None:
-                raise RuntimeError("Gemini повернув порожню відповідь.")
-
-            content = getattr(response, "text", None)
-            if not isinstance(content, str) or not content.strip():
-                raise RuntimeError("Gemini повернув порожню або некоректну відповідь.")
-
-            candidates = getattr(response, "candidates", None) or []
-            finish_reason = None
-            if candidates:
-                reason = getattr(candidates[0], "finish_reason", None)
-                finish_reason = getattr(reason, "name", None) or (
-                    str(reason) if reason is not None else None
-                )
-            usage_metadata = getattr(response, "usage_metadata", None)
-            usage = {}
-            if usage_metadata is not None:
-                usage = {
-                    "prompt_token_count": getattr(usage_metadata, "prompt_token_count", None),
-                    "candidates_token_count": getattr(usage_metadata, "candidates_token_count", None),
-                    "total_token_count": getattr(usage_metadata, "total_token_count", None),
-                }
-                usage = {key: value for key, value in usage.items() if value is not None}
-
-            truncated = str(finish_reason).upper() in {"MAX_TOKENS", "FINISHREASON.MAX_TOKENS"}
-            normalized_finish_reason = "length" if truncated else finish_reason
-            if truncated and not return_metadata:
-                raise RuntimeError(
-                    "Gemini обрізав відповідь за лімітом токенів; неповний результат відхилено."
-                )
-
-            if usage:
-                print(
-                    "[GEMINI] Usage: "
-                    f"prompt={usage.get('prompt_token_count', 'unknown')} "
-                    f"completion={usage.get('candidates_token_count', 'unknown')} "
-                    f"total={usage.get('total_token_count', 'unknown')}"
-                )
-            if return_metadata:
-                return {
-                    "content": content.strip(),
-                    "finish_reason": normalized_finish_reason,
-                    "usage": usage,
-                }
-            return content.strip()
-
-        except Exception as error:
-            last_error = error
-            detail = safe_error_detail(error)
-            print(f"[GEMINI ERROR] Attempt {attempt}/{total_attempts}: {detail}")
-            error_text = str(error).lower()
-            status_match = re.search(r"\\b(408|425|429|500|502|503|504)\\b", error_text)
-            temporary = (
-                status_match is not None
-                or isinstance(error, (asyncio.TimeoutError, aiohttp.ClientError))
-                or any(marker in error_text for marker in (
-                    "rate limit", "resource exhausted", "unavailable",
-                    "temporarily", "deadline", "timeout", "overloaded",
-                    "service unavailable", "high demand",
-                ))
-            )
-            if not temporary:
-                raise
-            if attempt >= total_attempts:
-                break
-            delay = min(60, (2 ** (attempt - 1)) + random.uniform(0.5, 2.0))
-            retry_after_match = re.search(
-                r"(?:try again in|retry after)\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s",
-                error_text,
-            )
-            if retry_after_match:
-                delay = max(delay, float(retry_after_match.group(1)) + 0.5)
-            delay = min(120, delay)
-            print(f"[GEMINI] Тимчасова помилка. Повтор через {delay:.1f}s...")
-            await asyncio.sleep(delay)
-
-    last_error_detail = safe_error_detail(last_error) if last_error else "невідома помилка"
-    raise RuntimeError(
-        f"Gemini тимчасово недоступний після {total_attempts} спроб. "
-        f"Остання помилка: {last_error_detail}"
-    )
-
-
 async def groq_request(
     prompt: str,
     max_output_tokens: int,
     return_metadata: bool = False,
 ):
-    """Compatibility entry point; all Grox reasoning and generation use Gemini."""
+    """Compatibility entry point; Grox reasoning and generation use Gemini."""
     async with GEMINI_REQUEST_LOCK:
-        return await _gemini_request_unlocked(
+        return await generate_gemini_text(
+            gemini_client,
+            GEMINI_MODEL,
             prompt,
             max_output_tokens,
+            retries=GEMINI_RETRIES,
+            timeout_seconds=GEMINI_API_TIMEOUT_SECONDS,
             return_metadata=return_metadata,
         )
 
