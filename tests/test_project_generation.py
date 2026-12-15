@@ -169,5 +169,37 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("\\n", files[".gitignore"])
 
 
+    async def test_gemini_generates_and_groq_review_requests_targeted_fix(self):
+        generation_prompts = []
+        review_count = 0
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            generation_prompts.append(prompt)
+            return {"content": "import discord\n", "finish_reason": "stop"}
+
+        async def fake_groq_review(**kwargs):
+            nonlocal review_count
+            review_count += 1
+            if review_count == 1:
+                return {"approved": False, "issues": ["Додай перевірку наявності DISCORD_TOKEN."]}
+            return {"approved": True, "issues": []}
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=fake_gemini,
+            code_request=fake_gemini,
+            review_request=fake_groq_review,
+            validate_project=lambda files, bot2, require_discord: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=12000,
+        )
+
+        self.assertEqual(len(generation_prompts), 2)
+        self.assertEqual(review_count, 2)
+        self.assertIn("Додай перевірку наявності DISCORD_TOKEN.", generation_prompts[1])
+        self.assertIn("main.py", files)
+
+
 if __name__ == "__main__":
     unittest.main()

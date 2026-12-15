@@ -130,7 +130,12 @@ def _readme(requirements, *, bot2=False, source=""):
     )
 
 async def generate_discord_project(client_task, groq_request, validate_project,
-                                   bot2, special_requirements, max_task_length):
+                                   bot2, special_requirements, max_task_length,
+                                   code_request=None, review_request=None):
+    # Gemini writes/fixes code; Groq remains the independent reviewer and orchestrator.
+    request_code = code_request or groq_request
+    code_provider_name = "Gemini" if code_request is not None else "Groq"
+
     rules = """
 Створи лише повний файл main.py для робочого Discord-бота на discord.py.
 Код завершений, самодостатній і компактний (орієнтир до 200 рядків).
@@ -238,7 +243,7 @@ os.getenv("DISCORD_TOKEN").
         if errors:
             current_prompt += (
                 f"\nЦЕ СПРОБА ВИПРАВЛЕННЯ {attempt}/{max_generation_attempts}. "
-                "Попередня версія не пройшла сувору статичну перевірку. "
+                "Попередня версія не пройшла перевірку. "
                 "Усунь КОЖНУ наведену помилку, зберігаючи функціональність ТЗ. "
                 "Поверни повний main.py з нуля, не фрагмент. "
                 "Перед відповіддю перевір синтаксис, порядок ініціалізації, "
@@ -246,14 +251,14 @@ os.getenv("DISCORD_TOKEN").
                 + "\n- ".join(errors[:20])
             )
         try:
-            result = await groq_request(current_prompt, max_output_tokens=3000,
+            result = await request_code(current_prompt, max_output_tokens=3000,
                                         return_metadata=True)
         except Exception as error:
             # groq_request() already performs bounded provider/network retries.
             # Repeating the same failed API call up to ten more times here can
             # multiply TPM/rate-limit pressure without changing the prompt.
             raise RuntimeError(
-                "Groq не зміг згенерувати main.py після вбудованих повторних спроб. "
+                f"{code_provider_name} не зміг згенерувати main.py після вбудованих повторних спроб. "
                 "Проєкт не опубліковано."
             ) from error
         source = _extract_python(result.get("content", ""))
@@ -276,7 +281,7 @@ os.getenv("DISCORD_TOKEN").
                 + previous_tail
             )
             try:
-                result = await groq_request(
+                result = await request_code(
                     continuation_prompt,
                     max_output_tokens=2200,
                     return_metadata=True,
@@ -285,12 +290,12 @@ os.getenv("DISCORD_TOKEN").
                 # The shared Groq client has already exhausted its bounded
                 # retries; do not silently start another full generation loop.
                 raise RuntimeError(
-                    "Groq не зміг продовжити обрізаний main.py після "
+                    f"{code_provider_name} не зміг продовжити обрізаний main.py після "
                     "вбудованих повторних спроб. Проєкт не опубліковано."
                 ) from error
             continuation = (result.get("content") or "").strip()
             if not continuation:
-                errors = ["Groq не повернув продовження обрізаного main.py."]
+                errors = [f"{code_provider_name} не повернув продовження обрізаного main.py."]
                 break
             # Strip accidental Markdown fences without stripping Python lines.
             continuation_lines = continuation.splitlines()
@@ -302,11 +307,11 @@ os.getenv("DISCORD_TOKEN").
 
         if result.get("finish_reason") == "length":
             errors = [
-                "Groq продовжував обрізати main.py після "
+                f"{code_provider_name} продовжував обрізати main.py після "
                 f"{max_continuations} додаткових фрагментів."
             ]
             continue
-        if errors and errors[0] == "Groq не повернув продовження обрізаного main.py.":
+        if errors and errors[0] == f"{code_provider_name} не повернув продовження обрізаного main.py.":
             continue
         try:
             ast.parse(source, filename="main.py")
@@ -326,6 +331,26 @@ os.getenv("DISCORD_TOKEN").
             "playwright/.cache/\ntest-results/\n"
         )
         errors = validate_project(files, bot2=bot2, require_discord=True)
+        if not errors and review_request is not None:
+            try:
+                review = await review_request(
+                    client_task=client_task,
+                    files=files,
+                    bot2=bot2,
+                    special_requirements=special_requirements,
+                )
+            except Exception as error:
+                raise RuntimeError(
+                    "Groq не зміг завершити незалежну перевірку Gemini-коду; "
+                    "проєкт не опубліковано."
+                ) from error
+            if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
+                raise RuntimeError("Groq reviewer повернув некоректний результат; проєкт не опубліковано.")
+            if not review["approved"]:
+                review_issues = review.get("issues")
+                if not isinstance(review_issues, list) or not review_issues:
+                    review_issues = ["Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."]
+                errors = [f"Перевірка Groq: {str(item)[:500]}" for item in review_issues[:20]]
         if not errors:
             return files
     raise RuntimeError(f"Проєкт не пройшов перевірку після {max_generation_attempts} спроб; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))
