@@ -98,4 +98,4 @@ On startup, Grox validates that the owner-run migration created an order-ID sequ
 python -m py_compile main.py
 ```
 
-The GitHub Actions workflow runs this syntax check on pushes to the Grox branch and pull requests targeting `main`. Passing syntax checks does not replace integration tests against Discord, Groq, GitHub, or Render.
+The GitHub Actions workflow runs this syntax check on pushes to the Grox branch and pull requests targeting `main`. Passing syntax checks does not replace integration tests against Gemini, Discord, GitHub, or Render.
