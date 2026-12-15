@@ -5059,6 +5059,10 @@ def validate_generated_project(
                     lookup_index = index
                 if unban_index is None and contains_call(statement, "unban"):
                     unban_index = index
+                # An unconditional return/raise ends the handler's reachable
+                # top-level sequence; ignore any later dead statements.
+                if isinstance(statement, (ast.Return, ast.Raise)):
+                    break
             return (
                 lookup_index is not None
                 and unban_index is not None
