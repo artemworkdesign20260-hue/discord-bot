@@ -1,6 +1,6 @@
 # Grox — private AI developer assistant
 
-Grox is an owner-only Discord assistant for one configured owner. It is not a public client-order or freelance bot.
+Grox is an owner-only Discord assistant for one configured owner. Its reasoning and code-generation provider is Google Gemini. It is not a public client-order or freelance bot.
 
 **Repository visibility is separate from runtime access:** the GitHub repositories may be public even though the running Grox bot ignores everyone except the configured owner. Do not store credentials, tokens, private data, or customer secrets in these repositories. Change repository visibility only after checking the Render GitHub integration and deployment access.
 
@@ -20,7 +20,7 @@ Grox is an owner-only Discord assistant for one configured owner. It is not a pu
 |---|---|
 | `DISCORD_TOKEN` | Token of the Grox Discord application |
 | `GROX_OWNER_ID` | Numeric Discord user ID of the only person allowed to use Grox |
-| `GROQ_API_KEY` | API key used for code generation and requirement analysis |
+| `GEMINI_API_KEY` | Google Gemini API key used for code generation and requirement analysis |
 | `CLIENT_CHANNEL_ID` | Numeric ID of the Discord text channel where the owner starts tasks |
 | `GROX_DATABASE_URL` | Dedicated Neon PostgreSQL connection string for Grox's saved tasks and order history |
 
@@ -37,7 +37,7 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | `GROX_PROJECTS_BRANCH` | Prefix for per-project branches; defaults to `generated-projects` |
 | `RENDER_API_KEY` | Create Render services for generated bots |
 | `GROX_BUILDER_DISCORD_TOKEN` | Token for the next generated Discord bot. Each bot must have its own token. After one token is used for a deployment, change this value to the next bot's token in Render Environment and restart Grox before creating another bot. Grox stores only a SHA-256 fingerprint in Neon; the raw token is passed to the generated Render service as an environment variable. |
-| `GROX_BUILDER_GROQ_API_KEY` | Optional separate Groq key for generated bots that explicitly need `GROQ_API_KEY`. Grox never forwards its own `GROQ_API_KEY`; generation stops if a generated project requests this variable and the separate key is missing. |
+| `GROX_BUILDER_GROQ_API_KEY` | Optional separate Groq key only for generated bots that explicitly use Groq. Grox never forwards a provider key belonging to itself. |
 | `BOT2_DATABASE_URL` | Dedicated persistent PostgreSQL connection string required only when deploying the special Bot 2. Bot 2 deployment is blocked if this is missing; it is passed to the generated service as `DATABASE_URL`. Do not reuse `GROX_DATABASE_URL`. |
 | `BUILDER_DISCORD_TOKEN` | Legacy fallback for the generated Discord bot token. Avoid this fallback when rotating tokens between generated bots. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Legacy variables only. The current builder rejects Telegram projects and does not pass these credentials to generated services. |
@@ -46,11 +46,9 @@ If a required integration is not configured, the corresponding publishing step c
 
 ## Optional behavior settings
 
-- `GROQ_MODEL` — defaults to `openai/gpt-oss-120b`.
-- `GROQ_RETRIES` — retry count for temporary Groq failures (default 4).
-- `GROQ_TPM_LIMIT` — conservative rolling 60-second token budget (default 8000).
-- `GROQ_TPM_RESERVE` — tokens kept free for other workspace usage (default 700).
-- `GROQ_MIN_COMPLETION_TOKENS` — minimum allowed completion reservation (default 256).
+- `GEMINI_MODEL` — defaults to `gemini-3.7-flash`.
+- `GEMINI_RETRIES` — retry count for temporary Gemini failures (default 4).
+- `GEMINI_API_TIMEOUT_SECONDS` — timeout for one Gemini API request (default 180 seconds).
 - `CLIENT_TIMEOUT` — seconds to wait for an owner reply (default 600).
 - `MAX_REQUIREMENT_ROUNDS` — maximum clarification rounds (default 3).
 - `MAX_TASK_LENGTH` — maximum task/message size (default 12000).
@@ -69,7 +67,7 @@ If a required integration is not configured, the corresponding publishing step c
 3. Invite the bot to your private server with permission to view the task channel, send messages, create public threads, and send messages in threads.
 4. Enable Developer Mode in Discord, copy your own user ID, and set that numeric value as `GROX_OWNER_ID`.
 5. Copy the task channel ID into `CLIENT_CHANNEL_ID`.
-6. Add the bot token and Groq API key to Render Environment variables.
+6. Add the bot token and Gemini API key to Render Environment variables.
 
 Grox ignores messages from every Discord account except the configured owner ID.
 
