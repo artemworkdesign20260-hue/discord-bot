@@ -3628,7 +3628,8 @@ def validate_generated_project(
                                 node,
                                 (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef,
                                  ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With,
-                                 ast.AsyncWith),
+                                 ast.AsyncWith, ast.Match, ast.IfExp, ast.BoolOp,
+                                 ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
                             ):
                                 continue
                             if is_response_call(node):
