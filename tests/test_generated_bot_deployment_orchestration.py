@@ -85,6 +85,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("reserve_token",))
         return True, "fingerprint"
 
+    async def request_token(_order, _thread):
+        state["events"].append(("request_token",))
+        return "separate-discord-token"
+
     async def release(_order_id, _token):
         state["events"].append(("release_token",))
 
@@ -118,7 +122,6 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "GROX_OWNER_ID": 999,
         "BOT2_DATABASE_URL": None,
         "BOT2_MIN_GUILD_MEMBERS": 500,
-        "GENERATED_DISCORD_TOKEN": "separate-discord-token",
         "DISCORD_TOKEN": "grox-token",
         "GROX_BUILDER_GROQ_API_KEY": generated_groq_key,
         "RenderServiceCreationError": FakeCreationError,
@@ -126,6 +129,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "retry_discord_request": retry_send,
         "save_order": save_order,
         "generate_software_project": generate,
+        "request_generated_discord_token": request_token,
         "reserve_generated_discord_token": reserve,
         "release_generated_discord_token": release,
         "publish_files_atomically": publish,
@@ -171,7 +175,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
+            ["request_token", "generate", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
 

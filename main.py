@@ -32,7 +32,9 @@ import asyncpg
 from aiohttp import web
 
 import discord
+from discord import app_commands
 from discord.ext import commands
+from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
 
 from playwright.async_api import async_playwright
 
@@ -63,13 +65,6 @@ GROX_PROJECTS_BRANCH = (
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_API_ID = os.getenv("TELEGRAM_API_ID")
 TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH")
-
-# Token for a generated Discord bot (for example Grox Builder).
-# Never hardcode it or put it into GitHub; Grox passes it to Render as an env var.
-GENERATED_DISCORD_TOKEN = normalize_discord_token(
-    os.getenv("GROX_BUILDER_DISCORD_TOKEN")
-    or os.getenv("BUILDER_DISCORD_TOKEN")
-)
 
 # Dedicated database for Grox's own persistent order history.
 # This is deliberately separate from Bot 2's DATABASE_URL.
@@ -265,6 +260,90 @@ bot = commands.Bot(
     command_prefix="!",
     intents=intents
 )
+
+
+pending_discord_token_requests = PendingDiscordTokenRequests()
+application_commands_synced = False
+GENERATED_BOT_TOKEN_WAIT_SECONDS = 600
+
+
+async def validate_discord_bot_token(token: str) -> bool:
+    """Validate a submitted bot token without logging or persisting it."""
+    try:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get("https://discord.com/api/v10/users/@me", headers={"Authorization": f"Bot {token}"}) as response:
+                if response.status != 200:
+                    return False
+                payload = await response.json(content_type=None)
+                return isinstance(payload, dict) and payload.get("bot") is True
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        return False
+
+
+class GeneratedDiscordBotTokenModal(discord.ui.Modal, title="Токен нового Discord-бота"):
+    token_input = discord.ui.TextInput(label="Токен Discord-застосунку", placeholder="Встав сюди токен нового бота", min_length=30, max_length=100, required=True)
+
+    def __init__(self, order_id: int):
+        super().__init__()
+        self.order_id = order_id
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.user.id != GROX_OWNER_ID:
+            await interaction.response.send_message("🔒 Це приватна дія, доступна лише власнику Grox.", ephemeral=True)
+            return
+        token = normalize_submitted_token(self.token_input.value)
+        if token is None:
+            await interaction.response.send_message("❌ Формат токена некоректний. Перевір значення й спробуй ще раз.", ephemeral=True)
+            return
+        if token == DISCORD_TOKEN:
+            await interaction.response.send_message("🔒 Це токен самого Grox. Потрібен окремий токен нового бота.", ephemeral=True)
+            return
+        if not pending_discord_token_requests.is_pending(self.order_id):
+            await interaction.response.send_message("⌛ Для цього замовлення зараз немає активного запиту токена.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        if not await validate_discord_bot_token(token):
+            await interaction.followup.send("❌ Discord не підтвердив цей токен як чинний токен бота. Перевір його в Developer Portal.", ephemeral=True)
+            return
+        if not pending_discord_token_requests.resolve(self.order_id, token):
+            await interaction.followup.send("⌛ Запит токена вже завершився. Запусти замовлення повторно.", ephemeral=True)
+            return
+        await interaction.followup.send("✅ Токен перевірено й передано Grox для цього замовлення. Сам токен не відображається в чаті.", ephemeral=True)
+
+
+@bot.tree.command(name="provide-bot-token", description="Приватно передати токен Discord-бота для активного замовлення Grox")
+@app_commands.describe(order_id="Номер активного замовлення Grox")
+async def provide_bot_token(interaction: discord.Interaction, order_id: int):
+    if interaction.user.id != GROX_OWNER_ID:
+        await interaction.response.send_message("🔒 Ця команда доступна лише власнику Grox.", ephemeral=True)
+        return
+    if not pending_discord_token_requests.is_pending(order_id):
+        await interaction.response.send_message("⌛ Для цього замовлення немає активного запиту токена.", ephemeral=True)
+        return
+    await interaction.response.send_modal(GeneratedDiscordBotTokenModal(order_id))
+
+
+async def request_generated_discord_token(order, thread) -> str | None:
+    try:
+        pending_discord_token_requests.begin(order.order_id)
+    except RuntimeError:
+        await retry_discord_request(thread.send, "⚠️ Для цього замовлення вже очікується приватне введення токена.")
+        return None
+    try:
+        await retry_discord_request(
+            thread.send,
+            "🔐 **Потрібен окремий токен нового Discord-бота.**\n\n"
+            f"Відкрий приватну форму командою `/provide-bot-token` і вкажи номер замовлення `{order.order_id}`. "
+            "Токен не надсилай повідомленням у чат. Форма доступна лише власнику Grox; токен буде перевірено через Discord і передано напряму в Render.\n\n"
+            "Очікування — до 10 хвилин.",
+        )
+        return await pending_discord_token_requests.wait(order.order_id, GENERATED_BOT_TOKEN_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        await retry_discord_request(thread.send, "⌛ Час очікування токена минув. Жоден токен не збережено, публікацію та Render-розгортання не виконано.")
+        return None
+    finally:
+        pending_discord_token_requests.cancel(order.order_id)
 
 
 # ============================================================
@@ -5877,21 +5956,11 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    if GENERATED_DISCORD_TOKEN and GENERATED_DISCORD_TOKEN == DISCORD_TOKEN:
-        await retry_discord_request(thread.send,
-            "🔒 **Токен нового бота збігається з токеном самого Grox.**\n\n"
-            "Створи окремий Discord application/bot і налаштуй його токен "
-            "у GROX_BUILDER_DISCORD_TOKEN. Не використовуй токен Grox."
-        )
+    generated_discord_token = await request_generated_discord_token(order, thread)
+    if not generated_discord_token:
         return False
-
-    if generated_platform == "Discord" and not GENERATED_DISCORD_TOKEN:
-        await retry_discord_request(thread.send,
-            "⚠️ **Не можу запустити Discord-бота без його токена.**\n\n"
-            "Додай токен створеного Discord-бота в Render Environment "
-            "Grox під назвою `GROX_BUILDER_DISCORD_TOKEN`.\n"
-            "Не надсилай токен у чат і не додавай його в GitHub."
-        )
+    if generated_discord_token == DISCORD_TOKEN:
+        await retry_discord_request(thread.send, "🔒 Токен нового бота збігається з токеном самого Grox. Потрібен окремий токен.")
         return False
 
     await notify_order_progress(thread,
@@ -5930,18 +5999,17 @@ async def build_and_deploy_software_bot(
     service_name = f"grox-order-{order.order_id}-{suffix}"
     project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
 
-    # A single Environment variable supplies the token for the current build.
-    # Reserve its fingerprint durably before publishing or deploying anything.
+    # The per-order token was supplied through a private modal and is held only
+    # in memory here. Reserve its fingerprint before publishing or deploying.
     token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-        order.order_id, GENERATED_DISCORD_TOKEN
+        order.order_id, generated_discord_token
     )
     if not token_reserved:
         await retry_discord_request(thread.send,
             "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
             "Я зупинив створення до публікації в GitHub і запуску в Render. "
             "Для нового бота потрібен окремий токен його Discord-застосунку. "
-            "Заміни значення `GROX_BUILDER_DISCORD_TOKEN` у Render Environment "
-            "на новий токен і перезапусти Grox. Не надсилай токен у Discord."
+            "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
         )
         return False
 
@@ -5977,7 +6045,7 @@ async def build_and_deploy_software_bot(
         )
         try:
             await release_generated_discord_token(
-                order.order_id, GENERATED_DISCORD_TOKEN
+                order.order_id, generated_discord_token
             )
         except Exception as release_error:
             print(
@@ -6009,7 +6077,7 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_deployment_identity"
         try:
             await release_generated_discord_token(
-                order.order_id, GENERATED_DISCORD_TOKEN
+                order.order_id, generated_discord_token
             )
         except Exception as release_error:
             print(
@@ -6025,7 +6093,7 @@ async def build_and_deploy_software_bot(
         render_env["GROQ_API_KEY"] = generated_groq_key
 
     if generated_platform == "Discord":
-        render_env["DISCORD_TOKEN"] = GENERATED_DISCORD_TOKEN
+        render_env["DISCORD_TOKEN"] = generated_discord_token
     if bot2:
         render_env.update({
             "BOT2_MODE": "1",
@@ -6048,7 +6116,7 @@ async def build_and_deploy_software_bot(
         if not error.creation_uncertain:
             try:
                 await release_generated_discord_token(
-                    order.order_id, GENERATED_DISCORD_TOKEN
+                    order.order_id, generated_discord_token
                 )
             except Exception as release_error:
                 print(
@@ -6586,8 +6654,15 @@ async def process_order(
 
 @bot.event
 async def on_ready():
-    global discord_ready
+    global discord_ready, application_commands_synced
     discord_ready = True
+    if not application_commands_synced:
+        try:
+            synced_commands = await bot.tree.sync()
+            application_commands_synced = True
+            print(f"[DISCORD] Synced {len(synced_commands)} application commands.")
+        except Exception as error:
+            print(f"[DISCORD] Application command sync failed: {type(error).__name__}")
     print(
         "========================================"
     )
