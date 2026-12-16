@@ -59,9 +59,13 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_chunk_review_receives_whole_file_structure_map(self):
         prompts = []
-        source = "import os\n" + "# filler\n" * 700 + (
-            "def late_helper():\n"
-            "    return os.getenv('SAFE_VALUE')\n"
+        source = (
+            "import os\n"
+            "def early_entry():\n"
+            "    return late_helper()\n"
+            + "# filler\n" * 700
+            + "def late_helper():\n"
+              "    return os.getenv('SAFE_VALUE')\n"
         )
 
         async def fake_groq(prompt, max_output_tokens, return_metadata):
@@ -79,6 +83,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["approved"])
         self.assertGreaterEqual(len(prompts), 2)
         self.assertIn("late_helper", prompts[0])
+        self.assertIn("early_entry -> late_helper", prompts[0])
         self.assertIn("СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ", prompts[0])
 
     async def test_empty_negative_review_fails_closed_in_project_review(self):
