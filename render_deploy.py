@@ -23,8 +23,11 @@ class RenderServiceCreationError(RuntimeError):
 
 
 def render_creation_outcome_uncertain(status: int) -> bool:
-    """Treat timeouts, rate limits, and server errors as potentially ambiguous."""
-    return status in {408, 429} or status >= 500
+    """Treat conflicts, timeouts, rate limits, and server errors as potentially ambiguous."""
+    # HTTP 409 can mean the named service already exists after an earlier
+    # create succeeded but its response was lost. Reconcile exact identity
+    # before releasing the Discord token reservation.
+    return status in {408, 409, 429} or status >= 500
 
 
 def normalize_discord_token(value: str | None) -> str | None:
