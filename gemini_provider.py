@@ -77,7 +77,7 @@ async def generate_gemini_text(
                 raise RuntimeError("Gemini обрізав відповідь за лімітом токенів.")
             if return_metadata:
                 return {
-                    "content": content.strip(),
+                    "content": content,
                     "finish_reason": finish_reason,
                     "usage": usage,
                 }
