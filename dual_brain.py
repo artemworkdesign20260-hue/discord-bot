@@ -56,7 +56,7 @@ def _text_chunks(value: str, chunk_size: int = REVIEW_CHUNK_SIZE,
 
 async def review_generated_project(
     *, client_task: str, files: dict, bot2: bool, special_requirements: str,
-    groq_request,
+    groq_request, technical_plan: str = "",
 ):
     """Review every generated source/manifest chunk; fail closed on any rejection."""
     review_targets = [
@@ -93,6 +93,7 @@ async def review_generated_project(
                 f"ФРАГМЕНТ {index}/{len(chunks)}\n"
                 f"ТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
                 f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}\n"
+                f"ПЛАН РЕАЛІЗАЦІЇ GROQ (перевір відповідність коду):\n{technical_plan}\n"
                 f"ВМІСТ ФАЙЛУ {filename}:\n{chunk}"
             )
             response = await groq_request(
