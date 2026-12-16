@@ -10,7 +10,7 @@ _TRANSIENT_MARKERS = (
     "rate limit", "resource exhausted", "unavailable", "temporarily",
     "deadline", "timeout", "overloaded", "service unavailable", "high demand",
 )
-_TRANSIENT_STATUS_PATTERN = re.compile(r"(?<!\\d)(?:408|425|429|500|502|503|504)(?!\\d)")
+_TRANSIENT_STATUS_PATTERN = re.compile(r"(?<!\d)(?:408|425|429|500|502|503|504)(?!\d)")
 
 
 def _is_transient_error(error: Exception) -> bool:
