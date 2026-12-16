@@ -743,7 +743,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files = self.valid_files()
                 files['helpers.py'] = source
                 self.assertTrue(any(
-                    '__builtins__' in error
+                    '__builtins__' in error or 'словник os/builtins' in error
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 
@@ -753,12 +753,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "exec_fn = locals()['__builtins__']['exec']\n",
             "compile_fn = vars()['__builtins__']['compile']\n",
             "builtins_ns = globals().get('__builtins__')\n",
+            "namespace = globals()\neval_fn = namespace['__builtins__']['eval']\n",
+            "namespace = locals()\nnamespace2 = namespace\nexec_fn = namespace2.get('__builtins__')['exec']\n",
+            "namespace = vars()\nnamespace_copy = namespace.copy()\neval_fn = namespace_copy['__builtins__']['eval']\n",
+            "import os\nmodule_dict = vars(os)\nrun = module_dict['system']\n",
+            "import builtins\nv = vars\nmodule_dict = v(builtins)\neval_fn = module_dict['eval']\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
                 files['helpers.py'] = source
                 self.assertTrue(any(
-                    '__builtins__' in error
+                    '__builtins__' in error or 'словник os/builtins' in error
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 

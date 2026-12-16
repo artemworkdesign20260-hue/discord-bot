@@ -3106,6 +3106,50 @@ def validate_generated_project(
                             dangerous_builtin_aliases.add(target.id)
                             changed = True
 
+        # Track aliases of the current namespace mapping. A direct-only
+        # check misses: namespace = globals(); namespace["__builtins__"].
+        namespace_aliases = set()
+        vars_aliases = {"vars"}
+        changed = True
+        while changed:
+            changed = False
+            for candidate in ast.walk(tree):
+                if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = candidate.value
+                if isinstance(value, ast.Name) and value.id in vars_aliases:
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id not in vars_aliases:
+                            vars_aliases.add(target.id)
+                            changed = True
+                is_namespace_source = (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id in {"globals", "locals", "vars"}
+                    and not value.args
+                    and not value.keywords
+                )
+                is_namespace_copy = (
+                    isinstance(value, ast.Name)
+                    and value.id in namespace_aliases
+                )
+                is_namespace_method_copy = (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "copy"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in namespace_aliases
+                    and not value.args
+                    and not value.keywords
+                )
+                if is_namespace_source or is_namespace_copy or is_namespace_method_copy:
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id not in namespace_aliases:
+                            namespace_aliases.add(target.id)
+                            changed = True
+
         for node in ast.walk(tree):
             # A module's __dict__ exposes dangerous callables without a direct
             # Attribute call or getattr(), e.g. os.__dict__["system"](...).
@@ -3122,16 +3166,33 @@ def validate_generated_project(
                 errors.append(
                     f"У {filename} заборонено пряме звернення до __builtins__."
                 )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in vars_aliases
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in (os_aliases | builtins_aliases)
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати словник os/builtins через vars()."
+                )
             # Prevent retrieving the builtins namespace indirectly from the
             # current module/local namespace, which bypasses a Name-only check.
             if isinstance(node, ast.Subscript):
                 namespace_call = node.value
                 is_namespace_mapping = (
-                    isinstance(namespace_call, ast.Call)
-                    and isinstance(namespace_call.func, ast.Name)
-                    and namespace_call.func.id in {"globals", "locals", "vars"}
-                    and not namespace_call.args
-                    and not namespace_call.keywords
+                    (
+                        isinstance(namespace_call, ast.Call)
+                        and isinstance(namespace_call.func, ast.Name)
+                        and namespace_call.func.id in {"globals", "locals", "vars"}
+                        and not namespace_call.args
+                        and not namespace_call.keywords
+                    )
+                    or (
+                        isinstance(namespace_call, ast.Name)
+                        and namespace_call.id in namespace_aliases
+                    )
                 )
                 if (
                     is_namespace_mapping
@@ -3144,11 +3205,17 @@ def validate_generated_project(
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 namespace_call = node.func.value
                 is_namespace_mapping = (
-                    isinstance(namespace_call, ast.Call)
-                    and isinstance(namespace_call.func, ast.Name)
-                    and namespace_call.func.id in {"globals", "locals", "vars"}
-                    and not namespace_call.args
-                    and not namespace_call.keywords
+                    (
+                        isinstance(namespace_call, ast.Call)
+                        and isinstance(namespace_call.func, ast.Name)
+                        and namespace_call.func.id in {"globals", "locals", "vars"}
+                        and not namespace_call.args
+                        and not namespace_call.keywords
+                    )
+                    or (
+                        isinstance(namespace_call, ast.Name)
+                        and namespace_call.id in namespace_aliases
+                    )
                 )
                 if (
                     is_namespace_mapping
