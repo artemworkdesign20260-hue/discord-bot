@@ -363,6 +363,8 @@ os.getenv("DISCORD_TOKEN").
         try:
             result = await bounded_code_request(current_prompt, max_output_tokens=3000,
                                                 return_metadata=True)
+        except _CodeRequestBudgetExceeded:
+            raise
         except Exception as error:
             # Gemini's adapter already performs bounded provider/network retries.
             # Do not retry the same failed API call in this outer generation loop.
