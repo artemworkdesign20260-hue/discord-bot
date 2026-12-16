@@ -3107,6 +3107,17 @@ def validate_generated_project(
                             changed = True
 
         for node in ast.walk(tree):
+            # A module's __dict__ exposes dangerous callables without a direct
+            # Attribute call or getattr(), e.g. os.__dict__["system"](...).
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "__dict__"
+                and isinstance(node.value, ast.Name)
+                and node.value.id in (os_aliases | builtins_aliases)
+            ):
+                errors.append(
+                    f"У {filename} заборонено доступатися до __dict__ модулів os/builtins."
+                )
             if isinstance(node, ast.Name) and node.id == "__builtins__":
                 errors.append(
                     f"У {filename} заборонено пряме звернення до __builtins__."
