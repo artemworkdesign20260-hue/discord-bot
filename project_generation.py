@@ -2,6 +2,13 @@
 import ast
 import json
 
+
+MAX_GEMINI_REQUESTS_PER_PROJECT = 12
+
+
+class _CodeRequestBudgetExceeded(RuntimeError):
+    """Raised when a project has used its bounded Gemini request budget."""
+
 def _extract_python(raw):
     """Extract Python without dropping valid module-level code before imports."""
     value = (raw or "").strip()
@@ -324,6 +331,22 @@ os.getenv("DISCORD_TOKEN").
         + "\nСПЕЦІАЛЬНІ ВИМОГИ:\n" + special_text
     )
     errors = []
+    code_requests_used = 0
+
+    async def bounded_code_request(request_prompt, max_output_tokens, return_metadata):
+        nonlocal code_requests_used
+        if code_requests_used >= MAX_GEMINI_REQUESTS_PER_PROJECT:
+            raise _CodeRequestBudgetExceeded(
+                "Вичерпано загальний ліміт Gemini-запитів для одного проєкту "
+                f"({MAX_GEMINI_REQUESTS_PER_PROJECT}); зупиняю генерацію без публікації."
+            )
+        code_requests_used += 1
+        return await request_code(
+            request_prompt,
+            max_output_tokens=max_output_tokens,
+            return_metadata=return_metadata,
+        )
+
     max_generation_attempts = 10
     for attempt in range(1, max_generation_attempts + 1):
         current_prompt = prompt
@@ -338,8 +361,10 @@ os.getenv("DISCORD_TOKEN").
                 + "\n- ".join(errors[:20])
             )
         try:
-            result = await request_code(current_prompt, max_output_tokens=3000,
-                                        return_metadata=True)
+            result = await bounded_code_request(current_prompt, max_output_tokens=3000,
+                                                return_metadata=True)
+        except _CodeRequestBudgetExceeded:
+            raise
         except Exception as error:
             # Gemini's adapter already performs bounded provider/network retries.
             # Do not retry the same failed API call in this outer generation loop.
@@ -367,11 +392,13 @@ os.getenv("DISCORD_TOKEN").
                 + previous_tail
             )
             try:
-                result = await request_code(
+                result = await bounded_code_request(
                     continuation_prompt,
                     max_output_tokens=2200,
                     return_metadata=True,
                 )
+            except _CodeRequestBudgetExceeded:
+                raise
             except Exception as error:
                 # Gemini's adapter has already exhausted its bounded retries;
                 # do not silently start another full generation loop.
