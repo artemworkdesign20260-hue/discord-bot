@@ -267,5 +267,66 @@ class RenderResponseTests(unittest.TestCase):
             )
 
 
+class RenderReconciliationIdentityTests(unittest.TestCase):
+    def valid_service(self):
+        return {
+            "id": "srv_123",
+            "name": "grox-order-1001-ab12cd",
+            "ownerId": "owner_123",
+            "type": "web_service",
+            "repo": "https://github.com/owner/grox-projects.git",
+            "branch": "generated-projects/order_1001_ab12cd",
+            "rootDir": "generated_projects/order_1001_ab12cd",
+        }
+
+    def test_accepts_exact_service_identity(self):
+        from render_deploy import render_service_matches_request
+        self.assertTrue(render_service_matches_request(
+            self.valid_service(),
+            service_name="grox-order-1001-ab12cd",
+            owner_id="owner_123",
+            repo="owner/grox-projects",
+            branch="generated-projects/order_1001_ab12cd",
+            root_dir="generated_projects/order_1001_ab12cd",
+        ))
+
+    def test_rejects_each_mismatched_identity_field(self):
+        from render_deploy import render_service_matches_request
+        expected = {
+            "service_name": "grox-order-1001-ab12cd",
+            "owner_id": "owner_123",
+            "repo": "owner/grox-projects",
+            "branch": "generated-projects/order_1001_ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+        }
+        mutations = {
+            "name": "grox-order-1001-wrong1",
+            "ownerId": "owner_other",
+            "type": "static_site",
+            "repo": "https://github.com/owner/other-repo.git",
+            "branch": "main",
+            "rootDir": "generated_projects/other",
+            "id": None,
+        }
+        for field, value in mutations.items():
+            with self.subTest(field=field):
+                service = self.valid_service()
+                service[field] = value
+                self.assertFalse(render_service_matches_request(service, **expected))
+
+    def test_accepts_repo_url_without_git_suffix(self):
+        from render_deploy import render_service_matches_request
+        service = self.valid_service()
+        service["repo"] = "https://github.com/owner/grox-projects"
+        self.assertTrue(render_service_matches_request(
+            service,
+            service_name="grox-order-1001-ab12cd",
+            owner_id="owner_123",
+            repo="owner/grox-projects",
+            branch="generated-projects/order_1001_ab12cd",
+            root_dir="generated_projects/order_1001_ab12cd",
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()
