@@ -1,6 +1,6 @@
 import unittest
 
-from dual_brain import parse_review_response
+from dual_brain import parse_review_response, review_generated_project
 
 
 class DualBrainReviewTests(unittest.TestCase):
@@ -30,6 +30,24 @@ class DualBrainReviewTests(unittest.TestCase):
                 '{"approved": true, "issues": ["Still broken"]}'
             )
 
+
+
+
+class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_groq_reviewer_receives_the_technical_plan(self):
+        prompts = []
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return {"content": '{"approved": true, "issues": []}'}
+        result = await review_generated_project(
+            client_task="Create a Discord bot.",
+            files={"main.py": "import discord\\n", "requirements.txt": "discord.py==2.7.1\\n"},
+            bot2=False, special_requirements="",
+            technical_plan='{"summary":"Planned","acceptance_criteria":["/ping works"]}',
+            groq_request=fake_groq,
+        )
+        self.assertTrue(result["approved"])
+        self.assertIn("/ping works", prompts[0])
 
 if __name__ == "__main__":
     unittest.main()
