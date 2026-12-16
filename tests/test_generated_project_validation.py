@@ -753,6 +753,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "exec_fn = locals()['__builtins__']['exec']\n",
             "compile_fn = vars()['__builtins__']['compile']\n",
             "builtins_ns = globals().get('__builtins__')\n",
+            "namespace = globals()\neval_fn = namespace['__builtins__']['eval']\n",
+            "namespace = locals()\nnamespace2 = namespace\nexec_fn = namespace2.get('__builtins__')['exec']\n",
+            "namespace = vars()\nnamespace_copy = namespace.copy()\neval_fn = namespace_copy['__builtins__']['eval']\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
