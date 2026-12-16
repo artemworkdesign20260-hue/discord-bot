@@ -3070,6 +3070,45 @@ def validate_generated_project(
                     if alias.name in dangerous_process_call_names:
                         dangerous_process_aliases.add(alias.asname or alias.name)
 
+        # Track direct and chained aliases of dangerous callables. Without this,
+        # assigning os.system or builtins.exec to another name bypasses Call checks.
+        alias_sources = {
+            **{name: "os" for name in os_aliases},
+            **{name: "builtins" for name in builtins_aliases},
+        }
+        changed = True
+        while changed:
+            changed = False
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = node.value
+                if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+                    source = value.value.id
+                    if source in os_aliases and value.attr in dangerous_os_functions:
+                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in dangerous_os_aliases:
+                                dangerous_os_aliases.add(target.id)
+                                changed = True
+                    elif source in builtins_aliases and value.attr in dangerous_builtin_functions:
+                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in dangerous_builtin_aliases:
+                                dangerous_builtin_aliases.add(target.id)
+                                changed = True
+                elif isinstance(value, ast.Name):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if not isinstance(target, ast.Name):
+                            continue
+                        if value.id in dangerous_os_aliases and target.id not in dangerous_os_aliases:
+                            dangerous_os_aliases.add(target.id)
+                            changed = True
+                        if value.id in dangerous_builtin_aliases and target.id not in dangerous_builtin_aliases:
+                            dangerous_builtin_aliases.add(target.id)
+                            changed = True
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and node.id == "__builtins__":
                 errors.append(
