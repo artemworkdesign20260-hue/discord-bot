@@ -191,6 +191,22 @@ def normalize_render_service_response(data, service_name: str) -> dict:
 
 
 
+def render_recovery_identity_from_order(payload: dict) -> dict | None:
+    """Return persisted Render identity only when all required fields are present."""
+    if not isinstance(payload, dict):
+        return None
+    service_name = payload.get("render_service_name")
+    root_dir = payload.get("project_repo_path")
+    branch = payload.get("project_branch")
+    if not all(isinstance(value, str) and value.strip() for value in (service_name, root_dir, branch)):
+        return None
+    return {
+        "service_name": service_name,
+        "root_dir": root_dir,
+        "branch": branch,
+    }
+
+
 def render_service_matches_request(
     service: dict,
     *,
