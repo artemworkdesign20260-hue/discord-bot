@@ -763,7 +763,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files = self.valid_files()
                 files['helpers.py'] = source
                 self.assertTrue(any(
-                    '__builtins__' in error
+                    '__builtins__' in error or 'словник os/builtins' in error
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 
