@@ -3152,14 +3152,30 @@ def validate_generated_project(
                     isinstance(function, ast.Name)
                     and function.id == "getattr"
                     and len(node.args) >= 2
-                    and isinstance(node.args[1], ast.Constant)
-                    and isinstance(node.args[1].value, str)
+                    and isinstance(node.args[0], ast.Name)
                     and (
-                        (isinstance(node.args[0], ast.Name) and node.args[0].id in os_aliases and node.args[1].value in dangerous_os_functions)
-                        or (isinstance(node.args[0], ast.Name) and node.args[0].id in builtins_aliases and node.args[1].value in dangerous_builtin_functions)
+                        (
+                            node.args[0].id in os_aliases
+                            and (
+                                not isinstance(node.args[1], ast.Constant)
+                                or not isinstance(node.args[1].value, str)
+                                or node.args[1].value in dangerous_os_functions
+                            )
+                        )
+                        or (
+                            node.args[0].id in builtins_aliases
+                            and (
+                                not isinstance(node.args[1], ast.Constant)
+                                or not isinstance(node.args[1].value, str)
+                                or node.args[1].value in dangerous_builtin_functions
+                            )
+                        )
                     )
                 ):
-                    errors.append(f"У {filename} заборонено обходити перевірки небезпечних функцій через getattr().")
+                    errors.append(
+                        f"У {filename} заборонено обходити перевірки небезпечних функцій "
+                        "через getattr() з небезпечним або динамічним ім'ям."
+                    )
                 if (
                     isinstance(function, ast.Attribute)
                     and function.attr in dangerous_process_call_names
