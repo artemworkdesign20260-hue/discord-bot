@@ -12,6 +12,11 @@ class AsyncLock:
         return False
 
 
+class FakeThread:
+    async def send(self, message):
+        return None
+
+
 class FakeSession:
     async def __aenter__(self):
         return self
@@ -152,7 +157,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
     async def run_build(self, **kwargs):
         state = {"events": [], "notifications": []}
         function = load_build_function(state, **kwargs)
-        result = await function(self.make_order(), object())
+        result = await function(self.make_order(), FakeThread())
         return result, state
 
     async def test_happy_path_orders_generation_publish_persist_deploy_and_readiness(self):
@@ -190,7 +195,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         )
 
         with self.assertRaises(FakeCreationError):
-            await function(self.make_order(), object())
+            await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
         self.assertNotIn("release_token", names)
