@@ -42,7 +42,7 @@ class FakeCreationError(Exception):
 
 def load_build_function(state, *, readiness=True, publish_error=None,
                         render_error=None, persist_error_on_call=None,
-                        generated_groq_key=None, request_token_value="separate-discord-token")
+                        generated_groq_key=None, request_token_value="separate-discord-token"):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
