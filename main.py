@@ -3010,6 +3010,10 @@ def validate_generated_project(
                         dangerous_process_aliases.add(alias.asname or alias.name)
 
         for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "__builtins__":
+                errors.append(
+                    f"У {filename} заборонено пряме звернення до __builtins__."
+                )
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
                 if "subprocess" in modules:
