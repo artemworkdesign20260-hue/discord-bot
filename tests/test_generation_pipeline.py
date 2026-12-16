@@ -75,6 +75,8 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         files, events, prompts = await self._run_pipeline([
             '{"approved": false, "issues": ["Add a required permission check."]}',
             '{"approved": true, "issues": []}',
+            '{"approved": true, "issues": []}',
+            '{"approved": true, "issues": []}',
         ])
         self.assertEqual(
             events,
