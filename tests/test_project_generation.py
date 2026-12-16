@@ -327,7 +327,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             events.append("gemini")
             self.assertIn("ПЛАН РЕАЛІЗАЦІЇ, СКЛАДЕНИЙ GROQ", prompt)
             self.assertIn("Build command handler", prompt)
-            return {"content": "import discord\\n", "finish_reason": "stop"}
+            return {"content": "import discord", "finish_reason": "stop"}
         async def reviewer(**kwargs):
             events.append("review")
             self.assertIn("Build command handler", kwargs["technical_plan"])
