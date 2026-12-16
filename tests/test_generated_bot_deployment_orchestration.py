@@ -69,9 +69,12 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["notifications"].append(message)
 
     async def save_order(order):
+        state["save_calls"] = state.get("save_calls", 0) + 1
         state["events"].append(("save", order.project_repo_path,
                                 order.render_service_name,
                                 order.render_service_id))
+        if state["save_calls"] == persist_error_on_call:
+            raise RuntimeError("Neon persistence unavailable")
 
     async def generate(_task):
         state["events"].append(("generate",))
@@ -187,6 +190,32 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertFalse(result)
         self.assertEqual(state["events"][-1][0], "readiness")
         self.assertTrue(any("save" == event[0] for event in state["events"]))
+
+    async def test_neon_failure_before_render_never_creates_service_and_releases_token(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, persist_error_on_call=1)
+
+        with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
+            await function(self.make_order(), FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("publish", names)
+        self.assertNotIn("deploy", names)
+        self.assertIn("release_token", names)
+        self.assertNotIn("readiness", names)
+
+    async def test_neon_failure_after_render_preserves_token_and_skips_readiness(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, persist_error_on_call=2)
+
+        with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
+            await function(self.make_order(), FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("deploy", names)
+        self.assertNotIn("readiness", names)
+        self.assertNotIn("release_token", names)
+        self.assertEqual(names.count("save"), 2)
 
     async def test_ambiguous_render_create_failure_retains_token_reservation(self):
         state = {"events": [], "notifications": []}
