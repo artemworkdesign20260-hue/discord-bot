@@ -191,6 +191,26 @@ def normalize_render_service_response(data, service_name: str) -> dict:
 
 
 
+def select_render_service_candidate(listed, service_name: str) -> dict | None:
+    """Select exactly one service with the requested name from Render's list response."""
+    if not isinstance(listed, list):
+        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+
+    matches = []
+    for item in listed:
+        if not isinstance(item, dict):
+            continue
+        candidate = item.get("service", item)
+        if isinstance(candidate, dict) and candidate.get("name") == service_name:
+            matches.append(candidate)
+
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise RuntimeError("Render reconciliation found multiple services with the same exact name.")
+    return matches[0]
+
+
 def render_recovery_payload_updates(service_id: str, service_url: str | None) -> dict:
     """Build only valid recovery fields; never pass SQL NULL into jsonb_set."""
     if not isinstance(service_id, str) or not service_id.strip():
