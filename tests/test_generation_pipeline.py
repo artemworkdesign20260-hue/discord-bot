@@ -99,7 +99,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         async def gemini_request(prompt, max_output_tokens, return_metadata):
             gemini_prompts.append(prompt)
-            return {"content": "import discord\\n", "finish_reason": "STOP"}
+            return {"content": "import discord\n", "finish_reason": "STOP"}
 
         def validator(files, bot2, require_discord):
             validation_calls.append(files["main.py"])
