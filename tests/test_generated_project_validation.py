@@ -749,10 +749,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_builtins_namespace_via_globals_locals_and_vars(self):
         for source in (
-            "eval_fn = globals()['__builtins__']['eval']\\n",
-            "exec_fn = locals()['__builtins__']['exec']\\n",
-            "compile_fn = vars()['__builtins__']['compile']\\n",
-            "builtins_ns = globals().get('__builtins__')\\n",
+            "eval_fn = globals()['__builtins__']['eval']\n",
+            "exec_fn = locals()['__builtins__']['exec']\n",
+            "compile_fn = vars()['__builtins__']['compile']\n",
+            "builtins_ns = globals().get('__builtins__')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
@@ -992,12 +992,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     
     def test_rejects_hardcoded_google_api_key_pattern(self):
         files = self.valid_files()
-        files["helpers.py"] = 'GOOGLE_API_KEY = "AIzaSyDUMMY0123456789abcdefghijkLMNOPQrstuv"\\n'
+        files["helpers.py"] = 'GOOGLE_API_KEY = "AIzaSyDUMMY0123456789abcdefghijkLMNOPQrstuv"\n'
         self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_hardcoded_huggingface_token_pattern(self):
         files = self.valid_files()
-        files["helpers.py"] = 'HF_TOKEN = "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"\\n'
+        files["helpers.py"] = 'HF_TOKEN = "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"\n'
         self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
 if __name__ == "__main__":
