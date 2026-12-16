@@ -191,6 +191,77 @@ def normalize_render_service_response(data, service_name: str) -> dict:
 
 
 
+def select_render_service_candidate(listed, service_name: str) -> dict | None:
+    """Select exactly one service with the requested name from Render's list response."""
+    if not isinstance(listed, list):
+        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+
+    matches = []
+    for item in listed:
+        if not isinstance(item, dict):
+            continue
+        candidate = item.get("service", item)
+        if isinstance(candidate, dict) and candidate.get("name") == service_name:
+            matches.append(candidate)
+
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise RuntimeError("Render reconciliation found multiple services with the same exact name.")
+    return matches[0]
+
+
+def render_recovery_payload_updates(service_id: str, service_url: str | None) -> dict:
+    """Build only valid recovery fields; never pass SQL NULL into jsonb_set."""
+    if not isinstance(service_id, str) or not service_id.strip():
+        raise ValueError("A recovered Render service ID is required.")
+    updates = {"render_service_id": service_id.strip()}
+    if isinstance(service_url, str) and service_url.strip():
+        updates["deployment_url"] = service_url.strip().rstrip("/")
+    return updates
+
+
+def render_owner_id_from_response(data) -> str | None:
+    """Select the same first Render workspace for creation and recovery."""
+    if isinstance(data, list):
+        owners = data
+    elif isinstance(data, dict):
+        owners = data.get("owners") or data.get("items") or []
+    else:
+        owners = []
+
+    if not owners or not isinstance(owners[0], dict):
+        return None
+
+    first_owner = owners[0]
+    nested_owner = first_owner.get("owner")
+    owner_id = (
+        nested_owner.get("id")
+        if isinstance(nested_owner, dict)
+        else None
+    ) or first_owner.get("id")
+
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        return None
+    return owner_id.strip()
+
+
+def render_recovery_identity_from_order(payload: dict) -> dict | None:
+    """Return persisted Render identity only when all required fields are present."""
+    if not isinstance(payload, dict):
+        return None
+    service_name = payload.get("render_service_name")
+    root_dir = payload.get("project_repo_path")
+    branch = payload.get("project_branch")
+    if not all(isinstance(value, str) and value.strip() for value in (service_name, root_dir, branch)):
+        return None
+    return {
+        "service_name": service_name,
+        "root_dir": root_dir,
+        "branch": branch,
+    }
+
+
 def render_service_matches_request(
     service: dict,
     *,

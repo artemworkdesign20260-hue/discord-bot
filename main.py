@@ -20,7 +20,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -389,6 +389,121 @@ async def initialize_database():
     print(
         f"[DATABASE] Neon connected; found {restored} saved order(s); "
         f"marked {interrupted} interrupted order(s)."
+    )
+
+    try:
+        await recover_unlinked_render_services()
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        print(
+            f"[RENDER RECOVERY] Startup reconciliation unavailable "
+            f"({type(error).__name__}); Grox will continue without creating services."
+        )
+
+
+async def recover_unlinked_render_services():
+    """Link already-created Render services to orders after a lost Neon write."""
+    if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
+        return
+
+    async with db_pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT order_id, payload
+            FROM grox_orders
+            WHERE COALESCE(payload->>'render_service_name', '') <> ''
+              AND COALESCE(payload->>'render_service_id', '') = ''
+              AND COALESCE(payload->>'project_repo_path', '') <> ''
+              AND COALESCE(payload->>'project_branch', '') <> ''
+            ORDER BY updated_at DESC
+            LIMIT 100
+            """
+        )
+
+    if not rows:
+        return
+
+    headers = {
+        "Authorization": f"Bearer {RENDER_API_KEY}",
+        "Accept": "application/json",
+    }
+    api_url = "https://api.render.com/v1"
+    repo = validate_github_repo(GITHUB_REPO)
+    timeout = aiohttp.ClientTimeout(total=30)
+    recovered_count = 0
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(f"{api_url}/owners", headers=headers) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Render owner lookup returned HTTP {response.status}.")
+            owners_body = await response.text()
+
+        try:
+            owners_data = json.loads(owners_body)
+        except json.JSONDecodeError as error:
+            raise RuntimeError("Render owner lookup returned invalid JSON.") from error
+
+        owner_id = render_owner_id_from_response(owners_data)
+        if owner_id is None:
+            raise RuntimeError("Render owner lookup returned no usable workspace ID.")
+
+        for row in rows:
+            payload = row["payload"]
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+
+            identity = render_recovery_identity_from_order(payload)
+            if identity is None:
+                continue
+
+            try:
+                recovered = await reconcile_render_service(
+                    session,
+                    api_url,
+                    headers,
+                    service_name=identity["service_name"],
+                    owner_id=owner_id,
+                    repo=repo,
+                    branch=identity["branch"],
+                    root_dir=identity["root_dir"],
+                )
+                if recovered is None:
+                    continue
+
+                async with db_pool.acquire() as connection:
+                    result = await connection.execute(
+                        """
+                        UPDATE grox_orders
+                        SET payload = payload || $2::jsonb,
+                            updated_at = NOW()
+                        WHERE order_id = $1
+                          AND COALESCE(payload->>'render_service_id', '') = ''
+                        """,
+                        row["order_id"],
+                        json.dumps(render_recovery_payload_updates(
+                            recovered["id"], recovered.get("url")
+                        )),
+                    )
+                if result.endswith(" 1"):
+                    recovered_count += 1
+                    print(
+                        f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                print(
+                    f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
+                    f"({type(error).__name__}); no service was created."
+                )
+
+    print(
+        f"[RENDER RECOVERY] Checked {len(rows)} unlinked order(s); "
+        f"recovered {recovered_count}."
     )
 
 
@@ -5065,20 +5180,11 @@ async def reconcile_render_service(
     if not isinstance(listed, list):
         raise RuntimeError("Render reconciliation list returned an unexpected payload.")
 
-    matches = []
-    for item in listed:
-        if not isinstance(item, dict):
-            continue
-        candidate = item.get("service", item)
-        if isinstance(candidate, dict) and candidate.get("name") == service_name:
-            matches.append(candidate)
-
-    if not matches:
+    candidate = select_render_service_candidate(listed, service_name)
+    if candidate is None:
         return None
-    if len(matches) != 1:
-        raise RuntimeError("Render reconciliation found multiple services with the same exact name.")
 
-    service_id = matches[0].get("id")
+    service_id = candidate.get("id")
     if not isinstance(service_id, str) or not service_id.strip():
         raise RuntimeError("Render reconciliation candidate has no service ID.")
 
@@ -5161,29 +5267,10 @@ async def deploy_project_to_render(
                 creation_uncertain=False,
             ) from error
 
-        if isinstance(owners_data, list):
-            owners = owners_data
-        elif isinstance(owners_data, dict):
-            owners = owners_data.get("owners") or owners_data.get("items") or []
-        else:
-            owners = []
-
-        if not owners or not isinstance(owners[0], dict):
+        owner_id = render_owner_id_from_response(owners_data)
+        if owner_id is None:
             raise RenderServiceCreationError(
-                "Render API не повернув коректний список owner; відповідь API приховано.",
-                creation_uncertain=False,
-            )
-
-        first_owner = owners[0]
-        nested_owner = first_owner.get("owner")
-        if isinstance(nested_owner, dict):
-            owner_id = nested_owner.get("id") or first_owner.get("id")
-        else:
-            owner_id = first_owner.get("id")
-
-        if not owner_id:
-            raise RenderServiceCreationError(
-                "Не вдалося визначити ownerId Render.",
+                "Render API не повернув коректний workspace ID; відповідь API приховано.",
                 creation_uncertain=False,
             )
 

@@ -328,5 +328,117 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
         ))
 
 
+class RenderServiceCandidateSelectionTests(unittest.TestCase):
+    def test_selects_single_exact_name_from_wrapped_or_plain_entries(self):
+        from render_deploy import select_render_service_candidate
+        candidate = {"id": "srv_123", "name": "grox-order-1001"}
+        self.assertEqual(select_render_service_candidate([
+            {"service": candidate},
+            {"id": "srv_other", "name": "different-name"},
+        ], "grox-order-1001"), candidate)
+        self.assertEqual(select_render_service_candidate([
+            candidate
+        ], "grox-order-1001"), candidate)
+
+    def test_returns_none_when_no_exact_name_exists(self):
+        from render_deploy import select_render_service_candidate
+        self.assertIsNone(select_render_service_candidate([
+            {"id": "srv_123", "name": "grox-order-1001-extra"}
+        ], "grox-order-1001"))
+
+    def test_rejects_ambiguous_duplicate_names(self):
+        from render_deploy import select_render_service_candidate
+        with self.assertRaises(RuntimeError):
+            select_render_service_candidate([
+                {"id": "srv_123", "name": "grox-order-1001"},
+                {"service": {"id": "srv_456", "name": "grox-order-1001"}},
+            ], "grox-order-1001")
+
+    def test_rejects_unexpected_list_response(self):
+        from render_deploy import select_render_service_candidate
+        with self.assertRaises(RuntimeError):
+            select_render_service_candidate({"items": []}, "grox-order-1001")
+
+
+class RenderRecoveryPayloadTests(unittest.TestCase):
+    def test_persists_service_id_when_render_url_is_not_available_yet(self):
+        from render_deploy import render_recovery_payload_updates
+        self.assertEqual(render_recovery_payload_updates("srv_123", None), {
+            "render_service_id": "srv_123"
+        })
+        self.assertEqual(render_recovery_payload_updates("srv_123", "  "), {
+            "render_service_id": "srv_123"
+        })
+
+    def test_persists_and_normalizes_available_service_url(self):
+        from render_deploy import render_recovery_payload_updates
+        self.assertEqual(render_recovery_payload_updates(
+            " srv_123 ", " https://example.onrender.com/ "
+        ), {
+            "render_service_id": "srv_123",
+            "deployment_url": "https://example.onrender.com",
+        })
+
+    def test_rejects_missing_service_id(self):
+        from render_deploy import render_recovery_payload_updates
+        for service_id in (None, "", "  "):
+            with self.subTest(service_id=service_id):
+                with self.assertRaises(ValueError):
+                    render_recovery_payload_updates(service_id, None)
+
+
+class RenderOwnerSelectionTests(unittest.TestCase):
+    def test_selects_first_workspace_from_render_list(self):
+        from render_deploy import render_owner_id_from_response
+        self.assertEqual(render_owner_id_from_response([
+            {"id": "owner_primary"},
+            {"id": "owner_secondary"},
+        ]), "owner_primary")
+
+    def test_supports_wrapped_response_and_nested_owner(self):
+        from render_deploy import render_owner_id_from_response
+        self.assertEqual(render_owner_id_from_response({
+            "owners": [{"owner": {"id": "owner_nested"}, "id": "owner_wrapper"}]
+        }), "owner_nested")
+        self.assertEqual(render_owner_id_from_response({
+            "items": [{"id": "owner_items"}]
+        }), "owner_items")
+
+    def test_rejects_missing_or_malformed_workspace(self):
+        from render_deploy import render_owner_id_from_response
+        for data in (None, {}, {"owners": []}, [{"id": " "}], [{"owner": {}}]):
+            with self.subTest(data=data):
+                self.assertIsNone(render_owner_id_from_response(data))
+
+
+class RenderRecoveryIdentityTests(unittest.TestCase):
+    def test_extracts_complete_persisted_identity(self):
+        from render_deploy import render_recovery_identity_from_order
+        payload = {
+            "render_service_name": "grox-order-1001-ab12cd",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }
+        self.assertEqual(render_recovery_identity_from_order(payload), {
+            "service_name": "grox-order-1001-ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+            "branch": "generated-projects/order_1001_ab12cd",
+        })
+
+    def test_ignores_legacy_or_incomplete_order_payloads(self):
+        from render_deploy import render_recovery_identity_from_order
+        self.assertIsNone(render_recovery_identity_from_order({}))
+        self.assertIsNone(render_recovery_identity_from_order(None))
+        self.assertIsNone(render_recovery_identity_from_order({
+            "render_service_name": "grox-order-1001-ab12cd",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+        }))
+        self.assertIsNone(render_recovery_identity_from_order({
+            "render_service_name": " ",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }))
+
+
 if __name__ == "__main__":
     unittest.main()
