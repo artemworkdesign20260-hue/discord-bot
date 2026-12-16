@@ -3123,6 +3123,10 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
             elif isinstance(node, ast.ImportFrom):
                 module = (node.module or "").split(".", 1)[0]
+                if any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
+                    errors.append(
+                        f"У {filename} заборонено wildcard-імпорт з модуля {module}."
+                    )
                 if module == "subprocess":
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if module == "pickle":
