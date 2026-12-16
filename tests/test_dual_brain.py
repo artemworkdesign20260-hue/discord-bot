@@ -56,6 +56,31 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["approved"])
         self.assertIn("/ping works", prompts[0])
 
+
+    async def test_chunk_review_receives_whole_file_structure_map(self):
+        prompts = []
+        source = "import os\n" + "# filler\n" * 700 + (
+            "def late_helper():\n"
+            "    return os.getenv('SAFE_VALUE')\n"
+        )
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return {"content": '{"approved": true, "issues": []}'}
+
+        result = await review_generated_project(
+            client_task="Create a Discord bot.",
+            files={"main.py": source},
+            bot2=False,
+            special_requirements="",
+            technical_plan="Keep helper functions connected.",
+            groq_request=fake_groq,
+        )
+        self.assertTrue(result["approved"])
+        self.assertGreaterEqual(len(prompts), 2)
+        self.assertIn("late_helper", prompts[0])
+        self.assertIn("СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ", prompts[0])
+
     async def test_empty_negative_review_fails_closed_in_project_review(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {"content": '{"approved": false, "issues": []}'}
