@@ -735,9 +735,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_direct_builtins_namespace_access(self):
         for source in (
-            "result = __builtins__['eval']('1 + 1')\\n",
-            "__builtins__.exec('print(1)')\\n",
-            "getattr(__builtins__, 'exec')('print(1)')\\n",
+            "result = __builtins__['eval']('1 + 1')\n",
+            "__builtins__.exec('print(1)')\n",
+            "getattr(__builtins__, 'exec')('print(1)')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
