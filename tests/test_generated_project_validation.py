@@ -1020,9 +1020,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_aliased_dangerous_callables(self):
         cases = (
-            "import os\\nrun = os.system\\nrun('echo unsafe')\\n",
-            "import os as runtime\\nfirst = runtime.popen\\nsecond = first\\nsecond('echo unsafe')\\n",
-            "import builtins as core\\nexecute = core.exec\\nexecute('print(1)')\\n",
+            "import os\nrun = os.system\nrun('echo unsafe')\n",
+            "import os as runtime\nfirst = runtime.popen\nsecond = first\nsecond('echo unsafe')\n",
+            "import builtins as core\nexecute = core.exec\nexecute('print(1)')\n",
         )
         for source in cases:
             with self.subTest(source=source):
