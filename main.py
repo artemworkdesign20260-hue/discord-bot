@@ -5999,8 +5999,8 @@ async def build_and_deploy_software_bot(
     service_name = f"grox-order-{order.order_id}-{suffix}"
     project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
 
-    # A single Environment variable supplies the token for the current build.
-    # Reserve its fingerprint durably before publishing or deploying anything.
+    # The per-order token was supplied through a private modal and is held only
+    # in memory here. Reserve its fingerprint before publishing or deploying.
     token_reserved, _token_fingerprint = await reserve_generated_discord_token(
         order.order_id, generated_discord_token
     )
@@ -6009,8 +6009,7 @@ async def build_and_deploy_software_bot(
             "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
             "Я зупинив створення до публікації в GitHub і запуску в Render. "
             "Для нового бота потрібен окремий токен його Discord-застосунку. "
-            "Заміни значення `GROX_BUILDER_DISCORD_TOKEN` у Render Environment "
-            "на новий токен і перезапусти Grox. Не надсилай токен у Discord."
+            "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
         )
         return False
 
