@@ -513,6 +513,7 @@ async def recover_unlinked_render_services():
                             payload = payload || $2::jsonb,
                             updated_at = NOW()
                         WHERE order_id = $1
+                          AND status <> 'COMPLETED'
                           AND (
                                 COALESCE(payload->>'render_service_id', '') = ''
                                 OR payload->>'render_service_id' = $3

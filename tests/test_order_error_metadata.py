@@ -72,6 +72,19 @@ class OrderErrorMetadataTests(unittest.TestCase):
         self.assertIn("payload->>'render_service_id' = $3", source)
         self.assertIn("render_recovery_payload_updates(", source)
 
+    def test_startup_recovery_does_not_downgrade_completed_orders(self):
+        recovery = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "recover_unlinked_render_services"
+        )
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        body = ast.get_source_segment(
+            source_path.read_text(encoding="utf-8"),
+            recovery,
+        )
+        self.assertIn("AND status <> 'COMPLETED'", body)
+
     def test_project_pipeline_has_distinct_failure_stages(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         source = source_path.read_text(encoding="utf-8")
