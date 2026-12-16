@@ -209,7 +209,8 @@ def render_service_matches_request(
         actual_repo = actual_repo.rstrip("/").removesuffix(".git")
     expected_repo = expected_repo.rstrip("/").removesuffix(".git")
     return (
-        service.get("id") is not None
+        isinstance(service.get("id"), str)
+        and bool(service.get("id").strip())
         and service.get("name") == service_name
         and service.get("ownerId") == owner_id
         and service.get("type") == "web_service"
