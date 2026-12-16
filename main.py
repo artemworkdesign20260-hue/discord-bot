@@ -3264,11 +3264,13 @@ def validate_generated_project(
                 )
                 dynamic_frame_attrgetter = (
                     (
-                        isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "attrgetter"
-                    ) or (
-                        isinstance(node.func, ast.Name)
-                        and node.func.id in attrgetter_aliases
+                        (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "attrgetter"
+                        ) or (
+                            isinstance(node.func, ast.Name)
+                            and node.func.id in attrgetter_aliases
+                        )
                     )
                     and any(
                         isinstance(argument, ast.Constant)
