@@ -48,7 +48,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
         result = await review_generated_project(
             client_task="Create a Discord bot.",
-            files={"main.py": "import discord\\n", "requirements.txt": "discord.py==2.7.1\\n"},
+            files={"main.py": "import discord\n", "requirements.txt": "discord.py==2.7.1\n"},
             bot2=False, special_requirements="",
             technical_plan='{"summary":"Planned","acceptance_criteria":["/ping works"]}',
             groq_request=fake_groq,
@@ -90,13 +90,13 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         from dual_brain import _python_structure_context
 
         source = (
-            "class Worker:\\n"
-            "    def start(self):\\n"
-            "        return self.prepare()\\n"
-            "    def prepare(self):\\n"
-            "        return self.finish()\\n"
-            "    def finish(self):\\n"
-            "        return True\\n"
+            "class Worker:\n"
+            "    def start(self):\n"
+            "        return self.prepare()\n"
+            "    def prepare(self):\n"
+            "        return self.finish()\n"
+            "    def finish(self):\n"
+            "        return True\n"
         )
         context = _python_structure_context(source)
         self.assertIn("Worker.start -> Worker.prepare", context)
@@ -109,7 +109,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "не надав"):
             await review_generated_project(
                 client_task="Create a Discord bot.",
-                files={"main.py": "import discord\\n"},
+                files={"main.py": "import discord\n"},
                 bot2=False,
                 special_requirements="",
                 groq_request=fake_groq,
