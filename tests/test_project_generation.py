@@ -341,5 +341,41 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(events, ["plan", "gemini", "review"])
 
+    async def test_gemini_request_budget_caps_generation_and_continuations(self):
+        import project_generation
+        original_budget = project_generation.MAX_GEMINI_REQUESTS_PER_PROJECT
+        project_generation.MAX_GEMINI_REQUESTS_PER_PROJECT = 2
+        calls = []
+
+        async def truncated_gemini(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            return {
+                "content": (
+                    "import discord\\n"
+                    "from discord.ext import commands\\n"
+                    "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
+                ),
+                "finish_reason": "length",
+            }
+
+        try:
+            with self.assertRaisesRegex(RuntimeError, "загальний ліміт Gemini-запитів"):
+                await generate_discord_project(
+                    client_task="Створи Discord-бота.",
+                    groq_request=lambda *args, **kwargs: None,
+                    planning_request=_fake_plan,
+                    code_request=truncated_gemini,
+                    review_request=lambda **kwargs: {"approved": True, "issues": []},
+                    validate_project=lambda files, **kwargs: [],
+                    bot2=False,
+                    special_requirements="",
+                    max_task_length=5000,
+                )
+        finally:
+            project_generation.MAX_GEMINI_REQUESTS_PER_PROJECT = original_budget
+
+        self.assertEqual(len(calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
