@@ -1,0 +1,231 @@
+import ast
+import json
+from pathlib import Path
+import unittest
+from urllib.parse import quote
+
+
+class FakeLoop:
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+
+class FakeAsyncio:
+    TimeoutError = TimeoutError
+
+    def __init__(self):
+        self.loop = FakeLoop()
+
+    def get_running_loop(self):
+        return self.loop
+
+    async def sleep(self, seconds):
+        self.loop.now += seconds
+
+
+class FakeResponse:
+    def __init__(self, status=200, payload=None, body=None):
+        self.status = status
+        self.payload = payload
+        self.body = body
+
+    async def json(self, content_type=None):
+        if isinstance(self.payload, Exception):
+            raise self.payload
+        return self.payload
+
+    async def text(self):
+        if self.body is not None:
+            return self.body
+        return json.dumps(self.payload)
+
+
+class FakeRequest:
+    def __init__(self, response):
+        self.response = response
+
+    async def __aenter__(self):
+        return self.response
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        if not self.responses:
+            raise AssertionError("Unexpected HTTP request: " + url)
+        return FakeRequest(self.responses.pop(0))
+
+
+class FakeAiohttp:
+    class ClientError(Exception):
+        pass
+
+    class ClientTimeout:
+        def __init__(self, total=None):
+            self.total = total
+
+    def __init__(self, responses):
+        self.session = FakeSession(responses)
+
+    def ClientSession(self, timeout=None):
+        return self.session
+
+
+def load_readiness_function(responses):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "wait_for_generated_service_ready"
+    )
+    module = ast.Module(
+        body=[ast.ImportFrom(
+            module="__future__",
+            names=[ast.alias(name="annotations")],
+            level=0,
+        ), function],
+        type_ignores=[],
+    )
+    fake_asyncio = FakeAsyncio()
+    fake_aiohttp = FakeAiohttp(responses)
+    notifications = []
+
+    async def notify(_thread, message):
+        notifications.append(message)
+
+    namespace = {
+        "asyncio": fake_asyncio,
+        "aiohttp": fake_aiohttp,
+        "json": json,
+        "quote": quote,
+        "RENDER_API_KEY": "test-render-key",
+        "BOT2_DEPLOY_WAIT_SECONDS": 1,
+        "BOT2_HEALTH_POLL_INTERVAL": 1,
+        "notify_order_progress": notify,
+    }
+    module = ast.fix_missing_locations(module)
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace, fake_aiohttp, notifications
+
+
+def deploy_response(status="live", http_status=200):
+    return FakeResponse(
+        status=http_status,
+        payload=[{"deploy": {"status": status}}],
+    )
+
+
+def health_response(payload, http_status=200):
+    return FakeResponse(status=http_status, payload=payload)
+
+
+class GeneratedRenderReadinessTests(unittest.TestCase):
+    def run_readiness(self, responses):
+        namespace, aiohttp, notifications = load_readiness_function(responses)
+        result = __import__("asyncio").run(
+            namespace["wait_for_generated_service_ready"](
+                "https://generated.example.onrender.com",
+                object(),
+                service_id="srv_test_123",
+                require_discord_ready=True,
+            )
+        )
+        return result, aiohttp.session.calls, notifications
+
+    def test_requires_live_deploy_and_confirmed_discord_gateway(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+        ])
+
+        self.assertTrue(result)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Gateway готовий", notifications[-1])
+
+    def test_live_deploy_with_discord_not_ready_is_not_accepted(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            health_response({
+                "status": "ok",
+                "discord_ready": False,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+        ])
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("ще не готовий", notifications[-1])
+
+    def test_rejects_string_bot_id_even_when_gateway_flag_is_true(self):
+        result, _calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": "123456789012345678",
+                "guild_count": 1,
+            }),
+        ])
+
+        self.assertFalse(result)
+        self.assertIn("коректні bot_id та guild_count", notifications[-1])
+
+    def test_does_not_mark_bot_ready_when_it_is_not_in_a_guild(self):
+        result, _calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 0,
+            }),
+        ])
+
+        self.assertFalse(result)
+        self.assertTrue(any("ще не доданий" in message for message in notifications))
+        self.assertTrue(any("discord.com/oauth2/authorize" in message for message in notifications))
+
+    def test_terminal_render_deploy_failure_stops_before_health_request(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("build_failed"),
+        ])
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("невдалий деплой", notifications[-1])
+
+    def test_rejects_non_json_or_non_ok_health_response(self):
+        result, _calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            FakeResponse(status=200, body="not-json"),
+        ])
+
+        self.assertFalse(result)
+        self.assertIn("ще не готовий", notifications[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()
