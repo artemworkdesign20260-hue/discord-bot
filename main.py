@@ -3157,6 +3157,31 @@ def validate_generated_project(
                             namespace_aliases.add(target.id)
                             changed = True
 
+        frame_introspection_aliases = {"_getframe", "currentframe"}
+        changed = True
+        while changed:
+            changed = False
+            for candidate in ast.walk(tree):
+                if isinstance(candidate, ast.ImportFrom) and candidate.module in {"sys", "inspect"}:
+                    for alias in candidate.names:
+                        if alias.name in {"_getframe", "currentframe"}:
+                            frame_introspection_aliases.add(alias.asname or alias.name)
+                if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    value = candidate.value
+                    is_frame_introspection = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr in {"_getframe", "currentframe"}
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in frame_introspection_aliases
+                    )
+                    if is_frame_introspection:
+                        targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in frame_introspection_aliases:
+                                frame_introspection_aliases.add(target.id)
+                                changed = True
+
         for node in ast.walk(tree):
             # Frame introspection exposes globals/builtins dictionaries without
             # using globals(), locals(), vars(), or module __dict__ directly.
@@ -3166,8 +3191,16 @@ def validate_generated_project(
                 )
             if (
                 isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in {"_getframe", "currentframe"}
+                and (
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr in {"_getframe", "currentframe"}
+                    )
+                    or (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in frame_introspection_aliases
+                    )
+                )
             ):
                 errors.append(
                     f"У {filename} заборонено отримувати frame через introspection API."
