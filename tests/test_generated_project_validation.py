@@ -82,22 +82,6 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
-    def test_rejects_wildcard_imports_from_sensitive_modules(self):
-        for source in (
-            "from os import *\nresult = system('echo unsafe')\n",
-            "from builtins import *\nexec('print(1)')\n",
-            "from importlib import *\nload_module('subprocess')\n",
-            "from subprocess import *\n",
-            "from pickle import *\n",
-        ):
-            with self.subTest(source=source):
-                files = self.valid_files()
-                files["helpers.py"] = source
-                self.assertTrue(any(
-                    "wildcard-імпорт" in error
-                    for error in validate_generated_project(files, require_discord=True)
-                ))
-
 if __name__ == "__main__":
     asyncio.run(main())
 '''
@@ -1017,6 +1001,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["helpers.py"] = 'HF_TOKEN = "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"\\n'
         self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_wildcard_imports_from_sensitive_modules(self):
+        for source in (
+            "from os import *\\nresult = system('echo unsafe')\\n",
+            "from builtins import *\\nexec('print(1)')\\n",
+            "from importlib import *\\nload_module('subprocess')\\n",
+            "from subprocess import *\\n",
+            "from pickle import *\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any(
+                    "wildcard-імпорт" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
 
 if __name__ == "__main__":
     unittest.main()
