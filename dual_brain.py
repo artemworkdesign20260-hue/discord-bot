@@ -31,6 +31,11 @@ def parse_review_response(content: str) -> dict:
     clean_issues = [item.strip()[:500] for item in issues if item.strip()][:20]
     if data["approved"] and clean_issues:
         raise ValueError("Groq reviewer не може схвалити код із невиправленими issues.")
+    if not data["approved"] and not clean_issues:
+        raise ValueError(
+            "Groq reviewer відхилив код, але не надав жодної причини; "
+            "результат не можна трактувати як схвалення."
+        )
     return {"approved": data["approved"], "issues": clean_issues}
 
 
