@@ -1395,11 +1395,12 @@ FINAL_TZ: ...
     max_continuations = 3
     while generation.get("finish_reason") == "length" and continuation_round < max_continuations:
         continuation_round += 1
-        # Reuse only a short task excerpt and the end of the partial answer.
-        # Repeating the entire original prompt here doubled the context and
-        # could exhaust the TPM budget before Groq could continue.
+        # Preserve the complete source conversation: early requirements can
+        # contain commands, permissions, and constraints absent from its tail.
+        # groq_request applies the TPM budget and fails closed if this context
+        # leaves insufficient room for a safe continuation.
         previous_tail = result[-3500:]
-        task_context = conversation[-2000:]
+        task_context = conversation
         continuation_prompt = f"""
 Ти продовжуєш відповідь Grox для цього завдання:
 {task_context}
