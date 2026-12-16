@@ -5956,13 +5956,6 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    generated_discord_token = await request_generated_discord_token(order, thread)
-    if not generated_discord_token:
-        return False
-    if generated_discord_token == DISCORD_TOKEN:
-        await retry_discord_request(thread.send, "🔒 Токен нового бота збігається з токеном самого Grox. Потрібен окремий токен.")
-        return False
-
     await notify_order_progress(thread,
         "🤖 **Генерую програмний проєкт...**\n\n"
         + ("Для Bot 2 застосовую окреме Discord-only технічне завдання та перевірки."
@@ -5991,6 +5984,19 @@ async def build_and_deploy_software_bot(
                 "За потреби налаштуй окремий GROX_BUILDER_GROQ_API_KEY у Render Environment."
             )
             return False
+
+    # Collect the credential only after code generation and its prerequisites
+    # succeed. This minimizes how long the raw token remains in process memory
+    # and avoids asking for a secret when generation cannot proceed.
+    generated_discord_token = await request_generated_discord_token(order, thread)
+    if not generated_discord_token:
+        return False
+    if generated_discord_token == DISCORD_TOKEN:
+        await retry_discord_request(
+            thread.send,
+            "🔒 Токен нового бота збігається з токеном самого Grox. Потрібен окремий токен.",
+        )
+        return False
 
     # Prepare the isolated project branch before reserving a token. A bad
     # branch prefix must never consume a one-time token reservation.

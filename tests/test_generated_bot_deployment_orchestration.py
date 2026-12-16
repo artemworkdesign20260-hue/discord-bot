@@ -42,7 +42,7 @@ class FakeCreationError(Exception):
 
 def load_build_function(state, *, readiness=True, publish_error=None,
                         render_error=None, persist_error_on_call=None,
-                        generated_groq_key=None):
+                        generated_groq_key=None, request_token_value="separate-discord-token"):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -87,7 +87,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def request_token(_order, _thread):
         state["events"].append(("request_token",))
-        return "separate-discord-token"
+        return request_token_value
 
     async def release(_order_id, _token):
         state["events"].append(("release_token",))
@@ -99,6 +99,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         return {"files": 2}
 
     async def deploy(*args, **kwargs):
+        state["render_env"] = kwargs.get("extra_env", {})
         state["events"].append(("deploy",))
         if render_error:
             raise render_error
@@ -175,9 +176,22 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["request_token", "generate", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
+            ["generate", "request_token", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
+        self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
+        self.assertNotIn("DISCORD_TOKEN", state["events"][0])
+        self.assertNotIn("separate-discord-token", repr(state["events"]))
+
+    async def test_missing_token_stops_before_reservation_publish_and_render(self):
+        result, state = await self.run_build(request_token_value=None)
+
+        self.assertFalse(result)
+        names = [event[0] for event in state["events"]]
+        self.assertEqual(names, ["generate", "request_token"])
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("publish", names)
+        self.assertNotIn("reserve_token", names)
 
     async def test_github_publish_failure_never_creates_render_service(self):
         result, state = await self.run_build(
