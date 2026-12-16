@@ -775,7 +775,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import sys\nframe = sys._getframe()\ng = frame.__getattribute__('f_globals')\n",
             "import sys\nframe = sys._getframe()\nfrom operator import attrgetter\ng = attrgetter('f_builtins')(frame)\n",
             "import builtins\nimport sys\nget_frame = builtins.getattr(sys, '_getframe')\nframe = get_frame()\n",
-            "import sys\nframe = sys._getframe()\nget = builtins.getattr\ng = get(frame, 'f_globals')\n",
+            "import builtins\nimport sys\nframe = sys._getframe()\nget = builtins.getattr\ng = get(frame, 'f_globals')\n",
             "import sys\nframe = sys._getframe()\nget_attribute = frame.__getattribute__\ng = get_attribute('f_globals')\n",
             "import os\nmodule_dict = vars(os)\nrun = module_dict['system']\n",
             "import builtins\nv = vars\nmodule_dict = v(builtins)\neval_fn = module_dict['eval']\n",
