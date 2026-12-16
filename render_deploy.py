@@ -191,6 +191,16 @@ def normalize_render_service_response(data, service_name: str) -> dict:
 
 
 
+def render_recovery_payload_updates(service_id: str, service_url: str | None) -> dict:
+    """Build only valid recovery fields; never pass SQL NULL into jsonb_set."""
+    if not isinstance(service_id, str) or not service_id.strip():
+        raise ValueError("A recovered Render service ID is required.")
+    updates = {"render_service_id": service_id.strip()}
+    if isinstance(service_url, str) and service_url.strip():
+        updates["deployment_url"] = service_url.strip().rstrip("/")
+    return updates
+
+
 def render_owner_id_from_response(data) -> str | None:
     """Select the same first Render workspace for creation and recovery."""
     if isinstance(data, list):
