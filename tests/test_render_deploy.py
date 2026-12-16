@@ -364,10 +364,12 @@ class RenderRecoveryPayloadTests(unittest.TestCase):
     def test_persists_service_id_when_render_url_is_not_available_yet(self):
         from render_deploy import render_recovery_payload_updates
         self.assertEqual(render_recovery_payload_updates("srv_123", None), {
-            "render_service_id": "srv_123"
+            "render_service_id": "srv_123",
+            "status": "DEPLOYMENT_RECOVERED",
         })
         self.assertEqual(render_recovery_payload_updates("srv_123", "  "), {
-            "render_service_id": "srv_123"
+            "render_service_id": "srv_123",
+            "status": "DEPLOYMENT_RECOVERED",
         })
 
     def test_persists_and_normalizes_available_service_url(self):
@@ -376,6 +378,7 @@ class RenderRecoveryPayloadTests(unittest.TestCase):
             " srv_123 ", " https://example.onrender.com/ "
         ), {
             "render_service_id": "srv_123",
+            "status": "DEPLOYMENT_RECOVERED",
             "deployment_url": "https://example.onrender.com",
         })
 

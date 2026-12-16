@@ -478,7 +478,8 @@ async def recover_unlinked_render_services():
                     result = await connection.execute(
                         """
                         UPDATE grox_orders
-                        SET payload = payload || $2::jsonb,
+                        SET status = 'DEPLOYMENT_RECOVERED',
+                            payload = payload || $2::jsonb,
                             updated_at = NOW()
                         WHERE order_id = $1
                           AND COALESCE(payload->>'render_service_id', '') = ''

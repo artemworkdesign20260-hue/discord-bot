@@ -215,7 +215,12 @@ def render_recovery_payload_updates(service_id: str, service_url: str | None) ->
     """Build only valid recovery fields; never pass SQL NULL into jsonb_set."""
     if not isinstance(service_id, str) or not service_id.strip():
         raise ValueError("A recovered Render service ID is required.")
-    updates = {"render_service_id": service_id.strip()}
+    # This state means the existing Render service was found and linked,
+    # but its runtime readiness still needs a separate verification step.
+    updates = {
+        "render_service_id": service_id.strip(),
+        "status": "DEPLOYMENT_RECOVERED",
+    }
     if isinstance(service_url, str) and service_url.strip():
         updates["deployment_url"] = service_url.strip().rstrip("/")
     return updates
