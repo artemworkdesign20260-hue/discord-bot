@@ -96,7 +96,8 @@ class OrderErrorMetadataTests(unittest.TestCase):
         )
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         source = ast.get_source_segment(source_path.read_text(encoding="utf-8"), process_order)
-        self.assertIn('order.error_type = "BuildOrDeployReturnedFalse"', source)
+        self.assertIn('order.error_type = order.error_type or "BuildOrDeployReturnedFalse"', source)
+        self.assertIn('order.error_stage = order.error_stage or current_stage', source)
 
 
 if __name__ == "__main__":
