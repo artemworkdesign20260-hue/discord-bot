@@ -5144,32 +5144,7 @@ async def deploy_project_to_render(
                         f"Render owners request failed HTTP {response.status}; response body omitted.",
                         creation_uncertain=False,
                     )
-        except RenderServiceCreationError as error:
-            if error.creation_uncertain:
-                try:
-                    recovered = await reconcile_render_service(
-                        session,
-                        api_url,
-                        headers,
-                        service_name=service_name,
-                        owner_id=owner_id,
-                        repo=repo,
-                        branch=project_branch or GITHUB_BRANCH,
-                        root_dir=root_dir,
-                    )
-                    if recovered is not None:
-                        print(
-                            f"[RENDER RECONCILED] Recovered existing service "
-                            f"{recovered['id']} after an ambiguous create response."
-                        )
-                        return recovered
-                except asyncio.CancelledError:
-                    raise
-                except Exception as reconciliation_error:
-                    print(
-                        f"[RENDER RECONCILIATION UNRESOLVED] "
-                        f"{type(reconciliation_error).__name__}; no second service was created."
-                    )
+        except RenderServiceCreationError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             raise RenderServiceCreationError(
@@ -5248,7 +5223,32 @@ async def deploy_project_to_render(
                         "Render service creation повернув некоректний JSON; відповідь API приховано.",
                         creation_uncertain=True,
                     ) from error
-        except RenderServiceCreationError:
+        except RenderServiceCreationError as error:
+            if error.creation_uncertain:
+                try:
+                    recovered = await reconcile_render_service(
+                        session,
+                        api_url,
+                        headers,
+                        service_name=service_name,
+                        owner_id=owner_id,
+                        repo=repo,
+                        branch=project_branch or GITHUB_BRANCH,
+                        root_dir=root_dir,
+                    )
+                    if recovered is not None:
+                        print(
+                            f"[RENDER RECONCILED] Recovered existing service "
+                            f"{recovered['id']} after an ambiguous create response."
+                        )
+                        return recovered
+                except asyncio.CancelledError:
+                    raise
+                except Exception as reconciliation_error:
+                    print(
+                        f"[RENDER RECONCILIATION UNRESOLVED] "
+                        f"{type(reconciliation_error).__name__}; no second service was created."
+                    )
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             # The request may have reached Render even if the client did not
