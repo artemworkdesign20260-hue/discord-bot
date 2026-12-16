@@ -1,0 +1,217 @@
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+
+class AsyncLock:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeThread:
+    async def send(self, message):
+        return None
+
+
+class FakeSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeAiohttp:
+    class ClientTimeout:
+        def __init__(self, total=None):
+            self.total = total
+
+    def ClientSession(self, timeout=None):
+        return FakeSession()
+
+
+class FakeCreationError(Exception):
+    def __init__(self, message, creation_uncertain=False):
+        super().__init__(message)
+        self.creation_uncertain = creation_uncertain
+
+
+def load_build_function(state, *, readiness=True, publish_error=None,
+                        render_error=None, generated_groq_key=None):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "build_and_deploy_software_bot"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+    module = ast.fix_missing_locations(module)
+
+    async def notify(_thread, message):
+        state["notifications"].append(message)
+
+    async def retry_send(target, message):
+        state["notifications"].append(message)
+
+    async def save_order(order):
+        state["events"].append(("save", order.project_repo_path,
+                                order.render_service_name,
+                                order.render_service_id))
+
+    async def generate(_task):
+        state["events"].append(("generate",))
+        return {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
+
+    async def reserve(_order_id, _token):
+        state["events"].append(("reserve_token",))
+        return True, "fingerprint"
+
+    async def release(_order_id, _token):
+        state["events"].append(("release_token",))
+
+    async def publish(*args, **kwargs):
+        state["events"].append(("publish",))
+        if publish_error:
+            raise publish_error
+        return {"files": 2}
+
+    async def deploy(*args, **kwargs):
+        state["events"].append(("deploy",))
+        if render_error:
+            raise render_error
+        return {"id": "srv-generated-test", "url": "https://generated.example"}
+
+    async def wait_ready(*args, **kwargs):
+        state["events"].append(("readiness", kwargs))
+        return readiness
+
+    namespace = {
+        "uuid": __import__("uuid"),
+        "os": __import__("os"),
+        "aiohttp": FakeAiohttp(),
+        "GITHUB_TOKEN": "test-github-token",
+        "GITHUB_REPO": "owner/projects",
+        "GITHUB_BRANCH": "main",
+        "GROX_PROJECTS_BRANCH": "generated-projects",
+        "GITHUB_API_URL": "https://api.github.com",
+        "GITHUB_WRITE_LOCK": AsyncLock(),
+        "RENDER_API_KEY": "test-render-key",
+        "GROX_OWNER_ID": 999,
+        "BOT2_DATABASE_URL": None,
+        "BOT2_MIN_GUILD_MEMBERS": 500,
+        "GENERATED_DISCORD_TOKEN": "separate-discord-token",
+        "DISCORD_TOKEN": "grox-token",
+        "GROX_BUILDER_GROQ_API_KEY": generated_groq_key,
+        "RenderServiceCreationError": FakeCreationError,
+        "notify_order_progress": notify,
+        "retry_discord_request": retry_send,
+        "save_order": save_order,
+        "generate_software_project": generate,
+        "reserve_generated_discord_token": reserve,
+        "release_generated_discord_token": release,
+        "publish_files_atomically": publish,
+        "deploy_project_to_render": deploy,
+        "wait_for_generated_service_ready": wait_ready,
+        "requires_groq_api_key": lambda _files: False,
+        "validate_github_repo": lambda _repo: "owner/projects",
+        "generated_project_branch": lambda _root, _prefix: "generated-projects/order_test",
+        "is_bot2_project": lambda _task: False,
+        "detect_bot_platform": lambda _task: "Discord",
+        "validate_bot2_storage": lambda *_args: None,
+        "infer_invite_permissions": lambda _files: 68608,
+    }
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["build_and_deploy_software_bot"]
+
+
+class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase):
+    def make_order(self):
+        return SimpleNamespace(
+            order_id=2001,
+            client_id=999,
+            task="Create a Discord bot with /ping",
+            project_repo_path=None,
+            project_branch=None,
+            render_service_name=None,
+            render_service_id=None,
+            deployment_url=None,
+            error_type=None,
+            error_stage=None,
+        )
+
+    async def run_build(self, **kwargs):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, **kwargs)
+        result = await function(self.make_order(), FakeThread())
+        return result, state
+
+    async def test_happy_path_orders_generation_publish_persist_deploy_and_readiness(self):
+        result, state = await self.run_build()
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertEqual(
+            names,
+            ["generate", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
+        )
+        self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
+
+    async def test_github_publish_failure_never_creates_render_service(self):
+        result, state = await self.run_build(
+            publish_error=RuntimeError("GitHub unavailable")
+        )
+
+        self.assertFalse(result)
+        names = [event[0] for event in state["events"]]
+        self.assertNotIn("deploy", names)
+        self.assertIn("release_token", names)
+
+    async def test_readiness_failure_is_not_reported_as_success(self):
+        result, state = await self.run_build(readiness=False)
+
+        self.assertFalse(result)
+        self.assertEqual(state["events"][-1][0], "readiness")
+        self.assertTrue(any("save" == event[0] for event in state["events"]))
+
+    async def test_ambiguous_render_create_failure_retains_token_reservation(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state, render_error=FakeCreationError("timeout", creation_uncertain=True)
+        )
+
+        with self.assertRaises(FakeCreationError):
+            await function(self.make_order(), FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertNotIn("release_token", names)
+
+    async def test_definitive_render_create_failure_releases_token_reservation(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state, render_error=FakeCreationError("rejected", creation_uncertain=False)
+        )
+
+        with self.assertRaises(FakeCreationError):
+            await function(self.make_order(), object())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("release_token", names)
+
+
+if __name__ == "__main__":
+    unittest.main()
