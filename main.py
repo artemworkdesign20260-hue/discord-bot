@@ -3158,10 +3158,46 @@ def validate_generated_project(
                             changed = True
 
         frame_introspection_aliases = {"_getframe", "currentframe"}
+        dynamic_getattr_aliases = {"getattr"}
+        attrgetter_aliases = {"attrgetter"}
         changed = True
         while changed:
             changed = False
             for candidate in ast.walk(tree):
+                if isinstance(candidate, ast.ImportFrom) and candidate.module == "operator":
+                    for alias in candidate.names:
+                        if alias.name == "attrgetter":
+                            attrgetter_aliases.add(alias.asname or alias.name)
+                if isinstance(candidate, ast.ImportFrom) and candidate.module == "builtins":
+                    for alias in candidate.names:
+                        if alias.name == "getattr":
+                            dynamic_getattr_aliases.add(alias.asname or alias.name)
+                if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    value = candidate.value
+                    is_getattr_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in dynamic_getattr_aliases
+                    ) or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "getattr"
+                    )
+                    is_attrgetter_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in attrgetter_aliases
+                    ) or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "attrgetter"
+                    )
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        if not isinstance(target, ast.Name):
+                            continue
+                        if is_getattr_alias and target.id not in dynamic_getattr_aliases:
+                            dynamic_getattr_aliases.add(target.id)
+                            changed = True
+                        if is_attrgetter_alias and target.id not in attrgetter_aliases:
+                            attrgetter_aliases.add(target.id)
+                            changed = True
                 if isinstance(candidate, ast.ImportFrom) and candidate.module in {"sys", "inspect"}:
                     for alias in candidate.names:
                         if alias.name in {"_getframe", "currentframe"}:
@@ -3205,6 +3241,54 @@ def validate_generated_project(
                 errors.append(
                     f"У {filename} заборонено отримувати frame через introspection API."
                 )
+
+            # Dynamic attribute access must not bypass the frame API checks.
+            if isinstance(node, ast.Call):
+                dynamic_frame_attribute = (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in dynamic_getattr_aliases
+                    and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in {
+                        "_getframe", "currentframe", "f_globals", "f_builtins"
+                    }
+                )
+                dynamic_frame_getattribute = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "__getattribute__"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value in {
+                        "_getframe", "currentframe", "f_globals", "f_builtins"
+                    }
+                )
+                dynamic_frame_attrgetter = (
+                    (
+                        (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "attrgetter"
+                        ) or (
+                            isinstance(node.func, ast.Name)
+                            and node.func.id in attrgetter_aliases
+                        )
+                    )
+                    and any(
+                        isinstance(argument, ast.Constant)
+                        and isinstance(argument.value, str)
+                        and argument.value in {
+                            "_getframe", "currentframe", "f_globals", "f_builtins"
+                        }
+                        for argument in node.args
+                    )
+                )
+                if (
+                    dynamic_frame_attribute
+                    or dynamic_frame_getattribute
+                    or dynamic_frame_attrgetter
+                ):
+                    errors.append(
+                        f"У {filename} заборонено динамічно отримувати frame API або його namespace."
+                    )
 
             # A module's __dict__ exposes dangerous callables without a direct
             # Attribute call or getattr(), e.g. os.__dict__["system"](...).
