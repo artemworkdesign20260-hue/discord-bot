@@ -249,11 +249,11 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             generation_prompts.append(prompt)
             if len(generation_prompts) == 1:
                 return {
-                    "content": "import discord\\nDISCORD_TOKEN = None",
+                    "content": "import discord\nDISCORD_TOKEN = None",
                     "finish_reason": "stop",
                 }
             return {
-                "content": "import discord\\nDISCORD_TOKEN = os.getenv('DISCORD_TOKEN')",
+                "content": "import discord\nDISCORD_TOKEN = os.getenv('DISCORD_TOKEN')",
                 "finish_reason": "stop",
             }
 
