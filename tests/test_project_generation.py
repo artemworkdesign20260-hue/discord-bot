@@ -3,7 +3,7 @@ import unittest
 from project_generation import generate_discord_project, _readme
 
 
-async def _fake_plan(**kwargs):
+async def _fake_plan(*args, **kwargs):
     return (
         '{"summary":"Discord bot","features":["basic bot"],"commands":["/ping"],'
         '"data_and_state":[],"integrations":[],"constraints":["Use DISCORD_TOKEN"],'
@@ -320,7 +320,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_groq_plans_before_gemini_and_plan_is_reviewed(self):
         events = []
         plan = await _fake_plan()
-        async def planner(**kwargs):
+        async def planner(prompt, max_output_tokens, return_metadata):
             events.append("plan")
             return plan
         async def gemini(prompt, max_output_tokens, return_metadata):
