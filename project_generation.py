@@ -410,12 +410,13 @@ os.getenv("DISCORD_TOKEN").
                     f"{code_provider_name} не зміг продовжити обрізаний main.py після "
                     "вбудованих повторних спроб. Проєкт не опубліковано."
                 ) from error
-            continuation = (result.get("content") or "").strip()
-            if not continuation:
+            raw_continuation = result.get("content") or ""
+            if not isinstance(raw_continuation, str) or not raw_continuation.strip():
                 errors = [f"{code_provider_name} не повернув продовження обрізаного main.py."]
                 break
-            # Strip accidental Markdown fences without stripping Python lines.
-            continuation_lines = continuation.splitlines()
+            # Preserve leading spaces: a continuation can begin inside an
+            # indented Python block. Strip only optional Markdown fence lines.
+            continuation_lines = raw_continuation.splitlines()
             if continuation_lines and continuation_lines[0].strip().startswith(chr(96) * 3):
                 continuation_lines = continuation_lines[1:]
             if continuation_lines and continuation_lines[-1].strip() == chr(96) * 3:

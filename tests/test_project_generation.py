@@ -382,5 +382,93 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
 
 
+
+
+    async def test_gemini_multiple_continuations_preserve_leading_indentation(self):
+        responses = [
+            {"content": "import asyncio\nasync def main():", "finish_reason": "length"},
+            {"content": "    print('middle')", "finish_reason": "length"},
+            {"content": "if __name__ == '__main__':\n    asyncio.run(main())", "finish_reason": "stop"},
+        ]
+        prompts = []
+        reviewed = []
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return responses.pop(0)
+
+        async def reviewer(**kwargs):
+            reviewed.append(kwargs["files"]["main.py"])
+            return {"approved": True, "issues": []}
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота з багаточастинною генерацією.",
+            groq_request=lambda *args, **kwargs: None,
+            planning_request=_fake_plan,
+            code_request=fake_gemini,
+            review_request=reviewer,
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+        )
+
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("print('middle')", prompts[2])
+        self.assertIn("\n    print('middle')", files["main.py"])
+        self.assertIn("asyncio.run(main())", files["main.py"])
+        self.assertEqual(len(reviewed), 1)
+
+
+    async def test_repeated_gemini_truncation_never_reaches_validation_or_review(self):
+        import project_generation
+
+        original_budget = project_generation.MAX_GEMINI_REQUESTS_PER_PROJECT
+        project_generation.MAX_GEMINI_REQUESTS_PER_PROJECT = 5
+        calls = []
+        validation_calls = []
+        review_calls = []
+
+        async def always_truncated(prompt, max_output_tokens, return_metadata):
+            calls.append(prompt)
+            return {
+                "content": (
+                    "import asyncio\n"
+                    "import discord\n"
+                    "from discord.ext import commands\n"
+                    "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
+                ),
+                "finish_reason": "length",
+            }
+
+        async def validator(files, **kwargs):
+            validation_calls.append(files)
+            return []
+
+        async def reviewer(**kwargs):
+            review_calls.append(kwargs)
+            return {"approved": True, "issues": []}
+
+        try:
+            with self.assertRaisesRegex(RuntimeError, "загальний ліміт Gemini-запитів"):
+                await generate_discord_project(
+                    client_task="Створи Discord-бота.",
+                    groq_request=lambda *args, **kwargs: None,
+                    planning_request=_fake_plan,
+                    code_request=always_truncated,
+                    review_request=reviewer,
+                    validate_project=validator,
+                    bot2=False,
+                    special_requirements="",
+                    max_task_length=5000,
+                )
+        finally:
+            project_generation.MAX_GEMINI_REQUESTS_PER_PROJECT = original_budget
+
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(validation_calls, [])
+        self.assertEqual(review_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
