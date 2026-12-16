@@ -3158,6 +3158,21 @@ def validate_generated_project(
                             changed = True
 
         for node in ast.walk(tree):
+            # Frame introspection exposes globals/builtins dictionaries without
+            # using globals(), locals(), vars(), or module __dict__ directly.
+            if isinstance(node, ast.Attribute) and node.attr in {"f_globals", "f_builtins"}:
+                errors.append(
+                    f"У {filename} заборонено доступатися до frame.{node.attr}."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"_getframe", "currentframe"}
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати frame через introspection API."
+                )
+
             # A module's __dict__ exposes dangerous callables without a direct
             # Attribute call or getattr(), e.g. os.__dict__["system"](...).
             if (

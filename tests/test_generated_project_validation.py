@@ -743,7 +743,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files = self.valid_files()
                 files['helpers.py'] = source
                 self.assertTrue(any(
-                    '__builtins__' in error or 'словник os/builtins' in error
+                    '__builtins__' in error or 'словник os/builtins' in error or 'frame' in error
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 
@@ -762,6 +762,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "builtins_ns = globals().pop('__builtins__')\n",
             "builtins_ns = getattr(globals(), '__builtins__')\n",
             "import operator\nbuiltins_ns = operator.getitem(globals(), '__builtins__')\n",
+            "import sys\nframe = sys._getframe()\neval_fn = frame.f_builtins['eval']\n",
+            "import sys\nframe = sys._getframe()\ng = frame.f_globals\n",
+            "import inspect\nframe = inspect.currentframe()\nb = frame.f_builtins\n",
+            "import inspect\nframe = inspect.stack()[0].frame\ng = frame.f_globals\n",
             "import os\nmodule_dict = vars(os)\nrun = module_dict['system']\n",
             "import builtins\nv = vars\nmodule_dict = v(builtins)\neval_fn = module_dict['eval']\n",
         ):
@@ -769,7 +773,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files = self.valid_files()
                 files['helpers.py'] = source
                 self.assertTrue(any(
-                    '__builtins__' in error or 'словник os/builtins' in error
+                    '__builtins__' in error or 'словник os/builtins' in error or 'frame' in error
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 
