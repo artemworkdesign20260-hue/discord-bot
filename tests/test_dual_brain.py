@@ -23,22 +23,29 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_review_response('{"issues": []}')
 
-
     def test_rejects_approved_review_with_unresolved_issues(self):
         with self.assertRaises(ValueError):
             parse_review_response(
                 '{"approved": true, "issues": ["Still broken"]}'
             )
 
+    def test_rejects_negative_review_without_explanation(self):
+        with self.assertRaisesRegex(ValueError, "не надав"):
+            parse_review_response('{"approved": false, "issues": []}')
 
+    def test_rejects_negative_review_with_only_blank_issues(self):
+        with self.assertRaisesRegex(ValueError, "не надав"):
+            parse_review_response('{"approved": false, "issues": [" ", ""]}')
 
 
 class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_groq_reviewer_receives_the_technical_plan(self):
         prompts = []
+
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             prompts.append(prompt)
             return {"content": '{"approved": true, "issues": []}'}
+
         result = await review_generated_project(
             client_task="Create a Discord bot.",
             files={"main.py": "import discord\\n", "requirements.txt": "discord.py==2.7.1\\n"},
@@ -48,6 +55,20 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(result["approved"])
         self.assertIn("/ping works", prompts[0])
+
+    async def test_empty_negative_review_fails_closed_in_project_review(self):
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return {"content": '{"approved": false, "issues": []}'}
+
+        with self.assertRaisesRegex(ValueError, "не надав"):
+            await review_generated_project(
+                client_task="Create a Discord bot.",
+                files={"main.py": "import discord\\n"},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
