@@ -328,6 +328,57 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
         ))
 
 
+class RenderRecoveryPayloadTests(unittest.TestCase):
+    def test_persists_service_id_when_render_url_is_not_available_yet(self):
+        from render_deploy import render_recovery_payload_updates
+        self.assertEqual(render_recovery_payload_updates("srv_123", None), {
+            "render_service_id": "srv_123"
+        })
+        self.assertEqual(render_recovery_payload_updates("srv_123", "  "), {
+            "render_service_id": "srv_123"
+        })
+
+    def test_persists_and_normalizes_available_service_url(self):
+        from render_deploy import render_recovery_payload_updates
+        self.assertEqual(render_recovery_payload_updates(
+            " srv_123 ", " https://example.onrender.com/ "
+        ), {
+            "render_service_id": "srv_123",
+            "deployment_url": "https://example.onrender.com",
+        })
+
+    def test_rejects_missing_service_id(self):
+        from render_deploy import render_recovery_payload_updates
+        for service_id in (None, "", "  "):
+            with self.subTest(service_id=service_id):
+                with self.assertRaises(ValueError):
+                    render_recovery_payload_updates(service_id, None)
+
+
+class RenderOwnerSelectionTests(unittest.TestCase):
+    def test_selects_first_workspace_from_render_list(self):
+        from render_deploy import render_owner_id_from_response
+        self.assertEqual(render_owner_id_from_response([
+            {"id": "owner_primary"},
+            {"id": "owner_secondary"},
+        ]), "owner_primary")
+
+    def test_supports_wrapped_response_and_nested_owner(self):
+        from render_deploy import render_owner_id_from_response
+        self.assertEqual(render_owner_id_from_response({
+            "owners": [{"owner": {"id": "owner_nested"}, "id": "owner_wrapper"}]
+        }), "owner_nested")
+        self.assertEqual(render_owner_id_from_response({
+            "items": [{"id": "owner_items"}]
+        }), "owner_items")
+
+    def test_rejects_missing_or_malformed_workspace(self):
+        from render_deploy import render_owner_id_from_response
+        for data in (None, {}, {"owners": []}, [{"id": " "}], [{"owner": {}}]):
+            with self.subTest(data=data):
+                self.assertIsNone(render_owner_id_from_response(data))
+
+
 class RenderRecoveryIdentityTests(unittest.TestCase):
     def test_extracts_complete_persisted_identity(self):
         from render_deploy import render_recovery_identity_from_order
