@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from gemini_provider import generate_gemini_text
+from gemini_provider import _is_transient_error, generate_gemini_text
 
 
 class FakeModels:
@@ -18,6 +18,14 @@ class FakeClient:
 
 
 class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
+    def test_recognizes_standalone_transient_http_status(self):
+        self.assertTrue(_is_transient_error(RuntimeError("HTTP 503 Service Unavailable")))
+
+    def test_does_not_misclassify_larger_numeric_values_as_http_status(self):
+        self.assertFalse(_is_transient_error(RuntimeError("provider reported numeric value 1500")))
+        self.assertFalse(_is_transient_error(RuntimeError("request payload contains 5000 tokens")))
+
+
     async def test_missing_key_fails_closed_without_provider_fallback(self):
         with self.assertRaisesRegex(RuntimeError, "GEMINI_API_KEY"):
             await generate_gemini_text(None, "gemini-3.8-flash", "write code", 100)

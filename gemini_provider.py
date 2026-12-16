@@ -1,6 +1,7 @@
 """Gemini Developer API adapter for Grox code-generation tasks."""
 import asyncio
 import random
+import re
 
 from google.genai import types
 
@@ -9,12 +10,12 @@ _TRANSIENT_MARKERS = (
     "rate limit", "resource exhausted", "unavailable", "temporarily",
     "deadline", "timeout", "overloaded", "service unavailable", "high demand",
 )
+_TRANSIENT_STATUS_PATTERN = re.compile(r"(?<!\d)(?:408|425|429|500|502|503|504)(?!\d)")
 
 
 def _is_transient_error(error: Exception) -> bool:
     message = str(error).lower()
-    status_markers = ("408", "425", "429", "500", "502", "503", "504")
-    return any(code in message for code in status_markers) or any(
+    return bool(_TRANSIENT_STATUS_PATTERN.search(message)) or any(
         marker in message for marker in _TRANSIENT_MARKERS
     ) or isinstance(error, (asyncio.TimeoutError, OSError))
 
