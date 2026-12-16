@@ -3,6 +3,14 @@ import unittest
 from project_generation import generate_discord_project, _readme
 
 
+async def _fake_plan(**kwargs):
+    return (
+        '{"summary":"Discord bot","features":["basic bot"],"commands":["/ping"],'
+        '"data_and_state":[],"integrations":[],"constraints":["Use DISCORD_TOKEN"],'
+        '"implementation_steps":["Build command handler"],'
+        '"acceptance_criteria":["/ping responds"]}'
+    )
+
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     def test_readme_does_not_disclose_the_client_task(self):
         task = "ПРИВАТНЕ_ТЕХНІЧНЕ_ЗАВДАННЯ_" * 100
@@ -52,6 +60,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="x" * 5001,
                 groq_request=fake_groq_request,
+                planning_request=_fake_plan,
                 code_request=fake_groq_request,
                 review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
@@ -72,6 +81,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="x" * 3501,
                 groq_request=fake_groq_request,
+                planning_request=_fake_plan,
                 code_request=fake_groq_request,
                 review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
@@ -92,6 +102,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=failing_groq_request,
+                planning_request=_fake_plan,
                 code_request=failing_groq_request,
                 review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
@@ -122,6 +133,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=failing_continuation,
+                planning_request=_fake_plan,
                 code_request=failing_continuation,
                 review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
@@ -166,6 +178,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         files = await generate_discord_project(
             client_task="Створи простого Discord-бота.",
             groq_request=fake_groq_request,
+            planning_request=_fake_plan,
             code_request=fake_groq_request,
             review_request=fake_groq_review,
             validate_project=lambda files, bot2, require_discord: [],
@@ -194,6 +207,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=fake_groq_request,
+                planning_request=_fake_plan,
                 code_request=None,
                 review_request=lambda **kwargs: {"approved": True, "issues": []},
                 validate_project=lambda files, bot2, require_discord: [],
@@ -212,6 +226,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=lambda *args, **kwargs: None,
+                planning_request=_fake_plan,
                 code_request=fake_gemini,
                 review_request=None,
                 validate_project=lambda files, bot2, require_discord: [],
@@ -241,6 +256,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         files = await generate_discord_project(
             client_task="Створи Discord-бота.",
             groq_request=forbidden_groq_writer,
+            planning_request=_fake_plan,
             code_request=fake_gemini,
             review_request=fake_groq_review,
             validate_project=lambda files, bot2, require_discord: [],
@@ -269,6 +285,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         await generate_discord_project(
             client_task="Створи Discord-бота.",
             groq_request=fake_code,
+            planning_request=_fake_plan,
             code_request=fake_code,
             review_request=fake_review,
             validate_project=lambda files, **kwargs: [],
@@ -289,6 +306,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             await generate_discord_project(
                 client_task="Створи Discord-бота.",
                 groq_request=unused_code,
+                planning_request=_fake_plan,
                 code_request=unused_code,
                 review_request=unused_review,
                 validate_project=lambda files, **kwargs: [],
@@ -298,6 +316,30 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+
+    async def test_groq_plans_before_gemini_and_plan_is_reviewed(self):
+        events = []
+        plan = await _fake_plan()
+        async def planner(**kwargs):
+            events.append("plan")
+            return plan
+        async def gemini(prompt, max_output_tokens, return_metadata):
+            events.append("gemini")
+            self.assertIn("ПЛАН РЕАЛІЗАЦІЇ, СКЛАДЕНИЙ GROQ", prompt)
+            self.assertIn("Build command handler", prompt)
+            return {"content": "import discord\\n", "finish_reason": "stop"}
+        async def reviewer(**kwargs):
+            events.append("review")
+            self.assertIn("Build command handler", kwargs["technical_plan"])
+            return {"approved": True, "issues": []}
+        await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=planner, planning_request=planner,
+            code_request=gemini, review_request=reviewer,
+            validate_project=lambda files, **kwargs: [], bot2=False,
+            special_requirements="", max_task_length=5000,
+        )
+        self.assertEqual(events, ["plan", "gemini", "review"])
 
 if __name__ == "__main__":
     unittest.main()
