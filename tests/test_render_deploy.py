@@ -328,6 +328,38 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
         ))
 
 
+class RenderServiceCandidateSelectionTests(unittest.TestCase):
+    def test_selects_single_exact_name_from_wrapped_or_plain_entries(self):
+        from render_deploy import select_render_service_candidate
+        candidate = {"id": "srv_123", "name": "grox-order-1001"}
+        self.assertEqual(select_render_service_candidate([
+            {"service": candidate},
+            {"id": "srv_other", "name": "different-name"},
+        ], "grox-order-1001"), candidate)
+        self.assertEqual(select_render_service_candidate([
+            candidate
+        ], "grox-order-1001"), candidate)
+
+    def test_returns_none_when_no_exact_name_exists(self):
+        from render_deploy import select_render_service_candidate
+        self.assertIsNone(select_render_service_candidate([
+            {"id": "srv_123", "name": "grox-order-1001-extra"}
+        ], "grox-order-1001"))
+
+    def test_rejects_ambiguous_duplicate_names(self):
+        from render_deploy import select_render_service_candidate
+        with self.assertRaises(RuntimeError):
+            select_render_service_candidate([
+                {"id": "srv_123", "name": "grox-order-1001"},
+                {"service": {"id": "srv_456", "name": "grox-order-1001"}},
+            ], "grox-order-1001")
+
+    def test_rejects_unexpected_list_response(self):
+        from render_deploy import select_render_service_candidate
+        with self.assertRaises(RuntimeError):
+            select_render_service_candidate({"items": []}, "grox-order-1001")
+
+
 class RenderRecoveryPayloadTests(unittest.TestCase):
     def test_persists_service_id_when_render_url_is_not_available_yet(self):
         from render_deploy import render_recovery_payload_updates
