@@ -386,9 +386,9 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gemini_multiple_continuations_accumulate_before_review(self):
         responses = [
-            {"content": "import asyncio\\nasync def main():", "finish_reason": "length"},
+            {"content": "import asyncio\nasync def main():", "finish_reason": "length"},
             {"content": "    print('middle')", "finish_reason": "length"},
-            {"content": "if __name__ == '__main__':\\n    asyncio.run(main())", "finish_reason": "stop"},
+            {"content": "if __name__ == '__main__':\n    asyncio.run(main())", "finish_reason": "stop"},
         ]
         prompts = []
         reviewed = []
@@ -434,9 +434,9 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             calls.append(prompt)
             return {
                 "content": (
-                    "import asyncio\\n"
-                    "import discord\\n"
-                    "from discord.ext import commands\\n"
+                    "import asyncio\n"
+                    "import discord\n"
+                    "from discord.ext import commands\n"
                     "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
                 ),
                 "finish_reason": "length",
