@@ -64,6 +64,30 @@ class OrderErrorMetadataTests(unittest.TestCase):
         self.assertIn('if detect_bot_platform(order.task) != "Discord":', body)
         self.assertIn('order.status = "UNSUPPORTED"', body)
 
+    def test_project_pipeline_has_distinct_failure_stages(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        for stage in (
+            "project_generation",
+            "github_publish",
+            "render_create",
+            "render_readiness",
+            "persist_render_identity",
+        ):
+            with self.subTest(stage=stage):
+                self.assertIn(f'order.error_stage = "{stage}"', source)
+
+    def test_outer_error_handler_preserves_specific_pipeline_stage(self):
+        process_order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = ast.get_source_segment(source_path.read_text(encoding="utf-8"), process_order)
+        self.assertIn("order.error_stage = order.error_stage or current_stage", source)
+        self.assertIn("order.error_type = order.error_type or type(error).__name__", source)
+
     def test_false_build_result_is_not_saved_without_a_reason_code(self):
         process_order = next(
             node for node in self.tree.body
@@ -72,7 +96,8 @@ class OrderErrorMetadataTests(unittest.TestCase):
         )
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         source = ast.get_source_segment(source_path.read_text(encoding="utf-8"), process_order)
-        self.assertIn('order.error_type = "BuildOrDeployReturnedFalse"', source)
+        self.assertIn('order.error_type = order.error_type or "BuildOrDeployReturnedFalse"', source)
+        self.assertIn('order.error_stage = order.error_stage or current_stage', source)
 
 
 if __name__ == "__main__":
