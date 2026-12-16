@@ -55,6 +55,20 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["finish_reason"], "STOP")
         self.assertEqual(result["usage"]["total_token_count"], 15)
 
+
+    async def test_preserves_leading_indentation_for_continuation_metadata(self):
+        continuation = "    await bot.start(token, reconnect=True)\\n"
+        response = SimpleNamespace(
+            text=continuation,
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            usage_metadata=None,
+        )
+        result = await generate_gemini_text(
+            FakeClient(response), "gemini-3.8-flash", "continue code", 100,
+            return_metadata=True,
+        )
+        self.assertEqual(result["content"], continuation)
+
     async def test_marks_truncated_response_for_continuation(self):
         response = SimpleNamespace(
             text="print('partial')",
