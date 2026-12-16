@@ -298,6 +298,7 @@ class Order:
     project_branch: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
+    render_service_name: str | None = None
 
     status: str = "WAITING_TZ"
 
@@ -5482,6 +5483,10 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
+    # Persist this attempt's stable Render identity before the create request. If
+    # Render succeeds but the following Neon write fails, startup recovery can
+    # still locate the exact service without creating a duplicate.
+    order.render_service_name = service_name
     try:
         await save_order(order)
     except Exception:
