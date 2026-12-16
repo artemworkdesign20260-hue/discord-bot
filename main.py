@@ -5483,7 +5483,7 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
-    # Persist the deterministic Render identity before the create request. If
+    # Persist this attempt's stable Render identity before the create request. If
     # Render succeeds but the following Neon write fails, startup recovery can
     # still locate the exact service without creating a duplicate.
     order.render_service_name = service_name
