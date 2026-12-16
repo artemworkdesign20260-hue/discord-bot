@@ -34,6 +34,7 @@ from aiohttp import web
 import discord
 from discord import app_commands
 from discord.ext import commands
+from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
 
 from playwright.async_api import async_playwright
 
@@ -261,7 +262,6 @@ bot = commands.Bot(
 )
 
 
-from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
 pending_discord_token_requests = PendingDiscordTokenRequests()
 application_commands_synced = False
 GENERATED_BOT_TOKEN_WAIT_SECONDS = 600
@@ -289,7 +289,7 @@ class GeneratedDiscordBotTokenModal(discord.ui.Modal, title="Токен ново
         self.order_id = order_id
 
     async def on_submit(self, interaction: discord.Interaction):
-        if str(interaction.user.id) != GROX_OWNER_ID:
+        if interaction.user.id != GROX_OWNER_ID:
             await interaction.response.send_message("🔒 Це приватна дія, доступна лише власнику Grox.", ephemeral=True)
             return
         token = normalize_submitted_token(self.token_input.value)
@@ -315,7 +315,7 @@ class GeneratedDiscordBotTokenModal(discord.ui.Modal, title="Токен ново
 @bot.tree.command(name="provide-bot-token", description="Приватно передати токен Discord-бота для активного замовлення Grox")
 @app_commands.describe(order_id="Номер активного замовлення Grox")
 async def provide_bot_token(interaction: discord.Interaction, order_id: int):
-    if str(interaction.user.id) != GROX_OWNER_ID:
+    if interaction.user.id != GROX_OWNER_ID:
         await interaction.response.send_message("🔒 Ця команда доступна лише власнику Grox.", ephemeral=True)
         return
     if not pending_discord_token_requests.is_pending(order_id):
