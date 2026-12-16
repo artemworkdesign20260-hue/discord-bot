@@ -1018,5 +1018,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 
+    def test_rejects_aliased_dangerous_callables(self):
+        cases = (
+            "import os\nrun = os.system\nrun('echo unsafe')\n",
+            "import os as runtime\nfirst = runtime.popen\nsecond = first\nsecond('echo unsafe')\n",
+            "import builtins as core\nexecute = core.exec\nexecute('print(1)')\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("імпортованої функції запуску процесів" in e or "імпортованої функції виконання коду" in e for e in errors))
+
 if __name__ == "__main__":
     unittest.main()
