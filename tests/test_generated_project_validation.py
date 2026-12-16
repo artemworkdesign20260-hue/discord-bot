@@ -766,6 +766,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import sys\nframe = sys._getframe()\ng = frame.f_globals\n",
             "import inspect\nframe = inspect.currentframe()\nb = frame.f_builtins\n",
             "import inspect\nframe = inspect.stack()[0].frame\ng = frame.f_globals\n",
+            "import sys\nget_frame = sys._getframe\nframe = get_frame()\ng = frame.f_globals\n",
+            "from sys import _getframe as gf\nframe = gf()\nb = frame.f_builtins\n",
+            "import inspect\ncurrent = inspect.currentframe\nframe = current()\ng = frame.f_globals\n",
+            "from inspect import currentframe as cf\nframe = cf()\nb = frame.f_builtins\n",
             "import os\nmodule_dict = vars(os)\nrun = module_dict['system']\n",
             "import builtins\nv = vars\nmodule_dict = v(builtins)\neval_fn = module_dict['eval']\n",
         ):
