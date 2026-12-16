@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from gemini_provider import _is_transient_error, generate_gemini_text
 
@@ -7,9 +8,17 @@ from gemini_provider import _is_transient_error, generate_gemini_text
 class FakeModels:
     def __init__(self, response):
         self.response = response
+        self.calls = 0
 
     async def generate_content(self, **kwargs):
-        return self.response
+        self.calls += 1
+        if isinstance(self.response, list):
+            item = self.response.pop(0)
+        else:
+            item = self.response
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 class FakeClient:
@@ -57,6 +66,62 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
             return_metadata=True,
         )
         self.assertEqual(result["finish_reason"], "length")
+
+    async def test_retries_transient_provider_error_then_succeeds(self):
+        valid = SimpleNamespace(
+            text="print('ok')",
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            usage_metadata=None,
+        )
+        models = FakeModels([RuntimeError("HTTP 503 Service Unavailable"), valid])
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep, \
+             patch("gemini_provider.random.uniform", return_value=0.25):
+            result = await generate_gemini_text(
+                client, "gemini-3.8-flash", "write code", 100, retries=2,
+                return_metadata=True,
+            )
+        self.assertEqual(result["content"], "print('ok')")
+        self.assertEqual(models.calls, 2)
+        sleep.assert_awaited_once()
+
+    async def test_does_not_retry_permanent_provider_error(self):
+        models = FakeModels([RuntimeError("HTTP 401 Unauthorized"), RuntimeError("should not run")])
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            with self.assertRaisesRegex(RuntimeError, "401 Unauthorized"):
+                await generate_gemini_text(
+                    client, "gemini-3.8-flash", "write code", 100, retries=3,
+                )
+        self.assertEqual(models.calls, 1)
+        sleep.assert_not_awaited()
+
+    async def test_rejects_truncated_response_when_metadata_is_not_requested(self):
+        response = SimpleNamespace(
+            text="print('partial')",
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="MAX_TOKENS"))],
+            usage_metadata=None,
+        )
+        models = FakeModels(response)
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            with self.assertRaisesRegex(RuntimeError, "обрізав відповідь"):
+                await generate_gemini_text(
+                    client, "gemini-3.8-flash", "write code", 100, retries=3,
+                )
+        self.assertEqual(models.calls, 1)
+        sleep.assert_not_awaited()
+
+    async def test_rejects_empty_response_without_retry(self):
+        models = FakeModels(SimpleNamespace(text="  ", candidates=[], usage_metadata=None))
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            with self.assertRaisesRegex(RuntimeError, "порожню"):
+                await generate_gemini_text(
+                    client, "gemini-3.8-flash", "write code", 100, retries=3,
+                )
+        self.assertEqual(models.calls, 1)
+        sleep.assert_not_awaited()
 
 
 if __name__ == "__main__":
