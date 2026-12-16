@@ -197,18 +197,43 @@ async def publish_files_atomically(
     # Publish only after the complete commit exists. Existing branches use a
     # non-forced compare-and-swap update; new project branches are created at
     # the finished commit, so no empty/partial branch becomes visible.
-    if branch_exists:
+    ref_write_method = "PATCH" if branch_exists else "POST"
+    ref_write_url = (
+        f"{base_url}/refs/heads/{branch_ref}"
+        if branch_exists else f"{base_url}/refs"
+    )
+    ref_write_payload = (
+        {"sha": new_commit_sha, "force": False}
+        if branch_exists
+        else {"ref": f"refs/heads/{branch}", "sha": new_commit_sha}
+    )
+    try:
         await request_json(
-            "PATCH",
-            f"{base_url}/refs/heads/{branch_ref}",
-            payload={"sha": new_commit_sha, "force": False},
+            ref_write_method,
+            ref_write_url,
+            payload=ref_write_payload,
         )
-    else:
-        await request_json(
-            "POST",
-            f"{base_url}/refs",
-            payload={"ref": f"refs/heads/{branch}", "sha": new_commit_sha},
-        )
+    except Exception as write_error:
+        # A timeout or 5xx can happen after GitHub has already moved/created
+        # the ref. Read it back before reporting failure, so callers do not
+        # mistake a successful publication for a failed one and retry blindly.
+        try:
+            current_ref = await request_json(
+                "GET", f"{base_url}/ref/heads/{branch_ref}"
+            )
+        except Exception as verify_error:
+            raise RuntimeError(
+                "GitHub ref update outcome is uncertain; the branch must be "
+                "checked before retrying. No Render service was created."
+            ) from verify_error
+        current_sha = (current_ref.get("object") or {}).get("sha")
+        if current_sha != new_commit_sha:
+            raise RuntimeError(
+                "GitHub did not confirm the expected project commit at the "
+                "target branch; publication outcome requires inspection. "
+                "No Render service was created."
+            ) from write_error
+
 
     return {
         "commit": new_commit_sha,
