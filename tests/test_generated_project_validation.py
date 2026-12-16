@@ -81,17 +81,6 @@ async def start_health_server():
 async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
-    
-    def test_rejects_hardcoded_google_api_key_pattern(self):
-        files = self.valid_files()
-        files["helpers.py"] = 'GOOGLE_API_KEY = "AIzaSyDUMMY0123456789abcdefghijkLMNOPQrstuv"\\n'
-        self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
-
-    def test_rejects_hardcoded_huggingface_token_pattern(self):
-        files = self.valid_files()
-        files["helpers.py"] = 'HF_TOKEN = "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"\\n'
-        self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
-
 
 if __name__ == "__main__":
     asyncio.run(main())
@@ -970,6 +959,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("bot permission" in error for error in errors))
+
+    
+    def test_rejects_hardcoded_google_api_key_pattern(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'GOOGLE_API_KEY = "AIzaSyDUMMY0123456789abcdefghijkLMNOPQrstuv"\\n'
+        self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_hardcoded_huggingface_token_pattern(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'HF_TOKEN = "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"\\n'
+        self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
 if __name__ == "__main__":
     unittest.main()
