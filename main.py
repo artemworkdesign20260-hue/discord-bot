@@ -427,9 +427,15 @@ async def recover_unlinked_render_services():
             SELECT order_id, payload
             FROM grox_orders
             WHERE COALESCE(payload->>'render_service_name', '') <> ''
-              AND COALESCE(payload->>'render_service_id', '') = ''
               AND COALESCE(payload->>'project_repo_path', '') <> ''
               AND COALESCE(payload->>'project_branch', '') <> ''
+              AND (
+                    COALESCE(payload->>'render_service_id', '') = ''
+                    OR (
+                        status = 'INTERRUPTED'
+                        AND COALESCE(payload->>'render_service_id', '') <> ''
+                    )
+              )
             ORDER BY updated_at DESC
             LIMIT 100
             """
@@ -488,6 +494,17 @@ async def recover_unlinked_render_services():
                 if recovered is None:
                     continue
 
+                persisted_service_id = str(payload.get("render_service_id") or "").strip()
+                recovered_service_id = str(recovered.get("id") or "").strip()
+                if not recovered_service_id:
+                    raise RuntimeError("Render reconciliation returned no service ID.")
+                if persisted_service_id and persisted_service_id != recovered_service_id:
+                    print(
+                        f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
+                        "persisted service ID was not overwritten."
+                    )
+                    continue
+
                 async with db_pool.acquire() as connection:
                     result = await connection.execute(
                         """
@@ -496,12 +513,16 @@ async def recover_unlinked_render_services():
                             payload = payload || $2::jsonb,
                             updated_at = NOW()
                         WHERE order_id = $1
-                          AND COALESCE(payload->>'render_service_id', '') = ''
+                          AND (
+                                COALESCE(payload->>'render_service_id', '') = ''
+                                OR payload->>'render_service_id' = $3
+                          )
                         """,
                         row["order_id"],
                         json.dumps(render_recovery_payload_updates(
-                            recovered["id"], recovered.get("url")
+                            recovered_service_id, recovered.get("url")
                         )),
+                        persisted_service_id,
                     )
                 if result.endswith(" 1"):
                     recovered_count += 1
