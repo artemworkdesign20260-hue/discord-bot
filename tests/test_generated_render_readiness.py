@@ -120,6 +120,7 @@ def load_readiness_function(responses):
         "BOT2_HEALTH_POLL_INTERVAL": 1,
         "notify_order_progress": notify,
     }
+    module = ast.fix_missing_locations(module)
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace, fake_aiohttp, notifications
 
