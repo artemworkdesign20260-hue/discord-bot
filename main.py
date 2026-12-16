@@ -3209,30 +3209,52 @@ def validate_generated_project(
                     errors.append(
                         f"У {filename} заборонено отримувати __builtins__ через globals()/locals()/vars()."
                     )
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                namespace_call = node.func.value
-                is_namespace_mapping = (
-                    (
-                        isinstance(namespace_call, ast.Call)
-                        and isinstance(namespace_call.func, ast.Name)
-                        and namespace_call.func.id in (namespace_function_aliases | vars_aliases)
-                        and not namespace_call.args
-                        and not namespace_call.keywords
+            if isinstance(node, ast.Call):
+                def is_namespace_expression(expression):
+                    return (
+                        (
+                            isinstance(expression, ast.Call)
+                            and isinstance(expression.func, ast.Name)
+                            and expression.func.id in (namespace_function_aliases | vars_aliases)
+                            and not expression.args
+                            and not expression.keywords
+                        )
+                        or (
+                            isinstance(expression, ast.Name)
+                            and expression.id in namespace_aliases
+                        )
                     )
-                    or (
-                        isinstance(namespace_call, ast.Name)
-                        and namespace_call.id in namespace_aliases
-                    )
+
+                has_builtins_key = any(
+                    isinstance(argument, ast.Constant)
+                    and argument.value == "__builtins__"
+                    for argument in node.args
+                )
+                namespace_argument = any(
+                    is_namespace_expression(argument)
+                    for argument in node.args
+                )
+                namespace_receiver = (
+                    isinstance(node.func, ast.Attribute)
+                    and is_namespace_expression(node.func.value)
+                )
+                is_getattr_builtins = (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr"
+                    and len(node.args) >= 2
+                    and is_namespace_expression(node.args[0])
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == "__builtins__"
                 )
                 if (
-                    is_namespace_mapping
-                    and node.func.attr == "get"
-                    and node.args
-                    and isinstance(node.args[0], ast.Constant)
-                    and node.args[0].value == "__builtins__"
+                    is_getattr_builtins
+                    or (
+                        has_builtins_key
+                        and (namespace_argument or namespace_receiver)
+                    )
                 ):
                     errors.append(
-                        f"У {filename} заборонено отримувати __builtins__ через globals().get()."
+                        f"У {filename} заборонено отримувати __builtins__ непрямими викликами namespace."
                     )
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}

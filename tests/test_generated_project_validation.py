@@ -758,6 +758,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "namespace = vars()\nnamespace_copy = namespace.copy()\neval_fn = namespace_copy['__builtins__']['eval']\n",
             "g = globals\nnamespace = g()\neval_fn = namespace['__builtins__']['eval']\n",
             "local_fn = locals\nlocal_alias = local_fn\nnamespace = local_alias()\nexec_fn = namespace.get('__builtins__')['exec']\n",
+            "builtins_ns = globals().__getitem__('__builtins__')\n",
+            "builtins_ns = globals().pop('__builtins__')\n",
+            "builtins_ns = getattr(globals(), '__builtins__')\n",
+            "import operator\nbuiltins_ns = operator.getitem(globals(), '__builtins__')\n",
             "import os\nmodule_dict = vars(os)\nrun = module_dict['system']\n",
             "import builtins\nv = vars\nmodule_dict = v(builtins)\neval_fn = module_dict['eval']\n",
         ):
