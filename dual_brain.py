@@ -1,4 +1,5 @@
 """Groq code-review helpers for the collaborative Groq + Gemini workflow."""
+import ast
 import json
 
 
@@ -59,6 +60,34 @@ def _text_chunks(value: str, chunk_size: int = REVIEW_CHUNK_SIZE,
     return chunks
 
 
+def _python_structure_context(source: str, limit: int = 6000) -> str:
+    """Build a bounded whole-file map so chunk reviews can see cross-chunk symbols."""
+    if not isinstance(source, str) or not source.strip():
+        return ""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return "Структурну карту не вдалося побудувати: синтаксис перевіряється окремо."
+    lines = source.splitlines()
+    entries = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else node.name
+            entries.append(f"рядок {node.lineno}: {header}")
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else ""
+            entries.append(f"рядок {node.lineno}: {header}")
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [target.id for target in targets if isinstance(target, ast.Name)]
+            if names:
+                entries.append(f"рядок {node.lineno}: оголошено {', '.join(names)}")
+    context = "\n".join(entries)
+    if len(context) > limit:
+        context = context[:limit] + "\n[структурну карту скорочено]"
+    return context
+
+
 async def review_generated_project(
     *, client_task: str, files: dict, bot2: bool, special_requirements: str,
     groq_request, technical_plan: str = "",
@@ -78,6 +107,7 @@ async def review_generated_project(
 
     for filename, value in review_targets:
         chunks = _text_chunks(value)
+        structure_context = _python_structure_context(value) if filename.endswith(".py") else ""
         for index, chunk in enumerate(chunks, start=1):
             reviewed_chunks += 1
             prompt = (
@@ -96,6 +126,7 @@ async def review_generated_project(
                 f"BOT2: {bool(bot2)}\n"
                 f"ЧАСТИНА {reviewed_chunks}/{total_chunks}; ФАЙЛ {filename}; "
                 f"ФРАГМЕНТ {index}/{len(chunks)}\n"
+                f"СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ (для зв’язків між фрагментами):\n{structure_context}\n"
                 f"ТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
                 f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}\n"
                 f"ПЛАН РЕАЛІЗАЦІЇ GROQ (перевір відповідність коду):\n{technical_plan}\n"
