@@ -20,7 +20,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -444,21 +444,9 @@ async def recover_unlinked_render_services():
         except json.JSONDecodeError as error:
             raise RuntimeError("Render owner lookup returned invalid JSON.") from error
 
-        if isinstance(owners_data, list):
-            owners = owners_data
-        elif isinstance(owners_data, dict):
-            owners = owners_data.get("owners") or owners_data.get("items") or []
-        else:
-            owners = []
-
-        if not owners or not isinstance(owners[0], dict):
-            raise RuntimeError("Render owner lookup returned no usable workspace.")
-
-        first_owner = owners[0]
-        nested_owner = first_owner.get("owner")
-        owner_id = (nested_owner.get("id") if isinstance(nested_owner, dict) else None) or first_owner.get("id")
-        if not isinstance(owner_id, str) or not owner_id.strip():
-            raise RuntimeError("Render owner lookup returned no workspace ID.")
+        owner_id = render_owner_id_from_response(owners_data)
+        if owner_id is None:
+            raise RuntimeError("Render owner lookup returned no usable workspace ID.")
 
         for row in rows:
             payload = row["payload"]
@@ -5290,29 +5278,10 @@ async def deploy_project_to_render(
                 creation_uncertain=False,
             ) from error
 
-        if isinstance(owners_data, list):
-            owners = owners_data
-        elif isinstance(owners_data, dict):
-            owners = owners_data.get("owners") or owners_data.get("items") or []
-        else:
-            owners = []
-
-        if not owners or not isinstance(owners[0], dict):
+        owner_id = render_owner_id_from_response(owners_data)
+        if owner_id is None:
             raise RenderServiceCreationError(
-                "Render API не повернув коректний список owner; відповідь API приховано.",
-                creation_uncertain=False,
-            )
-
-        first_owner = owners[0]
-        nested_owner = first_owner.get("owner")
-        if isinstance(nested_owner, dict):
-            owner_id = nested_owner.get("id") or first_owner.get("id")
-        else:
-            owner_id = first_owner.get("id")
-
-        if not owner_id:
-            raise RenderServiceCreationError(
-                "Не вдалося визначити ownerId Render.",
+                "Render API не повернув коректний workspace ID; відповідь API приховано.",
                 creation_uncertain=False,
             )
 
