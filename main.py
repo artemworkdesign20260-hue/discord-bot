@@ -3014,6 +3014,44 @@ def validate_generated_project(
                 errors.append(
                     f"У {filename} заборонено пряме звернення до __builtins__."
                 )
+            # Prevent retrieving the builtins namespace indirectly from the
+            # current module/local namespace, which bypasses a Name-only check.
+            if isinstance(node, ast.Subscript):
+                namespace_call = node.value
+                is_namespace_mapping = (
+                    isinstance(namespace_call, ast.Call)
+                    and isinstance(namespace_call.func, ast.Name)
+                    and namespace_call.func.id in {"globals", "locals", "vars"}
+                    and not namespace_call.args
+                    and not namespace_call.keywords
+                )
+                if (
+                    is_namespace_mapping
+                    and isinstance(node.slice, ast.Constant)
+                    and node.slice.value == "__builtins__"
+                ):
+                    errors.append(
+                        f"У {filename} заборонено отримувати __builtins__ через globals()/locals()/vars()."
+                    )
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                namespace_call = node.func.value
+                is_namespace_mapping = (
+                    isinstance(namespace_call, ast.Call)
+                    and isinstance(namespace_call.func, ast.Name)
+                    and namespace_call.func.id in {"globals", "locals", "vars"}
+                    and not namespace_call.args
+                    and not namespace_call.keywords
+                )
+                if (
+                    is_namespace_mapping
+                    and node.func.attr == "get"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "__builtins__"
+                ):
+                    errors.append(
+                        f"У {filename} заборонено отримувати __builtins__ через globals().get()."
+                    )
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
                 if "subprocess" in modules:

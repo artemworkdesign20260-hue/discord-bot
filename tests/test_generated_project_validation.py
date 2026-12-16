@@ -747,6 +747,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 
+    def test_rejects_builtins_namespace_via_globals_locals_and_vars(self):
+        for source in (
+            "eval_fn = globals()['__builtins__']['eval']\n",
+            "exec_fn = locals()['__builtins__']['exec']\n",
+            "compile_fn = vars()['__builtins__']['compile']\n",
+            "builtins_ns = globals().get('__builtins__')\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files['helpers.py'] = source
+                self.assertTrue(any(
+                    '__builtins__' in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_importlib_dynamic_module_loading(self):
         for source in (
             "import importlib\nimportlib.import_module('subprocess')\n",
