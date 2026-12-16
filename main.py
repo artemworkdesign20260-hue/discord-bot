@@ -20,7 +20,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -389,6 +389,135 @@ async def initialize_database():
     print(
         f"[DATABASE] Neon connected; found {restored} saved order(s); "
         f"marked {interrupted} interrupted order(s)."
+    )
+
+    try:
+        await recover_unlinked_render_services()
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        print(
+            f"[RENDER RECOVERY] Startup reconciliation unavailable "
+            f"({type(error).__name__}); Grox will continue without creating services."
+        )
+
+
+async def recover_unlinked_render_services():
+    """Link already-created Render services to orders after a lost Neon write."""
+    if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
+        return
+
+    async with db_pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT order_id, payload
+            FROM grox_orders
+            WHERE COALESCE(payload->>'render_service_name', '') <> ''
+              AND COALESCE(payload->>'render_service_id', '') = ''
+              AND COALESCE(payload->>'project_repo_path', '') <> ''
+              AND COALESCE(payload->>'project_branch', '') <> ''
+            ORDER BY updated_at DESC
+            LIMIT 100
+            """
+        )
+
+    if not rows:
+        return
+
+    headers = {
+        "Authorization": f"Bearer {RENDER_API_KEY}",
+        "Accept": "application/json",
+    }
+    api_url = "https://api.render.com/v1"
+    repo = validate_github_repo(GITHUB_REPO)
+    timeout = aiohttp.ClientTimeout(total=30)
+    recovered_count = 0
+
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(f"{api_url}/owners", headers=headers) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Render owner lookup returned HTTP {response.status}.")
+            owners_body = await response.text()
+
+        try:
+            owners_data = json.loads(owners_body)
+        except json.JSONDecodeError as error:
+            raise RuntimeError("Render owner lookup returned invalid JSON.") from error
+
+        if isinstance(owners_data, list):
+            owners = owners_data
+        elif isinstance(owners_data, dict):
+            owners = owners_data.get("owners") or owners_data.get("items") or []
+        else:
+            owners = []
+
+        if not owners or not isinstance(owners[0], dict):
+            raise RuntimeError("Render owner lookup returned no usable workspace.")
+
+        first_owner = owners[0]
+        nested_owner = first_owner.get("owner")
+        owner_id = (nested_owner.get("id") if isinstance(nested_owner, dict) else None) or first_owner.get("id")
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            raise RuntimeError("Render owner lookup returned no workspace ID.")
+
+        for row in rows:
+            payload = row["payload"]
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+
+            identity = render_recovery_identity_from_order(payload)
+            if identity is None:
+                continue
+
+            try:
+                recovered = await reconcile_render_service(
+                    session,
+                    api_url,
+                    headers,
+                    service_name=identity["service_name"],
+                    owner_id=owner_id,
+                    repo=repo,
+                    branch=identity["branch"],
+                    root_dir=identity["root_dir"],
+                )
+                if recovered is None:
+                    continue
+
+                async with db_pool.acquire() as connection:
+                    result = await connection.execute(
+                        """
+                        UPDATE grox_orders
+                        SET payload = jsonb_set(
+                                jsonb_set(payload, '{render_service_id}', to_jsonb($2::text), true),
+                                '{deployment_url}', to_jsonb($3::text), true
+                            ),
+                            updated_at = NOW()
+                        WHERE order_id = $1
+                          AND COALESCE(payload->>'render_service_id', '') = ''
+                        """,
+                        row["order_id"],
+                        recovered["id"],
+                        recovered["url"],
+                    )
+                if result.endswith(" 1"):
+                    recovered_count += 1
+                    print(
+                        f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                print(
+                    f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
+                    f"({type(error).__name__}); no service was created."
+                )
+
+    print(
+        f"[RENDER RECOVERY] Checked {len(rows)} unlinked order(s); "
+        f"recovered {recovered_count}."
     )
 
 
