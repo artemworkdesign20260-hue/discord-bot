@@ -3109,6 +3109,7 @@ def validate_generated_project(
         # Track aliases of the current namespace mapping. A direct-only
         # check misses: namespace = globals(); namespace["__builtins__"].
         namespace_aliases = set()
+        namespace_function_aliases = {"globals", "locals"}
         vars_aliases = {"vars"}
         changed = True
         while changed:
@@ -3117,6 +3118,12 @@ def validate_generated_project(
                 if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
                     continue
                 value = candidate.value
+                if isinstance(value, ast.Name) and value.id in namespace_function_aliases:
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id not in namespace_function_aliases:
+                            namespace_function_aliases.add(target.id)
+                            changed = True
                 if isinstance(value, ast.Name) and value.id in vars_aliases:
                     targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
                     for target in targets:
@@ -3126,7 +3133,7 @@ def validate_generated_project(
                 is_namespace_source = (
                     isinstance(value, ast.Call)
                     and isinstance(value.func, ast.Name)
-                    and value.func.id in {"globals", "locals", "vars"}
+                    and value.func.id in (namespace_function_aliases | vars_aliases)
                     and not value.args
                     and not value.keywords
                 )
@@ -3185,7 +3192,7 @@ def validate_generated_project(
                     (
                         isinstance(namespace_call, ast.Call)
                         and isinstance(namespace_call.func, ast.Name)
-                        and namespace_call.func.id in {"globals", "locals", "vars"}
+                        and namespace_call.func.id in (namespace_function_aliases | vars_aliases)
                         and not namespace_call.args
                         and not namespace_call.keywords
                     )
@@ -3208,7 +3215,7 @@ def validate_generated_project(
                     (
                         isinstance(namespace_call, ast.Call)
                         and isinstance(namespace_call.func, ast.Name)
-                        and namespace_call.func.id in {"globals", "locals", "vars"}
+                        and namespace_call.func.id in (namespace_function_aliases | vars_aliases)
                         and not namespace_call.args
                         and not namespace_call.keywords
                     )
