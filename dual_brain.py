@@ -98,6 +98,30 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                     entries.append(
                         f"  залежності-виклики {node.name} -> {', '.join(calls[:20])}"
                     )
+            elif isinstance(node, ast.ClassDef):
+                method_names = {
+                    member.name for member in node.body
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+                }
+                for member in node.body:
+                    if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    method_calls = sorted({
+                        item.func.attr for item in ast.walk(member)
+                        if isinstance(item, ast.Call)
+                        and isinstance(item.func, ast.Attribute)
+                        and isinstance(item.func.value, ast.Name)
+                        and item.func.value.id in {"self", "cls"}
+                        and item.func.attr in method_names
+                        and item.func.attr != member.name
+                    })
+                    if method_calls:
+                        entries.append(
+                            f"  залежності-методи {node.name}.{member.name} -> "
+                            + ", ".join(
+                                f"{node.name}.{called}" for called in method_calls[:20]
+                            )
+                        )
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else ""
             entries.append(f"рядок {node.lineno}: {header}")
