@@ -994,13 +994,29 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     
     def test_rejects_hardcoded_google_api_key_pattern(self):
         files = self.valid_files()
-        files["helpers.py"] = 'GOOGLE_API_KEY = "AIzaSyDUMMY0123456789abcdefghijkLMNOPQrstuv"\\n'
+        files["helpers.py"] = 'GOOGLE_API_KEY = "AIzaSyDUMMY0123456789abcdefghijkLMNOPQrstuv"\n'
         self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_hardcoded_huggingface_token_pattern(self):
         files = self.valid_files()
-        files["helpers.py"] = 'HF_TOKEN = "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"\\n'
+        files["helpers.py"] = 'HF_TOKEN = "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"\n'
         self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_wildcard_imports_from_sensitive_modules(self):
+        for source in (
+            "from os import *\nresult = system('echo unsafe')\n",
+            "from builtins import *\nexec('print(1)')\n",
+            "from importlib import *\nload_module('subprocess')\n",
+            "from subprocess import *\n",
+            "from pickle import *\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any(
+                    "wildcard-імпорт" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
 
 if __name__ == "__main__":
     unittest.main()
