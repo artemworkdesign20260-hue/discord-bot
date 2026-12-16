@@ -191,6 +191,35 @@ def normalize_render_service_response(data, service_name: str) -> dict:
 
 
 
+def render_service_matches_request(
+    service: dict,
+    *,
+    service_name: str,
+    owner_id: str,
+    repo: str,
+    branch: str,
+    root_dir: str,
+) -> bool:
+    """Accept a recovered service only when every deployment identity field matches."""
+    if not isinstance(service, dict):
+        return False
+    actual_repo = service.get("repo")
+    expected_repo = f"https://github.com/{repo}"
+    if isinstance(actual_repo, str):
+        actual_repo = actual_repo.rstrip("/").removesuffix(".git")
+    expected_repo = expected_repo.rstrip("/").removesuffix(".git")
+    return (
+        isinstance(service.get("id"), str)
+        and bool(service.get("id").strip())
+        and service.get("name") == service_name
+        and service.get("ownerId") == owner_id
+        and service.get("type") == "web_service"
+        and actual_repo == expected_repo
+        and service.get("branch") == branch
+        and service.get("rootDir") == root_dir
+    )
+
+
 def requires_groq_api_key(files: dict[str, str]) -> bool:
     """Detect actual Python reads of GROQ_API_KEY, not README mentions or comments."""
     import ast

@@ -20,7 +20,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
@@ -5040,6 +5040,68 @@ async def github_upsert_file(
 # RENDER DEPLOY
 # ============================================================
 
+async def reconcile_render_service(
+    session: aiohttp.ClientSession,
+    api_url: str,
+    headers: dict[str, str],
+    *,
+    service_name: str,
+    owner_id: str,
+    repo: str,
+    branch: str,
+    root_dir: str,
+) -> dict | None:
+    """Find one exact Render service after an ambiguous create response; never create."""
+    async with session.get(
+        f"{api_url}/services",
+        headers=headers,
+        params={"name": service_name, "ownerId": owner_id, "limit": 100},
+    ) as response:
+        if response.status != 200:
+            raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
+        listed = await response.json()
+
+    if not isinstance(listed, list):
+        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+
+    matches = []
+    for item in listed:
+        if not isinstance(item, dict):
+            continue
+        candidate = item.get("service", item)
+        if isinstance(candidate, dict) and candidate.get("name") == service_name:
+            matches.append(candidate)
+
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise RuntimeError("Render reconciliation found multiple services with the same exact name.")
+
+    service_id = matches[0].get("id")
+    if not isinstance(service_id, str) or not service_id.strip():
+        raise RuntimeError("Render reconciliation candidate has no service ID.")
+
+    async with session.get(
+        f"{api_url}/services/{quote(service_id, safe='')}",
+        headers=headers,
+    ) as response:
+        if response.status != 200:
+            raise RuntimeError(f"Render reconciliation detail returned HTTP {response.status}.")
+        service = await response.json()
+
+    if not render_service_matches_request(
+        service,
+        service_name=service_name,
+        owner_id=owner_id,
+        repo=repo,
+        branch=branch,
+        root_dir=root_dir,
+    ):
+        raise RuntimeError("Render reconciliation candidate did not match the complete deployment identity.")
+
+    return normalize_render_service_response(service, service_name)
+
+
 async def deploy_project_to_render(
     service_name: str,
     root_dir: str,
@@ -5161,11 +5223,60 @@ async def deploy_project_to_render(
                         "Render service creation повернув некоректний JSON; відповідь API приховано.",
                         creation_uncertain=True,
                     ) from error
-        except RenderServiceCreationError:
+        except RenderServiceCreationError as error:
+            if error.creation_uncertain:
+                try:
+                    recovered = await reconcile_render_service(
+                        session,
+                        api_url,
+                        headers,
+                        service_name=service_name,
+                        owner_id=owner_id,
+                        repo=repo,
+                        branch=project_branch or GITHUB_BRANCH,
+                        root_dir=root_dir,
+                    )
+                    if recovered is not None:
+                        print(
+                            f"[RENDER RECONCILED] Recovered existing service "
+                            f"{recovered['id']} after an ambiguous create response."
+                        )
+                        return recovered
+                except asyncio.CancelledError:
+                    raise
+                except Exception as reconciliation_error:
+                    print(
+                        f"[RENDER RECONCILIATION UNRESOLVED] "
+                        f"{type(reconciliation_error).__name__}; no second service was created."
+                    )
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             # The request may have reached Render even if the client did not
-            # receive its response. Keep the token reserved until reconciled.
+            # receive its response. Try read-only reconciliation before failing.
+            try:
+                recovered = await reconcile_render_service(
+                    session,
+                    api_url,
+                    headers,
+                    service_name=service_name,
+                    owner_id=owner_id,
+                    repo=repo,
+                    branch=project_branch or GITHUB_BRANCH,
+                    root_dir=root_dir,
+                )
+                if recovered is not None:
+                    print(
+                        f"[RENDER RECONCILED] Recovered existing service "
+                        f"{recovered['id']} after a timed-out create request."
+                    )
+                    return recovered
+            except asyncio.CancelledError:
+                raise
+            except Exception as reconciliation_error:
+                print(
+                    f"[RENDER RECONCILIATION UNRESOLVED] "
+                    f"{type(reconciliation_error).__name__}; no second service was created."
+                )
             raise RenderServiceCreationError(
                 "Render service creation request ended without a definitive response.",
                 creation_uncertain=True,
@@ -5175,7 +5286,32 @@ async def deploy_project_to_render(
         return normalize_render_service_response(data, service_name)
     except RuntimeError as error:
         # A successful POST with an unusable response may still have created
-        # a live service; do not release its Discord token automatically.
+        # a live service. Reopen a read-only session and verify its identity.
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as reconciliation_session:
+                recovered = await reconcile_render_service(
+                    reconciliation_session,
+                    api_url,
+                    headers,
+                    service_name=service_name,
+                    owner_id=owner_id,
+                    repo=repo,
+                    branch=project_branch or GITHUB_BRANCH,
+                    root_dir=root_dir,
+                )
+                if recovered is not None:
+                    print(
+                        f"[RENDER RECONCILED] Recovered existing service "
+                        f"{recovered['id']} after an unusable create response."
+                    )
+                    return recovered
+        except asyncio.CancelledError:
+            raise
+        except Exception as reconciliation_error:
+            print(
+                f"[RENDER RECONCILIATION UNRESOLVED] "
+                f"{type(reconciliation_error).__name__}; no second service was created."
+            )
         raise RenderServiceCreationError(
             str(error), creation_uncertain=True
         ) from error
