@@ -3158,10 +3158,46 @@ def validate_generated_project(
                             changed = True
 
         frame_introspection_aliases = {"_getframe", "currentframe"}
+        dynamic_getattr_aliases = {"getattr"}
+        attrgetter_aliases = {"attrgetter"}
         changed = True
         while changed:
             changed = False
             for candidate in ast.walk(tree):
+                if isinstance(candidate, ast.ImportFrom) and candidate.module == "operator":
+                    for alias in candidate.names:
+                        if alias.name == "attrgetter":
+                            attrgetter_aliases.add(alias.asname or alias.name)
+                if isinstance(candidate, ast.ImportFrom) and candidate.module == "builtins":
+                    for alias in candidate.names:
+                        if alias.name == "getattr":
+                            dynamic_getattr_aliases.add(alias.asname or alias.name)
+                if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    value = candidate.value
+                    is_getattr_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in dynamic_getattr_aliases
+                    ) or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "getattr"
+                    )
+                    is_attrgetter_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in attrgetter_aliases
+                    ) or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "attrgetter"
+                    )
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        if not isinstance(target, ast.Name):
+                            continue
+                        if is_getattr_alias and target.id not in dynamic_getattr_aliases:
+                            dynamic_getattr_aliases.add(target.id)
+                            changed = True
+                        if is_attrgetter_alias and target.id not in attrgetter_aliases:
+                            attrgetter_aliases.add(target.id)
+                            changed = True
                 if isinstance(candidate, ast.ImportFrom) and candidate.module in {"sys", "inspect"}:
                     for alias in candidate.names:
                         if alias.name in {"_getframe", "currentframe"}:
@@ -3210,7 +3246,7 @@ def validate_generated_project(
             if isinstance(node, ast.Call):
                 dynamic_frame_attribute = (
                     isinstance(node.func, ast.Name)
-                    and node.func.id == "getattr"
+                    and node.func.id in dynamic_getattr_aliases
                     and len(node.args) >= 2
                     and isinstance(node.args[1], ast.Constant)
                     and node.args[1].value in {
@@ -3227,8 +3263,13 @@ def validate_generated_project(
                     }
                 )
                 dynamic_frame_attrgetter = (
-                    isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "attrgetter"
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "attrgetter"
+                    ) or (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in attrgetter_aliases
+                    )
                     and any(
                         isinstance(argument, ast.Constant)
                         and isinstance(argument.value, str)
