@@ -733,6 +733,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = "import builtins as runtime\nruntime.exec('print(1)')\n"
         self.assertTrue(any("builtins.exec()" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_direct_builtins_namespace_access(self):
+        for source in (
+            "result = __builtins__['eval']('1 + 1')\\n",
+            "__builtins__.exec('print(1)')\\n",
+            "getattr(__builtins__, 'exec')('print(1)')\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files['helpers.py'] = source
+                self.assertTrue(any(
+                    '__builtins__' in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_importlib_dynamic_module_loading(self):
         for source in (
             "import importlib\nimportlib.import_module('subprocess')\n",
