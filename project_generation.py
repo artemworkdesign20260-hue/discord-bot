@@ -380,7 +380,6 @@ os.getenv("DISCORD_TOKEN").
         max_continuations = 4
         while result.get("finish_reason") == "length" and continuation_round < max_continuations:
             continuation_round += 1
-            previous_tail = source[-5000:]
             continuation_prompt = (
                 "Ти продовжуєш генерувати один файл Python main.py для Discord-бота. "
                 "Попередня відповідь була обрізана лімітом токенів. "
@@ -395,8 +394,6 @@ os.getenv("DISCORD_TOKEN").
                 + "\nПОВНИЙ КОД main.py, ЗГЕНЕРОВАНИЙ ДО ЦЬОГО МОМЕНТУ "
                   "(використовуй для контексту; не повторюй його):\n"
                 + source
-                + "\nОСТАННІЙ ФРАГМЕНТ ДЛЯ ТОЧКИ ПРОДОВЖЕННЯ:\n"
-                + previous_tail
             )
             try:
                 result = await bounded_code_request(
