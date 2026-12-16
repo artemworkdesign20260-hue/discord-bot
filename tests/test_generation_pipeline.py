@@ -38,7 +38,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         async def gemini_request(prompt, max_output_tokens, return_metadata):
             events.append("gemini_code")
             gemini_prompts.append(prompt)
-            return {"content": "import discord\\n", "finish_reason": "STOP"}
+            return {"content": "import discord\n", "finish_reason": "STOP"}
 
         async def review_request(**kwargs):
             return await review_generated_project(
@@ -66,7 +66,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["groq_plan", "gemini_code", "groq_review", "groq_review"])
         self.assertEqual(len(prompts), 1)
         self.assertIn("ПЛАН РЕАЛІЗАЦІЇ", prompts[0])
-        self.assertEqual(files["main.py"], "import discord\\n")
+        self.assertEqual(files["main.py"], "import discord\n")
         self.assertIn("discord.py==2.7.1", files["requirements.txt"])
         self.assertIn("README.md", files)
         self.assertIn(".gitignore", files)
