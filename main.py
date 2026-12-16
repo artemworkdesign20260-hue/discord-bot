@@ -5566,7 +5566,12 @@ async def build_and_deploy_software_bot(
     # generate_software_project() already validates the files and raises
     # RuntimeError (with the list of problems) if validation fails, so
     # nothing is published to GitHub in that case.
-    files = await generate_software_project(order.task)
+    try:
+        files = await generate_software_project(order.task)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "project_generation"
+        raise
 
     # A generated bot may use Groq only with a dedicated key. Never reuse
     # Grox's own credential, and check this before reserving tokens or publishing.
@@ -5627,6 +5632,8 @@ async def build_and_deploy_software_bot(
                     base_branch=GITHUB_BRANCH,
                 )
     except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "github_publish"
         print(
             f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
             "project was not sent to Render."
@@ -5660,7 +5667,9 @@ async def build_and_deploy_software_bot(
     order.render_service_name = service_name
     try:
         await save_order(order)
-    except Exception:
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_deployment_identity"
         try:
             await release_generated_discord_token(
                 order.order_id, GENERATED_DISCORD_TOKEN
@@ -5697,6 +5706,8 @@ async def build_and_deploy_software_bot(
             project_branch=project_branch,
         )
     except RenderServiceCreationError as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "render_create"
         if not error.creation_uncertain:
             try:
                 await release_generated_discord_token(
@@ -5716,7 +5727,12 @@ async def build_and_deploy_software_bot(
 
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
-    await save_order(order)
+    try:
+        await save_order(order)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_render_identity"
+        raise
 
     if bot2:
         # Use the same Render deploy-state check as every other generated bot;
@@ -5730,6 +5746,8 @@ async def build_and_deploy_software_bot(
             invite_permissions=infer_invite_permissions(files),
         )
         if not ready:
+            order.error_type = "RenderReadinessFailed"
+            order.error_stage = "render_readiness"
             return False
         await notify_order_progress(
             thread,
@@ -5747,6 +5765,8 @@ async def build_and_deploy_software_bot(
         invite_permissions=infer_invite_permissions(files),
     )
     if not ready:
+        order.error_type = "RenderReadinessFailed"
+        order.error_stage = "render_readiness"
         return False
 
     message = (
@@ -6078,8 +6098,8 @@ async def process_order(
                     order.status = "UNSUPPORTED"
                 else:
                     order.status = "ERROR"
-                    order.error_type = "BuildOrDeployReturnedFalse"
-                    order.error_stage = current_stage
+                    order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
+                    order.error_stage = order.error_stage or current_stage
                 return
 
         # ====================================================
@@ -6164,8 +6184,8 @@ async def process_order(
         }:
             order.status = "ERROR"
         if "order" in locals() and order.status == "ERROR":
-            order.error_type = type(error).__name__
-            order.error_stage = current_stage
+            order.error_type = order.error_type or type(error).__name__
+            order.error_stage = order.error_stage or current_stage
 
         print(
             "========================================"
