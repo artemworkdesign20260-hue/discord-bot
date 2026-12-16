@@ -136,6 +136,12 @@ def _parse_technical_plan(content):
     if not isinstance(content, str) or not content.strip():
         raise ValueError("Groq не повернув технічний план.")
     candidate = content.strip()
+    if candidate.startswith("```"):
+        lines = candidate.splitlines()
+        lines = lines[1:] if lines else []
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        candidate = "\n".join(lines).strip()
     if not candidate.startswith("{"):
         start, end = candidate.find("{"), candidate.rfind("}")
         if start < 0 or end <= start:
@@ -156,7 +162,10 @@ def _parse_technical_plan(content):
         if any(not isinstance(item, str) or not item.strip() or len(item) > 400 for item in values):
             raise ValueError(f"Некоректний пункт технічного плану Groq: {field}.")
         normalized[field] = [item.strip() for item in values]
-    return json.dumps(normalized, ensure_ascii=False, indent=2)
+    serialized = json.dumps(normalized, ensure_ascii=False, indent=2)
+    if len(serialized) > 3500:
+        raise ValueError("Технічний план Groq перевищує безпечний розмір.")
+    return serialized
 
 
 async def _build_technical_plan(client_task, special_requirements, bot2, groq_request):
