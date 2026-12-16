@@ -86,6 +86,22 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("early_entry -> late_helper", prompts[0])
         self.assertIn("СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ", prompts[0])
 
+    async def test_structure_map_includes_calls_between_class_methods(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "class Worker:\\n"
+            "    def start(self):\\n"
+            "        return self.prepare()\\n"
+            "    def prepare(self):\\n"
+            "        return self.finish()\\n"
+            "    def finish(self):\\n"
+            "        return True\\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn("Worker.start -> Worker.prepare", context)
+        self.assertIn("Worker.prepare -> Worker.finish", context)
+
     async def test_empty_negative_review_fails_closed_in_project_review(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {"content": '{"approved": false, "issues": []}'}
