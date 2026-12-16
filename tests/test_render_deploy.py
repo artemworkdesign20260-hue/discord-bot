@@ -328,5 +328,34 @@ class RenderReconciliationIdentityTests(unittest.TestCase):
         ))
 
 
+class RenderRecoveryIdentityTests(unittest.TestCase):
+    def test_extracts_complete_persisted_identity(self):
+        from render_deploy import render_recovery_identity_from_order
+        payload = {
+            "render_service_name": "grox-order-1001-ab12cd",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }
+        self.assertEqual(render_recovery_identity_from_order(payload), {
+            "service_name": "grox-order-1001-ab12cd",
+            "root_dir": "generated_projects/order_1001_ab12cd",
+            "branch": "generated-projects/order_1001_ab12cd",
+        })
+
+    def test_ignores_legacy_or_incomplete_order_payloads(self):
+        from render_deploy import render_recovery_identity_from_order
+        self.assertIsNone(render_recovery_identity_from_order({}))
+        self.assertIsNone(render_recovery_identity_from_order(None))
+        self.assertIsNone(render_recovery_identity_from_order({
+            "render_service_name": "grox-order-1001-ab12cd",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+        }))
+        self.assertIsNone(render_recovery_identity_from_order({
+            "render_service_name": " ",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }))
+
+
 if __name__ == "__main__":
     unittest.main()
