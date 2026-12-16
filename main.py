@@ -3109,6 +3109,7 @@ def validate_generated_project(
         # Track aliases of the current namespace mapping. A direct-only
         # check misses: namespace = globals(); namespace["__builtins__"].
         namespace_aliases = set()
+        vars_aliases = {"vars"}
         changed = True
         while changed:
             changed = False
@@ -3116,6 +3117,12 @@ def validate_generated_project(
                 if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
                     continue
                 value = candidate.value
+                if isinstance(value, ast.Name) and value.id in vars_aliases:
+                    targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id not in vars_aliases:
+                            vars_aliases.add(target.id)
+                            changed = True
                 is_namespace_source = (
                     isinstance(value, ast.Call)
                     and isinstance(value.func, ast.Name)
@@ -3158,6 +3165,17 @@ def validate_generated_project(
             if isinstance(node, ast.Name) and node.id == "__builtins__":
                 errors.append(
                     f"У {filename} заборонено пряме звернення до __builtins__."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in vars_aliases
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in (os_aliases | builtins_aliases)
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати словник os/builtins через vars()."
                 )
             # Prevent retrieving the builtins namespace indirectly from the
             # current module/local namespace, which bypasses a Name-only check.
