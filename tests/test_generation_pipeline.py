@@ -62,6 +62,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_groq_plans_gemini_writes_and_groq_reviews_in_order(self):
         files, events, prompts = await self._run_pipeline([
             '{"approved": true, "issues": []}',
+            '{"approved": true, "issues": []}',
         ])
         self.assertEqual(events, ["groq_plan", "gemini_code", "groq_review", "groq_review"])
         self.assertEqual(len(prompts), 1)
