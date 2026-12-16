@@ -3159,6 +3159,7 @@ def validate_generated_project(
 
         frame_introspection_aliases = {"_getframe", "currentframe"}
         dynamic_getattr_aliases = {"getattr"}
+        getattribute_aliases = set()
         attrgetter_aliases = {"attrgetter"}
         changed = True
         while changed:
@@ -3188,6 +3189,13 @@ def validate_generated_project(
                         isinstance(value, ast.Attribute)
                         and value.attr == "attrgetter"
                     )
+                    is_getattribute_alias = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "__getattribute__"
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in getattribute_aliases
+                    )
                     targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
                     for target in targets:
                         if not isinstance(target, ast.Name):
@@ -3197,6 +3205,9 @@ def validate_generated_project(
                             changed = True
                         if is_attrgetter_alias and target.id not in attrgetter_aliases:
                             attrgetter_aliases.add(target.id)
+                            changed = True
+                        if is_getattribute_alias and target.id not in getattribute_aliases:
+                            getattribute_aliases.add(target.id)
                             changed = True
                 if isinstance(candidate, ast.ImportFrom) and candidate.module in {"sys", "inspect"}:
                     for alias in candidate.names:
@@ -3245,8 +3256,15 @@ def validate_generated_project(
             # Dynamic attribute access must not bypass the frame API checks.
             if isinstance(node, ast.Call):
                 dynamic_frame_attribute = (
-                    isinstance(node.func, ast.Name)
-                    and node.func.id in dynamic_getattr_aliases
+                    (
+                        (
+                            isinstance(node.func, ast.Name)
+                            and node.func.id in dynamic_getattr_aliases
+                        ) or (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "getattr"
+                        )
+                    )
                     and len(node.args) >= 2
                     and isinstance(node.args[1], ast.Constant)
                     and node.args[1].value in {
@@ -3254,14 +3272,16 @@ def validate_generated_project(
                     }
                 )
                 dynamic_frame_getattribute = (
-                    isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "__getattribute__"
-                    and node.args
-                    and isinstance(node.args[0], ast.Constant)
-                    and node.args[0].value in {
-                        "_getframe", "currentframe", "f_globals", "f_builtins"
-                    }
-                )
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "__getattribute__"
+                    ) or (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in getattribute_aliases
+                    )
+                ) and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value in {
+                    "_getframe", "currentframe", "f_globals", "f_builtins"
+                }
                 dynamic_frame_attrgetter = (
                     (
                         (
