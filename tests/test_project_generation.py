@@ -188,6 +188,10 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(len(calls), 2)
+        self.assertIn("Створи простого Discord-бота.", calls[1])
+        self.assertIn("Build command handler", calls[1])
+        self.assertIn("ПОВНИЙ КОД main.py", calls[1])
+        self.assertIn("import os", calls[1])
         self.assertIn("\n@bot.event", files["main.py"])
         self.assertNotIn("\\n@bot.event", files["main.py"])
         self.assertIn(".env\n", files[".gitignore"])
