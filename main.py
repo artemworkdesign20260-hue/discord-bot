@@ -3206,6 +3206,47 @@ def validate_generated_project(
                     f"У {filename} заборонено отримувати frame через introspection API."
                 )
 
+            # Dynamic attribute access must not bypass the frame API checks.
+            if isinstance(node, ast.Call):
+                dynamic_frame_attribute = (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id == "getattr"
+                    and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in {
+                        "_getframe", "currentframe", "f_globals", "f_builtins"
+                    }
+                )
+                dynamic_frame_getattribute = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "__getattribute__"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value in {
+                        "_getframe", "currentframe", "f_globals", "f_builtins"
+                    }
+                )
+                dynamic_frame_attrgetter = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "attrgetter"
+                    and any(
+                        isinstance(argument, ast.Constant)
+                        and isinstance(argument.value, str)
+                        and argument.value in {
+                            "_getframe", "currentframe", "f_globals", "f_builtins"
+                        }
+                        for argument in node.args
+                    )
+                )
+                if (
+                    dynamic_frame_attribute
+                    or dynamic_frame_getattribute
+                    or dynamic_frame_attrgetter
+                ):
+                    errors.append(
+                        f"У {filename} заборонено динамічно отримувати frame API або його namespace."
+                    )
+
             # A module's __dict__ exposes dangerous callables without a direct
             # Attribute call or getattr(), e.g. os.__dict__["system"](...).
             if (
