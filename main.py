@@ -3072,10 +3072,6 @@ def validate_generated_project(
 
         # Track direct and chained aliases of dangerous callables. Without this,
         # assigning os.system or builtins.exec to another name bypasses Call checks.
-        alias_sources = {
-            **{name: "os" for name in os_aliases},
-            **{name: "builtins" for name in builtins_aliases},
-        }
         changed = True
         while changed:
             changed = False
