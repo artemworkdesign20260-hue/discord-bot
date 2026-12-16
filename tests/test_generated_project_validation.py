@@ -774,10 +774,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_dangerous_os_and_builtins_access_through_module_dict(self):
         cases = [
-            "import os\\nos.__dict__['system']('echo unsafe')\\n",
-            "import os as runtime\\nfunctions = runtime.__dict__\\nfunctions['popen']('echo unsafe')\\n",
-            "import builtins\\nbuiltins.__dict__['exec']('print(1)')\\n",
-            "import builtins as core\\nnamespace = core.__dict__\\nnamespace['eval']('1 + 1')\\n",
+            "import os\nos.__dict__['system']('echo unsafe')\n",
+            "import os as runtime\nfunctions = runtime.__dict__\nfunctions['popen']('echo unsafe')\n",
+            "import builtins\nbuiltins.__dict__['exec']('print(1)')\n",
+            "import builtins as core\nnamespace = core.__dict__\nnamespace['eval']('1 + 1')\n",
         ]
         for source in cases:
             with self.subTest(source=source):
