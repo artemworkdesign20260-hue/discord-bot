@@ -210,6 +210,74 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_recovers_when_existing_branch_update_succeeded_but_response_failed(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(500, {"message": "response lost after update"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+        ])
+        result = await publish_files_atomically(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_2",
+            {"main.py": "print('ok')"}, "publish complete project",
+        )
+
+        self.assertEqual(result["commit"], "commit-new")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+    async def test_recovers_when_new_branch_creation_succeeded_but_response_failed(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(500, {"message": "response lost after create"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+        ])
+        result = await publish_files_atomically(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_2",
+            "generated/order_2", {"main.py": "print('ok')"},
+            "publish complete project", create_branch_if_missing=True,
+            base_branch="main",
+        )
+
+        self.assertTrue(result["branch_created"])
+        self.assertEqual(result["commit"], "commit-new")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
+        )
+
+    async def test_does_not_claim_success_when_ref_still_points_elsewhere(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(500, {"message": "update failed"}),
+            FakeResponse(200, {"object": {"sha": "another-commit"}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "requires inspection"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_3",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+
     async def test_does_not_create_branch_when_commit_creation_fails(self):
         from github_atomic_publish import publish_files_atomically
 
