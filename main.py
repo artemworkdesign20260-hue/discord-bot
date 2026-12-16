@@ -385,6 +385,20 @@ async def initialize_database():
         )
 
     interrupted = int(interrupted_result.rsplit(" ", 1)[-1])
+    try:
+        orphaned_reservations = await release_orphaned_generated_discord_tokens()
+        if orphaned_reservations:
+            print(
+                f"[TOKEN RECOVERY] Released {orphaned_reservations} orphaned "
+                "reservation(s) for orders with no Render service identity."
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        print(
+            f"[TOKEN RECOVERY] Cleanup unavailable ({type(error).__name__}); "
+            "reservations retained for safety."
+        )
 
     print(
         f"[DATABASE] Neon connected; found {restored} saved order(s); "
@@ -553,6 +567,31 @@ async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bo
         # retry of the same order must not create a second Render service
         # with the same token; that would start a second Gateway session.
         return False, fingerprint
+
+
+async def release_orphaned_generated_discord_tokens() -> int:
+    """Release reservations only for orders that provably never reached Render creation.
+
+    The Render service name is persisted before the create request. Therefore an
+    order with no persisted service name or ID cannot have created a service
+    through the current deployment flow, and its one-time token reservation
+    can be safely reclaimed after a process interruption.
+    """
+    if db_pool is None:
+        raise RuntimeError("Grox database is not initialized.")
+
+    async with db_pool.acquire() as connection:
+        result = await connection.execute(
+            """
+            DELETE FROM grox_discord_token_reservations AS reservations
+            USING grox_orders AS orders
+            WHERE reservations.order_id = orders.order_id
+              AND orders.status IN ('INTERRUPTED', 'ERROR')
+              AND COALESCE(orders.payload->>'render_service_name', '') = ''
+              AND COALESCE(orders.payload->>'render_service_id', '') = ''
+            """
+        )
+    return int(result.rsplit(" ", 1)[-1])
 
 
 async def release_generated_discord_token(order_id: int, token: str) -> bool:
