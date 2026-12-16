@@ -61,19 +61,43 @@ def _text_chunks(value: str, chunk_size: int = REVIEW_CHUNK_SIZE,
 
 
 def _python_structure_context(source: str, limit: int = 6000) -> str:
-    """Build a bounded whole-file map so chunk reviews can see cross-chunk symbols."""
+    """Build a bounded symbol and call map for cross-chunk code review."""
     if not isinstance(source, str) or not source.strip():
         return ""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return "Структурну карту не вдалося побудувати: синтаксис перевіряється окремо."
+
     lines = source.splitlines()
+    top_level_names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            top_level_names.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            top_level_names.update(
+                target.id for target in targets if isinstance(target, ast.Name)
+            )
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                top_level_names.add(alias.asname or alias.name.split(".")[0])
+
     entries = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else node.name
             entries.append(f"рядок {node.lineno}: {header}")
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                calls = sorted({
+                    item.func.id for item in ast.walk(node)
+                    if isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
+                    and item.func.id in top_level_names and item.func.id != node.name
+                })
+                if calls:
+                    entries.append(
+                        f"  залежності-виклики {node.name} -> {', '.join(calls[:20])}"
+                    )
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else ""
             entries.append(f"рядок {node.lineno}: {header}")
@@ -82,11 +106,11 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             names = [target.id for target in targets if isinstance(target, ast.Name)]
             if names:
                 entries.append(f"рядок {node.lineno}: оголошено {', '.join(names)}")
+
     context = "\n".join(entries)
     if len(context) > limit:
         context = context[:limit] + "\n[структурну карту скорочено]"
     return context
-
 
 async def review_generated_project(
     *, client_task: str, files: dict, bot2: bool, special_requirements: str,
