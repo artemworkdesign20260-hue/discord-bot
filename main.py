@@ -3762,7 +3762,7 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через import_module().")
                 if (
                     isinstance(function, ast.Name)
-                    and function.id == "getattr"
+                    and function.id in dynamic_getattr_aliases
                     and len(node.args) >= 2
                     and isinstance(node.args[0], ast.Name)
                     and (
