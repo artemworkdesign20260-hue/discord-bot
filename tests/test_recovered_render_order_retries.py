@@ -1,0 +1,122 @@
+import ast
+import asyncio
+from pathlib import Path
+import unittest
+
+
+def load_retry_runner(namespace):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "run_recovered_order_verification_with_retries"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace[function.name]
+
+
+class FakeAsyncio:
+    CancelledError = asyncio.CancelledError
+
+    def __init__(self):
+        self.delays = []
+
+    async def sleep(self, delay):
+        self.delays.append(delay)
+
+
+class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
+    def make_runner(self, results):
+        fake_asyncio = FakeAsyncio()
+        calls = []
+
+        async def verify():
+            calls.append(True)
+            result = results.pop(0)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+
+        namespace = {
+            "asyncio": fake_asyncio,
+            "discord_ready": True,
+            "db_pool": object(),
+            "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
+            "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300),
+            "verify_recovered_render_orders": verify,
+        }
+        return load_retry_runner(namespace), calls, fake_asyncio
+
+    async def test_stops_immediately_when_no_recovered_orders_remain(self):
+        runner, calls, fake_asyncio = self.make_runner([False])
+
+        await runner()
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(fake_asyncio.delays, [])
+
+    async def test_retries_pending_orders_with_bounded_backoff(self):
+        runner, calls, fake_asyncio = self.make_runner([True, True, True])
+
+        await runner()
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(fake_asyncio.delays, [60, 300])
+
+    async def test_stops_when_second_pass_clears_queue(self):
+        runner, calls, fake_asyncio = self.make_runner([True, False])
+
+        await runner()
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(fake_asyncio.delays, [60])
+
+    async def test_does_not_retry_after_discord_or_database_readiness_lost(self):
+        fake_asyncio = FakeAsyncio()
+        calls = []
+
+        async def verify():
+            calls.append(True)
+            return True
+
+        namespace = {
+            "asyncio": fake_asyncio,
+            "discord_ready": False,
+            "db_pool": object(),
+            "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
+            "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300),
+            "verify_recovered_render_orders": verify,
+        }
+        runner = load_retry_runner(namespace)
+
+        await runner()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(fake_asyncio.delays, [])
+
+    async def test_cancellation_propagates_without_further_retries(self):
+        runner, calls, fake_asyncio = self.make_runner(
+            [asyncio.CancelledError()]
+        )
+
+        with self.assertRaises(asyncio.CancelledError):
+            await runner()
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(fake_asyncio.delays, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

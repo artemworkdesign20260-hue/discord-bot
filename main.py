@@ -634,10 +634,18 @@ async def recover_unlinked_render_services():
     )
 
 
+RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 3
+RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300)
+
+
 async def verify_recovered_render_orders():
-    """Verify recovered Render deployments after Grox reconnects to Discord."""
+    """Verify recovered Render deployments after Grox reconnects to Discord.
+
+    Return True when rows may need another bounded pass, False when the
+    queue is empty or Discord/database readiness is unavailable.
+    """
     if db_pool is None or not discord_ready:
-        return
+        return False
 
     async with recovered_order_verification_lock:
         try:
@@ -660,7 +668,10 @@ async def verify_recovered_render_orders():
                 "[RENDER RECOVERY VERIFY] Could not load recovered orders "
                 f"({type(error).__name__})."
             )
-            return
+            return True
+
+        if not rows:
+            return False
 
         for row in rows:
             order_id = row["order_id"]
@@ -777,6 +788,29 @@ async def verify_recovered_render_orders():
                     f"({type(error).__name__}); left incomplete."
                 )
 
+        # Some orders may still need another pass (e.g. the generated bot
+        # has not yet been invited to a guild). The caller bounds retries.
+        return True
+
+
+async def run_recovered_order_verification_with_retries():
+    """Retry pending recovery checks a small, bounded number of times."""
+    for attempt in range(RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS):
+        if not discord_ready or db_pool is None:
+            return
+        needs_retry = await verify_recovered_render_orders()
+        if not needs_retry:
+            return
+        if attempt >= RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS - 1:
+            break
+        delay = RECOVERED_ORDER_VERIFY_RETRY_DELAYS[attempt]
+        print(
+            f"[RENDER RECOVERY VERIFY] Pending orders remain; "
+            f"retry {attempt + 2}/{RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS} "
+            f"in {delay}s."
+        )
+        await asyncio.sleep(delay)
+
 
 def schedule_recovered_order_verification():
     """Schedule a single recovery pass whenever Discord becomes ready or resumes."""
@@ -788,7 +822,7 @@ def schedule_recovered_order_verification():
         or recovered_order_verification_task.done()
     ):
         recovered_order_verification_task = asyncio.create_task(
-            verify_recovered_render_orders(),
+            run_recovered_order_verification_with_retries(),
             name="verify-recovered-render-orders",
         )
         order_tasks.add(recovered_order_verification_task)
