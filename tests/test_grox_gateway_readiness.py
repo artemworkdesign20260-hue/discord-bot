@@ -29,10 +29,10 @@ def load_gateway_handlers(sync_error=None):
     selected = [
         node for node in tree.body
         if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
-        and node.name in {"on_ready", "on_resumed", "schedule_recovered_order_verification"}
+        and node.name in {"on_ready", "on_resumed", "schedule_recovered_order_verification", "run_recovered_order_verification_with_retries"}
     ]
-    if len(selected) != 3:
-        raise AssertionError("Expected recovery scheduler, on_ready, and on_resumed handlers.")
+    if len(selected) != 4:
+        raise AssertionError("Expected recovery retry runner, scheduler, on_ready, and on_resumed handlers.")
 
     module = ast.Module(body=selected, type_ignores=[])
     namespace = {
@@ -49,6 +49,8 @@ def load_gateway_handlers(sync_error=None):
         "recovered_order_verification_task": None,
         "order_tasks": set(),
         "verify_recovered_render_orders": lambda: asyncio.sleep(0),
+        "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
+        "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300),
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
     return namespace
