@@ -567,6 +567,14 @@ class RequirementsDetectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "буквальну назву модуля"):
             _requirements("import importlib\nimportlib.import_module(module_name)\n")
 
+    def test_relative_dynamic_import_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "Відносні або порожні"):
+            _requirements("import importlib\nimportlib.import_module('.helpers', package='bot')\n")
+
+    def test_empty_builtin_dynamic_import_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "Відносні або порожні"):
+            _requirements("__import__('')\n")
+
 
 if __name__ == "__main__":
     unittest.main()
