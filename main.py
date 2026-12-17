@@ -778,6 +778,24 @@ async def verify_recovered_render_orders():
                 )
 
 
+def schedule_recovered_order_verification():
+    """Schedule a single recovery pass whenever Discord becomes ready or resumes."""
+    global recovered_order_verification_task
+    if not discord_ready or db_pool is None:
+        return
+    if (
+        recovered_order_verification_task is None
+        or recovered_order_verification_task.done()
+    ):
+        recovered_order_verification_task = asyncio.create_task(
+            verify_recovered_render_orders(),
+            name="verify-recovered-render-orders",
+        )
+        order_tasks.add(recovered_order_verification_task)
+        recovered_order_verification_task.add_done_callback(order_tasks.discard)
+        print("[RENDER RECOVERY VERIFY] Scheduled post-Discord recovery verification.")
+
+
 async def close_database():
     global db_pool
     if db_pool is not None:
@@ -6844,17 +6862,7 @@ async def on_ready():
         except Exception as error:
             print(f"[DISCORD] Application command sync failed: {type(error).__name__}")
     discord_ready = application_commands_synced
-    if discord_ready and globals().get("db_pool") is not None and (
-        recovered_order_verification_task is None
-        or recovered_order_verification_task.done()
-    ):
-        recovered_order_verification_task = asyncio.create_task(
-            verify_recovered_render_orders(),
-            name="verify-recovered-render-orders",
-        )
-        order_tasks.add(recovered_order_verification_task)
-        recovered_order_verification_task.add_done_callback(order_tasks.discard)
-        print("[RENDER RECOVERY VERIFY] Scheduled post-Discord recovery verification.")
+    schedule_recovered_order_verification()
     print(
         "========================================"
     )
@@ -6906,6 +6914,7 @@ async def on_resumed():
     discord_ready = application_commands_synced
     if discord_ready:
         print("[DISCORD] Gateway session resumed.")
+        schedule_recovered_order_verification()
     else:
         print("[DISCORD] Gateway session resumed; application command sync is still pending.")
 

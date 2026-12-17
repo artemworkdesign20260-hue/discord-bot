@@ -28,14 +28,15 @@ def load_gateway_handlers(sync_error=None):
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     selected = [
         node for node in tree.body
-        if isinstance(node, ast.AsyncFunctionDef)
-        and node.name in {"on_ready", "on_resumed"}
+        if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
+        and node.name in {"on_ready", "on_resumed", "schedule_recovered_order_verification"}
     ]
-    if len(selected) != 2:
-        raise AssertionError("Expected on_ready and on_resumed handlers.")
+    if len(selected) != 3:
+        raise AssertionError("Expected recovery scheduler, on_ready, and on_resumed handlers.")
 
     module = ast.Module(body=selected, type_ignores=[])
     namespace = {
+        "asyncio": asyncio,
         "discord_ready": False,
         "application_commands_synced": False,
         "bot": FakeBot(sync_error),
@@ -44,6 +45,10 @@ def load_gateway_handlers(sync_error=None):
         "GITHUB_TOKEN": "configured",
         "GITHUB_REPO": "owner/repo",
         "RENDER_API_KEY": "configured",
+        "db_pool": object(),
+        "recovered_order_verification_task": None,
+        "order_tasks": set(),
+        "verify_recovered_render_orders": lambda: asyncio.sleep(0),
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
     return namespace
@@ -52,8 +57,14 @@ def load_gateway_handlers(sync_error=None):
 class GroxGatewayReadinessTests(unittest.TestCase):
     def test_on_ready_opens_readiness_only_after_successful_command_sync(self):
         namespace = load_gateway_handlers()
-        asyncio.run(namespace["on_ready"]())
 
+        async def run():
+            await namespace["on_ready"]()
+            task = namespace["recovered_order_verification_task"]
+            self.assertIsNotNone(task)
+            await task
+
+        asyncio.run(run())
         self.assertTrue(namespace["application_commands_synced"])
         self.assertTrue(namespace["discord_ready"])
 
@@ -70,11 +81,45 @@ class GroxGatewayReadinessTests(unittest.TestCase):
 
         self.assertFalse(namespace["discord_ready"])
 
-    def test_on_resumed_restores_readiness_after_prior_successful_sync(self):
+    def test_on_resumed_restores_readiness_and_schedules_recovery(self):
         namespace = load_gateway_handlers()
         namespace["application_commands_synced"] = True
-        asyncio.run(namespace["on_resumed"]())
 
+        async def run():
+            await namespace["on_resumed"]()
+            task = namespace["recovered_order_verification_task"]
+            self.assertIsNotNone(task)
+            self.assertIn(task, namespace["order_tasks"])
+            await task
+
+        asyncio.run(run())
+        self.assertTrue(namespace["discord_ready"])
+
+    def test_on_resumed_does_not_duplicate_running_recovery_task(self):
+        namespace = load_gateway_handlers()
+        namespace["application_commands_synced"] = True
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        async def verification():
+            calls.append(True)
+            started.set()
+            await release.wait()
+
+        namespace["verify_recovered_render_orders"] = verification
+
+        async def run():
+            await namespace["on_resumed"]()
+            first = namespace["recovered_order_verification_task"]
+            await started.wait()
+            await namespace["on_resumed"]()
+            self.assertIs(namespace["recovered_order_verification_task"], first)
+            self.assertEqual(len(calls), 1)
+            release.set()
+            await first
+
+        asyncio.run(run())
         self.assertTrue(namespace["discord_ready"])
 
 
