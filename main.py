@@ -3408,10 +3408,11 @@ def validate_generated_project(
                                 propagated = True
                             return propagated
                         if isinstance(target, (ast.Tuple, ast.List)) and isinstance(item, (ast.Tuple, ast.List)):
-                            return any(
-                                propagate_destructured_alias(child_target, child_item)
-                                for child_target, child_item in zip(target.elts, item.elts)
-                            )
+                            nested_propagated = False
+                            for child_target, child_item in zip(target.elts, item.elts):
+                                if propagate_destructured_alias(child_target, child_item):
+                                    nested_propagated = True
+                            return nested_propagated
                         return False
                     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                     for target in targets:
