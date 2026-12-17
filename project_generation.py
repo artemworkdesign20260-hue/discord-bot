@@ -110,7 +110,7 @@ def _requirements(source):
         )
     mapping = {
         "discord": "discord.py==2.7.1", "aiohttp": "aiohttp==3.14.5",
-        "asyncpg": "asyncpg==0.31.0", "requests": "requests==2.32.5",
+        "asyncpg": "asyncpg==0.32.0", "requests": "requests==2.32.5",
         "httpx": "httpx==0.28.1", "openai": "openai==2.8.1",
         "groq": "groq==0.37.1", "dotenv": "python-dotenv==1.2.1",
         "PIL": "Pillow==12.0.0", "yaml": "PyYAML==6.0.3",
