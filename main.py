@@ -3394,6 +3394,30 @@ def validate_generated_project(
                         if value.id in dangerous_builtin_aliases and target.id not in dangerous_builtin_aliases:
                             dangerous_builtin_aliases.add(target.id)
                             changed = True
+                elif isinstance(value, (ast.Tuple, ast.List)):
+                    # Propagate aliases through destructuring assignments:
+                    # run, = (eval,) and first, second = (__import__, safe).
+                    def propagate_destructured_alias(target, item):
+                        if isinstance(target, ast.Name) and isinstance(item, ast.Name):
+                            propagated = False
+                            if item.id in dangerous_os_aliases and target.id not in dangerous_os_aliases:
+                                dangerous_os_aliases.add(target.id)
+                                propagated = True
+                            if item.id in dangerous_builtin_aliases and target.id not in dangerous_builtin_aliases:
+                                dangerous_builtin_aliases.add(target.id)
+                                propagated = True
+                            return propagated
+                        if isinstance(target, (ast.Tuple, ast.List)) and isinstance(item, (ast.Tuple, ast.List)):
+                            nested_propagated = False
+                            for child_target, child_item in zip(target.elts, item.elts):
+                                if propagate_destructured_alias(child_target, child_item):
+                                    nested_propagated = True
+                            return nested_propagated
+                        return False
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if propagate_destructured_alias(target, value):
+                            changed = True
 
         # Track aliases of the current namespace mapping. A direct-only
         # check misses: namespace = globals(); namespace["__builtins__"].
