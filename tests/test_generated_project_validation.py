@@ -1069,6 +1069,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "run = compile\nrun('print(1)', '<x>', 'exec')\n",
             "run, = (eval,)\nrun('1 + 1')\n",
             "first, second = (__import__, None)\nmodule = first('os')\nmodule.system('echo unsafe')\n",
+            "first, second = (None, __import__)\nmodule = second('os')\nmodule.system('echo unsafe')\n",
         )
         for source in cases:
             with self.subTest(source=source):
