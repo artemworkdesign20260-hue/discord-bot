@@ -52,6 +52,39 @@ class GitHubAtomicPublishTests(unittest.TestCase):
             build_github_tree_entries("generated_projects\\\\order_1_x", {"main.py": "bad"})
 
 
+
+    def test_rejects_file_directory_path_conflict(self):
+        with self.assertRaisesRegex(ValueError, "Конфлікт файлу й каталогу"):
+            build_github_tree_entries(
+                "generated/order_1_x",
+                {"config.py": "file", "config.py/settings.json": "{}"},
+            )
+
+    def test_rejects_reverse_file_directory_path_conflict(self):
+        with self.assertRaisesRegex(ValueError, "Конфлікт файлу й каталогу"):
+            build_github_tree_entries(
+                "generated/order_1_x",
+                {"config.py/settings.json": "{}", "config.py": "file"},
+            )
+
+    def test_rejects_dot_segment_in_filename(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries(
+                "generated/order_1_x", {"sub/./main.py": "bad"}
+            )
+
+    def test_rejects_empty_segment_in_filename(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries(
+                "generated/order_1_x", {"sub//main.py": "bad"}
+            )
+
+    def test_rejects_dot_segment_in_project_root(self):
+        with self.assertRaises(ValueError):
+            build_github_tree_entries(
+                "generated/./order_1_x", {"main.py": "bad"}
+            )
+
     def test_builds_isolated_branch_from_project_directory(self):
         self.assertEqual(
             generated_project_branch("generated_projects/order_1040_ab12cd"),
