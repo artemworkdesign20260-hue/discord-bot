@@ -6688,14 +6688,16 @@ async def process_order(
 @bot.event
 async def on_ready():
     global discord_ready, application_commands_synced
-    discord_ready = True
+    # Keep readiness closed until application commands are confirmed synced.
+    discord_ready = False
     if not application_commands_synced:
         try:
             synced_commands = await bot.tree.sync()
-            application_commands_synced = True
             print(f"[DISCORD] Synced {len(synced_commands)} application commands.")
+            application_commands_synced = True
         except Exception as error:
             print(f"[DISCORD] Application command sync failed: {type(error).__name__}")
+    discord_ready = application_commands_synced
     print(
         "========================================"
     )
@@ -6743,8 +6745,12 @@ async def on_disconnect():
 @bot.event
 async def on_resumed():
     global discord_ready
-    discord_ready = True
-    print("[DISCORD] Gateway session resumed.")
+    # A resumed Gateway session is ready only if app commands were synced earlier.
+    discord_ready = application_commands_synced
+    if discord_ready:
+        print("[DISCORD] Gateway session resumed.")
+    else:
+        print("[DISCORD] Gateway session resumed; application command sync is still pending.")
 
 
 # ============================================================
