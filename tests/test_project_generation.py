@@ -545,5 +545,28 @@ class RequirementsDetectionTests(unittest.TestCase):
             _requirements("from .helpers import build_bot\n")
 
 
+    def test_literal_importlib_import_is_included_in_dependency_detection(self):
+        requirements = _requirements(
+            "import importlib\\n"
+            "module = importlib.import_module('requests.sessions')\\n"
+        )
+        self.assertIn("requests==2.32.5", requirements)
+
+    def test_aliased_import_module_is_included_in_dependency_detection(self):
+        requirements = _requirements(
+            "from importlib import import_module as load\\n"
+            "module = load('httpx')\\n"
+        )
+        self.assertIn("httpx==0.28.1", requirements)
+
+    def test_builtin_dynamic_import_unknown_package_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "unknown_sdk"):
+            _requirements("__import__('unknown_sdk')\\n")
+
+    def test_nonliteral_dynamic_import_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "буквальну назву модуля"):
+            _requirements("import importlib\\nimportlib.import_module(module_name)\\n")
+
+
 if __name__ == "__main__":
     unittest.main()
