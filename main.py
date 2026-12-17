@@ -456,18 +456,6 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        # Existing reservations gain an application identity so token rotation
-        # cannot bypass the one-bot-per-Discord-application guarantee.
-        await connection.execute("""
-            ALTER TABLE grox_discord_token_reservations
-            ADD COLUMN IF NOT EXISTS bot_id TEXT
-        """)
-        await connection.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS
-                grox_discord_token_reservations_bot_id_key
-            ON grox_discord_token_reservations (bot_id)
-            WHERE bot_id IS NOT NULL
-        """)
         # Verify the owner-run migration has prepared the sequence. The runtime
         # role is intentionally not granted privileged ALTER permissions.
         await validate_order_id_sequence(connection)
