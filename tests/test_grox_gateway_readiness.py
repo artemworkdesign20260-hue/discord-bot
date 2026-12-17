@@ -28,11 +28,11 @@ def load_gateway_handlers(sync_error=None):
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     selected = [
         node for node in tree.body
-        if isinstance(node, ast.AsyncFunctionDef)
+        if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef))
         and node.name in {"on_ready", "on_resumed", "schedule_recovered_order_verification"}
     ]
-    if len(selected) != 2:
-        raise AssertionError("Expected on_ready and on_resumed handlers.")
+    if len(selected) != 3:
+        raise AssertionError("Expected recovery scheduler, on_ready, and on_resumed handlers.")
 
     module = ast.Module(body=selected, type_ignores=[])
     namespace = {
@@ -56,8 +56,14 @@ def load_gateway_handlers(sync_error=None):
 class GroxGatewayReadinessTests(unittest.TestCase):
     def test_on_ready_opens_readiness_only_after_successful_command_sync(self):
         namespace = load_gateway_handlers()
-        asyncio.run(namespace["on_ready"]())
 
+        async def run():
+            await namespace["on_ready"]()
+            task = namespace["recovered_order_verification_task"]
+            self.assertIsNotNone(task)
+            await task
+
+        asyncio.run(run())
         self.assertTrue(namespace["application_commands_synced"])
         self.assertTrue(namespace["discord_ready"])
 
