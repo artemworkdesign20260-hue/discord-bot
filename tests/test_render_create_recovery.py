@@ -30,6 +30,12 @@ class FakeSession:
         self.get_calls = []
         self.post_calls = []
 
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
     def get(self, url, **kwargs):
         self.get_calls.append((url, kwargs))
         return FakeResponse(200, body=[{"id": "owner_expected"}])
