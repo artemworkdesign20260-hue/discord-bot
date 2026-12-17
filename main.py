@@ -5253,6 +5253,7 @@ async def wait_for_generated_service_ready(
     require_discord_ready: bool = False,
     health_path: str = "/",
     invite_permissions: int = 68608,
+    expected_bot_id: str | int | None = None,
 ) -> bool:
     """Require a live Render deploy and a healthy application endpoint."""
     if health_path not in {"/", "/health"}:
@@ -5344,6 +5345,15 @@ async def wait_for_generated_service_ready(
                                 last_problem = (
                                     "Discord підключений, але health endpoint не повернув "
                                     "коректні bot_id та guild_count. Готовність не підтверджена."
+                                )
+                            elif (
+                                require_discord_ready
+                                and expected_bot_id is not None
+                                and str(bot_id) != str(expected_bot_id)
+                            ):
+                                last_problem = (
+                                    "Discord підключився, але health endpoint повернув "
+                                    "інший bot_id. Готовність не підтверджена."
                                 )
                             elif require_discord_ready and guild_count == 0:
                                 invite_url = (
@@ -6170,6 +6180,7 @@ async def build_and_deploy_software_bot(
             require_discord_ready=True,
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
+            expected_bot_id=generated_bot_id,
         )
         if not ready:
             order.error_type = "RenderReadinessFailed"
@@ -6189,6 +6200,7 @@ async def build_and_deploy_software_bot(
         service_id=order.render_service_id,
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
+        expected_bot_id=generated_bot_id,
     )
     if not ready:
         order.error_type = "RenderReadinessFailed"

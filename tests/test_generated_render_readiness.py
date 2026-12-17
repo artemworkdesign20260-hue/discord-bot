@@ -137,7 +137,7 @@ def health_response(payload, http_status=200):
 
 
 class GeneratedRenderReadinessTests(unittest.TestCase):
-    def run_readiness(self, responses):
+    def run_readiness(self, responses, expected_bot_id=None):
         namespace, aiohttp, notifications = load_readiness_function(responses)
         result = __import__("asyncio").run(
             namespace["wait_for_generated_service_ready"](
@@ -145,6 +145,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
                 object(),
                 service_id="srv_test_123",
                 require_discord_ready=True,
+                expected_bot_id=expected_bot_id,
             )
         )
         return result, aiohttp.session.calls, notifications
@@ -162,6 +163,35 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
 
         self.assertTrue(result)
         self.assertEqual(len(calls), 2)
+        self.assertIn("Gateway готовий", notifications[-1])
+
+    def test_rejects_ready_gateway_with_wrong_application_identity(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 999999999999999999,
+                "guild_count": 1,
+            }),
+        ], expected_bot_id="123456789012345678")
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("інший bot_id", notifications[-1])
+
+    def test_accepts_ready_gateway_with_expected_application_identity(self):
+        result, _calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+        ], expected_bot_id="123456789012345678")
+
+        self.assertTrue(result)
         self.assertIn("Gateway готовий", notifications[-1])
 
     def test_live_deploy_with_discord_not_ready_is_not_accepted(self):
