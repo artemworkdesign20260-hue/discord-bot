@@ -359,6 +359,38 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(events, ["plan", "gemini", "review"])
 
+    async def test_gemini_generation_deadline_cancels_stalled_request(self):
+        import asyncio
+        import project_generation
+        original_deadline = project_generation.GEMINI_PROJECT_DEADLINE_SECONDS
+        project_generation.GEMINI_PROJECT_DEADLINE_SECONDS = 0.02
+        cancelled = []
+
+        async def stalled_gemini(prompt, max_output_tokens, return_metadata):
+            try:
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        try:
+            with self.assertRaisesRegex(RuntimeError, "часовий ліміт генерації коду Gemini"):
+                await generate_discord_project(
+                    client_task="Створи Discord-бота.",
+                    groq_request=lambda *args, **kwargs: None,
+                    planning_request=_fake_plan,
+                    code_request=stalled_gemini,
+                    review_request=lambda **kwargs: {"approved": True, "issues": []},
+                    validate_project=lambda files, **kwargs: [],
+                    bot2=False,
+                    special_requirements="",
+                    max_task_length=5000,
+                )
+        finally:
+            project_generation.GEMINI_PROJECT_DEADLINE_SECONDS = original_deadline
+
+        self.assertEqual(cancelled, [True])
+
     async def test_gemini_request_budget_caps_generation_and_continuations(self):
         import project_generation
         original_budget = project_generation.MAX_GEMINI_REQUESTS_PER_PROJECT
