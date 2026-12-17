@@ -565,6 +565,19 @@ class RequirementsDetectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown_sdk"):
             _requirements("__import__('unknown_sdk')\n")
 
+
+    def test_assigned_importlib_callable_alias_is_detected(self):
+        requirements = _requirements(
+            "import importlib\\n"
+            "loader = importlib.import_module\\n"
+            "loader('requests')\\n"
+        )
+        self.assertIn("requests==2.32.5", requirements)
+
+    def test_assigned_builtin_import_callable_alias_is_detected(self):
+        with self.assertRaisesRegex(ValueError, "unknown_sdk"):
+            _requirements("loader = __import__\\nloader('unknown_sdk')\\n")
+
     def test_nonliteral_dynamic_import_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "буквальну назву модуля"):
             _requirements("import importlib\nimportlib.import_module(module_name)\n")
