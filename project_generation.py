@@ -1,13 +1,19 @@
 """Quota-aware generation of Discord bot projects."""
 import ast
+import asyncio
 import json
 
 
 MAX_GEMINI_REQUESTS_PER_PROJECT = 12
+GEMINI_PROJECT_DEADLINE_SECONDS = 900
 
 
 class _CodeRequestBudgetExceeded(RuntimeError):
     """Raised when a project has used its bounded Gemini request budget."""
+
+
+class _CodeGenerationDeadlineExceeded(RuntimeError):
+    """Raised when the total Gemini code-generation time budget expires."""
 
 def _extract_python(raw):
     """Extract Python without dropping valid module-level code before imports."""
@@ -332,6 +338,9 @@ os.getenv("DISCORD_TOKEN").
     )
     errors = []
     code_requests_used = 0
+    generation_deadline = (
+        asyncio.get_running_loop().time() + GEMINI_PROJECT_DEADLINE_SECONDS
+    )
 
     async def bounded_code_request(request_prompt, max_output_tokens, return_metadata):
         nonlocal code_requests_used
@@ -340,12 +349,27 @@ os.getenv("DISCORD_TOKEN").
                 "Вичерпано загальний ліміт Gemini-запитів для одного проєкту "
                 f"({MAX_GEMINI_REQUESTS_PER_PROJECT}); зупиняю генерацію без публікації."
             )
+        remaining_seconds = generation_deadline - asyncio.get_running_loop().time()
+        if remaining_seconds <= 0:
+            raise _CodeGenerationDeadlineExceeded(
+                "Вичерпано загальний часовий ліміт генерації коду Gemini "
+                f"({GEMINI_PROJECT_DEADLINE_SECONDS} секунд); проєкт не опубліковано."
+            )
         code_requests_used += 1
-        return await request_code(
-            request_prompt,
-            max_output_tokens=max_output_tokens,
-            return_metadata=return_metadata,
-        )
+        try:
+            return await asyncio.wait_for(
+                request_code(
+                    request_prompt,
+                    max_output_tokens=max_output_tokens,
+                    return_metadata=return_metadata,
+                ),
+                timeout=remaining_seconds,
+            )
+        except asyncio.TimeoutError as error:
+            raise _CodeGenerationDeadlineExceeded(
+                "Вичерпано загальний часовий ліміт генерації коду Gemini "
+                f"({GEMINI_PROJECT_DEADLINE_SECONDS} секунд); проєкт не опубліковано."
+            ) from error
 
     max_generation_attempts = 10
     for attempt in range(1, max_generation_attempts + 1):
@@ -363,7 +387,7 @@ os.getenv("DISCORD_TOKEN").
         try:
             result = await bounded_code_request(current_prompt, max_output_tokens=3000,
                                                 return_metadata=True)
-        except _CodeRequestBudgetExceeded:
+        except (_CodeRequestBudgetExceeded, _CodeGenerationDeadlineExceeded):
             raise
         except Exception as error:
             # Gemini's adapter already performs bounded provider/network retries.
@@ -401,7 +425,7 @@ os.getenv("DISCORD_TOKEN").
                     max_output_tokens=2200,
                     return_metadata=True,
                 )
-            except _CodeRequestBudgetExceeded:
+            except (_CodeRequestBudgetExceeded, _CodeGenerationDeadlineExceeded):
                 raise
             except Exception as error:
                 # Gemini's adapter has already exhausted its bounded retries;
