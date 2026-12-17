@@ -1,0 +1,184 @@
+import ast
+import asyncio
+import json
+from pathlib import Path
+import unittest
+
+
+class FakeResponse:
+    def __init__(self, status=200, body=None, text_body=None, enter_error=None):
+        self.status = status
+        self.body = body
+        self.text_body = text_body
+        self.enter_error = enter_error
+
+    async def __aenter__(self):
+        if self.enter_error:
+            raise self.enter_error
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def text(self):
+        return self.text_body if self.text_body is not None else json.dumps(self.body)
+
+
+class FakeSession:
+    def __init__(self, post_response):
+        self.post_response = post_response
+        self.get_calls = []
+        self.post_calls = []
+
+    def get(self, url, **kwargs):
+        self.get_calls.append((url, kwargs))
+        return FakeResponse(200, body=[{"id": "owner_expected"}])
+
+    def post(self, url, **kwargs):
+        self.post_calls.append((url, kwargs))
+        return self.post_response
+
+
+class FakeAiohttp:
+    class ClientTimeout:
+        def __init__(self, total=None):
+            self.total = total
+
+    class ClientError(Exception):
+        pass
+
+    def __init__(self, session):
+        self.session = session
+
+    def ClientSession(self, timeout=None):
+        return self.session
+
+
+class FakeCreationError(Exception):
+    def __init__(self, message, creation_uncertain=False):
+        super().__init__(message)
+        self.creation_uncertain = creation_uncertain
+
+
+def load_deploy_function(state, reconciliation_result=None, reconciliation_error=None):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "deploy_project_to_render"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+
+    async def reconcile(*args, **kwargs):
+        state["reconcile_calls"].append(kwargs)
+        if reconciliation_error:
+            raise reconciliation_error
+        return reconciliation_result
+
+    namespace = {
+        "aiohttp": state["aiohttp"],
+        "asyncio": asyncio,
+        "json": json,
+        "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
+        "GITHUB_REPO": "owner/projects",
+        "GITHUB_BRANCH": "main",
+        "RENDER_API_KEY": "test-render-key",
+        "validate_github_repo": lambda value: value,
+        "render_owner_id_from_response": lambda data: data[0]["id"],
+        "build_render_service_payload": lambda **kwargs: kwargs,
+        "render_creation_outcome_uncertain": lambda status: status in (408, 409, 429, 500, 502, 503),
+        "RenderServiceCreationError": FakeCreationError,
+        "reconcile_render_service": reconcile,
+        "normalize_render_service_response": lambda data, name: {
+            "id": data["id"], "url": data["url"], "name": name
+        },
+    }
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace["deploy_project_to_render"]
+
+
+class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def service(self):
+        return {
+            "id": "srv_recovered",
+            "url": "https://grox-order-2001-ab12cd.onrender.com",
+            "name": "grox-order-2001-ab12cd",
+        }
+
+    def make_state(self, post_response):
+        session = FakeSession(post_response)
+        state = {
+            "aiohttp": FakeAiohttp(session),
+            "session": session,
+            "reconcile_calls": [],
+        }
+        return state
+
+    async def test_ambiguous_http_response_reconciles_existing_service_without_second_post(self):
+        state = self.make_state(FakeResponse(
+            status=500, text_body='{"error":"temporary server error"}'
+        ))
+        function = load_deploy_function(state, reconciliation_result=self.service())
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+        )
+
+        self.assertEqual(result["id"], "srv_recovered")
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(len(state["reconcile_calls"]), 1)
+        self.assertEqual(
+            state["reconcile_calls"][0]["service_name"],
+            "grox-order-2001-ab12cd",
+        )
+
+    async def test_post_timeout_reconciles_existing_service_without_retrying_create(self):
+        state = self.make_state(FakeResponse(enter_error=asyncio.TimeoutError()))
+        function = load_deploy_function(state, reconciliation_result=self.service())
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+        )
+
+        self.assertEqual(result["id"], "srv_recovered")
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(len(state["reconcile_calls"]), 1)
+
+    async def test_unresolved_ambiguous_response_fails_closed_and_does_not_retry_create(self):
+        state = self.make_state(FakeResponse(
+            status=503, text_body='{"error":"unavailable"}'
+        ))
+        function = load_deploy_function(state, reconciliation_error=RuntimeError("lookup unavailable"))
+
+        with self.assertRaises(FakeCreationError) as raised:
+            await function(
+                "grox-order-2001-ab12cd",
+                "generated_projects/order_2001_ab12cd",
+                extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+                project_branch="generated-projects/order_2001_ab12cd",
+            )
+
+        self.assertTrue(raised.exception.creation_uncertain)
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(len(state["reconcile_calls"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
