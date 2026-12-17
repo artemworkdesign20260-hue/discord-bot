@@ -54,6 +54,17 @@ def _requirements(source):
     tree = ast.parse(source, filename="main.py")
     roots = set()
     relative_imports = []
+    importlib_aliases = {"importlib"}
+    import_module_aliases = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "importlib":
+                    importlib_aliases.add(alias.asname or "importlib")
+        elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            for alias in node.names:
+                if alias.name == "import_module":
+                    import_module_aliases.add(alias.asname or "import_module")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             roots.update(alias.name.split(".", 1)[0] for alias in node.names)
@@ -64,6 +75,27 @@ def _requirements(source):
                 )
             elif node.module:
                 roots.add(node.module.split(".", 1)[0])
+        elif isinstance(node, ast.Call):
+            func = node.func
+            is_dynamic_import = (
+                isinstance(func, ast.Name)
+                and func.id == "__import__"
+            ) or (
+                isinstance(func, ast.Name)
+                and func.id in import_module_aliases
+            ) or (
+                isinstance(func, ast.Attribute)
+                and func.attr == "import_module"
+                and isinstance(func.value, ast.Name)
+                and func.value.id in importlib_aliases
+            )
+            if is_dynamic_import:
+                if not node.args or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
+                    raise ValueError(
+                        "Динамічний імпорт має використовувати буквальну назву модуля; "
+                        "імпорти зі змінних неможливо безпечно перевірити."
+                    )
+                roots.add(node.args[0].value.split(".", 1)[0])
     if relative_imports:
         raise ValueError(
             "Відносні імпорти не підтримуються в однофайловому main.py: "
