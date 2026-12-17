@@ -19,6 +19,9 @@ class FakeBot:
         self.tree = FakeTree(error)
         self.user = type("User", (), {"id": 123456789012345678, "__str__": lambda self: "Grox#0001"})()
 
+    def event(self, function):
+        return function
+
 
 def load_gateway_handlers(sync_error=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
