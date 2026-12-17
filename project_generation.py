@@ -65,6 +65,35 @@ def _requirements(source):
             for alias in node.names:
                 if alias.name == "import_module":
                     import_module_aliases.add(alias.asname or "import_module")
+    dynamic_import_callable_aliases = set()
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            value = None
+            targets = []
+            if isinstance(node, ast.Assign):
+                value = node.value
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign):
+                value = node.value
+                targets = [node.target] if node.value is not None else []
+            if value is None:
+                continue
+            is_import_callable = (
+                isinstance(value, ast.Name)
+                and value.id in ({"__import__"} | import_module_aliases | dynamic_import_callable_aliases)
+            ) or (
+                isinstance(value, ast.Attribute)
+                and value.attr == "import_module"
+                and isinstance(value.value, ast.Name)
+                and value.value.id in importlib_aliases
+            )
+            if is_import_callable:
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id not in dynamic_import_callable_aliases:
+                        dynamic_import_callable_aliases.add(target.id)
+                        changed = True
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             roots.update(alias.name.split(".", 1)[0] for alias in node.names)
@@ -82,7 +111,7 @@ def _requirements(source):
                 and func.id == "__import__"
             ) or (
                 isinstance(func, ast.Name)
-                and func.id in import_module_aliases
+                and func.id in (import_module_aliases | dynamic_import_callable_aliases)
             ) or (
                 isinstance(func, ast.Attribute)
                 and func.attr == "import_module"
