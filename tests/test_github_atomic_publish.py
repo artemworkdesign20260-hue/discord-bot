@@ -115,6 +115,8 @@ class FakeRequest:
         self.response = response
 
     async def __aenter__(self):
+        if isinstance(self.response, BaseException):
+            raise self.response
         return self.response
 
     async def __aexit__(self, *args):
@@ -249,6 +251,56 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             session, "https://api.github.com", {"Authorization": "Bearer test"},
             "owner/repo", "generated-projects/order_2",
             "generated/order_2", {"main.py": "print('ok')"},
+            "publish complete project", create_branch_if_missing=True,
+            base_branch="main",
+        )
+
+        self.assertTrue(result["branch_created"])
+        self.assertEqual(result["commit"], "commit-new")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
+        )
+
+    async def test_recovers_existing_branch_after_transport_timeout_on_ref_update(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            TimeoutError("simulated network timeout after PATCH reached GitHub"),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+        ])
+        result = await publish_files_atomically(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_timeout_existing",
+            {"main.py": "print('ok')"}, "publish complete project",
+        )
+
+        self.assertEqual(result["commit"], "commit-new")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+    async def test_recovers_new_branch_after_transport_timeout_on_ref_creation(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            TimeoutError("simulated network timeout after POST reached GitHub"),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+        ])
+        result = await publish_files_atomically(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_timeout_new",
+            "generated/order_timeout_new", {"main.py": "print('ok')"},
             "publish complete project", create_branch_if_missing=True,
             base_branch="main",
         )
