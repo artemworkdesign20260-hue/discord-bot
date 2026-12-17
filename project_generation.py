@@ -95,7 +95,13 @@ def _requirements(source):
                         "Динамічний імпорт має використовувати буквальну назву модуля; "
                         "імпорти зі змінних неможливо безпечно перевірити."
                     )
-                roots.add(node.args[0].value.split(".", 1)[0])
+                module_name = node.args[0].value
+                if not module_name or module_name.startswith("."):
+                    raise ValueError(
+                        "Відносні або порожні динамічні імпорти не підтримуються "
+                        "в однофайловому main.py; використовуй абсолютну назву модуля."
+                    )
+                roots.add(module_name.split(".", 1)[0])
     if relative_imports:
         raise ValueError(
             "Відносні імпорти не підтримуються в однофайловому main.py: "
