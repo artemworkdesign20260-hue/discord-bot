@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import json
+import sys
 
 
 MAX_GEMINI_REQUESTS_PER_PROJECT = 12
@@ -78,6 +79,17 @@ def _requirements(source):
         "sklearn": "scikit-learn==1.7.2", "cv2": "opencv-python-headless==4.12.0.88",
     }
     selected = {"discord.py==2.7.1", "aiohttp==3.14.5"}
+    unknown = sorted(
+        root for root in roots
+        if root not in mapping and root not in sys.stdlib_module_names
+    )
+    if unknown:
+        raise ValueError(
+            "Невідомі Python-імпорти без визначеної залежності: "
+            + ", ".join(unknown)
+            + ". Використай стандартну бібліотеку або підтримувану залежність; "
+            "не залишай імпорт без пакета."
+        )
     for root, requirement in mapping.items():
         if root in roots:
             selected.add(requirement)
@@ -460,7 +472,12 @@ os.getenv("DISCORD_TOKEN").
         except SyntaxError as error:
             errors = [f"Синтаксична помилка main.py, рядок {error.lineno}: {error.msg}."]
             continue
-        files = {"main.py": source, "requirements.txt": _requirements(source)}
+        try:
+            requirements = _requirements(source)
+        except ValueError as error:
+            errors = [str(error)]
+            continue
+        files = {"main.py": source, "requirements.txt": requirements}
         files["README.md"] = _readme(files["requirements.txt"], bot2=bot2, source=source)
         # Generated repositories are public by default; keep local credentials
         # and development artifacts out of accidental commits.
