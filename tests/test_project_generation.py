@@ -535,6 +535,8 @@ class RequirementsDetectionTests(unittest.TestCase):
         self.assertIn("discord.py==2.7.1", requirements)
         self.assertIn("asyncpg==0.32.0", requirements)
         self.assertIn("Pillow==12.0.0", requirements)
+        playwright_requirements = _requirements("import playwright\n")
+        self.assertIn("playwright==1.65.3", playwright_requirements)
 
     def test_unknown_external_import_fails_closed_instead_of_being_omitted(self):
         with self.assertRaisesRegex(ValueError, "unknown_sdk"):
