@@ -360,6 +360,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["plan", "gemini", "review"])
 
     async def test_gemini_generation_deadline_cancels_stalled_request(self):
+        import asyncio
         import project_generation
         original_deadline = project_generation.GEMINI_PROJECT_DEADLINE_SECONDS
         project_generation.GEMINI_PROJECT_DEADLINE_SECONDS = 0.02
@@ -367,8 +368,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         async def stalled_gemini(prompt, max_output_tokens, return_metadata):
             try:
-                await __import__("asyncio").sleep(1)
-            except __import__("asyncio").CancelledError:
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
                 cancelled.append(True)
                 raise
 
