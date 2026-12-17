@@ -13,8 +13,14 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
     if not isinstance(root_dir, str) or not root_dir.strip():
         raise ValueError("Каталог проєкту GitHub порожній.")
 
+    root_parts = root_dir.split("/")
     root = PurePosixPath(root_dir)
-    if not root.parts or root.is_absolute() or any(part in {"", ".", ".."} for part in root.parts) or "\\" in root_dir:
+    if (
+        not root.parts
+        or root.is_absolute()
+        or any(part in {"", ".", ".."} for part in root_parts)
+        or "\\" in root_dir
+    ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
 
     if not isinstance(files, dict) or not files:
@@ -25,12 +31,13 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
     for filename, content in sorted(files.items()):
         if not isinstance(filename, str) or not filename.strip():
             raise ValueError("Назва файлу проєкту порожня або некоректна.")
+        raw_parts = filename.split("/")
         relative = PurePosixPath(filename)
         if (
             not relative.parts
             or relative.is_absolute()
             or "\\" in filename
-            or any(part in {"", ".", ".."} for part in relative.parts)
+            or any(part in {"", ".", ".."} for part in raw_parts)
         ):
             raise ValueError(f"Некоректний шлях файлу проєкту: {filename!r}.")
         full_path = str(root / relative)
@@ -45,6 +52,17 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
             "type": "blob",
             "content": content,
         })
+
+    # Git trees cannot contain a blob at a path that is also a directory
+    # containing another generated file (for example, config.py and
+    # config.py/settings.json). Reject this before making any GitHub API calls.
+    paths = set(seen)
+    for path in paths:
+        for parent in PurePosixPath(path).parents:
+            if str(parent) in paths:
+                raise ValueError(
+                    f"Конфлікт файлу й каталогу в наборі проєкту: {parent!s} та {path!s}."
+                )
 
     return entries
 
