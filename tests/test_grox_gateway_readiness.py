@@ -36,6 +36,7 @@ def load_gateway_handlers(sync_error=None):
 
     module = ast.Module(body=selected, type_ignores=[])
     namespace = {
+        "asyncio": asyncio,
         "discord_ready": False,
         "application_commands_synced": False,
         "bot": FakeBot(sync_error),
