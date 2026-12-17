@@ -53,11 +53,23 @@ def _extract_python(raw):
 def _requirements(source):
     tree = ast.parse(source, filename="main.py")
     roots = set()
+    relative_imports = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             roots.update(alias.name.split(".", 1)[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            roots.add(node.module.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                relative_imports.append(
+                    "." * node.level + (node.module or "")
+                )
+            elif node.module:
+                roots.add(node.module.split(".", 1)[0])
+    if relative_imports:
+        raise ValueError(
+            "Відносні імпорти не підтримуються в однофайловому main.py: "
+            + ", ".join(sorted(set(relative_imports)))
+            + ". Увесь код має бути в main.py або використовувати абсолютні імпорти."
+        )
     mapping = {
         "discord": "discord.py==2.7.1", "aiohttp": "aiohttp==3.14.5",
         "asyncpg": "asyncpg==0.31.0", "requests": "requests==2.32.5",
