@@ -761,6 +761,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "builtins_ns = globals().__getitem__('__builtins__')\n",
             "builtins_ns = globals().pop('__builtins__')\n",
             "builtins_ns = getattr(globals(), '__builtins__')\n",
+            "get = getattr\\nbuiltins_ns = get(globals(), '__builtins__')\\n",
+            "from builtins import getattr as fetch\\nbuiltins_ns = fetch(locals(), '__builtins__')\\n",
             "import operator\nbuiltins_ns = operator.getitem(globals(), '__builtins__')\n",
             "import sys\nframe = sys._getframe()\neval_fn = frame.f_builtins['eval']\n",
             "import sys\nframe = sys._getframe()\ng = frame.f_globals\n",
