@@ -97,6 +97,15 @@ class GitHubAtomicPublishTests(unittest.TestCase):
             "bots/order_1040_ab12cd",
         )
 
+
+    def test_generated_branch_rejects_dot_segment_in_project_root(self):
+        with self.assertRaises(ValueError):
+            generated_project_branch("generated_projects/./order_1_x")
+
+    def test_generated_branch_rejects_empty_segment_in_project_root(self):
+        with self.assertRaises(ValueError):
+            generated_project_branch("generated_projects//order_1_x")
+
     def test_rejects_unsafe_branch_prefix(self):
         with self.assertRaises(ValueError):
             generated_project_branch("generated_projects/order_1_ab12cd", "../main")
