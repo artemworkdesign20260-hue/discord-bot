@@ -59,8 +59,8 @@ def _requirements(source):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "importlib":
-                    importlib_aliases.add(alias.asname or "importlib")
+                if alias.name == "importlib" or alias.name.startswith("importlib."):
+                    importlib_aliases.add(alias.asname or alias.name.split(".", 1)[0])
         elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
             for alias in node.names:
                 if alias.name == "import_module":
