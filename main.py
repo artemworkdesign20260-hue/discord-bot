@@ -6844,7 +6844,7 @@ async def on_ready():
         except Exception as error:
             print(f"[DISCORD] Application command sync failed: {type(error).__name__}")
     discord_ready = application_commands_synced
-    if discord_ready and db_pool is not None and (
+    if discord_ready and globals().get("db_pool") is not None and (
         recovered_order_verification_task is None
         or recovered_order_verification_task.done()
     ):
