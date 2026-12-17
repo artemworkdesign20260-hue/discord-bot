@@ -50,10 +50,21 @@ def load_reconcile_function():
     )
     namespace = {
         "select_render_service_candidate": lambda items, name: (
-            next((item.get("service", item) for item in items
-                  if isinstance(item, dict)
-                  and isinstance(item.get("service", item), dict)
-                  and item.get("service", item).get("name") == name), None)
+            (_ for _ in ()).throw(RuntimeError(
+                "Render reconciliation found multiple services with the same exact name."
+            ))
+            if sum(
+                1 for item in items
+                if isinstance(item, dict)
+                and isinstance(item.get("service", item), dict)
+                and item.get("service", item).get("name") == name
+            ) > 1
+            else next((
+                item.get("service", item) for item in items
+                if isinstance(item, dict)
+                and isinstance(item.get("service", item), dict)
+                and item.get("service", item).get("name") == name
+            ), None)
         ),
         "render_service_matches_request": lambda service, **expected: (
             service.get("id") == "srv_exact"
