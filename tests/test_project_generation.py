@@ -14,14 +14,14 @@ async def _fake_plan(*args, **kwargs):
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     def test_readme_does_not_disclose_the_client_task(self):
         task = "ПРИВАТНЕ_ТЕХНІЧНЕ_ЗАВДАННЯ_" * 100
-        readme = _readme("discord.py==2.7.1\n")
+        readme = _readme("discord.py==2.7.1\\n")
         self.assertNotIn(task, readme)
         self.assertNotIn("Технічне завдання", readme)
         self.assertIn("discord.py==2.7.1", readme)
 
     def test_bot2_readme_documents_database_moderators_and_render(self):
         readme = _readme(
-            "discord.py==2.7.1\nasyncpg==0.31.0\n",
+            "discord.py==2.7.1\\nasyncpg==0.31.0\\n",
             bot2=True,
             source='DATABASE_URL = os.getenv("DATABASE_URL")',
         )
@@ -40,12 +40,12 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(required.casefold(), readme.casefold())
 
     def test_bot2_readme_uses_health_endpoint_instead_of_root(self):
-        readme = _readme("discord.py==2.7.1\n", bot2=True)
+        readme = _readme("discord.py==2.7.1\\n", bot2=True)
         self.assertIn("GET /health повертає", readme)
         self.assertNotIn("GET / повертає", readme)
 
     def test_regular_bot_readme_keeps_root_health_endpoint(self):
-        readme = _readme("discord.py==2.7.1\n", bot2=False)
+        readme = _readme("discord.py==2.7.1\\n", bot2=False)
         self.assertIn("GET / повертає", readme)
 
 
@@ -194,10 +194,10 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1].count("import os"), 1)
         self.assertIn("ПОВНИЙ КОД main.py", calls[1])
         self.assertIn("\n@bot.event", files["main.py"])
-        self.assertNotIn("\n@bot.event", files["main.py"])
+        self.assertNotIn("\\n@bot.event", files["main.py"])
         self.assertIn(".env\n", files[".gitignore"])
         self.assertIn("__pycache__/\n", files[".gitignore"])
-        self.assertNotIn("\n", files[".gitignore"])
+        self.assertNotIn("\\n", files[".gitignore"])
 
 
 
@@ -401,8 +401,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             calls.append(prompt)
             return {
                 "content": (
-                    "import discord\n"
-                    "from discord.ext import commands\n"
+                    "import discord\\n"
+                    "from discord.ext import commands\\n"
                     "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
                 ),
                 "finish_reason": "length",
@@ -515,10 +515,12 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(review_calls, [])
 
 
+
+
 class RequirementsDetectionTests(unittest.TestCase):
     def test_standard_library_imports_do_not_require_pip_packages(self):
         requirements = _requirements(
-            "import asyncio\nimport json\nfrom pathlib import Path\n"
+            "import asyncio\\nimport json\\nfrom pathlib import Path\\n"
         )
         self.assertIn("discord.py==2.7.1", requirements)
         self.assertIn("aiohttp==3.14.5", requirements)
@@ -528,7 +530,7 @@ class RequirementsDetectionTests(unittest.TestCase):
 
     def test_known_external_imports_are_mapped_to_pinned_packages(self):
         requirements = _requirements(
-            "import discord\nimport asyncpg\nfrom PIL import Image\n"
+            "import discord\\nimport asyncpg\\nfrom PIL import Image\\n"
         )
         self.assertIn("discord.py==2.7.1", requirements)
         self.assertIn("asyncpg==0.31.0", requirements)
@@ -536,7 +538,7 @@ class RequirementsDetectionTests(unittest.TestCase):
 
     def test_unknown_external_import_fails_closed_instead_of_being_omitted(self):
         with self.assertRaisesRegex(ValueError, "unknown_sdk"):
-            _requirements("import unknown_sdk\n")
+            _requirements("import unknown_sdk\\n")
 
 
 if __name__ == "__main__":
