@@ -42,7 +42,7 @@ class FakeCreationError(Exception):
 
 def load_build_function(state, *, readiness=True, publish_error=None,
                         render_error=None, persist_error_on_call=None,
-                        generated_groq_key=None, request_token_value="separate-discord-token"):
+                        generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678")):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -81,7 +81,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("generate",))
         return {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
 
-    async def reserve(_order_id, _token):
+    async def reserve(_order_id, _token, _bot_id):
         state["events"].append(("reserve_token",))
         return True, "fingerprint"
 
@@ -121,6 +121,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "GITHUB_WRITE_LOCK": AsyncLock(),
         "RENDER_API_KEY": "test-render-key",
         "GROX_OWNER_ID": 999,
+        "bot": SimpleNamespace(user=SimpleNamespace(id=888)),
         "BOT2_DATABASE_URL": None,
         "BOT2_MIN_GUILD_MEMBERS": 500,
         "DISCORD_TOKEN": "grox-token",

@@ -267,18 +267,23 @@ application_commands_synced = False
 GENERATED_BOT_TOKEN_WAIT_SECONDS = 600
 
 
-async def validate_discord_bot_token(token: str) -> bool:
-    """Validate a submitted bot token without logging or persisting it."""
+async def validate_discord_bot_token(token: str) -> str | None:
+    """Return the Discord application bot ID for a valid token, without logging it."""
     try:
         timeout = aiohttp.ClientTimeout(total=15)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get("https://discord.com/api/v10/users/@me", headers={"Authorization": f"Bot {token}"}) as response:
                 if response.status != 200:
-                    return False
+                    return None
                 payload = await response.json(content_type=None)
-                return isinstance(payload, dict) and payload.get("bot") is True
+                if not isinstance(payload, dict) or payload.get("bot") is not True:
+                    return None
+                bot_id = payload.get("id")
+                if not isinstance(bot_id, str) or not bot_id.isdigit() or not 17 <= len(bot_id) <= 20:
+                    return None
+                return bot_id
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-        return False
+        return None
 
 
 class GeneratedDiscordBotTokenModal(discord.ui.Modal, title="Токен нового Discord-бота"):
@@ -303,10 +308,14 @@ class GeneratedDiscordBotTokenModal(discord.ui.Modal, title="Токен ново
             await interaction.response.send_message("⌛ Для цього замовлення зараз немає активного запиту токена.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        if not await validate_discord_bot_token(token):
+        bot_id = await validate_discord_bot_token(token)
+        if bot_id is None:
             await interaction.followup.send("❌ Discord не підтвердив цей токен як чинний токен бота. Перевір його в Developer Portal.", ephemeral=True)
             return
-        if not pending_discord_token_requests.resolve(self.order_id, token):
+        if bot.user is not None and bot_id == str(bot.user.id):
+            await interaction.followup.send("🔒 Це той самий Discord-застосунок, що й у Grox. Потрібен окремий застосунок для нового бота.", ephemeral=True)
+            return
+        if not pending_discord_token_requests.resolve(self.order_id, token, bot_id):
             await interaction.followup.send("⌛ Запит токена вже завершився. Запусти замовлення повторно.", ephemeral=True)
             return
         await interaction.followup.send("✅ Токен перевірено й передано Grox для цього замовлення. Сам токен не відображається в чаті.", ephemeral=True)
@@ -324,7 +333,7 @@ async def provide_bot_token(interaction: discord.Interaction, order_id: int):
     await interaction.response.send_modal(GeneratedDiscordBotTokenModal(order_id))
 
 
-async def request_generated_discord_token(order, thread) -> str | None:
+async def request_generated_discord_token(order, thread) -> tuple[str, str] | None:
     try:
         pending_discord_token_requests.begin(order.order_id)
     except RuntimeError:
@@ -446,6 +455,18 @@ async def initialize_database():
                 order_id BIGINT NOT NULL,
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
+        """)
+        # Existing reservations gain an application identity so token rotation
+        # cannot bypass the one-bot-per-Discord-application guarantee.
+        await connection.execute("""
+            ALTER TABLE grox_discord_token_reservations
+            ADD COLUMN IF NOT EXISTS bot_id TEXT
+        """)
+        await connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS
+                grox_discord_token_reservations_bot_id_key
+            ON grox_discord_token_reservations (bot_id)
+            WHERE bot_id IS NOT NULL
         """)
         # Verify the owner-run migration has prepared the sequence. The runtime
         # role is intentionally not granted privileged ALTER permissions.
@@ -642,24 +663,27 @@ async def cancel_order_tasks():
     order_tasks.difference_update(pending)
 
 
-async def reserve_generated_discord_token(order_id: int, token: str) -> tuple[bool, str]:
-    """Persist only a one-way token fingerprint; never store the raw bot token."""
+async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str) -> tuple[bool, str]:
+    """Reserve both token fingerprint and Discord bot identity without storing the token."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
     if not isinstance(token, str) or len(token) < 30:
         raise RuntimeError("Токен нового Discord-бота відсутній або має неправильний формат.")
+    if not isinstance(bot_id, str) or not bot_id.isdigit() or not 17 <= len(bot_id) <= 20:
+        raise RuntimeError("Discord application ID відсутній або має неправильний формат.")
 
     fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
     async with db_pool.acquire() as connection:
         inserted = await connection.fetchval(
             """
-            INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id)
-            VALUES ($1, $2)
-            ON CONFLICT (token_fingerprint) DO NOTHING
+            INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT DO NOTHING
             RETURNING token_fingerprint
             """,
             fingerprint,
             order_id,
+            bot_id,
         )
         if inserted:
             return True, fingerprint
@@ -5988,13 +6012,16 @@ async def build_and_deploy_software_bot(
     # Collect the credential only after code generation and its prerequisites
     # succeed. This minimizes how long the raw token remains in process memory
     # and avoids asking for a secret when generation cannot proceed.
-    generated_discord_token = await request_generated_discord_token(order, thread)
-    if not generated_discord_token:
+    generated_token_result = await request_generated_discord_token(order, thread)
+    if not generated_token_result:
         return False
-    if generated_discord_token == DISCORD_TOKEN:
+    generated_discord_token, generated_bot_id = generated_token_result
+    if generated_discord_token == DISCORD_TOKEN or (
+        bot.user is not None and generated_bot_id == str(bot.user.id)
+    ):
         await retry_discord_request(
             thread.send,
-            "🔒 Токен нового бота збігається з токеном самого Grox. Потрібен окремий токен.",
+            "🔒 Токен належить самому Discord-застосунку Grox. Потрібен окремий застосунок.",
         )
         return False
 
@@ -6008,7 +6035,7 @@ async def build_and_deploy_software_bot(
     # The per-order token was supplied through a private modal and is held only
     # in memory here. Reserve its fingerprint before publishing or deploying.
     token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-        order.order_id, generated_discord_token
+        order.order_id, generated_discord_token, generated_bot_id
     )
     if not token_reserved:
         await retry_discord_request(thread.send,

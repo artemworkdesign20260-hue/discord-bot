@@ -23,9 +23,9 @@ class PendingDiscordTokenRequestsTests(unittest.IsolatedAsyncioTestCase):
         requests.begin(1001)
         self.assertTrue(requests.is_pending(1001))
         self.assertFalse(requests.is_pending(1002))
-        self.assertFalse(requests.resolve(1002, "secret"))
-        self.assertTrue(requests.resolve(1001, "secret"))
-        self.assertEqual(await requests.wait(1001, 1), "secret")
+        self.assertFalse(requests.resolve(1002, "secret", "12345678901234567"))
+        self.assertTrue(requests.resolve(1001, "secret", "12345678901234567"))
+        self.assertEqual(await requests.wait(1001, 1), ("secret", "12345678901234567"))
         self.assertFalse(requests.is_pending(1001))
 
     async def test_duplicate_request_for_same_order_is_rejected(self):
@@ -47,7 +47,7 @@ class PendingDiscordTokenRequestsTests(unittest.IsolatedAsyncioTestCase):
         requests = PendingDiscordTokenRequests()
         requests.begin(1001)
         requests.cancel(1001)
-        self.assertFalse(requests.resolve(1001, "secret"))
+        self.assertFalse(requests.resolve(1001, "secret", "12345678901234567"))
 
 
 if __name__ == "__main__":

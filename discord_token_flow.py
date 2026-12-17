@@ -17,9 +17,9 @@ class PendingDiscordTokenRequests:
     """Hold one short-lived token future per active order; never persist its value."""
 
     def __init__(self) -> None:
-        self._requests: dict[int, asyncio.Future[str]] = {}
+        self._requests: dict[int, asyncio.Future[tuple[str, str]]] = {}
 
-    def begin(self, order_id: int) -> asyncio.Future[str]:
+    def begin(self, order_id: int) -> asyncio.Future[tuple[str, str]]:
         current = self._requests.get(order_id)
         if current is not None and not current.done():
             raise RuntimeError("A token request is already active for this order.")
@@ -31,14 +31,14 @@ class PendingDiscordTokenRequests:
         future = self._requests.get(order_id)
         return future is not None and not future.done()
 
-    def resolve(self, order_id: int, token: str) -> bool:
+    def resolve(self, order_id: int, token: str, bot_id: str) -> bool:
         future = self._requests.get(order_id)
         if future is None or future.done():
             return False
-        future.set_result(token)
+        future.set_result((token, bot_id))
         return True
 
-    async def wait(self, order_id: int, timeout: float) -> str:
+    async def wait(self, order_id: int, timeout: float) -> tuple[str, str]:
         future = self._requests.get(order_id)
         if future is None:
             raise KeyError(order_id)
