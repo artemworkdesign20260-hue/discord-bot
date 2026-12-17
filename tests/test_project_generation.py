@@ -568,5 +568,13 @@ class RequirementsDetectionTests(unittest.TestCase):
             _requirements("import importlib\nimportlib.import_module(module_name)\n")
 
 
+    def test_importlib_submodule_alias_is_recognized(self):
+        requirements = _requirements(
+            "import importlib.util as iu\n"
+            "module = iu.import_module('httpx')\n"
+        )
+        self.assertIn("httpx==0.28.1", requirements)
+
+
 if __name__ == "__main__":
     unittest.main()
