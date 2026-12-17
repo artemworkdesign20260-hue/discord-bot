@@ -165,6 +165,19 @@ class RenderPayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_render_service_payload(**args)
 
+
+    def test_rejects_dot_segment_in_root_path(self):
+        args = self.valid_args()
+        args["root_dir"] = "generated_projects/./order_1001_ab12cd"
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
+    def test_rejects_empty_segment_in_root_path(self):
+        args = self.valid_args()
+        args["root_dir"] = "generated_projects//order_1001_ab12cd"
+        with self.assertRaises(ValueError):
+            build_render_service_payload(**args)
+
     def test_rejects_unapproved_environment_variable(self):
         args = self.valid_args()
         args["extra_env"]["GITHUB_TOKEN"] = "must-not-pass"
