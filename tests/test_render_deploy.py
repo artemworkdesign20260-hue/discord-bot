@@ -257,10 +257,17 @@ class RenderPayloadTests(unittest.TestCase):
 class RenderResponseTests(unittest.TestCase):
     def test_normalizes_service_details_url(self):
         result = normalize_render_service_response(
-            {"service": {"id": "srv_123", "name": "grox-order", "serviceDetails": {"url": "https://example.onrender.com/"}}},
+            {"service": {"id": "srv_123", "name": "fallback-name", "serviceDetails": {"url": "https://example.onrender.com/"}}},
             "fallback-name",
         )
-        self.assertEqual(result, {"id": "srv_123", "url": "https://example.onrender.com", "name": "grox-order"})
+        self.assertEqual(result, {"id": "srv_123", "url": "https://example.onrender.com", "name": "fallback-name"})
+
+    def test_rejects_mismatched_service_name(self):
+        with self.assertRaises(RuntimeError):
+            normalize_render_service_response(
+                {"service": {"id": "srv_123", "name": "different-service"}},
+                "expected-service",
+            )
 
     def test_accepts_top_level_url(self):
         result = normalize_render_service_response(
