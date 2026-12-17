@@ -540,6 +540,10 @@ class RequirementsDetectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown_sdk"):
             _requirements("import unknown_sdk\n")
 
+    def test_relative_import_fails_closed_for_single_file_project(self):
+        with self.assertRaisesRegex(ValueError, "Відносні імпорти"):
+            _requirements("from .helpers import build_bot\n")
+
 
 if __name__ == "__main__":
     unittest.main()
