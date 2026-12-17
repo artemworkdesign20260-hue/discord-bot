@@ -93,11 +93,12 @@ def generated_project_branch(root_dir: str, prefix: str = "generated-projects") 
     """Return a safe, isolated Git branch for one generated project directory."""
     if not isinstance(root_dir, str) or not root_dir.strip():
         raise ValueError("Каталог проєкту GitHub порожній.")
+    root_parts = root_dir.split("/")
     root = PurePosixPath(root_dir)
     if (
         not root.parts
         or root.is_absolute()
-        or any(part in {"", ".", ".."} for part in root.parts)
+        or any(part in {"", ".", ".."} for part in root_parts)
         or "\\" in root_dir
     ):
         raise ValueError("Некоректний кореневий каталог проєкту.")
