@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import json
+import sys
 
 
 MAX_GEMINI_REQUESTS_PER_PROJECT = 12
@@ -52,11 +53,23 @@ def _extract_python(raw):
 def _requirements(source):
     tree = ast.parse(source, filename="main.py")
     roots = set()
+    relative_imports = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             roots.update(alias.name.split(".", 1)[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            roots.add(node.module.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                relative_imports.append(
+                    "." * node.level + (node.module or "")
+                )
+            elif node.module:
+                roots.add(node.module.split(".", 1)[0])
+    if relative_imports:
+        raise ValueError(
+            "Відносні імпорти не підтримуються в однофайловому main.py: "
+            + ", ".join(sorted(set(relative_imports)))
+            + ". Увесь код має бути в main.py або використовувати абсолютні імпорти."
+        )
     mapping = {
         "discord": "discord.py==2.7.1", "aiohttp": "aiohttp==3.14.5",
         "asyncpg": "asyncpg==0.31.0", "requests": "requests==2.32.5",
@@ -78,6 +91,17 @@ def _requirements(source):
         "sklearn": "scikit-learn==1.7.2", "cv2": "opencv-python-headless==4.12.0.88",
     }
     selected = {"discord.py==2.7.1", "aiohttp==3.14.5"}
+    unknown = sorted(
+        root for root in roots
+        if root not in mapping and root not in sys.stdlib_module_names
+    )
+    if unknown:
+        raise ValueError(
+            "Невідомі Python-імпорти без визначеної залежності: "
+            + ", ".join(unknown)
+            + ". Використай стандартну бібліотеку або підтримувану залежність; "
+            "не залишай імпорт без пакета."
+        )
     for root, requirement in mapping.items():
         if root in roots:
             selected.add(requirement)
@@ -460,7 +484,12 @@ os.getenv("DISCORD_TOKEN").
         except SyntaxError as error:
             errors = [f"Синтаксична помилка main.py, рядок {error.lineno}: {error.msg}."]
             continue
-        files = {"main.py": source, "requirements.txt": _requirements(source)}
+        try:
+            requirements = _requirements(source)
+        except ValueError as error:
+            errors = [str(error)]
+            continue
+        files = {"main.py": source, "requirements.txt": requirements}
         files["README.md"] = _readme(files["requirements.txt"], bot2=bot2, source=source)
         # Generated repositories are public by default; keep local credentials
         # and development artifacts out of accidental commits.

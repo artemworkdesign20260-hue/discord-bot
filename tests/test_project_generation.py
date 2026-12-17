@@ -1,6 +1,6 @@
 import unittest
 
-from project_generation import generate_discord_project, _readme
+from project_generation import generate_discord_project, _readme, _requirements
 
 
 async def _fake_plan(*args, **kwargs):
@@ -513,6 +513,36 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 5)
         self.assertEqual(validation_calls, [])
         self.assertEqual(review_calls, [])
+
+
+
+
+class RequirementsDetectionTests(unittest.TestCase):
+    def test_standard_library_imports_do_not_require_pip_packages(self):
+        requirements = _requirements(
+            "import asyncio\nimport json\nfrom pathlib import Path\n"
+        )
+        self.assertIn("discord.py==2.7.1", requirements)
+        self.assertIn("aiohttp==3.14.5", requirements)
+        self.assertNotIn("asyncio==", requirements)
+        self.assertNotIn("json==", requirements)
+        self.assertNotIn("pathlib==", requirements)
+
+    def test_known_external_imports_are_mapped_to_pinned_packages(self):
+        requirements = _requirements(
+            "import discord\nimport asyncpg\nfrom PIL import Image\n"
+        )
+        self.assertIn("discord.py==2.7.1", requirements)
+        self.assertIn("asyncpg==0.31.0", requirements)
+        self.assertIn("Pillow==12.0.0", requirements)
+
+    def test_unknown_external_import_fails_closed_instead_of_being_omitted(self):
+        with self.assertRaisesRegex(ValueError, "unknown_sdk"):
+            _requirements("import unknown_sdk\n")
+
+    def test_relative_import_fails_closed_for_single_file_project(self):
+        with self.assertRaisesRegex(ValueError, "Відносні імпорти"):
+            _requirements("from .helpers import build_bot\n")
 
 
 if __name__ == "__main__":
