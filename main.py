@@ -3326,7 +3326,7 @@ def validate_generated_project(
         }
         dangerous_process_aliases = set()
         dangerous_os_aliases = set()
-        dangerous_builtin_aliases = set()
+        dangerous_builtin_aliases = set(dangerous_builtin_functions)
         builtins_aliases = {"builtins"}
         importlib_aliases = set()
         import_module_aliases = set()
