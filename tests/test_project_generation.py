@@ -520,7 +520,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 class RequirementsDetectionTests(unittest.TestCase):
     def test_standard_library_imports_do_not_require_pip_packages(self):
         requirements = _requirements(
-            "import asyncio\\nimport json\\nfrom pathlib import Path\\n"
+            "import asyncio\nimport json\nfrom pathlib import Path\n"
         )
         self.assertIn("discord.py==2.7.1", requirements)
         self.assertIn("aiohttp==3.14.5", requirements)
@@ -530,7 +530,7 @@ class RequirementsDetectionTests(unittest.TestCase):
 
     def test_known_external_imports_are_mapped_to_pinned_packages(self):
         requirements = _requirements(
-            "import discord\\nimport asyncpg\\nfrom PIL import Image\\n"
+            "import discord\nimport asyncpg\nfrom PIL import Image\n"
         )
         self.assertIn("discord.py==2.7.1", requirements)
         self.assertIn("asyncpg==0.31.0", requirements)
@@ -538,7 +538,7 @@ class RequirementsDetectionTests(unittest.TestCase):
 
     def test_unknown_external_import_fails_closed_instead_of_being_omitted(self):
         with self.assertRaisesRegex(ValueError, "unknown_sdk"):
-            _requirements("import unknown_sdk\\n")
+            _requirements("import unknown_sdk\n")
 
 
 if __name__ == "__main__":
