@@ -533,7 +533,7 @@ class RequirementsDetectionTests(unittest.TestCase):
             "import discord\nimport asyncpg\nfrom PIL import Image\n"
         )
         self.assertIn("discord.py==2.7.1", requirements)
-        self.assertIn("asyncpg==0.31.0", requirements)
+        self.assertIn("asyncpg==0.32.0", requirements)
         self.assertIn("Pillow==12.0.0", requirements)
 
     def test_unknown_external_import_fails_closed_instead_of_being_omitted(self):
