@@ -87,6 +87,18 @@ await channel.delete()
         permissions = infer_invite_permissions({"main.py": source})
         self.assertEqual(permissions, 68608 + (1 << 4))
 
+    def test_message_moderation_operations_get_manage_messages(self):
+        sources = (
+            "await message.delete()",
+            "await message.pin()",
+            "await message.unpin()",
+            "async def remove(target: discord.Message):\n    await target.delete()",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                permissions = infer_invite_permissions({"main.py": source})
+                self.assertEqual(permissions, 68608 + (1 << 13))
+
     def test_member_nickname_edit_gets_manage_nicknames(self):
         permissions = infer_invite_permissions(
             {"main.py": 'await member.edit(nick="New nickname")'}
