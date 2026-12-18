@@ -39,11 +39,11 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | `GITHUB_BRANCH` | Base branch used when creating an isolated project branch; defaults to `main` |
 | `GROX_PROJECTS_BRANCH` | Prefix for per-project branches; defaults to `generated-projects` |
 | `RENDER_API_KEY` | Create Render services for generated bots |
-| `GROX_BUILDER_DISCORD_TOKEN` | Token for the next generated Discord bot. Each bot must have its own token. After one token is used for a deployment, change this value to the next bot's token in Render Environment and restart Grox before creating another bot. Grox stores only a SHA-256 fingerprint in Neon; the raw token is passed to the generated Render service as an environment variable. |
 | `GROX_BUILDER_GROQ_API_KEY` | Optional separate Groq key for generated bots that explicitly need `GROQ_API_KEY`. Grox never forwards its own `GROQ_API_KEY`; generation stops if a generated project requests this variable and the separate key is missing. |
 | `BOT2_DATABASE_URL` | Dedicated persistent PostgreSQL connection string required only when deploying the special Bot 2. Bot 2 deployment is blocked if this is missing; it is passed to the generated service as `DATABASE_URL`. Do not reuse `GROX_DATABASE_URL`. |
-| `BUILDER_DISCORD_TOKEN` | Legacy fallback for the generated Discord bot token. Avoid this fallback when rotating tokens between generated bots. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Legacy variables only. The current builder rejects Telegram projects and does not pass these credentials to generated services. |
+
+For each generated Discord bot, Grox now requests the bot token through the private `/provide-bot-token` Discord form. Do not send the token in channel messages or commit it to GitHub. Grox validates it with Discord, stores only its SHA-256 fingerprint in Neon, and passes the raw token directly to the generated Render service as `DISCORD_TOKEN`.
 
 If a required integration is not configured, the corresponding publishing step cannot run.
 
