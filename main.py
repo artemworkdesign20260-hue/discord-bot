@@ -16,7 +16,7 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_delay_seconds
+from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
