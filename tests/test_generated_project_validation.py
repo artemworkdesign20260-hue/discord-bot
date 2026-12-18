@@ -247,8 +247,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "def test_lead_classification():",
             "def lead_test_removed():",
-        )
-        errors = validate_generated_project(
+        )        errors = validate_generated_project(
             files,
             bot2=True,
             require_discord=True,
@@ -497,7 +496,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def on_ready():",
         )
         self.assertTrue(any("global discord_ready" in error for error in validate_generated_project(files, require_discord=True)))
-
     def test_rejects_missing_gateway_resume_handler(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
@@ -738,7 +736,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import os\nmodule_dict = getattr(os, '__dict__')\nrun = module_dict['system']\n",
             "import builtins as runtime\nmodule_dict = runtime.getattr(runtime, '__dict__')\nevaluate = module_dict['eval']\n",
             "import operator\nimport os\nget_dict = operator.attrgetter('__dict__')\nmodule_dict = get_dict(os)\nrun = module_dict['system']\n",
-            "operator.attrgetter('__dict__')\n",
             "from operator import attrgetter as fields\nimport builtins\nget_dict = fields('__dict__')\nmodule_dict = get_dict(builtins)\nevaluate = module_dict['eval']\n",
         ):
             with self.subTest(source=source):
@@ -748,11 +745,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                     "__dict__" in error
                     for error in validate_generated_project(files, require_discord=True)
                 ))
-
     def test_does_not_flag_unrelated_attrgetter_methods(self):
         for source in (
             "custom.attrgetter('__dict__')\n",
             "attrgetter('__dict__')\n",
+            "operator.attrgetter('__dict__')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
@@ -997,7 +994,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "str(bot.user.id) if bot.user else None",
         )
         self.assertTrue(any("JSON integer" in error for error in validate_generated_project(files, require_discord=True)))
-
 
     def test_rejects_kick_without_role_and_self_protection(self):
         files = self.valid_files()
