@@ -137,5 +137,32 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
             for node in ast.walk(initializer)
         ))
 
+
+    def test_main_database_startup_validates_bot_id_migration(self):
+        main_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = main_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        initializer = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "initialize_database"
+        )
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "fetchval"
+            and any(
+                isinstance(argument, ast.Constant)
+                and isinstance(argument.value, str)
+                and "information_schema.columns" in argument.value
+                for argument in node.args
+            )
+            for node in ast.walk(initializer)
+        ))
+        self.assertIn(
+            "2026-12-17-discord-application-identity.sql",
+            source,
+        )
+
 if __name__ == "__main__":
     unittest.main()
