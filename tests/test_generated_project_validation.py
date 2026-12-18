@@ -858,6 +858,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files["helpers.py"] = source
                 self.assertTrue(any("getattr" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_frame_introspection_with_constant_string_concatenation(self):
+        for source in (
+            'import sys\\nget_frame = getattr(sys, "_get" + "frame")\\nframe = get_frame()\\n',
+            'import sys\\nframe = sys._getframe()\\nget = getattr\\ng = get(frame, "f_" + "globals")\\n',
+            'import sys\\nfrom operator import attrgetter\\nframe = sys._getframe()\\nread = attrgetter("f_" + "builtins")\\nb = read(frame)\\n',
+            'import sys\\nframe = sys._getframe()\\nread = frame.__getattribute__\\ng = read("f_" + "globals")\\n',
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any(
+                    "frame" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_syntax_error_in_helper_module(self):
         files = self.valid_files()
         files["helpers.py"] = "def broken(:\n"
