@@ -403,9 +403,8 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     isinstance(func, ast.Name)
                     and func.id in getenv_aliases
                 )
-                is_environ_get = (
+                is_environ_mapping = (
                     isinstance(func, ast.Attribute)
-                    and func.attr == "get"
                     and (
                         (
                             isinstance(func.value, ast.Attribute)
@@ -419,7 +418,14 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                         )
                     )
                 )
-                if (is_getenv or is_environ_get) and node.args:
+                # These mapping methods return the existing value, so they
+                # are reads just like get() and subscription. setdefault()
+                # can also return an existing secret without changing it.
+                is_environ_value_read = (
+                    is_environ_mapping
+                    and func.attr in {"get", "pop", "setdefault", "__getitem__"}
+                )
+                if (is_getenv or is_environ_value_read) and node.args:
                     first = node.args[0]
                     if is_groq_key_expression(first):
                         return True
