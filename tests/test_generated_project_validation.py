@@ -247,7 +247,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "def test_lead_classification():",
             "def lead_test_removed():",
-        )        errors = validate_generated_project(
+        )
+        errors = validate_generated_project(
             files,
             bot2=True,
             require_discord=True,
