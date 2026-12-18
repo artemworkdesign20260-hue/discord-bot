@@ -16,7 +16,7 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
+from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
@@ -1571,7 +1571,10 @@ async def _groq_request_unlocked(
 
             # A 413 from Groq can mean the reserved completion budget would
             # exceed TPM. Reduce the output reservation before retrying.
-            if "413" in error_text and payload["max_completion_tokens"] > GROQ_MIN_COMPLETION_TOKENS:
+            if (
+                is_groq_tpm_limit_error(413, str(error))
+                and payload["max_completion_tokens"] > GROQ_MIN_COMPLETION_TOKENS
+            ):
                 requested_match = re.search(r"Requested\s+(\d+)", str(error), re.IGNORECASE)
                 limit_match = re.search(r"Limit\s+(\d+)", str(error), re.IGNORECASE)
                 if requested_match and limit_match:
@@ -1600,7 +1603,9 @@ async def _groq_request_unlocked(
                 re.IGNORECASE,
             )
             if status_match:
-                temporary = is_retryable_groq_status(int(status_match.group(1)))
+                temporary = is_retryable_groq_error(
+                    int(status_match.group(1)), str(error)
+                )
             else:
                 temporary = isinstance(
                     error,
