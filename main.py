@@ -7253,8 +7253,8 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
     retry_after = headers.get("Retry-After") or headers.get("retry-after")
 
     try:
-        header_delay = max(0, int(float(retry_after))) if retry_after else 0
-    except (TypeError, ValueError):
+        header_delay = min(3600, max(0, int(float(retry_after)))) if retry_after else 0
+    except (TypeError, ValueError, OverflowError):
         header_delay = 0
 
     error_text = str(error).casefold()
