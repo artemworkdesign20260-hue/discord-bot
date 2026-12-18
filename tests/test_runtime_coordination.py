@@ -163,6 +163,8 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
             "2026-12-17-discord-application-identity.sql",
             source,
         )
+        self.assertIn("pg_indexes", source)
+        self.assertIn("grox_discord_token_reservations_bot_id_key", source)
 
 if __name__ == "__main__":
     unittest.main()
