@@ -275,6 +275,22 @@ class RenderPayloadTests(unittest.TestCase):
             )
         }))
 
+    def test_detects_groq_key_reads_through_nested_mapping_copies(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\n"
+                "env = dict(os.environ.copy())\n"
+                "key = env.get('GROQ_API_KEY')\n"
+            )
+        }))
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\n"
+                "env = os.environ.copy().copy()\n"
+                "key = env['GROQ_API_KEY']\n"
+            )
+        }))
+
     def test_detects_groq_key_reads_through_environ_unpacking(self):
         self.assertTrue(requires_groq_api_key({
             "main.py": (
