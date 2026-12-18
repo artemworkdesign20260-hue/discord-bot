@@ -269,7 +269,7 @@ class RenderPayloadTests(unittest.TestCase):
             "env.setdefault('GROQ_API_KEY', '')",
         ):
             with self.subTest(expression=expression):
-                source = "import os\\nenv = os.environ\\nvalue = " + expression + "\\n"
+                source = "import os\nenv = os.environ\nvalue = " + expression + "\n"
                 self.assertTrue(requires_groq_api_key({"main.py": source}))
 
     def test_detects_groq_key_reads_through_constant_aliases(self):
