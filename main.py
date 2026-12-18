@@ -3300,6 +3300,17 @@ def validate_generated_project(
     """Perform deterministic checks before any generated files are published."""
     errors: list[str] = []
 
+    def static_string_value(node: ast.AST) -> str | None:
+        """Resolve only side-effect-free string literals and literal concatenations."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = static_string_value(node.left)
+            right = static_string_value(node.right)
+            if left is not None and right is not None:
+                return left + right
+        return None
+
     for required in ("main.py", "requirements.txt", "README.md"):
         if not files.get(required, "").strip():
             errors.append(f"Відсутній або порожній файл {required}.")
@@ -3669,8 +3680,7 @@ def validate_generated_project(
                         )
                     )
                     and len(node.args) >= 2
-                    and isinstance(node.args[1], ast.Constant)
-                    and node.args[1].value in {
+                    and static_string_value(node.args[1]) in {
                         "_getframe", "currentframe", "f_globals", "f_builtins"
                     }
                 )
@@ -3682,7 +3692,7 @@ def validate_generated_project(
                         isinstance(node.func, ast.Name)
                         and node.func.id in getattribute_aliases
                     )
-                ) and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value in {
+                ) and node.args and static_string_value(node.args[0]) in {
                     "_getframe", "currentframe", "f_globals", "f_builtins"
                 }
                 dynamic_frame_attrgetter = (
