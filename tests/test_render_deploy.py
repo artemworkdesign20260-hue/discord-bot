@@ -218,6 +218,31 @@ class RenderPayloadTests(unittest.TestCase):
             )
         }))
 
+    def test_detects_groq_key_reads_through_os_environ_mapping_alias(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\\n"
+                "env = os.environ\\n"
+                "key = env.get('GROQ_API_KEY')\\n"
+            )
+        }))
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\\n"
+                "env = os.environ\\n"
+                "key = env['GROQ_API_KEY']\\n"
+            )
+        }))
+
+    def test_detects_groq_key_reads_through_imported_environ_alias(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "from os import environ\\n"
+                "env = environ\\n"
+                "key = env.get('GROQ_API_KEY')\\n"
+            )
+        }))
+
     def test_detects_groq_key_reads_through_constant_aliases(self):
         self.assertTrue(requires_groq_api_key({
             "main.py": (
