@@ -3568,6 +3568,44 @@ def validate_generated_project(
 
             # Dynamic attribute access must not bypass the frame API checks.
             if isinstance(node, ast.Call):
+                dynamic_module_dict_access = (
+                    (
+                        (
+                            isinstance(node.func, ast.Name)
+                            and node.func.id in dynamic_getattr_aliases
+                        )
+                        or (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "getattr"
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id in builtins_aliases
+                        )
+                    )
+                    and len(node.args) >= 2
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in (os_aliases | builtins_aliases)
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == "__dict__"
+                )
+                dynamic_module_dict_attrgetter = (
+                    (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in attrgetter_aliases
+                    )
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "attrgetter"
+                    )
+                ) and any(
+                    isinstance(argument, ast.Constant)
+                    and argument.value == "__dict__"
+                    for argument in node.args
+                )
+                if dynamic_module_dict_access or dynamic_module_dict_attrgetter:
+                    errors.append(
+                        f"У {filename} заборонено непрямий доступ до __dict__ модулів os/builtins."
+                    )
+
                 dynamic_frame_attribute = (
                     (
                         (
