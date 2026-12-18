@@ -3704,9 +3704,18 @@ def validate_generated_project(
                     and is_namespace_expression(node.func.value)
                 )
                 is_getattr_builtins = (
-                    isinstance(node.func, ast.Name)
-                    and node.func.id in dynamic_getattr_aliases
-                    and len(node.args) >= 2
+                    (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in dynamic_getattr_aliases
+                    )
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "getattr"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in builtins_aliases
+                    )
+                ) and (
+                    len(node.args) >= 2
                     and is_namespace_expression(node.args[0])
                     and isinstance(node.args[1], ast.Constant)
                     and node.args[1].value == "__builtins__"
