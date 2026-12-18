@@ -552,16 +552,10 @@ async def recover_unlinked_render_services():
             """
             SELECT order_id, payload
             FROM grox_orders
-            WHERE COALESCE(payload->>'render_service_name', '') <> ''
+            WHERE status = 'INTERRUPTED'
+              AND COALESCE(payload->>'render_service_name', '') <> ''
               AND COALESCE(payload->>'project_repo_path', '') <> ''
               AND COALESCE(payload->>'project_branch', '') <> ''
-              AND (
-                    COALESCE(payload->>'render_service_id', '') = ''
-                    OR (
-                        status = 'INTERRUPTED'
-                        AND COALESCE(payload->>'render_service_id', '') <> ''
-                    )
-              )
             ORDER BY updated_at DESC
             LIMIT 100
             """
@@ -639,7 +633,7 @@ async def recover_unlinked_render_services():
                             payload = payload || $2::jsonb,
                             updated_at = NOW()
                         WHERE order_id = $1
-                          AND status <> 'COMPLETED'
+                          AND status = 'INTERRUPTED'
                           AND (
                                 COALESCE(payload->>'render_service_id', '') = ''
                                 OR payload->>'render_service_id' = $3
