@@ -92,7 +92,12 @@ Grox ignores messages from every Discord account except the configured owner ID.
 
 Grox requires a dedicated `GROX_DATABASE_URL` connection string. The database stores task details, requirement conversations, statuses, thread IDs, deployment metadata, and SHA-256 fingerprints of reserved Discord bot tokens. Raw bot tokens are never stored in Neon.
 
-**Before connecting a new Neon database**, run `migrations/001_grox_database.sql` in the Neon SQL Editor as the database owner. The migration creates the required tables and order-ID sequence, sets the sequence default, and grants the runtime role its required table/sequence permissions. It is safe to rerun: it never moves an already-used sequence backwards. The script grants access to the production role `grox_runtime`; change that role name in the GRANT statements if your runtime connection uses a different role.
+**Before connecting a new Neon database**, run both migrations in order in the Neon SQL Editor as the database owner:
+
+1. `migrations/001_grox_database.sql` creates the order tables and ID sequence, sets the sequence default, and grants the runtime role its required table/sequence permissions.
+2. `migrations/2026-12-17-discord-application-identity.sql` adds the `bot_id` column and its unique partial index, which the current runtime requires when reserving generated Discord bots. Its legacy backfill affects only the existing order `1049` if that row is present.
+
+Both migrations are safe to rerun. The first never moves an already-used sequence backwards. The scripts grant access to the production role `grox_runtime`; change that role name in the GRANT statements of the first migration if your runtime connection uses a different role.
 
 The runtime allocates IDs with PostgreSQL `nextval()` and does not run privileged ALTER TABLE or ALTER SEQUENCE commands during startup. Set `GROX_DATABASE_URL` to the connection string for the runtime role, not the database owner.
 
