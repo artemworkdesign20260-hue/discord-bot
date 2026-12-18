@@ -1,6 +1,6 @@
 import unittest
 
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_status, parse_retry_delay_seconds
+from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_delay_seconds
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
@@ -43,6 +43,25 @@ class GroqRetryHelpersTests(unittest.TestCase):
     def test_rejects_non_integer_http_status_values(self):
         self.assertFalse(is_retryable_groq_status(True))
         self.assertFalse(is_retryable_groq_status("500"))
+
+    def test_retries_413_only_for_explicit_tpm_limit(self):
+        self.assertTrue(
+            is_retryable_groq_error(413, "Request exceeded tokens per minute limit")
+        )
+        self.assertTrue(
+            is_retryable_groq_error(413, "Organization TPM limit reached")
+        )
+        self.assertFalse(
+            is_retryable_groq_error(413, "Request payload too large")
+        )
+        self.assertFalse(
+            is_retryable_groq_error(413, "Content length exceeds maximum")
+        )
+
+    def test_other_transient_statuses_remain_retryable(self):
+        self.assertTrue(is_retryable_groq_error(429, "rate limit"))
+        self.assertTrue(is_retryable_groq_error(503, "unavailable"))
+        self.assertFalse(is_retryable_groq_error(400, "bad request"))
 
 
 if __name__ == "__main__":
