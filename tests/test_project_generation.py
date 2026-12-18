@@ -591,5 +591,43 @@ class RequirementsDetectionTests(unittest.TestCase):
             _requirements("__import__('')\n")
 
 
+class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
+    async def test_truncated_but_valid_json_plan_is_rejected_before_gemini(self):
+        import json
+
+        plan = {
+            "summary": "A complete-looking plan",
+            "features": [],
+            "commands": [],
+            "data_and_state": [],
+            "integrations": [],
+            "constraints": [],
+            "implementation_steps": [],
+            "acceptance_criteria": [],
+        }
+
+        async def truncated_planner(prompt, max_output_tokens, return_metadata):
+            return {
+                "content": json.dumps(plan),
+                "finish_reason": "length",
+            }
+
+        async def forbidden_gemini(*args, **kwargs):
+            raise AssertionError("Gemini must not run after a truncated Groq plan")
+
+        with self.assertRaisesRegex(RuntimeError, "обрізав технічний план"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=truncated_planner,
+                planning_request=truncated_planner,
+                code_request=forbidden_gemini,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
+                validate_project=lambda files, **kwargs: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=5000,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
