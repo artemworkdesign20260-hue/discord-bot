@@ -356,9 +356,8 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     elif alias.name == "environ":
                         environ_aliases.add(alias.asname or "environ")
 
-        # Track direct and copied environment mappings, including simple
-        # alias chains such as env = os.environ.copy(); other = env.copy().
-        # Iterate to a fixed point so AST traversal order cannot miss a chain.
+        # Track direct, copied, and dict()-materialized environment mappings.
+        # Iterate to a fixed point so AST traversal order cannot miss alias chains.
         changed = True
         while changed:
             changed = False
@@ -373,9 +372,39 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     value = node.value
                 if value is None:
                     continue
+
                 mapping = value
-                if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "copy":
-                    mapping = value.func.value
+                # Unwrap nested copies/materializations such as
+                # dict(os.environ.copy()) and os.environ.copy().copy().
+                while isinstance(mapping, ast.Call):
+                    if (
+                        isinstance(mapping.func, ast.Attribute)
+                        and mapping.func.attr == "copy"
+                        and not mapping.args
+                        and not mapping.keywords
+                    ):
+                        mapping = mapping.func.value
+                    elif isinstance(mapping.func, ast.Name) and mapping.func.id == "dict":
+                        if mapping.args:
+                            # dict(mapping, extra=...) still copies values from
+                            # the first mapping argument.
+                            mapping = mapping.args[0]
+                        else:
+                            # dict(**mapping) also reads every mapping value.
+                            unpacked = next(
+                                (
+                                    keyword.value
+                                    for keyword in mapping.keywords
+                                    if keyword.arg is None
+                                ),
+                                None,
+                            )
+                            if unpacked is None:
+                                break
+                            mapping = unpacked
+                    else:
+                        break
+
                 is_os_environ_alias = (
                     isinstance(mapping, ast.Attribute)
                     and mapping.attr == "environ"
@@ -385,7 +414,26 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 is_imported_environ_alias = (
                     isinstance(mapping, ast.Name) and mapping.id in environ_aliases
                 )
-                if is_os_environ_alias or is_imported_environ_alias:
+                is_environ_unpack = (
+                    isinstance(mapping, ast.Dict)
+                    and any(
+                        key is None
+                        and (
+                            (
+                                isinstance(item, ast.Attribute)
+                                and item.attr == "environ"
+                                and isinstance(item.value, ast.Name)
+                                and item.value.id in os_aliases
+                            )
+                            or (
+                                isinstance(item, ast.Name)
+                                and item.id in environ_aliases
+                            )
+                        )
+                        for key, item in zip(mapping.keys, mapping.values)
+                    )
+                )
+                if is_os_environ_alias or is_imported_environ_alias or is_environ_unpack:
                     for target in targets:
                         if isinstance(target, ast.Name) and target.id not in environ_aliases:
                             environ_aliases.add(target.id)
@@ -403,9 +451,8 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     isinstance(func, ast.Name)
                     and func.id in getenv_aliases
                 )
-                is_environ_get = (
+                is_environ_mapping = (
                     isinstance(func, ast.Attribute)
-                    and func.attr == "get"
                     and (
                         (
                             isinstance(func.value, ast.Attribute)
@@ -419,7 +466,14 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                         )
                     )
                 )
-                if (is_getenv or is_environ_get) and node.args:
+                # These mapping methods return the existing value, so they
+                # are reads just like get() and subscription. setdefault()
+                # can also return an existing secret without changing it.
+                is_environ_value_read = (
+                    is_environ_mapping
+                    and func.attr in {"get", "pop", "setdefault", "__getitem__"}
+                )
+                if (is_getenv or is_environ_value_read) and node.args:
                     first = node.args[0]
                     if is_groq_key_expression(first):
                         return True

@@ -243,22 +243,98 @@ class RenderPayloadTests(unittest.TestCase):
             )
         }))
 
+    def test_detects_groq_key_reads_through_dict_copied_environ_aliases(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\n"
+                "env = dict(os.environ)\n"
+                "key = env.get('GROQ_API_KEY')\n"
+            )
+        }))
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "from os import environ\n"
+                "env = dict(environ)\n"
+                "key = env['GROQ_API_KEY']\n"
+            )
+        }))
+
+    def test_detects_groq_key_reads_through_dict_keyword_copies(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\n"
+                "env = dict(os.environ, OTHER='value')\n"
+                "key = env.get('GROQ_API_KEY')\n"
+            )
+        }))
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\n"
+                "env = dict(**os.environ)\n"
+                "key = env['GROQ_API_KEY']\n"
+            )
+        }))
+
+    def test_detects_groq_key_reads_through_nested_mapping_copies(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\n"
+                "env = dict(os.environ.copy())\n"
+                "key = env.get('GROQ_API_KEY')\n"
+            )
+        }))
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\n"
+                "env = os.environ.copy().copy()\n"
+                "key = env['GROQ_API_KEY']\n"
+            )
+        }))
+
+    def test_detects_groq_key_reads_through_environ_unpacking(self):
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "import os\n"
+                "env = {**os.environ}\n"
+                "key = env.get('GROQ_API_KEY')\n"
+            )
+        }))
+        self.assertTrue(requires_groq_api_key({
+            "main.py": (
+                "from os import environ\n"
+                "env = {**environ}\n"
+                "key = env['GROQ_API_KEY']\n"
+            )
+        }))
+
     def test_detects_groq_key_reads_through_copied_environ_aliases(self):
         self.assertTrue(requires_groq_api_key({
             "main.py": (
-                "import os\\n"
-                "env = os.environ.copy()\\n"
-                "key = env.get('GROQ_API_KEY')\\n"
+                "import os\n"
+                "env = os.environ.copy()\n"
+                "key = env.get('GROQ_API_KEY')\n"
             )
         }))
         self.assertTrue(requires_groq_api_key({
             "main.py": (
-                "import os\\n"
-                "env = os.environ\\n"
-                "copied = env.copy()\\n"
-                "key = copied['GROQ_API_KEY']\\n"
+                "import os\n"
+                "env = os.environ\n"
+                "copied = env.copy()\n"
+                "key = copied['GROQ_API_KEY']\n"
             )
         }))
+
+    def test_detects_groq_key_reads_through_mapping_pop_and_setdefault(self):
+        for expression in (
+            "os.environ.pop('GROQ_API_KEY')",
+            "os.environ.setdefault('GROQ_API_KEY', '')",
+            "os.environ.__getitem__('GROQ_API_KEY')",
+            "env.pop('GROQ_API_KEY')",
+            "env.setdefault('GROQ_API_KEY', '')",
+        ):
+            with self.subTest(expression=expression):
+                source = "import os\nenv = os.environ\nvalue = " + expression + "\n"
+                self.assertTrue(requires_groq_api_key({"main.py": source}))
 
     def test_detects_groq_key_reads_through_constant_aliases(self):
         self.assertTrue(requires_groq_api_key({
