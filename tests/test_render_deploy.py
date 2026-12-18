@@ -246,17 +246,17 @@ class RenderPayloadTests(unittest.TestCase):
     def test_detects_groq_key_reads_through_copied_environ_aliases(self):
         self.assertTrue(requires_groq_api_key({
             "main.py": (
-                "import os\\n"
-                "env = os.environ.copy()\\n"
-                "key = env.get('GROQ_API_KEY')\\n"
+                "import os\n"
+                "env = os.environ.copy()\n"
+                "key = env.get('GROQ_API_KEY')\n"
             )
         }))
         self.assertTrue(requires_groq_api_key({
             "main.py": (
-                "import os\\n"
-                "env = os.environ\\n"
-                "copied = env.copy()\\n"
-                "key = copied['GROQ_API_KEY']\\n"
+                "import os\n"
+                "env = os.environ\n"
+                "copied = env.copy()\n"
+                "key = copied['GROQ_API_KEY']\n"
             )
         }))
 
