@@ -3328,6 +3328,7 @@ def validate_generated_project(
         dangerous_os_aliases = set()
         dangerous_builtin_aliases = set(dangerous_builtin_functions)
         builtins_aliases = {"builtins"}
+        operator_aliases = {"operator"}
         importlib_aliases = set()
         import_module_aliases = set()
         for node in ast.walk(tree):
@@ -3337,6 +3338,8 @@ def validate_generated_project(
                         os_aliases.add(alias.asname or "os")
                     elif alias.name == "builtins":
                         builtins_aliases.add(alias.asname or "builtins")
+                    elif alias.name == "operator":
+                        operator_aliases.add(alias.asname or "operator")
                     elif alias.name == "importlib" or alias.name.startswith("importlib."):
                         importlib_aliases.add(alias.asname or alias.name.split(".", 1)[0])
             elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
@@ -3473,7 +3476,7 @@ def validate_generated_project(
         frame_introspection_aliases = {"_getframe", "currentframe"}
         dynamic_getattr_aliases = {"getattr"}
         getattribute_aliases = set()
-        attrgetter_aliases = {"attrgetter"}
+        attrgetter_aliases = set()
         changed = True
         while changed:
             changed = False
@@ -3501,6 +3504,8 @@ def validate_generated_project(
                     ) or (
                         isinstance(value, ast.Attribute)
                         and value.attr == "attrgetter"
+                        and isinstance(value.value, ast.Name)
+                        and value.value.id in operator_aliases
                     )
                     is_getattribute_alias = (
                         isinstance(value, ast.Attribute)
@@ -3595,6 +3600,8 @@ def validate_generated_project(
                     or (
                         isinstance(node.func, ast.Attribute)
                         and node.func.attr == "attrgetter"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id in operator_aliases
                     )
                 ) and any(
                     isinstance(argument, ast.Constant)
@@ -3638,6 +3645,8 @@ def validate_generated_project(
                         (
                             isinstance(node.func, ast.Attribute)
                             and node.func.attr == "attrgetter"
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id in operator_aliases
                         ) or (
                             isinstance(node.func, ast.Name)
                             and node.func.id in attrgetter_aliases
