@@ -748,6 +748,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                     for error in validate_generated_project(files, require_discord=True)
                 ))
 
+    def test_does_not_flag_unrelated_attrgetter_methods(self):
+        for source in (
+            "custom.attrgetter('__dict__')\\n",
+            "attrgetter('__dict__')\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertFalse(any(
+                    "__dict__" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_direct_builtins_namespace_access(self):
         for source in (
             "result = __builtins__['eval']('1 + 1')\n",
