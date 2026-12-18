@@ -6867,8 +6867,9 @@ async def process_order(
                 )
 
                 order.status = "ERROR"
-                order.error_type = type(error).__name__
-                order.error_stage = current_stage
+                # Preserve a more specific stage recorded by the build/deploy pipeline.
+                order.error_type = order.error_type or type(error).__name__
+                order.error_stage = order.error_stage or current_stage
                 return
 
             if not success:
