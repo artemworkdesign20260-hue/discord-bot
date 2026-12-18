@@ -50,3 +50,10 @@ def is_retryable_groq_status(status: int) -> bool:
     if isinstance(status, bool) or not isinstance(status, int):
         return False
     return status in {408, 413, 425, 429, 500, 502, 503, 504}
+
+
+def is_retryable_groq_error(status: int, message: str) -> bool:
+    """Retry 413 only when Groq explicitly identifies a TPM quota rejection."""
+    if status == 413:
+        return is_groq_tpm_limit_error(status, message)
+    return is_retryable_groq_status(status)
