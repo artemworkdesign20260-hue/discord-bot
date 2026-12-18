@@ -3645,6 +3645,8 @@ def validate_generated_project(
                         (
                             isinstance(node.func, ast.Attribute)
                             and node.func.attr == "attrgetter"
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id in operator_aliases
                         ) or (
                             isinstance(node.func, ast.Name)
                             and node.func.id in attrgetter_aliases
