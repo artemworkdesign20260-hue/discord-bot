@@ -3329,6 +3329,7 @@ def validate_generated_project(
         dangerous_builtin_aliases = set(dangerous_builtin_functions)
         builtins_aliases = {"builtins"}
         operator_aliases = set()
+        attrgetter_aliases = set()
         importlib_aliases = set()
         import_module_aliases = set()
         for node in ast.walk(tree):
@@ -3480,7 +3481,6 @@ def validate_generated_project(
         frame_introspection_aliases = {"_getframe", "currentframe"}
         dynamic_getattr_aliases = {"getattr"}
         getattribute_aliases = set()
-        attrgetter_aliases = set()
         changed = True
         while changed:
             changed = False
