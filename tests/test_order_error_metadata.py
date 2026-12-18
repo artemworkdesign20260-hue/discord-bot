@@ -34,8 +34,8 @@ class OrderErrorMetadataTests(unittest.TestCase):
             Path(__file__).resolve().parents[1].joinpath("main.py").read_text(encoding="utf-8"),
             process_order,
         )
-        self.assertIn('order.error_type = type(error).__name__', source)
-        self.assertIn('order.error_stage = current_stage', source)
+        self.assertIn('order.error_type = order.error_type or type(error).__name__', source)
+        self.assertIn('order.error_stage = order.error_stage or current_stage', source)
         self.assertIn('current_stage = "software_bot_build_and_deploy"', source)
 
     def test_every_error_transition_records_type_and_stage(self):
@@ -98,6 +98,17 @@ class OrderErrorMetadataTests(unittest.TestCase):
         ):
             with self.subTest(stage=stage):
                 self.assertIn(f'order.error_stage = "{stage}"', source)
+
+    def test_inner_build_error_handler_preserves_specific_render_stage(self):
+        process_order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = ast.get_source_segment(source_path.read_text(encoding="utf-8"), process_order)
+        self.assertIn("order.error_stage = order.error_stage or current_stage", source)
+        self.assertIn("order.render_creation_uncertain", source_path.read_text(encoding="utf-8"))
 
     def test_outer_error_handler_preserves_specific_pipeline_stage(self):
         process_order = next(
