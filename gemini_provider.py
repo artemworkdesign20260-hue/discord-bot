@@ -75,6 +75,11 @@ async def generate_gemini_text(
             finish_reason, usage = _response_metadata(response)
             if finish_reason == "length" and not return_metadata:
                 raise RuntimeError("Gemini обрізав відповідь за лімітом токенів.")
+            if finish_reason not in (None, "STOP", "length"):
+                raise RuntimeError(
+                    "Gemini завершив генерацію з неприйнятною причиною "
+                    f"({finish_reason}); часткову відповідь відхилено."
+                )
             if return_metadata:
                 return {
                     "content": content,
