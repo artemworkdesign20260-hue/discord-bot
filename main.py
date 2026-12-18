@@ -3328,7 +3328,8 @@ def validate_generated_project(
         dangerous_os_aliases = set()
         dangerous_builtin_aliases = set(dangerous_builtin_functions)
         builtins_aliases = {"builtins"}
-        operator_aliases = {"operator"}
+        operator_aliases = set()
+        attrgetter_aliases = set()
         importlib_aliases = set()
         import_module_aliases = set()
         for node in ast.walk(tree):
@@ -3342,6 +3343,10 @@ def validate_generated_project(
                         operator_aliases.add(alias.asname or "operator")
                     elif alias.name == "importlib" or alias.name.startswith("importlib."):
                         importlib_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(node, ast.ImportFrom) and node.module == "operator":
+                for alias in node.names:
+                    if alias.name == "attrgetter":
+                        attrgetter_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
                 for alias in node.names:
                     if alias.name == "import_module":
@@ -3476,7 +3481,6 @@ def validate_generated_project(
         frame_introspection_aliases = {"_getframe", "currentframe"}
         dynamic_getattr_aliases = {"getattr"}
         getattribute_aliases = set()
-        attrgetter_aliases = set()
         changed = True
         while changed:
             changed = False
