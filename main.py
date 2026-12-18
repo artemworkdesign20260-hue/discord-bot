@@ -461,6 +461,23 @@ async def initialize_database():
         # Verify the owner-run migration has prepared the sequence. The runtime
         # role is intentionally not granted privileged ALTER permissions.
         await validate_order_id_sequence(connection)
+        has_bot_id_column = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'grox_discord_token_reservations'
+                  AND column_name = 'bot_id'
+            )
+            """
+        )
+        if not has_bot_id_column:
+            raise RuntimeError(
+                "Grox database is missing the required bot_id column. "
+                "Run migrations/2026-12-17-discord-application-identity.sql "
+                "as the database owner."
+            )
         restored = await connection.fetchval(
             "SELECT COUNT(*) FROM grox_orders"
         )
