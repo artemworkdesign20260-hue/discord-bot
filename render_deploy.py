@@ -382,13 +382,23 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                         and not mapping.keywords
                     ):
                         mapping = mapping.func.value
-                    elif (
-                        isinstance(mapping.func, ast.Name)
-                        and mapping.func.id == "dict"
-                        and len(mapping.args) == 1
-                        and not mapping.keywords
-                    ):
-                        mapping = mapping.args[0]
+                    elif isinstance(mapping.func, ast.Name) and mapping.func.id == "dict":
+                        if mapping.args:
+                            # dict(mapping, extra=...) still copies values from
+                            # the first mapping argument.
+                            mapping = mapping.args[0]
+                        else:
+                            # dict(**mapping) also reads every mapping value.
+                            unpacked = next(
+                                (
+                                    keyword.value
+                                    for keyword in mapping.keywords
+                                    if keyword.arg is None
+                                ),
+                                None,
+                            )
+                            if unpacked is not None:
+                                mapping = unpacked
 
                 is_os_environ_alias = (
                     isinstance(mapping, ast.Attribute)
