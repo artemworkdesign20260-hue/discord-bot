@@ -183,6 +183,11 @@ async def review_generated_project(
             response = await groq_request(
                 prompt, max_output_tokens=900, return_metadata=True
             )
+            if isinstance(response, dict) and response.get("finish_reason") == "length":
+                raise ValueError(
+                    "Groq reviewer обрізав відповідь за лімітом токенів; "
+                    "результат перевірки відхилено."
+                )
             review_content = (
                 response.get("content") if isinstance(response, dict) else response
             )
