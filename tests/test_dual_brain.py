@@ -102,6 +102,22 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Worker.start -> Worker.prepare", context)
         self.assertIn("Worker.prepare -> Worker.finish", context)
 
+    async def test_truncated_but_valid_json_review_is_rejected(self):
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return {
+                "content": '{"approved": true, "issues": []}',
+                "finish_reason": "length",
+            }
+
+        with self.assertRaisesRegex(ValueError, "обрізав відповідь"):
+            await review_generated_project(
+                client_task="Create a Discord bot.",
+                files={"main.py": "import discord\\n"},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+
     async def test_empty_negative_review_fails_closed_in_project_review(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {"content": '{"approved": false, "issues": []}'}
