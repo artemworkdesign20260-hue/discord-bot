@@ -387,6 +387,8 @@ class Order:
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
+    # True only when Render's create request may have succeeded despite an ambiguous response.
+    render_creation_uncertain: bool = False
 
     status: str = "WAITING_TZ"
 
@@ -552,7 +554,14 @@ async def recover_unlinked_render_services():
             """
             SELECT order_id, payload
             FROM grox_orders
-            WHERE status = 'INTERRUPTED'
+            WHERE (
+                    status = 'INTERRUPTED'
+                    OR (
+                        status = 'ERROR'
+                        AND payload->>'error_stage' = 'render_create'
+                        AND payload->>'render_creation_uncertain' = 'true'
+                    )
+                  )
               AND COALESCE(payload->>'render_service_name', '') <> ''
               AND COALESCE(payload->>'project_repo_path', '') <> ''
               AND COALESCE(payload->>'project_branch', '') <> ''
@@ -633,7 +642,14 @@ async def recover_unlinked_render_services():
                             payload = payload || $2::jsonb,
                             updated_at = NOW()
                         WHERE order_id = $1
-                          AND status = 'INTERRUPTED'
+                          AND (
+                                status = 'INTERRUPTED'
+                                OR (
+                                    status = 'ERROR'
+                                    AND payload->>'error_stage' = 'render_create'
+                                    AND payload->>'render_creation_uncertain' = 'true'
+                                )
+                          )
                           AND (
                                 COALESCE(payload->>'render_service_id', '') = ''
                                 OR payload->>'render_service_id' = $3
@@ -6469,6 +6485,7 @@ async def build_and_deploy_software_bot(
     except RenderServiceCreationError as error:
         order.error_type = type(error).__name__
         order.error_stage = "render_create"
+        order.render_creation_uncertain = bool(error.creation_uncertain)
         if not error.creation_uncertain:
             try:
                 await release_generated_discord_token(
