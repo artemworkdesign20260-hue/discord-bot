@@ -356,6 +356,34 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     elif alias.name == "environ":
                         environ_aliases.add(alias.asname or "environ")
 
+        # Track simple aliases such as `env = os.environ` and
+        # `env = environ`; generated projects commonly keep an environment
+        # mapping in a local variable before reading keys from it.
+        for node in ast.walk(tree):
+            targets = []
+            value = None
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+                value = node.value
+            elif isinstance(node, ast.AnnAssign):
+                targets = [node.target]
+                value = node.value
+            if value is None:
+                continue
+            is_os_environ_alias = (
+                isinstance(value, ast.Attribute)
+                and value.attr == "environ"
+                and isinstance(value.value, ast.Name)
+                and value.value.id in os_aliases
+            )
+            is_imported_environ_alias = (
+                isinstance(value, ast.Name) and value.id in environ_aliases
+            )
+            if is_os_environ_alias or is_imported_environ_alias:
+                environ_aliases.update(
+                    target.id for target in targets if isinstance(target, ast.Name)
+                )
+
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 func = node.func
