@@ -750,8 +750,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_does_not_flag_unrelated_attrgetter_methods(self):
         for source in (
-            "custom.attrgetter('__dict__')\\n",
-            "attrgetter('__dict__')\\n",
+            "custom.attrgetter('__dict__')\n",
+            "attrgetter('__dict__')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
