@@ -860,10 +860,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_frame_introspection_with_constant_string_concatenation(self):
         for source in (
-            'import sys\\nget_frame = getattr(sys, "_get" + "frame")\\nframe = get_frame()\\n',
-            'import sys\\nframe = sys._getframe()\\nget = getattr\\ng = get(frame, "f_" + "globals")\\n',
-            'import sys\\nfrom operator import attrgetter\\nframe = sys._getframe()\\nread = attrgetter("f_" + "builtins")\\nb = read(frame)\\n',
-            'import sys\\nframe = sys._getframe()\\nread = frame.__getattribute__\\ng = read("f_" + "globals")\\n',
+            'import sys\nget_frame = getattr(sys, "_get" + "frame")\nframe = get_frame()\n',
+            'import sys\nframe = sys._getframe()\nget = getattr\ng = get(frame, "f_" + "globals")\n',
+            'import sys\nfrom operator import attrgetter\nframe = sys._getframe()\nread = attrgetter("f_" + "builtins")\nb = read(frame)\n',
+            'import sys\nframe = sys._getframe()\nread = frame.__getattribute__\ng = read("f_" + "globals")\n',
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
