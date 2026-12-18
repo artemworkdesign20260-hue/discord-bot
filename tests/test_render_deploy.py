@@ -260,6 +260,18 @@ class RenderPayloadTests(unittest.TestCase):
             )
         }))
 
+    def test_detects_groq_key_reads_through_mapping_pop_and_setdefault(self):
+        for expression in (
+            "os.environ.pop('GROQ_API_KEY')",
+            "os.environ.setdefault('GROQ_API_KEY', '')",
+            "os.environ.__getitem__('GROQ_API_KEY')",
+            "env.pop('GROQ_API_KEY')",
+            "env.setdefault('GROQ_API_KEY', '')",
+        ):
+            with self.subTest(expression=expression):
+                source = "import os\\nenv = os.environ\\nvalue = " + expression + "\\n"
+                self.assertTrue(requires_groq_api_key({"main.py": source}))
+
     def test_detects_groq_key_reads_through_constant_aliases(self):
         self.assertTrue(requires_groq_api_key({
             "main.py": (
