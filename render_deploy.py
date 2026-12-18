@@ -374,7 +374,9 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                     continue
 
                 mapping = value
-                if isinstance(mapping, ast.Call):
+                # Unwrap nested copies/materializations such as
+                # dict(os.environ.copy()) and os.environ.copy().copy().
+                while isinstance(mapping, ast.Call):
                     if (
                         isinstance(mapping.func, ast.Attribute)
                         and mapping.func.attr == "copy"
@@ -397,8 +399,11 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                                 ),
                                 None,
                             )
-                            if unpacked is not None:
-                                mapping = unpacked
+                            if unpacked is None:
+                                break
+                            mapping = unpacked
+                    else:
+                        break
 
                 is_os_environ_alias = (
                     isinstance(mapping, ast.Attribute)
