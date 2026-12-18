@@ -3705,7 +3705,7 @@ def validate_generated_project(
                 )
                 is_getattr_builtins = (
                     isinstance(node.func, ast.Name)
-                    and node.func.id == "getattr"
+                    and node.func.id in dynamic_getattr_aliases
                     and len(node.args) >= 2
                     and is_namespace_expression(node.args[0])
                     and isinstance(node.args[1], ast.Constant)
