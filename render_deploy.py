@@ -322,27 +322,42 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
         getenv_aliases = set()
         environ_aliases = set()
         string_constants = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        string_constants[target.id] = node.value.value
-            elif (
-                isinstance(node, ast.AnnAssign)
-                and isinstance(node.target, ast.Name)
-                and isinstance(node.value, ast.Constant)
-                and isinstance(node.value.value, str)
-            ):
-                string_constants[node.target.id] = node.value.value
+
+        def static_string_value(expression):
+            """Resolve only literal strings, constant aliases, and literal concatenation."""
+            if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
+                return expression.value
+            if isinstance(expression, ast.Name):
+                return string_constants.get(expression.id)
+            if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
+                left = static_string_value(expression.left)
+                right = static_string_value(expression.right)
+                if isinstance(left, str) and isinstance(right, str):
+                    return left + right
+            return None
+
+        # Resolve simple string constants to a fixed point so declaration order
+        # and aliases do not affect detection (KEY = PREFIX + "API_KEY").
+        changed = True
+        while changed:
+            changed = False
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign):
+                    targets, value = node.targets, node.value
+                elif isinstance(node, ast.AnnAssign):
+                    targets, value = [node.target], node.value
+                else:
+                    continue
+                resolved = static_string_value(value)
+                if resolved is None:
+                    continue
+                for target in targets:
+                    if isinstance(target, ast.Name) and string_constants.get(target.id) != resolved:
+                        string_constants[target.id] = resolved
+                        changed = True
 
         def is_groq_key_expression(expression):
-            return (
-                isinstance(expression, ast.Constant)
-                and expression.value == "GROQ_API_KEY"
-            ) or (
-                isinstance(expression, ast.Name)
-                and string_constants.get(expression.id) == "GROQ_API_KEY"
-            )
+            return static_string_value(expression) == "GROQ_API_KEY"
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
