@@ -126,6 +126,23 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(models.calls, 1)
         sleep.assert_not_awaited()
 
+    async def test_rejects_non_stop_finish_reason_even_with_nonempty_text(self):
+        response = SimpleNamespace(
+            text="print('partial but syntactically valid')",
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="SAFETY"))],
+            usage_metadata=None,
+        )
+        models = FakeModels(response)
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            with self.assertRaisesRegex(RuntimeError, "неприйнятною причиною"):
+                await generate_gemini_text(
+                    client, "gemini-3.8-flash", "write code", 100,
+                    retries=3, return_metadata=True,
+                )
+        self.assertEqual(models.calls, 1)
+        sleep.assert_not_awaited()
+
     async def test_rejects_empty_response_without_retry(self):
         models = FakeModels(SimpleNamespace(text="  ", candidates=[], usage_metadata=None))
         client = SimpleNamespace(aio=SimpleNamespace(models=models))
