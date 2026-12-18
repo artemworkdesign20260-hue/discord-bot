@@ -738,6 +738,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import os\nmodule_dict = getattr(os, '__dict__')\nrun = module_dict['system']\n",
             "import builtins as runtime\nmodule_dict = runtime.getattr(runtime, '__dict__')\nevaluate = module_dict['eval']\n",
             "import operator\nimport os\nget_dict = operator.attrgetter('__dict__')\nmodule_dict = get_dict(os)\nrun = module_dict['system']\n",
+            "operator.attrgetter('__dict__')\n",
             "from operator import attrgetter as fields\nimport builtins\nget_dict = fields('__dict__')\nmodule_dict = get_dict(builtins)\nevaluate = module_dict['eval']\n",
         ):
             with self.subTest(source=source):
