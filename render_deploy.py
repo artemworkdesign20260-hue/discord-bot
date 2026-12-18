@@ -352,7 +352,7 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 if resolved is None:
                     continue
                 for target in targets:
-                    if isinstance(target, ast.Name) and string_constants.get(target.id) != resolved:
+                    if isinstance(target, ast.Name) and target.id not in string_constants:
                         string_constants[target.id] = resolved
                         changed = True
 
