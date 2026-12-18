@@ -3708,9 +3708,7 @@ def validate_generated_project(
                         )
                     )
                     and any(
-                        isinstance(argument, ast.Constant)
-                        and isinstance(argument.value, str)
-                        and argument.value in {
+                        static_string_value(argument) in {
                             "_getframe", "currentframe", "f_globals", "f_builtins"
                         }
                         for argument in node.args
