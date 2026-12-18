@@ -291,6 +291,11 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         response = await groq_request(prompt, max_output_tokens=1400, return_metadata=True)
     except Exception as error:
         raise RuntimeError("Groq не зміг скласти технічний план; Gemini не запускався, проєкт не створено.") from error
+    if isinstance(response, dict) and response.get("finish_reason") == "length":
+        raise RuntimeError(
+            "Groq обрізав технічний план за лімітом токенів; "
+            "неповний план відхилено, Gemini не запускався."
+        )
     content = response.get("content") if isinstance(response, dict) else response
     try:
         return _parse_technical_plan(content)
