@@ -86,6 +86,35 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("early_entry -> late_helper", prompts[0])
         self.assertIn("СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ", prompts[0])
 
+    async def test_reviews_every_generated_python_file_not_only_main(self):
+        prompts = []
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return {"content": '{"approved": true, "issues": []}'}
+
+        result = await review_generated_project(
+            client_task="Create a Discord bot.",
+            files={
+                "main.py": "from helper import run\\n",
+                "helper.py": "def run():\\n    return True\\n",
+                "nested/worker.py": "def work():\\n    return False\\n",
+                "requirements.txt": "discord.py==2.7.1\\n",
+                "README.md": "Documentation only.",
+            },
+            bot2=False,
+            special_requirements="",
+            groq_request=fake_groq,
+        )
+
+        self.assertTrue(result["approved"])
+        self.assertEqual(len(prompts), 4)
+        self.assertIn("ВМІСТ ФАЙЛУ main.py", prompts[0])
+        self.assertIn("ВМІСТ ФАЙЛУ helper.py", prompts[1])
+        self.assertIn("ВМІСТ ФАЙЛУ nested/worker.py", prompts[2])
+        self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
+        self.assertFalse(any("README.md" in prompt for prompt in prompts))
+
     async def test_structure_map_includes_calls_between_class_methods(self):
         from dual_brain import _python_structure_context
 

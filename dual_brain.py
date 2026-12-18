@@ -141,11 +141,20 @@ async def review_generated_project(
     groq_request, technical_plan: str = "",
 ):
     """Review every generated source/manifest chunk; fail closed on any rejection."""
-    review_targets = [
-        (name, files.get(name, ""))
-        for name in ("main.py", "requirements.txt")
-        if isinstance(files.get(name, ""), str) and files.get(name, "")
-    ]
+    python_files = sorted(
+        (
+            name for name, value in files.items()
+            if isinstance(name, str)
+            and name.lower().endswith(".py")
+            and isinstance(value, str)
+            and value
+        ),
+        key=lambda name: (name != "main.py", name),
+    )
+    review_targets = [(name, files[name]) for name in python_files]
+    requirements = files.get("requirements.txt", "")
+    if isinstance(requirements, str) and requirements:
+        review_targets.append(("requirements.txt", requirements))
     if not review_targets:
         raise ValueError("Немає файлів для незалежної перевірки Groq.")
 
