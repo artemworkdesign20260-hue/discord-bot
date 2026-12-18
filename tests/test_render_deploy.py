@@ -361,10 +361,10 @@ class RenderPayloadTests(unittest.TestCase):
 
     def test_detects_groq_key_reads_through_literal_concatenation(self):
         sources = (
-            'import os\\nkey = os.getenv("GROQ_" + "API_KEY")',
-            'import os\\nkey = os.environ["GROQ_" + "API_KEY"]',
-            'import os\\nKEY_NAME = "GROQ_" + "API_KEY"\\nkey = os.getenv(KEY_NAME)',
-            'from os import environ as env\\nPREFIX = "GROQ_"\\nKEY_NAME = PREFIX + "API_KEY"\\nkey = env.get(KEY_NAME)',
+            'import os\nkey = os.getenv("GROQ_" + "API_KEY")',
+            'import os\nkey = os.environ["GROQ_" + "API_KEY"]',
+            'import os\nKEY_NAME = "GROQ_" + "API_KEY"\nkey = os.getenv(KEY_NAME)',
+            'from os import environ as env\nPREFIX = "GROQ_"\nKEY_NAME = PREFIX + "API_KEY"\nkey = env.get(KEY_NAME)',
         )
         for source in sources:
             with self.subTest(source=source):
