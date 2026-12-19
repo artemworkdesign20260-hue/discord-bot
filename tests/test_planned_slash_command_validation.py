@@ -10,7 +10,7 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
 
     def test_rejects_missing_command_named_in_plan(self):
         errors = _validate_planned_slash_commands(
-            {"main.py": "import discord\\n"},
+            {"main.py": "import discord\n"},
             self.plan(["/ping"]),
         )
         self.assertEqual(len(errors), 1)
@@ -18,10 +18,10 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
 
     def test_accepts_explicit_tree_command_name(self):
         source = (
-            "import discord\\n"
-            "@bot.tree.command(name='ping')\\n"
-            "async def ping_handler(interaction):\\n"
-            "    pass\\n"
+            "import discord\n"
+            "@bot.tree.command(name='ping')\n"
+            "async def ping_handler(interaction):\n"
+            "    pass\n"
         )
         self.assertEqual(
             _validate_planned_slash_commands(
@@ -33,10 +33,10 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
 
     def test_accepts_tree_command_using_function_name(self):
         source = (
-            "import discord\\n"
-            "@bot.tree.command()\\n"
-            "async def ping(interaction):\\n"
-            "    pass\\n"
+            "import discord\n"
+            "@bot.tree.command()\n"
+            "async def ping(interaction):\n"
+            "    pass\n"
         )
         self.assertEqual(
             _validate_planned_slash_commands(
@@ -48,7 +48,7 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
 
     def test_reports_every_missing_planned_command(self):
         errors = _validate_planned_slash_commands(
-            {"main.py": "import discord\\n"},
+            {"main.py": "import discord\n"},
             self.plan(["/ping", "/help"]),
         )
         self.assertEqual(len(errors), 2)
@@ -62,7 +62,7 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
         })
         self.assertEqual(
             _validate_planned_slash_commands(
-                {"main.py": "import discord\\n"},
+                {"main.py": "import discord\n"},
                 plan,
             ),
             [],
@@ -70,7 +70,7 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
 
     def test_rejects_unparseable_source_when_commands_are_required(self):
         errors = _validate_planned_slash_commands(
-            {"main.py": "async def ping(:\\n"},
+            {"main.py": "async def ping(:\n"},
             self.plan(["/ping"]),
         )
         self.assertTrue(any("main.py" in error for error in errors))
