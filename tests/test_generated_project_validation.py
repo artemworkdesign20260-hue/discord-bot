@@ -1092,9 +1092,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_ctypes_import_and_from_import(self):
         for source in (
-            "import ctypes\\nctypes.CDLL(None).system('echo unsafe')\\n",
-            "import ctypes as native\\nnative.CDLL(None).system('echo unsafe')\\n",
-            "from ctypes import CDLL\\nCDLL(None).system('echo unsafe')\\n",
+            "import ctypes\nctypes.CDLL(None).system('echo unsafe')\n",
+            "import ctypes as native\nnative.CDLL(None).system('echo unsafe')\n",
+            "from ctypes import CDLL\nCDLL(None).system('echo unsafe')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
@@ -1103,9 +1103,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_runpy_import_and_from_import(self):
         for source in (
-            "import runpy\\nrunpy.run_module('subprocess')\\n",
-            "import runpy as runner\\nrunner.run_module('subprocess')\\n",
-            "from runpy import run_module\\nrun_module('subprocess')\\n",
+            "import runpy\nrunpy.run_module('subprocess')\n",
+            "import runpy as runner\nrunner.run_module('subprocess')\n",
+            "from runpy import run_module\nrun_module('subprocess')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
