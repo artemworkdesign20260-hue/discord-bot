@@ -31,6 +31,38 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
             [],
         )
 
+    def test_accepts_standalone_command_tree_variable(self):
+        source = (
+            "from discord import app_commands\n"
+            "tree = app_commands.CommandTree(client)\n"
+            "@tree.command(name='ping')\n"
+            "async def ping(interaction):\n"
+            "    pass\n"
+        )
+        self.assertEqual(
+            _validate_planned_slash_commands(
+                {"main.py": source},
+                self.plan(["/ping"]),
+            ),
+            [],
+        )
+
+    def test_accepts_client_tree_command_used_by_real_generated_bots(self):
+        source = (
+            "from discord.ext import commands\n"
+            "bot = commands.Bot(command_prefix='!', intents=None)\n"
+            "@bot.tree.command(name='ping')\n"
+            "async def ping(interaction):\n"
+            "    pass\n"
+        )
+        self.assertEqual(
+            _validate_planned_slash_commands(
+                {"main.py": source},
+                self.plan(["/ping"]),
+            ),
+            [],
+        )
+
     def test_accepts_tree_command_using_function_name(self):
         source = (
             "import discord\n"
