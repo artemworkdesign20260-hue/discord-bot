@@ -100,8 +100,8 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         async def gemini_request(prompt, max_output_tokens, return_metadata):
             prompts.append(prompt)
             if len(prompts) == 1:
-                return {"content": "import discord\\n", "finish_reason": "length"}
-            return {"content": "# продовження\\n", "finish_reason": "STOP"}
+                return {"content": "import discord\n", "finish_reason": "length"}
+            return {"content": "# продовження\n", "finish_reason": "STOP"}
 
         async def reviewer(**kwargs):
             return {"approved": True, "issues": []}
