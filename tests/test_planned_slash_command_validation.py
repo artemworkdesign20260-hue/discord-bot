@@ -46,10 +46,10 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
 
     def test_description_reference_does_not_create_an_extra_required_command(self):
         source = (
-            "import discord\\n"
-            "@bot.tree.command(name='ping')\\n"
-            "async def ping(interaction):\\n"
-            "    pass\\n"
+            "import discord\n"
+            "@bot.tree.command(name='ping')\n"
+            "async def ping(interaction):\n"
+            "    pass\n"
         )
         self.assertEqual(
             _validate_planned_slash_commands(
