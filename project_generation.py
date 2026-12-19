@@ -307,11 +307,16 @@ def _validate_planned_slash_commands(files, technical_plan):
         for decorator in node.decorator_list:
             call = decorator if isinstance(decorator, ast.Call) else None
             function = call.func if call is not None else decorator
+            receiver = function.value if isinstance(function, ast.Attribute) else None
+            is_tree_receiver = (
+                isinstance(receiver, ast.Name) and receiver.id == "tree"
+            ) or (
+                isinstance(receiver, ast.Attribute) and receiver.attr == "tree"
+            )
             is_tree_command = (
                 isinstance(function, ast.Attribute)
                 and function.attr == "command"
-                and isinstance(function.value, ast.Attribute)
-                and function.value.attr == "tree"
+                and is_tree_receiver
             )
             if not is_tree_command or call is None:
                 continue
