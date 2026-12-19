@@ -1,5 +1,8 @@
 name: Python syntax check
 
+permissions:
+  contents: read
+
 on:
   pull_request:
     branches: [main, "fix/**"]
@@ -11,6 +14,7 @@ jobs:
   compile:
     name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -18,6 +22,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
