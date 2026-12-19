@@ -294,10 +294,15 @@ def _validate_planned_slash_commands(files, technical_plan):
     required_names = set()
     for item in command_items:
         if isinstance(item, str):
-            required_names.update(
-                match.group(1).lower()
-                for match in re.finditer(r"(?<![A-Za-z0-9_])/([a-z0-9][a-z0-9_-]{0,31})", item, re.IGNORECASE)
+            # The plan schema defines one command per item. Only parse the
+            # leading command token; descriptions may refer to other commands.
+            match = re.match(
+                r"^\\s*/([a-z0-9][a-z0-9_-]{0,31})(?=\\s|$|[-—:])",
+                item,
+                re.IGNORECASE,
             )
+            if match:
+                required_names.add(match.group(1).lower())
 
     if not required_names:
         return []
