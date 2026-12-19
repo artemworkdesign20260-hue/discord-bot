@@ -316,7 +316,10 @@ def _validate_planned_slash_commands(files, technical_plan):
         ]
 
     implemented_names = set()
-    for node in ast.walk(tree):
+    # Discord command decorators must execute while the module is imported.
+    # A nested declaration inside an uncalled function/class/conditional is
+    # not proof that the bot registers the command at startup.
+    for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for decorator in node.decorator_list:
