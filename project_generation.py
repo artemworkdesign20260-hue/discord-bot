@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import json
+import re
 import sys
 
 
@@ -270,6 +271,70 @@ def _parse_technical_plan(content):
     if len(serialized) > 3500:
         raise ValueError("Технічний план Groq перевищує безпечний розмір.")
     return serialized
+
+
+def _validate_planned_slash_commands(files, technical_plan):
+    """Ensure every slash command named in Groq's plan exists in generated AST."""
+    try:
+        plan = json.loads(technical_plan)
+    except (TypeError, json.JSONDecodeError):
+        return ["Не вдалося перевірити slash-команди: технічний план має некоректний JSON."]
+
+    command_items = plan.get("commands", []) if isinstance(plan, dict) else []
+    required_names = set()
+    for item in command_items:
+        if isinstance(item, str):
+            required_names.update(
+                match.group(1).lower()
+                for match in re.finditer(r"(?<![A-Za-z0-9_])/([a-z0-9][a-z0-9_-]{0,31})", item, re.IGNORECASE)
+            )
+
+    if not required_names:
+        return []
+
+    source = files.get("main.py", "")
+    try:
+        tree = ast.parse(source, filename="main.py")
+    except (TypeError, SyntaxError):
+        return [
+            "Не вдалося перевірити заплановані slash-команди: main.py не є коректним Python."
+        ]
+
+    implemented_names = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            call = decorator if isinstance(decorator, ast.Call) else None
+            function = call.func if call is not None else decorator
+            is_tree_command = (
+                isinstance(function, ast.Attribute)
+                and function.attr == "command"
+                and isinstance(function.value, ast.Attribute)
+                and function.value.attr == "tree"
+            )
+            if not is_tree_command or call is None:
+                continue
+
+            command_name = None
+            for keyword in call.keywords:
+                if keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
+                    if isinstance(keyword.value.value, str):
+                        command_name = keyword.value.value
+                    break
+            if command_name is None and call.args:
+                first = call.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    command_name = first.value
+            if command_name is None:
+                command_name = node.name
+            implemented_names.add(command_name.lower())
+
+    missing = sorted(required_names - implemented_names)
+    return [
+        f"У main.py відсутня slash-команда /{name}, передбачена технічним планом Groq."
+        for name in missing
+    ]
 
 
 async def _build_technical_plan(client_task, special_requirements, bot2, groq_request):
@@ -574,6 +639,7 @@ os.getenv("DISCORD_TOKEN").
             "playwright/.cache/\ntest-results/\n"
         )
         errors = validate_project(files, bot2=bot2, require_discord=True)
+        errors.extend(_validate_planned_slash_commands(files, technical_plan))
         if not errors and review_request is not None:
             try:
                 review = await review_request(
