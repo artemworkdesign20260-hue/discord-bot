@@ -130,5 +130,49 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("@bot.tree.command(name=\'ping\')", files["main.py"])
 
 
+    async def test_missing_planned_command_is_sent_back_to_gemini_before_review(self):
+        prompts = []
+        review_calls = []
+
+        async def planner(prompt, max_output_tokens, return_metadata):
+            import json
+            return {"content": json.dumps(PLAN, ensure_ascii=False)}
+
+        async def gemini(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return {"content": "import discord\n", "finish_reason": "STOP"}
+            return {
+                "content": (
+                    "import discord\n"
+                    "@bot.tree.command(name='ping')\n"
+                    "async def ping(interaction):\n"
+                    "    await interaction.response.send_message('pong')\n"
+                ),
+                "finish_reason": "STOP",
+            }
+
+        async def reviewer(**kwargs):
+            review_calls.append(kwargs)
+            return {"approved": True, "issues": []}
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота з командою /ping.",
+            groq_request=planner,
+            planning_request=planner,
+            validate_project=lambda files, bot2, require_discord: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+            code_request=gemini,
+            review_request=reviewer,
+        )
+
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("відсутня slash-команда /ping", prompts[1])
+        self.assertEqual(len(review_calls), 1)
+        self.assertIn("@bot.tree.command(name='ping')", files["main.py"])
+
+
 if __name__ == "__main__":
     unittest.main()
