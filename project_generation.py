@@ -297,7 +297,7 @@ def _validate_planned_slash_commands(files, technical_plan):
             # The plan schema defines one command per item. Only parse the
             # leading command token; descriptions may refer to other commands.
             match = re.match(
-                r"^\\s*/([a-z0-9][a-z0-9_-]{0,31})(?=\\s|$|[-—:])",
+                r"^\s*/([a-z0-9][a-z0-9_-]{0,31})(?=\s|$|[-—:])",
                 item,
                 re.IGNORECASE,
             )
