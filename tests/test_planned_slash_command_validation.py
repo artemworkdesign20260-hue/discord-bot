@@ -1,12 +1,40 @@
 import json
 import unittest
 
-from project_generation import _validate_planned_slash_commands
+from project_generation import _parse_technical_plan, _validate_planned_slash_commands
 
 
 class PlannedSlashCommandValidationTests(unittest.TestCase):
     def plan(self, commands):
         return json.dumps({"commands": commands})
+
+    def test_technical_plan_accepts_slash_command_name_with_description(self):
+        plan = {
+            "summary": "A Discord bot",
+            "features": ["Commands"],
+            "commands": ["/ping — Show latency"],
+            "data_and_state": [],
+            "integrations": [],
+            "constraints": [],
+            "implementation_steps": ["Register the command"],
+            "acceptance_criteria": ["The command responds"],
+        }
+        normalized = json.loads(_parse_technical_plan(json.dumps(plan)))
+        self.assertEqual(normalized["commands"], ["/ping — Show latency"])
+
+    def test_technical_plan_rejects_command_without_slash_prefix(self):
+        plan = {
+            "summary": "A Discord bot",
+            "features": ["Commands"],
+            "commands": ["ping — Show latency"],
+            "data_and_state": [],
+            "integrations": [],
+            "constraints": [],
+            "implementation_steps": ["Register the command"],
+            "acceptance_criteria": ["The command responds"],
+        }
+        with self.assertRaisesRegex(ValueError, "форматі /command"):
+            _parse_technical_plan(json.dumps(plan))
 
     def test_rejects_missing_command_named_in_plan(self):
         errors = _validate_planned_slash_commands(
