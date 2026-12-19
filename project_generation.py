@@ -269,7 +269,7 @@ def _parse_technical_plan(content):
         normalized[field] = [item.strip() for item in values]
     for command in normalized["commands"]:
         if not re.match(
-            r"^\\s*/[a-z0-9][a-z0-9_-]{0,31}(?:\\s|$|[-—:])",
+            r"^\s*/[a-z0-9][a-z0-9_-]{0,31}(?:\s|$|[-—:])",
             command,
             re.IGNORECASE,
         ):
