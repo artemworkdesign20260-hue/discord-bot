@@ -122,9 +122,9 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
 
     def test_does_not_infer_function_name_when_explicit_name_is_dynamic(self):
         source = (
-            "@bot.tree.command(name=command_name)\\n"
-            "async def ping(interaction):\\n"
-            "    pass\\n"
+            "@bot.tree.command(name=command_name)\n"
+            "async def ping(interaction):\n"
+            "    pass\n"
         )
         errors = _validate_planned_slash_commands(
             {"main.py": source},
@@ -135,9 +135,9 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
 
     def test_does_not_infer_function_name_when_positional_name_is_dynamic(self):
         source = (
-            "@bot.tree.command(command_name)\\n"
-            "async def ping(interaction):\\n"
-            "    pass\\n"
+            "@bot.tree.command(command_name)\n"
+            "async def ping(interaction):\n"
+            "    pass\n"
         )
         errors = _validate_planned_slash_commands(
             {"main.py": source},
