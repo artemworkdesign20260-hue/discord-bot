@@ -67,7 +67,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["groq_plan", "gemini_code", "groq_review", "groq_review"])
         self.assertEqual(len(prompts), 1)
         self.assertIn("ПЛАН РЕАЛІЗАЦІЇ", prompts[0])
-        self.assertEqual(files["main.py"], "import discord")
+        self.assertIn("@bot.tree.command(name=\'ping\')", files["main.py"])
         self.assertIn("discord.py==2.7.1", files["requirements.txt"])
         self.assertIn("README.md", files)
         self.assertIn(".gitignore", files)
@@ -127,7 +127,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(gemini_prompts), 2)
         self.assertIn("missing required Discord startup handler", gemini_prompts[1])
         self.assertEqual(len(review_calls), 1)
-        self.assertEqual(files["main.py"], "import discord")
+        self.assertIn("@bot.tree.command(name=\'ping\')", files["main.py"])
 
 
 if __name__ == "__main__":
