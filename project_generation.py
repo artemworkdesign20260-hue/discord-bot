@@ -265,6 +265,10 @@ def _parse_technical_plan(content):
             raise ValueError(f"Некоректний розділ технічного плану Groq: {field}.")
         if any(not isinstance(item, str) or not item.strip() or len(item) > 400 for item in values):
             raise ValueError(f"Некоректний пункт технічного плану Groq: {field}.")
+        if field in {"features", "implementation_steps", "acceptance_criteria"} and not values:
+            raise ValueError(
+                f"Технічний план Groq не може мати порожній обов'язковий розділ: {field}."
+            )
         normalized[field] = [item.strip() for item in values]
     serialized = json.dumps(normalized, ensure_ascii=False, indent=2)
     if len(serialized) > 3500:
