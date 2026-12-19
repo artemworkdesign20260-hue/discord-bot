@@ -7,8 +7,8 @@ async def _fake_plan(*args, **kwargs):
     return (
         '{"summary":"Discord bot","features":["basic bot"],"commands":["/ping"],'
         '"data_and_state":[],"integrations":[],"constraints":["Use DISCORD_TOKEN"],'
-        '"implementation_steps":["Build command handler"],'
-        '"acceptance_criteria":["/ping responds"]}'
+        '"implementation_steps":["Build health endpoint"],'
+        '"acceptance_criteria":["health endpoint responds"]}'
     )
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
@@ -189,7 +189,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(calls), 2)
         self.assertIn("Створи простого Discord-бота.", calls[1])
-        self.assertIn("Build command handler", calls[1])
+        self.assertIn("Build health endpoint", calls[1])
         self.assertIn("ПОВНИЙ КОД main.py", calls[1])
         self.assertEqual(calls[1].count("import os"), 1)
         self.assertIn("ПОВНИЙ КОД main.py", calls[1])
@@ -344,11 +344,11 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         async def gemini(prompt, max_output_tokens, return_metadata):
             events.append("gemini")
             self.assertIn("ПЛАН РЕАЛІЗАЦІЇ, СКЛАДЕНИЙ GROQ", prompt)
-            self.assertIn("Build command handler", prompt)
+            self.assertIn("Build health endpoint", prompt)
             return {"content": "import discord", "finish_reason": "stop"}
         async def reviewer(**kwargs):
             events.append("review")
-            self.assertIn("Build command handler", kwargs["technical_plan"])
+            self.assertIn("Build health endpoint", kwargs["technical_plan"])
             return {"approved": True, "issues": []}
         await generate_discord_project(
             client_task="Створи Discord-бота.",
