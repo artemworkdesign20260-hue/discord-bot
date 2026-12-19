@@ -5,7 +5,7 @@ from project_generation import generate_discord_project, _readme, _requirements
 
 async def _fake_plan(*args, **kwargs):
     return (
-        '{"summary":"Discord bot","features":["basic bot"],"commands":["/ping"],'
+        '{"summary":"Discord bot","features":["basic bot"],"commands":[],'
         '"data_and_state":[],"integrations":[],"constraints":["Use DISCORD_TOKEN"],'
         '"implementation_steps":["Build health endpoint"],'
         '"acceptance_criteria":["health endpoint responds"]}'
