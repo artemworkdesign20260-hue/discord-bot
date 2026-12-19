@@ -106,6 +106,20 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
             [],
         )
 
+    def test_rejects_command_decorator_nested_inside_uninvoked_function(self):
+        source = (
+            "def register_later():\\n"
+            "    @bot.tree.command(name='ping')\\n"
+            "    async def ping(interaction):\\n"
+            "        pass\\n"
+        )
+        errors = _validate_planned_slash_commands(
+            {"main.py": source},
+            self.plan(["/ping"]),
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("/ping", errors[0])
+
     def test_accepts_tree_command_using_function_name(self):
         source = (
             "import discord\n"
