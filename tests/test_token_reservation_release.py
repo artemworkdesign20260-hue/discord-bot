@@ -77,7 +77,8 @@ class TokenReservationReleaseTests(unittest.TestCase):
         released = asyncio.run(namespace["release_orphaned_generated_discord_tokens"]())
 
         self.assertEqual(released, 2)
-        self.assertIn("orders.status IN ('INTERRUPTED', 'ERROR')", connection.query)
+        self.assertIn("orders.status = 'ERROR'", connection.query)
+        self.assertNotIn("INTERRUPTED", connection.query)
         self.assertIn("render_service_name", connection.query)
         self.assertIn("render_service_id", connection.query)
         self.assertIn("reservations.order_id = orders.order_id", connection.query)
