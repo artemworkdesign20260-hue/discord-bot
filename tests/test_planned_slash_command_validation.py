@@ -120,6 +120,32 @@ class PlannedSlashCommandValidationTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("/ping", errors[0])
 
+    def test_does_not_infer_function_name_when_explicit_name_is_dynamic(self):
+        source = (
+            "@bot.tree.command(name=command_name)\\n"
+            "async def ping(interaction):\\n"
+            "    pass\\n"
+        )
+        errors = _validate_planned_slash_commands(
+            {"main.py": source},
+            self.plan(["/ping"]),
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("/ping", errors[0])
+
+    def test_does_not_infer_function_name_when_positional_name_is_dynamic(self):
+        source = (
+            "@bot.tree.command(command_name)\\n"
+            "async def ping(interaction):\\n"
+            "    pass\\n"
+        )
+        errors = _validate_planned_slash_commands(
+            {"main.py": source},
+            self.plan(["/ping"]),
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("/ping", errors[0])
+
     def test_accepts_tree_command_using_function_name(self):
         source = (
             "import discord\n"
