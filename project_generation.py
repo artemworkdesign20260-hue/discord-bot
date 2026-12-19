@@ -340,18 +340,24 @@ def _validate_planned_slash_commands(files, technical_plan):
                 continue
 
             command_name = None
+            explicit_name_supplied = False
             for keyword in call.keywords:
-                if keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
-                    if isinstance(keyword.value.value, str):
+                if keyword.arg == "name":
+                    explicit_name_supplied = True
+                    if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
                         command_name = keyword.value.value
                     break
-            if command_name is None and call.args:
+            if not explicit_name_supplied and call.args:
+                explicit_name_supplied = True
                 first = call.args[0]
                 if isinstance(first, ast.Constant) and isinstance(first.value, str):
                     command_name = first.value
-            if command_name is None:
+            # A dynamic explicit name cannot safely be inferred from the
+            # Python function name; fail closed rather than report a false match.
+            if command_name is None and not explicit_name_supplied:
                 command_name = node.name
-            implemented_names.add(command_name.lower())
+            if command_name:
+                implemented_names.add(command_name.lower())
 
     missing = sorted(required_names - implemented_names)
     return [
