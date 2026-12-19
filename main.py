@@ -3832,6 +3832,10 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт pickle.")
                 if "importlib" in modules:
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
+                if "ctypes" in modules:
+                    errors.append(f"У {filename} заборонено імпорт ctypes, який може обходити обмеження запуску процесів.")
+                if "runpy" in modules:
+                    errors.append(f"У {filename} заборонено імпорт runpy для динамічного виконання модулів.")
             elif isinstance(node, ast.ImportFrom):
                 module = (node.module or "").split(".", 1)[0]
                 if any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
@@ -3844,6 +3848,10 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт pickle.")
                 if module == "importlib":
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
+                if module == "ctypes":
+                    errors.append(f"У {filename} заборонено імпорт ctypes, який може обходити обмеження запуску процесів.")
+                if module == "runpy":
+                    errors.append(f"У {filename} заборонено імпорт runpy для динамічного виконання модулів.")
                 if module == "os" and any(alias.name in dangerous_os_functions for alias in node.names):
                     errors.append(f"У {filename} заборонено імпорт небезпечних функцій запуску процесів з os.")
                 if module == "builtins" and any(alias.name in dangerous_builtin_functions for alias in node.names):

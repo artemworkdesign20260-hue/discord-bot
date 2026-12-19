@@ -1090,6 +1090,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = 'HF_TOKEN = "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"\n'
         self.assertTrue(any("секрет" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_ctypes_import_and_from_import(self):
+        for source in (
+            "import ctypes\nctypes.CDLL(None).system('echo unsafe')\n",
+            "import ctypes as native\nnative.CDLL(None).system('echo unsafe')\n",
+            "from ctypes import CDLL\nCDLL(None).system('echo unsafe')\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any("ctypes" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_runpy_import_and_from_import(self):
+        for source in (
+            "import runpy\nrunpy.run_module('subprocess')\n",
+            "import runpy as runner\nrunner.run_module('subprocess')\n",
+            "from runpy import run_module\nrun_module('subprocess')\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                self.assertTrue(any("runpy" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_wildcard_imports_from_sensitive_modules(self):
         for source in (
             "from os import *\nresult = system('echo unsafe')\n",
