@@ -548,6 +548,12 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_generic_transition_cannot_mutate_any_claimed_job(self):
         await self.store.accept_request(validated_request())
+        # Even an unclaimed job cannot be advanced without a worker lease.
+        with self.assertRaises(BrokerLeaseLost):
+            await self.store.transition(
+                tenant_id="integration-tenant", job_id="integration-job-1",
+                next_state="VALIDATING", expected_revision=0,
+            )
         claim = await self.store.claim_next(worker_id="worker-generic-cancel", lease_seconds=60)
         # A non-terminal update must not bypass worker fencing either.
         with self.assertRaises(BrokerLeaseLost):
