@@ -178,6 +178,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
 
+    def test_rejects_missing_guild_join_command_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '@bot.event\\nasync def on_guild_join(guild):\\n    await sync_guild_commands(guild)\\n\\n',
+            "",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("on_guild_join(guild)" in error for error in errors))
+
+    def test_rejects_guild_join_handler_that_does_not_await_sync(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    await sync_guild_commands(guild)\\n\\n@bot.event\\nasync def on_disconnect",
+            "    pass\\n\\n@bot.event\\nasync def on_disconnect",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("on_guild_join(guild)" in error for error in errors))
+
+    def test_accepts_awaited_guild_join_command_sync(self):
+        self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
+
     def test_rejects_blocking_bot_run_instead_of_async_start(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
