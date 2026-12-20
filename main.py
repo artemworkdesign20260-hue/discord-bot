@@ -3309,6 +3309,74 @@ def validate_generated_project(
         if not files.get(required, "").strip():
             errors.append(f"Відсутній або порожній файл {required}.")
 
+    # The acceptance contract must travel with the generated source. It is
+    # metadata for future execution, never evidence that a test has passed.
+    acceptance_raw = files.get("ACCEPTANCE_TESTS.json", "")
+    if not isinstance(acceptance_raw, str) or not acceptance_raw.strip():
+        errors.append("Відсутній або порожній файл ACCEPTANCE_TESTS.json.")
+    elif len(acceptance_raw) > 32000:
+        errors.append("ACCEPTANCE_TESTS.json перевищує ліміт 32000 символів.")
+    else:
+        try:
+            acceptance = json.loads(acceptance_raw)
+        except (TypeError, ValueError):
+            acceptance = None
+            errors.append("ACCEPTANCE_TESTS.json містить некоректний JSON.")
+        if isinstance(acceptance, dict):
+            if acceptance.get("schema_version") != 1:
+                errors.append("Непідтримувана schema_version у ACCEPTANCE_TESTS.json.")
+            if acceptance.get("execution_status") != "NOT_RUN":
+                errors.append("ACCEPTANCE_TESTS.json має залишатися зі статусом NOT_RUN.")
+            criteria = acceptance.get("acceptance_criteria")
+            cases = acceptance.get("test_cases")
+            if (
+                not isinstance(criteria, list)
+                or not 1 <= len(criteria) <= 10
+                or any(not isinstance(item, str) or not item.strip() for item in criteria)
+                or len(set(criteria)) != len(criteria)
+            ):
+                errors.append("Некоректний список acceptance_criteria у ACCEPTANCE_TESTS.json.")
+            if (
+                not isinstance(cases, list)
+                or not isinstance(criteria, list)
+                or len(cases) != len(criteria)
+            ):
+                errors.append("Кількість test_cases має дорівнювати кількості acceptance_criteria.")
+            else:
+                expected_fields = {
+                    "criterion_id", "criterion", "testability", "setup", "action",
+                    "expected_effect", "expected_response", "negative_case",
+                    "execution_status",
+                }
+                seen_ids = set()
+                seen_criteria = []
+                for case in cases:
+                    if not isinstance(case, dict) or set(case) != expected_fields:
+                        errors.append("Некоректна структура test case у ACCEPTANCE_TESTS.json.")
+                        continue
+                    criterion_id = case.get("criterion_id")
+                    if (
+                        not isinstance(criterion_id, str)
+                        or not re.fullmatch(r"AC-(0[1-9]|10)", criterion_id)
+                        or criterion_id in seen_ids
+                    ):
+                        errors.append("Некоректний або повторюваний criterion_id у ACCEPTANCE_TESTS.json.")
+                    else:
+                        seen_ids.add(criterion_id)
+                    if case.get("execution_status") != "NOT_RUN":
+                        errors.append("Кожен test case має залишатися зі статусом NOT_RUN.")
+                    if case.get("testability") not in {"AUTOMATED", "MANUAL_REQUIRED", "NOT_TESTABLE"}:
+                        errors.append("Невідомий testability у ACCEPTANCE_TESTS.json.")
+                    criterion = case.get("criterion")
+                    if not isinstance(criterion, str):
+                        errors.append("Кожен test case має містити criterion-рядок.")
+                    else:
+                        seen_criteria.append(criterion)
+                if isinstance(criteria, list) and seen_criteria != criteria:
+                    errors.append("test_cases мають зберігати порядок і точний текст acceptance_criteria.")
+        elif acceptance is not None:
+            errors.append("Кореневе значення ACCEPTANCE_TESTS.json має бути JSON-об'єктом.")
+
     main_code = files.get("main.py", "")
     python_trees = {}
     forbidden_secrets = {
