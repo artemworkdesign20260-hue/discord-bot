@@ -304,7 +304,7 @@ class PostgresBrokerStore:
                         lease_deadline_at = now() + ($4 * interval '1 second'),
                         heartbeat_at = now(), attempt_count = attempt_count + 1,
                         updated_at = now()
-                    WHERE job_id = $4 AND tenant_id = $5
+                    WHERE job_id = $5 AND tenant_id = $6
                     """,
                     worker_id, token_hash, lease_seconds, self._max_job_runtime_seconds,
                     row["job_id"], row["tenant_id"],
