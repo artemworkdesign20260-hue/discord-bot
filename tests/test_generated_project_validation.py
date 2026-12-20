@@ -1162,7 +1162,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "@unrelated.event\nasync def on_guild_join(guild):",
         )
         errors = validate_generated_project(files, require_discord=True)
-        self.assertTrue(any("on_guild_join(guild)" in error for error in errors))
+        self.assertTrue(any("on_guild_join()" in error for error in errors))
 
     def test_rejects_nested_guild_join_handler(self):
         files = self.valid_files()
@@ -1171,7 +1171,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "def register_later():\n    @bot.event\n    async def on_guild_join(guild):\n        await sync_guild_commands(guild)",
         )
         errors = validate_generated_project(files, require_discord=True)
-        self.assertTrue(any("on_guild_join(guild)" in error for error in errors))
+        self.assertTrue(any("on_guild_join()" in error for error in errors))
 
 if __name__ == "__main__":
     unittest.main()
