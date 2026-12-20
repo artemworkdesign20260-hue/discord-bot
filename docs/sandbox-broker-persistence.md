@@ -174,11 +174,11 @@ The migration creates NOLOGIN roles for `sandbox_broker_worker`,
 `sandbox_broker_supervisor`, `sandbox_broker_api`, and the separate
 `sandbox_broker_api_owner` SECURITY DEFINER owner. Worker and supervisor
 group roles have no direct privileges on broker tables. Apply
-`migrations/20261221_sandbox_broker_worker_procedures.sql` after the base
+`migrations/20261220a_sandbox_broker_worker_procedures.sql` after the base
 migration to add the worker claim and heartbeat procedures, then apply
-`migrations/20261222_sandbox_broker_worker_transition.sql` to add the
+`migrations/20261220b_sandbox_broker_worker_transition.sql` to add the
 lease-fenced worker transition API, followed by
-`migrations/20261223_sandbox_broker_tenant_cancel.sql` for tenant-bound
+`migrations/20261220c_sandbox_broker_tenant_cancel.sql` for tenant-bound
 cancellation. The worker role can execute the tenant-scoped read, claim,
 heartbeat, and transition procedures; only the API role can execute the
 tenant cancellation and admission procedures. Claiming is performed under a fixed database policy of three
