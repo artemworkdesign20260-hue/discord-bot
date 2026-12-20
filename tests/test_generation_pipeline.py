@@ -209,9 +209,9 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         raw = "```json\n" + json.dumps(self.plan) + "\n```"
         self.assertEqual(json.loads(_parse_technical_plan(raw))["summary"], self.plan["summary"])
 
-    def test_legacy_plan_without_structured_cases_remains_compatible(self):
-        parsed = self.parse()
-        self.assertEqual(parsed["acceptance_test_cases"], [])
+    def test_missing_structured_cases_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "не містить обов'язкових acceptance_test_cases"):
+            self.parse()
 
     def test_valid_structured_case_is_normalized(self):
         self.plan["acceptance_test_cases"] = [self.case()]
