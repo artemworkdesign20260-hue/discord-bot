@@ -751,6 +751,47 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((stored["state"], stored["revision"]), ("CANCELLED", 1))
 
+    async def test_database_rejects_worker_finalizing_cleanup_pending(self):
+        await self.store.accept_request(validated_request())
+        claim = await self.store.claim_next(worker_id="worker-db-guard", lease_seconds=60)
+        await self.store.transition_with_lease(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            worker_id="worker-db-guard", lease_token=claim["lease_token"],
+            next_state="CLEANUP_PENDING", expected_revision=0,
+            outcome_candidate="FAIL",
+        )
+        import asyncpg
+
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute("SET LOCAL ROLE sandbox_broker_worker")
+                with self.assertRaises(asyncpg.PostgresError):
+                    async with connection.transaction():
+                        await connection.execute(
+                            """
+                            UPDATE sandbox_broker_jobs
+                            SET state = 'FAIL', revision = 2,
+                                outcome_candidate = NULL,
+                                record = jsonb_set(
+                                    jsonb_set(record, '{state}', '"FAIL"'),
+                                    '{revision}', '2'
+                                )
+                            WHERE job_id = $1
+                            """,
+                            "integration-job-1",
+                        )
+        stored = await self.store.get_job(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        )
+        self.assertEqual((stored["state"], stored["revision"]), ("CLEANUP_PENDING", 1))
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT outcome_candidate, lease_owner FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertEqual(row["outcome_candidate"], "FAIL")
+        self.assertIsNone(row["lease_owner"])
+
     async def test_tenant_scoping_and_database_record_constraint(self):
         await self.store.accept_request(validated_request())
         with self.assertRaises(BrokerJobNotFound):
