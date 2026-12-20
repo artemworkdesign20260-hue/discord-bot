@@ -246,3 +246,17 @@ the worker-to-broker transition, so a worker-provided `verified_report=True`
 flag is not accepted as proof. Successful terminalization remains unavailable
 until the supervisor can validate and persist independently verified report
 evidence alongside provider cleanup evidence.
+
+
+## Restricted worker read client
+
+`PostgresBrokerWorkerClient.get_own_job(job_id=...)` calls only
+`sandbox_broker_get_own_job`. It does not accept a tenant identifier; the
+SECURITY DEFINER procedure derives tenant scope from the authenticated database
+login's `session_user`. The client validates the returned record and rejects a
+record whose job ID differs from the requested ID. A missing job and a job
+outside the login's tenant both return `None`, avoiding cross-tenant existence
+leakage. Unit tests cover the procedure-only call, missing/other-tenant result,
+ID mismatch, and invalid identifiers. PostgreSQL integration tests separately
+exercise the database procedure under tenant-bound session authorization and
+verify that a forged tenant GUC cannot change the principal's scope.
