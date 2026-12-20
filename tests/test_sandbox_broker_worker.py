@@ -3,7 +3,9 @@ import json
 import unittest
 from datetime import datetime, timezone
 
-from sandbox_broker_postgres import BrokerLeaseLost, BrokerPersistenceError
+from sandbox_broker_postgres import (
+    BrokerLeaseLost, BrokerPersistenceError, BrokerRevisionConflict,
+)
 from sandbox_broker_protocol import create_job_record, validate_job_request
 from sandbox_broker_worker import PostgresBrokerWorkerClient
 
