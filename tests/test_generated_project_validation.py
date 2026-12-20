@@ -201,6 +201,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("ACCEPTANCE_TESTS.json" in error for error in errors))
 
+    def test_rejects_null_acceptance_json_root(self):
+        files = self.valid_files()
+        files["ACCEPTANCE_TESTS.json"] = "null"
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("JSON-об'єктом" in error for error in errors))
+
     def test_rejects_acceptance_contract_claiming_tests_passed(self):
         files = self.valid_files()
         contract = json.loads(files["ACCEPTANCE_TESTS.json"])
