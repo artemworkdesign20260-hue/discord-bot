@@ -1,6 +1,6 @@
 import unittest
 
-from project_generation import generate_discord_project, _readme, _requirements
+from project_generation import generate_discord_project, _readme, _requirements, _parse_technical_plan
 
 
 async def _fake_plan(*args, **kwargs):
@@ -10,6 +10,48 @@ async def _fake_plan(*args, **kwargs):
         '"implementation_steps":["Build command handler"],'
         '"acceptance_criteria":["/ping responds"]}'
     )
+
+
+class TechnicalPlanValidationTests(unittest.TestCase):
+    def valid_plan(self):
+        return {
+            "summary": "A useful Discord bot.",
+            "features": ["Respond to commands"],
+            "commands": [],
+            "data_and_state": [],
+            "integrations": [],
+            "constraints": [],
+            "implementation_steps": ["Implement requested behavior"],
+            "acceptance_criteria": ["The requested behavior works"],
+        }
+
+    def test_rejects_empty_features(self):
+        plan = self.valid_plan()
+        plan["features"] = []
+        import json
+        with self.assertRaisesRegex(ValueError, "features"):
+            _parse_technical_plan(json.dumps(plan))
+
+    def test_rejects_empty_implementation_steps(self):
+        plan = self.valid_plan()
+        plan["implementation_steps"] = []
+        import json
+        with self.assertRaisesRegex(ValueError, "implementation_steps"):
+            _parse_technical_plan(json.dumps(plan))
+
+    def test_rejects_empty_acceptance_criteria(self):
+        plan = self.valid_plan()
+        plan["acceptance_criteria"] = []
+        import json
+        with self.assertRaisesRegex(ValueError, "acceptance_criteria"):
+            _parse_technical_plan(json.dumps(plan))
+
+    def test_allows_legitimately_empty_optional_sections(self):
+        import json
+        normalized = _parse_technical_plan(json.dumps(self.valid_plan()))
+        self.assertIn('"commands": []', normalized)
+        self.assertIn('"integrations": []', normalized)
+        self.assertIn('"data_and_state": []', normalized)
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     def test_readme_does_not_disclose_the_client_task(self):
