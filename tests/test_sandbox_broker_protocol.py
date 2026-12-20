@@ -72,6 +72,25 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
         with self.assertRaises(SandboxJobError):
             self.validate(value)
 
+    def test_duplicate_json_keys_are_rejected(self):
+        raw = json.dumps(request())
+        raw = raw[:-1] + ',"job_id":"other"}'
+        with self.assertRaises(SandboxJobError):
+            validate_job_request(raw, now=NOW)
+
+    def test_unhashable_profile_and_dsl_values_are_rejected(self):
+        for field in ("resource_profile_version", "dsl_version"):
+            value = request()
+            value[field] = []
+            with self.subTest(field=field), self.assertRaises(SandboxJobError):
+                self.validate(value)
+
+    def test_tampered_validated_request_fingerprint_is_rejected(self):
+        value = self.validate()
+        value["tenant_id"] = "different-tenant"
+        with self.assertRaises(SandboxJobError):
+            create_job_record(value)
+
     def test_unknown_resource_profile_is_rejected(self):
         value = request()
         value["resource_profile_version"] = "unrestricted"
