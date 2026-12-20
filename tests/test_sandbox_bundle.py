@@ -163,7 +163,11 @@ class SandboxBundleMetadataTests(unittest.TestCase):
             validate_zip_bundle(make_zip([(name, b"x")]))
 
     def test_rejects_excessive_path_or_component_length(self):
-        for name in ("a" * 241, "folder/" + "b" * 101):
+        for name in (
+            "a" * 241,
+            "folder/" + "b" * 101,
+            "folder/" + ("😀" * 70),
+        ):
             with self.subTest(name_length=len(name)):
                 with self.assertRaisesRegex(ValueError, "path-length"):
                     validate_zip_bundle(make_zip([(name, b"x")]))
