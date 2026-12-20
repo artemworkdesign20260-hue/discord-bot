@@ -266,9 +266,51 @@ def _parse_technical_plan(content):
         if any(not isinstance(item, str) or not item.strip() or len(item) > 400 for item in values):
             raise ValueError(f"Некоректний пункт технічного плану Groq: {field}.")
         normalized[field] = [item.strip() for item in values]
+
+    # Optional for older plans; strict when present.
+    raw_cases = data.get("acceptance_test_cases", [])
+    if not isinstance(raw_cases, list) or len(raw_cases) > 10:
+        raise ValueError("Некоректний розділ технічного плану Groq: acceptance_test_cases.")
+    test_cases = []
+    seen_ids = set()
+    required_fields = (
+        "criterion_id", "criterion", "testability", "setup", "action",
+        "expected_effect", "expected_response", "negative_case",
+    )
+    allowed_testability = {"AUTOMATED", "MANUAL_REQUIRED", "NOT_TESTABLE"}
+    criteria = set(normalized["acceptance_criteria"])
+    for case in raw_cases:
+        if not isinstance(case, dict) or set(case) != set(required_fields):
+            raise ValueError("Некоректна структура acceptance_test_cases.")
+        if any(
+            not isinstance(case[field], str)
+            or not case[field].strip()
+            or len(case[field]) > 400
+            for field in required_fields
+        ):
+            raise ValueError("Некоректне поле acceptance_test_cases.")
+        criterion_id = case["criterion_id"].strip()
+        criterion = case["criterion"].strip()
+        testability = case["testability"].strip()
+        if criterion_id in seen_ids:
+            raise ValueError("Повторюваний criterion_id у acceptance_test_cases.")
+        if criterion not in criteria:
+            raise ValueError("Тестовий сценарій посилається на невідомий критерій приймання.")
+        if testability not in allowed_testability:
+            raise ValueError("Невідомий статус testability у acceptance_test_cases.")
+        seen_ids.add(criterion_id)
+        test_cases.append({
+            "criterion_id": criterion_id,
+            "criterion": criterion,
+            "testability": testability,
+            "setup": case["setup"].strip(),
+            "action": case["action"].strip(),
+            "expected_effect": case["expected_effect"].strip(),
+            "expected_response": case["expected_response"].strip(),
+            "negative_case": case["negative_case"].strip(),
+        })
+    normalized["acceptance_test_cases"] = test_cases
     serialized = json.dumps(normalized, ensure_ascii=False, indent=2)
-    if len(serialized) > 3500:
-        raise ValueError("Технічний план Groq перевищує безпечний розмір.")
     return serialized
 
 
@@ -283,7 +325,13 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         "Не вигадуй непроханих інтеграцій. Поверни ТІЛЬКИ JSON з полями: "
         "summary (рядок), features, commands, data_and_state, integrations, "
         "constraints, implementation_steps, acceptance_criteria (масиви рядків, "
-        "до 10 пунктів кожен). Без Markdown і без коду.\n\n"
+        "до 10 пунктів кожен) та acceptance_test_cases (масив до 10 об'єктів). "
+        "Кожен тестовий об'єкт має містити рівно поля: criterion_id, criterion, "
+        "testability, setup, action, expected_effect, expected_response, negative_case. "
+        "criterion_id — унікальний стабільний ID; criterion має дослівно відповідати "
+        "одному acceptance_criteria; testability — AUTOMATED, MANUAL_REQUIRED або "
+        "NOT_TESTABLE. Не заявляй, що тест виконано: це лише специфікація майбутньої "
+        "перевірки. Без Markdown і без коду.\\n\\n"
         f"BOT2: {bool(bot2)}\nТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
         f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}"
     )
