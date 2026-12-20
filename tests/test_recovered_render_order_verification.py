@@ -126,8 +126,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             readiness_calls.append((url, kwargs))
             return readiness
 
-        async def notify(thread, message):
-            notifications.append(message)
+        async def send_completion(thread, order):
+            notifications.append(f"completed {order.order_id}")
 
         namespace = {
             "asyncio": asyncio,
@@ -139,7 +139,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "recovered_order_verification_lock": asyncio.Lock(),
             "bot": bot,
             "wait_for_generated_service_ready": wait_ready,
-            "notify_order_progress": notify,
+            "send_order_completion": send_completion,
             "completed_message": lambda order: f"completed {order.order_id}",
         }
         function = load_verification_function(namespace)
