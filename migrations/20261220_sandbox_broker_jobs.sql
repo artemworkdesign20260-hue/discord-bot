@@ -177,6 +177,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_broker_api_owner') THEN
         CREATE ROLE sandbox_broker_api_owner NOLOGIN;
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_broker_api') THEN
+        CREATE ROLE sandbox_broker_api NOLOGIN;
+    END IF;
 END;
 $roles$;
 
@@ -185,6 +188,8 @@ ALTER ROLE sandbox_broker_worker
 ALTER ROLE sandbox_broker_supervisor
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 ALTER ROLE sandbox_broker_api_owner
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE sandbox_broker_api
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
 -- Fail closed: group roles have no direct table access. Application logins
@@ -512,7 +517,9 @@ ALTER FUNCTION sandbox_broker_accept_own_job(JSONB) OWNER TO sandbox_broker_api_
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_api_owner;
 REVOKE ALL ON FUNCTION sandbox_broker_accept_own_job(JSONB)
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
+-- Only the trusted admission service principal may create jobs after
+-- signature verification. Execution workers cannot submit arbitrary records.
 GRANT EXECUTE ON FUNCTION sandbox_broker_accept_own_job(JSONB)
-    TO sandbox_broker_worker;
+    TO sandbox_broker_api;
 
 
