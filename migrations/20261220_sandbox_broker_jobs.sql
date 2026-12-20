@@ -243,6 +243,7 @@ REVOKE ALL ON FUNCTION sandbox_broker_get_own_job(TEXT)
 GRANT USAGE ON SCHEMA public TO sandbox_broker_worker;
 GRANT EXECUTE ON FUNCTION sandbox_broker_get_own_job(TEXT)
     TO sandbox_broker_worker;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_api;
 
 CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
 RETURNS trigger
