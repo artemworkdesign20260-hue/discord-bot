@@ -258,53 +258,31 @@ class PostgresBrokerStore:
         token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
         async with self._pool.acquire() as connection:
             async with connection.transaction():
-                attempted_tenants: list[str] = []
-                row = None
-                while True:
-                    tenant_row = await connection.fetchrow(
-                        """
-                        SELECT s.tenant_id
-                        FROM sandbox_broker_tenant_scheduler AS s
-                        WHERE NOT (s.tenant_id = ANY($1::text[]))
-                          AND EXISTS (
-                              SELECT 1 FROM sandbox_broker_jobs AS eligible
-                              WHERE eligible.tenant_id = s.tenant_id
-                                AND eligible.state = ANY($2::text[])
-                                AND eligible.attempt_count < $3
-                                AND (eligible.lease_expires_at IS NULL
-                                     OR eligible.lease_expires_at <= now())
-                          )
-                        ORDER BY s.last_claimed_at ASC NULLS FIRST, s.tenant_id
-                        FOR UPDATE
-                        LIMIT 1
-                        """,
-                        attempted_tenants, list(ACTIVE_JOB_STATES),
-                        self._max_worker_attempts,
-                    )
-                    if tenant_row is None:
-                        return None
-                    selected_tenant = tenant_row["tenant_id"]
-                    row = await connection.fetchrow(
-                        """
-                        SELECT job_id, tenant_id, record, cancel_requested, attempt_count
-                        FROM sandbox_broker_jobs
-                        WHERE tenant_id = $1
-                          AND state = ANY($2::text[])
-                          AND attempt_count < $3
-                          AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-                        ORDER BY created_at, job_id
-                        FOR UPDATE SKIP LOCKED
-                        LIMIT 1
-                        """,
-                        selected_tenant, list(ACTIVE_JOB_STATES),
-                        self._max_worker_attempts,
-                    )
-                    if row is not None:
-                        break
-                    # A concurrent cancellation/state transition may have made
-                    # this tenant ineligible after the scheduler row was read.
-                    # Try the next tenant rather than returning a false empty queue.
-                    attempted_tenants.append(selected_tenant)
+                # Serialize only the short DB claim transaction so every
+                # worker observes the latest tenant service timestamp. The
+                # worker executes the leased job after this transaction commits.
+                await connection.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                    "sandbox-broker-global-dispatch",
+                )
+                row = await connection.fetchrow(
+                    """
+                    SELECT j.job_id, j.tenant_id, j.record,
+                           j.cancel_requested, j.attempt_count
+                    FROM sandbox_broker_tenant_scheduler AS s
+                    JOIN sandbox_broker_jobs AS j ON j.tenant_id = s.tenant_id
+                    WHERE j.state = ANY($1::text[])
+                      AND j.attempt_count < $2
+                      AND (j.lease_expires_at IS NULL OR j.lease_expires_at <= now())
+                    ORDER BY s.last_claimed_at ASC NULLS FIRST,
+                             s.tenant_id, j.created_at, j.job_id
+                    FOR UPDATE OF j SKIP LOCKED
+                    LIMIT 1
+                    """,
+                    list(ACTIVE_JOB_STATES), self._max_worker_attempts,
+                )
+                if row is None:
+                    return None
                 await connection.execute(
                     """
                     UPDATE sandbox_broker_tenant_scheduler
