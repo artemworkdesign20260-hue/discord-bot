@@ -60,6 +60,15 @@ def _text_chunks(value: str, chunk_size: int = REVIEW_CHUNK_SIZE,
     return chunks
 
 
+def _iter_scope_nodes(scope):
+    """Walk one function/method scope without attributing nested scopes to it."""
+    yield scope
+    for child in ast.iter_child_nodes(scope):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield from _iter_scope_nodes(child)
+
+
 def _python_structure_context(source: str, limit: int = 6000) -> str:
     """Build a bounded symbol and call map for cross-chunk code review."""
     if not isinstance(source, str) or not source.strip():
@@ -96,7 +105,7 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             entries.append(f"рядок {node.lineno}: {header}")
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 calls = set()
-                for item in ast.walk(node):
+                for item in _iter_scope_nodes(node):
                     if not isinstance(item, ast.Call):
                         continue
                     if (
@@ -125,7 +134,7 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                     if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         continue
                     method_calls = sorted({
-                        item.func.attr for item in ast.walk(member)
+                        item.func.attr for item in _iter_scope_nodes(member)
                         if isinstance(item, ast.Call)
                         and isinstance(item.func, ast.Attribute)
                         and isinstance(item.func.value, ast.Name)
