@@ -106,6 +106,67 @@ class PostgresBrokerWorkerClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BrokerPersistenceError):
             await client.claim_next()
 
+
+    async def test_transition_uses_procedure_and_matches_protocol_revision(self):
+        record = job_record()
+        expected = dict(record)
+        expected["state"] = "VALIDATING"
+        expected["revision"] = 1
+        connection = FakeConnection(json.dumps(expected))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-transition"
+        )
+        token = "transition-lease-token"
+
+        result = await client.transition(
+            record=record,
+            lease_token=token,
+            next_state="VALIDATING",
+            expected_revision=0,
+        )
+
+        self.assertEqual(result, expected)
+        query, args = connection.calls[0]
+        self.assertIn("sandbox_broker_worker_transition", query)
+        self.assertEqual(args, (
+            record["job_id"],
+            "worker-unit-transition",
+            hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            0,
+            "VALIDATING",
+            None,
+        ))
+
+    async def test_transition_cleanup_handoff_rejects_pass_candidate(self):
+        record = job_record()
+        connection = FakeConnection(None)
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-cleanup"
+        )
+        with self.assertRaises(BrokerPersistenceError):
+            await client.transition(
+                record=record,
+                lease_token="cleanup-token",
+                next_state="CLEANUP_PENDING",
+                expected_revision=0,
+                outcome_candidate="PASS",
+            )
+        self.assertEqual(connection.calls, [])
+
+    async def test_transition_rejects_expired_or_replaced_lease(self):
+        record = job_record()
+        connection = FakeConnection(None)
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-lost"
+        )
+        with self.assertRaises(BrokerLeaseLost):
+            await client.transition(
+                record=record,
+                lease_token="lost-token",
+                next_state="VALIDATING",
+                expected_revision=0,
+            )
+
     async def test_heartbeat_sends_hash_and_returns_lease_state(self):
         response = {
             "lease_expires_at": "2026-12-20T12:02:00+00:00",
