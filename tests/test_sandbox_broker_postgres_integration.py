@@ -924,5 +924,58 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
 
 
+    async def test_database_principal_binds_tenant_scoped_read_api(self):
+        await self.store.accept_request(validated_request(
+            job_id="tenant-a-private-job", tenant_id="tenant-a",
+            idempotency_key="tenant-a-idem", request_nonce="tenant-a-nonce",
+        ))
+        await self.store.accept_request(validated_request(
+            job_id="tenant-b-private-job", tenant_id="tenant-b",
+            idempotency_key="tenant-b-idem", request_nonce="tenant-b-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_tenant_a') THEN
+                        CREATE ROLE sandbox_test_tenant_a LOGIN;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_tenant_b') THEN
+                        CREATE ROLE sandbox_test_tenant_b LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_tenant_a, sandbox_test_tenant_b;
+            """)
+            await connection.execute("""
+                INSERT INTO sandbox_broker_tenant_principals(database_role, tenant_id)
+                VALUES ('sandbox_test_tenant_a', 'tenant-a'),
+                       ('sandbox_test_tenant_b', 'tenant-b')
+                ON CONFLICT (database_role) DO UPDATE SET tenant_id = EXCLUDED.tenant_id
+            """)
+            async with connection.transaction():
+                await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
+                own = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_own_job($1)",
+                    "tenant-a-private-job",
+                )
+                other = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_own_job($1)",
+                    "tenant-b-private-job",
+                )
+                await connection.execute("SET app.tenant_id = 'tenant-b'")
+                after_forged_guc = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_own_job($1)",
+                    "tenant-a-private-job",
+                )
+                can_read_table = await connection.fetchval(
+                    "SELECT has_table_privilege(session_user, 'public.sandbox_broker_jobs', 'SELECT')"
+                )
+                self.assertEqual(own["tenant_id"], "tenant-a")
+                self.assertIsNone(other)
+                self.assertEqual(after_forged_guc["tenant_id"], "tenant-a")
+                self.assertFalse(can_read_table)
+
+
 if __name__ == "__main__":
     unittest.main()
