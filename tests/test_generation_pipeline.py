@@ -285,9 +285,13 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
             self.parse()
 
     def test_invalid_criterion_id_format_is_rejected(self):
-        self.plan["acceptance_test_cases"] = [self.case(criterion_id="case-one")]
-        with self.assertRaisesRegex(ValueError, "формату AC-01"):
-            self.parse()
+        for invalid_id in ("case-one", "AC-1", "AC-00", "AC-11", "AC-001"):
+            with self.subTest(criterion_id=invalid_id):
+                self.plan["acceptance_test_cases"] = [
+                    self.case(criterion_id=invalid_id)
+                ]
+                with self.assertRaisesRegex(ValueError, "форматі AC-01"):
+                    self.parse()
 
     def test_unknown_testability_status_is_rejected(self):
         self.plan["acceptance_test_cases"] = [self.case(testability="PASSED")]
