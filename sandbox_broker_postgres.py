@@ -619,6 +619,13 @@ class PostgresBrokerStore:
                     tenant_id, job_id,
                 )
                 current = _record_from_row(row)
+                # Claimed jobs may only be changed through transition_with_lease,
+                # which verifies the current worker identity, token, expiry and
+                # revision. A boolean cleanup assertion is not authorization.
+                if row["lease_owner"] is not None:
+                    raise BrokerLeaseLost(
+                        "claimed jobs require a current worker lease for transitions"
+                    )
                 try:
                     updated = transition_job(
                         current,
@@ -636,10 +643,6 @@ class PostgresBrokerStore:
                         "broker job transition violates protocol"
                     ) from None
                 terminal = updated["state"] in TERMINAL_STATES
-                if terminal and row["lease_owner"] is not None and not vm_cleanup_confirmed:
-                    raise BrokerPersistenceError(
-                        "a claimed job requires cleanup confirmation before terminal transition"
-                    )
                 status = await connection.execute(
                     """
                     UPDATE sandbox_broker_jobs
