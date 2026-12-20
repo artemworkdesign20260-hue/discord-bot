@@ -20,15 +20,20 @@ NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 
 
 class FakeProvider:
-    def __init__(self, observation=None, error=None):
+    def __init__(self, observation=None, error=None, terminate_error=None):
         self.observation = observation
         self.error = error
+        self.terminate_error = terminate_error
         self.terminate_calls = []
+        self.status_calls = []
 
     async def terminate(self, resource):
         self.terminate_calls.append(resource)
+        if self.terminate_error:
+            raise self.terminate_error
 
     async def get_status(self, resource):
+        self.status_calls.append(resource)
         if self.error:
             raise self.error
         return self.observation
@@ -98,6 +103,32 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(result.confirmed)
         self.assertEqual(result.reason, "provider_error")
+
+    async def test_termination_error_does_not_query_or_confirm(self):
+        adapter = FakeProvider(
+            observation(CleanupStatus.TERMINATED),
+            terminate_error=TimeoutError(),
+        )
+        result = await request_and_verify_cleanup(adapter, RESOURCE, now=NOW)
+        self.assertFalse(result.confirmed)
+        self.assertEqual(result.reason, "provider_error")
+        self.assertEqual(adapter.status_calls, [])
+
+    async def test_invalid_freshness_policy_is_rejected(self):
+        with self.assertRaises(ValueError):
+            await request_and_verify_cleanup(
+                FakeProvider(observation(CleanupStatus.TERMINATED)),
+                RESOURCE, now=NOW, max_observation_age_seconds=0,
+            )
+
+    async def test_non_utc_clock_is_rejected(self):
+        from datetime import timedelta
+        with self.assertRaises(ValueError):
+            await request_and_verify_cleanup(
+                FakeProvider(observation(CleanupStatus.TERMINATED)),
+                RESOURCE,
+                now=datetime(2026, 12, 20, 13, 0, tzinfo=timezone(timedelta(hours=1))),
+            )
 
     async def test_malformed_observation_fails_closed(self):
         result = await request_and_verify_cleanup(FakeProvider(object()), RESOURCE, now=NOW)
