@@ -200,26 +200,27 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BrokerReplayError):
             await self.store.accept_request(collision)
 
-    async def test_transition_uses_revision_and_updates_record(self):
+    async def test_generic_transition_cannot_start_unclaimed_job(self):
         await self.store.accept_request(validated_request())
-        updated = await self.store.transition(
-            tenant_id="tenant-1", job_id="job-store-1",
-            next_state="VALIDATING", expected_revision=0,
-        )
-        self.assertEqual((updated["state"], updated["revision"]), ("VALIDATING", 1))
+        with self.assertRaises(BrokerLeaseLost):
+            await self.store.transition(
+                tenant_id="tenant-1", job_id="job-store-1",
+                next_state="VALIDATING", expected_revision=0,
+            )
         stored = await self.store.get_job(tenant_id="tenant-1", job_id="job-store-1")
-        self.assertEqual(stored, updated)
+        self.assertEqual((stored["state"], stored["revision"]), ("QUEUED", 0))
 
-    async def test_stale_transition_is_rejected(self):
+    async def test_generic_transition_can_cancel_unclaimed_queued_job(self):
         await self.store.accept_request(validated_request())
-        await self.store.transition(
+        cancelled = await self.store.transition(
             tenant_id="tenant-1", job_id="job-store-1",
-            next_state="VALIDATING", expected_revision=0,
+            next_state="CANCELLED", expected_revision=0,
         )
+        self.assertEqual((cancelled["state"], cancelled["revision"]), ("CANCELLED", 1))
         with self.assertRaises(BrokerRevisionConflict):
             await self.store.transition(
                 tenant_id="tenant-1", job_id="job-store-1",
-                next_state="STARTING", expected_revision=0,
+                next_state="CANCELLED", expected_revision=0,
             )
 
     async def test_tenant_cannot_read_another_tenants_job(self):
