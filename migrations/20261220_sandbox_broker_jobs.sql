@@ -190,6 +190,18 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
     IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
        AND NEW.state IS DISTINCT FROM OLD.state
        AND current_user <> 'sandbox_broker_supervisor' THEN
