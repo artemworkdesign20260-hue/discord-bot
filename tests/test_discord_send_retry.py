@@ -95,6 +95,22 @@ def load_progress_notification_function():
 
 
 class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_process_order_uses_nonce_protected_completion_sender(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        process_order = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "process_order"
+        )
+        calls = [
+            node for node in ast.walk(process_order)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "send_order_completion"
+        ]
+        self.assertEqual(len(calls), 1)
+
     async def test_completion_sender_uses_stable_bounded_nonce(self):
         send, calls = load_completion_sender()
         send_callable = object()
