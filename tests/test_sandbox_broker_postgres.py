@@ -218,7 +218,7 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
             next_state="CANCELLED", expected_revision=0,
         )
         self.assertEqual((cancelled["state"], cancelled["revision"]), ("CANCELLED", 1))
-        with self.assertRaises(BrokerRevisionConflict):
+        with self.assertRaises(BrokerLeaseLost):
             await self.store.transition(
                 tenant_id="tenant-1", job_id="job-store-1",
                 next_state="CANCELLED", expected_revision=0,
