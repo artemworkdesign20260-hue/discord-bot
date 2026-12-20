@@ -190,10 +190,10 @@ migration to add the worker claim and heartbeat procedures, then apply
 lease-fenced worker transition API, followed by
 `migrations/20261220c_sandbox_broker_tenant_cancel.sql` for tenant-bound
 cancellation, then `migrations/20261220d_sandbox_broker_worker_read_validation.sql`
-for database-side validation of worker read identifiers. The worker role can
-execute the tenant-scoped read, claim,
-heartbeat, and transition procedures; only the API role can execute the
-tenant cancellation and admission procedures. Claiming is performed under a fixed database policy of three
+for database-side validation of worker read identifiers. The worker role can execute the tenant-scoped read, claim, heartbeat, and
+transition procedures; the API role can execute tenant cancellation and
+admission procedures but cannot execute the worker read API. The supervisor
+role cannot execute the worker read API either. Claiming is performed under a fixed database policy of three
 attempts and a one-hour hard runtime ceiling; the worker may request a bounded
 lease duration but cannot raise those ceilings through procedure arguments.
 The claim procedure stores only the supplied lease-token hash, updates fair
@@ -236,7 +236,7 @@ procedure is exposed through `PostgresBrokerTenantClient` in
 mapped to one tenant, and the method accepts no caller-supplied tenant ID.
 Supervisor finalization and provider-evidence verification remain missing. The
 restricted-role workflow is therefore not yet a deployable end-to-end
-service configuration. The current migration is a security design/test boundary, not a
+service configuration. The current migrations are a security design/test boundary, not a
 deployable end-to-end service configuration. Table owners and database
 superusers remain trusted administrators and can bypass normal role
 protections.
