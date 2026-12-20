@@ -2280,20 +2280,46 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after_retry["cleanup_attempt_count"], 3)
         self.assertEqual(after_retry["cleanup_revision"], 4)
 
+        # A long-lived transaction must evaluate retry eligibility using the
+        # actual clock, not the transaction-start timestamp returned by now().
+        clock_claim_hash = hashlib.sha256(b"supervisor-claim-clock").hexdigest()
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_owner = NULL, cleanup_lease_token_hash = NULL, "
+                    "cleanup_lease_expires_at = NULL, cleanup_lease_deadline_at = NULL, "
+                    "cleanup_next_attempt_at = clock_timestamp() + interval '1 second' "
+                    "WHERE job_id = $1",
+                    "integration-job-1",
+                )
+                await asyncio.sleep(1.25)
+                clock_claim_raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                    "supervisor-clock-check", clock_claim_hash, 60,
+                )
+                clock_claim = (
+                    json.loads(clock_claim_raw)
+                    if isinstance(clock_claim_raw, str) else clock_claim_raw
+                )
+                self.assertIsNotNone(clock_claim)
+                self.assertEqual(clock_claim["cleanup_attempt_count"], 4)
+                self.assertEqual(clock_claim["cleanup_revision"], 5)
+
         # The final permitted attempt is quarantined after its failed retry.
         async with self.pool.acquire() as connection:
             await connection.execute(
                 "UPDATE public.sandbox_broker_jobs "
-                "SET cleanup_attempt_limit = 3 WHERE job_id = $1",
+                "SET cleanup_attempt_limit = 4 WHERE job_id = $1",
                 "integration-job-1",
             )
             quarantined = await connection.fetchval(
                 "SELECT public.sandbox_broker_schedule_cleanup_retry("
                 "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
                 "integration-job-1",
-                "supervisor-after-retry",
-                after_retry_hash,
-                after_retry["cleanup_revision"],
+                "supervisor-clock-check",
+                clock_claim_hash,
+                clock_claim["cleanup_revision"],
                 "PROVIDER_TIMEOUT",
             )
             self.assertTrue(quarantined)
