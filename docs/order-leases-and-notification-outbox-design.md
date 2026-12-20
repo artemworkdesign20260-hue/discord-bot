@@ -128,7 +128,7 @@ Use database time (`NOW()`) for lease decisions, not local machine clocks.
 For a successful order:
 1. Build the final message content from the verified order.
 2. Begin a database transaction.
-3. Update `grox_orders` to `COMPLETED` using the current lease token and revision predicate; increment revision.
+3. Update `grox_orders` to `COMPLETED` using the current lease token, expected revision, and unexpired-lease predicate; update both the status column and `payload.status` consistently, then increment revision.
 4. Insert one `grox_order_outbox` row with `notification_type = 'completion'`, channel ID, immutable message content, and stable nonce.
 5. Commit.
 
@@ -215,6 +215,8 @@ This is a separate acceptance-test family: simulate lease loss while a mocked pr
 13. Crash after Discord accepts but before DB acknowledgement is represented as UNKNOWN unless independently reconciled.
 14. No token, authorization header, or secret is stored in the outbox or logs.
 15. Integration tests exercise actual PostgreSQL transaction isolation and `SKIP LOCKED`, not only mocked SQL helpers.
+16. Lease loss during an in-flight provider request prevents the old worker from starting any subsequent side effect; recovery reconciles the provider state before retrying.
+17. Every order mutation keeps the SQL `status` column and `payload.status` synchronized.
 
 ## 10. Rollback and operational safety
 
