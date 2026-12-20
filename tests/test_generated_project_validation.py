@@ -236,6 +236,30 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("NOT_RUN" in error for error in errors))
 
+    def test_rejects_boolean_acceptance_schema_version(self):
+        files = self.valid_files()
+        contract = json.loads(files["ACCEPTANCE_TESTS.json"])
+        contract["schema_version"] = True
+        files["ACCEPTANCE_TESTS.json"] = json.dumps(contract)
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("schema_version" in error for error in errors))
+
+    def test_rejects_unhashable_testability_value_without_crashing(self):
+        files = self.valid_files()
+        contract = json.loads(files["ACCEPTANCE_TESTS.json"])
+        contract["test_cases"][0]["testability"] = ["AUTOMATED"]
+        files["ACCEPTANCE_TESTS.json"] = json.dumps(contract)
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("testability" in error for error in errors))
+
+    def test_rejects_non_string_acceptance_action(self):
+        files = self.valid_files()
+        contract = json.loads(files["ACCEPTANCE_TESTS.json"])
+        contract["test_cases"][0]["action"] = {"run": "/ping"}
+        files["ACCEPTANCE_TESTS.json"] = json.dumps(contract)
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("action" in error for error in errors))
+
     def test_rejects_blocking_bot_run_instead_of_async_start(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
