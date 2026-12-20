@@ -217,8 +217,10 @@ class PostgresBrokerStore:
         Expired active jobs are returned in their persisted state. Workers must
         resume that stage idempotently; this method never rewinds job state.
         Jobs at the configured attempt ceiling are left unclaimed for explicit
-        cleanup/reconciliation and do not block later eligible jobs. The
-        plaintext lease token is returned once; only its SHA-256 hash is stored.
+        cleanup/reconciliation and do not block later eligible jobs. Expired
+        leases are never revived by heartbeat or worker transitions, even
+        before another worker takes over. The plaintext lease token is returned
+        once; only its SHA-256 hash is stored.
         """
         if type(worker_id) is not str or not worker_id or len(worker_id) > 128:
             raise ValueError("worker_id must be a non-empty bounded string")
