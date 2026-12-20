@@ -87,3 +87,15 @@ a quarantine for operator reconciliation, not a terminal state and not proof
 that the provider resource has stopped. A manual-review action must be a
 separately authorized, audited workflow; no manual override is implemented by
 this policy.
+
+## Cleanup lease heartbeats
+
+A supervisor claim begins with a short renewable lease and a fixed 10-minute
+per-attempt deadline. The supervisor may heartbeat only with the exact job,
+supervisor ID, one-time token hash, and cleanup revision. Each heartbeat
+extends the lease by at most 10–300 seconds and never beyond the fixed
+deadline. It cannot revive an expired lease, change the fencing revision,
+schedule a retry, or finalize a job. A crashed supervisor therefore becomes
+reclaimable after the current lease expires, while a live attempt has bounded
+time to complete provider reconciliation. The heartbeat is coordination only,
+not evidence that a provider resource has terminated.
