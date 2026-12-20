@@ -126,6 +126,21 @@ class SandboxTestRunnerTests(unittest.TestCase):
         result, _ = self.run_plan(adapter)
         self.assertEqual(result["status"], "FAIL")
 
+    def test_expected_command_error_can_be_asserted_without_becoming_infra_error(self):
+        adapter = FakeAdapter()
+        document = valid_document()
+        steps = document["cases"][0]["steps"]
+        steps[3]["op"] = "command.invoke"
+        steps[3]["args"] = {"command_name": "ban"}
+        steps[4] = {
+            "step_id": "s5", "criterion_id": "AC-01", "op": "assert.error_class",
+            "args": {"class_name": "MissingPermissions"},
+        }
+        steps[5:] = []
+        adapter.error = "MissingPermissions"
+        result, _ = self.run_plan(adapter, document)
+        self.assertEqual(result["status"], "PASS")
+
     def test_wrong_effect_target_fails(self):
         adapter = FakeAdapter()
         adapter.target = "attacker-controlled-target"
