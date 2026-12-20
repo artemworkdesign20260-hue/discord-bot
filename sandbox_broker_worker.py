@@ -12,6 +12,7 @@ import secrets
 from typing import Any
 
 from sandbox_broker_postgres import (
+    BrokerCancellationRequested,
     BrokerLeaseLost,
     BrokerPersistenceError,
     BrokerRevisionConflict,
@@ -129,16 +130,30 @@ class PostgresBrokerWorkerClient:
             )
 
         token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
-        async with self._pool.acquire() as connection:
-            raw = await connection.fetchval(
-                "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
-                record.get("job_id"),
-                self._worker_id,
-                token_hash,
-                expected_revision,
-                next_state,
-                outcome_candidate,
-            )
+        try:
+            async with self._pool.acquire() as connection:
+                raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                    record.get("job_id"),
+                    self._worker_id,
+                    token_hash,
+                    expected_revision,
+                    next_state,
+                    outcome_candidate,
+                )
+        except Exception as exc:
+            sqlstate = getattr(exc, "sqlstate", None)
+            if sqlstate == "40001":
+                raise BrokerRevisionConflict("broker job revision is stale") from None
+            if sqlstate == "55000":
+                raise BrokerCancellationRequested(
+                    "job cancellation must be acknowledged through cleanup handoff"
+                ) from None
+            if sqlstate == "22023":
+                raise BrokerPersistenceError(
+                    "worker transition violates broker policy"
+                ) from None
+            raise
         if raw is None:
             raise BrokerLeaseLost("worker lease is no longer valid")
         result = _json_object(
