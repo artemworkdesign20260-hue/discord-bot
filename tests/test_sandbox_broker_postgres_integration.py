@@ -953,8 +953,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                        ('sandbox_test_tenant_b', 'tenant-b')
                 ON CONFLICT (database_role) DO UPDATE SET tenant_id = EXCLUDED.tenant_id
             """)
-            await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
+            original_session_user = await connection.fetchval("SELECT session_user")
             try:
+                await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
                 own = await connection.fetchval(
                     "SELECT public.sandbox_broker_get_own_job($1)",
                     "tenant-a-private-job",
@@ -989,6 +990,30 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(can_read_table)
                 self.assertFalse(can_read_principal_map)
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
+
+                await connection.execute("RESET app.tenant_id")
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                self.assertEqual(
+                    await connection.fetchval("SELECT session_user"),
+                    original_session_user,
+                )
+                self.assertIsNone(
+                    await connection.fetchval("SELECT current_setting('app.tenant_id', true)")
+                )
+
+                await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_b")
+                own_b = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_own_job($1)",
+                    "tenant-b-private-job",
+                )
+                hidden_a = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_own_job($1)",
+                    "tenant-a-private-job",
+                )
+                if isinstance(own_b, str):
+                    own_b = json.loads(own_b)
+                self.assertEqual(own_b["tenant_id"], "tenant-b")
+                self.assertIsNone(hidden_a)
             finally:
                 await connection.execute("RESET app.tenant_id")
                 await connection.execute("RESET SESSION AUTHORIZATION")
