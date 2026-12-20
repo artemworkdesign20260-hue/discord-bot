@@ -1056,22 +1056,44 @@ def get_order_thread(order: Order):
 
 
 async def retry_discord_request(request, *args, **kwargs):
-    """Retry Discord message sends after transient global rate limits."""
+    """Retry safe Discord sends; nonce-protected sends also cover ambiguous transient failures."""
     max_attempts = 4
+    nonce_protected = kwargs.get("nonce") is not None
     for attempt in range(1, max_attempts + 1):
         try:
             return await request(*args, **kwargs)
+        except asyncio.CancelledError:
+            raise
         except discord.HTTPException as error:
+            status = getattr(error, "status", None)
             retryable = (
-                getattr(error, "status", None) == 429
+                status == 429
                 or "1015" in str(error)
+                or (nonce_protected and status is not None and 500 <= status < 600)
             )
             if not retryable or attempt >= max_attempts:
                 raise
             delay, reason = discord_retry_delay(error, attempt)
+            # Discord only keeps nonce uniqueness for a short window. Never
+            # sleep beyond a conservative 60-second bound and then reuse it.
+            if nonce_protected and delay > 60:
+                raise
             print(
                 f"[DISCORD SEND RETRY] {reason}; "
                 f"retrying in {delay}s (attempt {attempt}/{max_attempts - 1})."
+            )
+            await asyncio.sleep(delay)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as error:
+            # A connection can fail after Discord accepted the message. Retry
+            # only when the caller supplied a stable nonce, so the same create
+            # request can be deduplicated instead of posting a second notice.
+            if not nonce_protected or attempt >= max_attempts:
+                raise
+            delay = min(2 ** attempt, 8)
+            print(
+                f"[DISCORD SEND RETRY] Ambiguous {type(error).__name__}; "
+                f"retrying in {delay}s with the same nonce "
+                f"(attempt {attempt}/{max_attempts - 1})."
             )
             await asyncio.sleep(delay)
     raise RuntimeError("Discord send retries exhausted.")
