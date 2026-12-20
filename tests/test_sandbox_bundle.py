@@ -106,6 +106,22 @@ class SandboxBundleMetadataTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_zip_bundle(make_zip([(name, b"x")]))
 
+    def test_rejects_casefold_collisions_in_implicit_directory_prefixes(self):
+        bundle = make_zip([
+            ("Foo/a.py", b"a"),
+            ("foo/b.py", b"b"),
+        ])
+        with self.assertRaisesRegex(ValueError, "colliding directory"):
+            validate_zip_bundle(bundle)
+
+    def test_rejects_casefold_collision_between_explicit_directory_and_child(self):
+        bundle = make_zip([
+            ("Foo/", b""),
+            ("foo/main.py", b"code"),
+        ])
+        with self.assertRaisesRegex(ValueError, "colliding directory"):
+            validate_zip_bundle(bundle)
+
     def test_rejects_duplicate_and_casefold_colliding_paths(self):
         for names in (
             ("main.py", "main.py"),
