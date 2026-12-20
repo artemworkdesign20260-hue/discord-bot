@@ -123,7 +123,7 @@ class PostgresBrokerWorkerClient:
             label="worker heartbeat",
         )
         if (
-            or type(payload["lease_expires_at"]) is not str
+            type(payload["lease_expires_at"]) is not str
             or type(payload["lease_deadline_at"]) is not str
             or type(payload["cancel_requested"]) is not bool
             or (
