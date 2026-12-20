@@ -49,6 +49,7 @@ def verify_signed_job_request(
     raw_envelope: str | bytes,
     *,
     trusted_keys: Mapping[str, bytes],
+    trusted_key_tenants: Mapping[str, str],
     expected_tenant_id: str,
     now=None,
     max_bundle_bytes: int = 20 * 1024 * 1024,
@@ -106,6 +107,13 @@ def verify_signed_job_request(
 
     if type(expected_tenant_id) is not str or not SAFE_ID.fullmatch(expected_tenant_id):
         raise SandboxRequestAuthError("authenticated tenant identity is invalid")
+    if not isinstance(trusted_key_tenants, Mapping):
+        raise SandboxRequestAuthError("trusted signing-key tenant registry is invalid")
+    key_tenant_id = trusted_key_tenants.get(key_id)
+    if type(key_tenant_id) is not str or not SAFE_ID.fullmatch(key_tenant_id):
+        raise SandboxRequestAuthError("signing key is not bound to a tenant")
+    if key_tenant_id != expected_tenant_id:
+        raise SandboxRequestAuthError("signing key does not belong to authenticated tenant")
     if request_payload.get("tenant_id") != expected_tenant_id:
         raise SandboxRequestAuthError("signed request tenant does not match authenticated tenant")
 
