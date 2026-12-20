@@ -446,21 +446,13 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 lease_token=claim_result["lease_token"],
             )
             self.assertTrue(heartbeat["cancel_requested"])
-            validating = await self.store.transition_with_lease(
-                tenant_id="integration-tenant",
-                job_id="integration-job-1",
-                worker_id="worker-race",
-                lease_token=claim_result["lease_token"],
-                next_state="VALIDATING",
-                expected_revision=0,
-            )
             cancelled = await self.store.transition_with_lease(
                 tenant_id="integration-tenant",
                 job_id="integration-job-1",
                 worker_id="worker-race",
                 lease_token=claim_result["lease_token"],
                 next_state="CLEANUP_PENDING",
-                expected_revision=validating["revision"],
+                expected_revision=0,
                 outcome_candidate="CANCELLED",
             )
             self.assertEqual(cancelled["state"], "CLEANUP_PENDING")
@@ -599,24 +591,21 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_generic_transition_cannot_mutate_any_claimed_job(self):
         await self.store.accept_request(validated_request())
-        # Even an unclaimed job cannot be advanced without a worker lease.
         with self.assertRaises(BrokerLeaseLost):
             await self.store.transition(
                 tenant_id="integration-tenant", job_id="integration-job-1",
                 next_state="VALIDATING", expected_revision=0,
             )
         claim = await self.store.claim_next(worker_id="worker-generic-cancel", lease_seconds=60)
-        # A non-terminal update must not bypass worker fencing either.
         with self.assertRaises(BrokerLeaseLost):
             await self.store.transition(
                 tenant_id="integration-tenant", job_id="integration-job-1",
                 next_state="VALIDATING", expected_revision=0,
             )
-        # A caller cannot turn a boolean cleanup assertion into worker authority.
         with self.assertRaises(BrokerLeaseLost):
             await self.store.transition(
                 tenant_id="integration-tenant", job_id="integration-job-1",
-                next_state="CANCELLED", expected_revision=validating["revision"],
+                next_state="CANCELLED", expected_revision=0,
                 vm_cleanup_confirmed=True,
             )
         async with self.pool.acquire() as connection:
@@ -631,13 +620,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(row["lease_token_hash"])
         self.assertIsNotNone(row["lease_expires_at"])
         self.assertIsNotNone(row["lease_deadline_at"])
-        # A current worker must enter the execution lifecycle before
-        # requesting cleanup; it still cannot assert cleanup or terminalize.
-        validating = await self.store.transition_with_lease(
-            tenant_id="integration-tenant", job_id="integration-job-1",
-            worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
-            next_state="VALIDATING", expected_revision=0,
-        )
+
+        self.assertTrue(await self.store.request_cancel(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        ))
         with self.assertRaises(BrokerPersistenceError):
             await self.store.transition_with_lease(
                 tenant_id="integration-tenant", job_id="integration-job-1",
@@ -645,15 +631,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 next_state="CANCELLED", expected_revision=0,
                 vm_cleanup_confirmed=True,
             )
-        validating = await self.store.transition_with_lease(
-            tenant_id="integration-tenant", job_id="integration-job-1",
-            worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
-            next_state="VALIDATING", expected_revision=0,
-        )
         pending = await self.store.transition_with_lease(
             tenant_id="integration-tenant", job_id="integration-job-1",
             worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
-            next_state="CLEANUP_PENDING", expected_revision=validating["revision"],
+            next_state="CLEANUP_PENDING", expected_revision=0,
             outcome_candidate="CANCELLED",
         )
         self.assertEqual(pending["state"], "CLEANUP_PENDING")
