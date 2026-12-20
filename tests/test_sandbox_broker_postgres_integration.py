@@ -1173,7 +1173,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure,
                         'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
                         'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure,
-                        'public.sandbox_broker_cancel_own_job(text)'::regprocedure
+                        'public.sandbox_broker_cancel_own_job(text)'::regprocedure,
+                        'public.sandbox_broker_list_cleanup_pending(integer)'::regprocedure
                     )
                       AND privilege.grantee = 0
                       AND privilege.privilege_type = 'EXECUTE'
