@@ -185,13 +185,13 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
 
     def test_malformed_json_fence_is_rejected(self):
         import json
-        raw = "\`\`\`json\n" + json.dumps(self.plan)  # missing closing fence
+        raw = "```json\n" + json.dumps(self.plan)  # missing closing fence
         with self.assertRaisesRegex(ValueError, "огорожа JSON"):
             _parse_technical_plan(raw)
 
     def test_valid_json_fence_is_accepted(self):
         import json
-        raw = "\`\`\`json\n" + json.dumps(self.plan) + "\n\`\`\`"
+        raw = "```json\n" + json.dumps(self.plan) + "\n```"
         self.assertEqual(json.loads(_parse_technical_plan(raw))["summary"], self.plan["summary"])
 
     def test_legacy_plan_without_structured_cases_remains_compatible(self):
