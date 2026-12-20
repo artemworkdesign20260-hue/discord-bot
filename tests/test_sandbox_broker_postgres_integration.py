@@ -1964,7 +1964,18 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         session_user, 'public.sandbox_broker_jobs', 'SELECT'
                     )
                 """)
+                can_write_jobs = await connection.fetchval("""
+                    SELECT
+                        has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'INSERT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'UPDATE'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'DELETE'
+                        )
+                """)
                 self.assertFalse(can_read_jobs)
+                self.assertFalse(can_write_jobs)
                 rows = await connection.fetchval(
                     "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
                     2, None, None,
