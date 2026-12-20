@@ -294,7 +294,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as parent:
             os.chmod(parent, 0o777)
             destination = os.path.join(parent, "unpacked")
-            with self.assertRaisesRegex(PermissionError, "must not be writable"):
+            with self.assertRaisesRegex(PermissionError, "writable by other users"):
                 extract_zip_bundle(bundle, destination)
             self.assertFalse(os.path.lexists(destination))
 
