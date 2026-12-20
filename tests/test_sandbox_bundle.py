@@ -35,22 +35,22 @@ def make_zip_with_nul_filename():
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr("safe.py", b"payload")
     bundle = bytearray(stream.getvalue())
-    suffix = b"\\x00evil"
+    suffix = b"\x00evil"
     delta = len(suffix)
 
-    local_header = bundle.find(b"PK\\x03\\x04")
+    local_header = bundle.find(b"PK\x03\x04")
     local_name_length = struct.unpack_from("<H", bundle, local_header + 26)[0]
     local_name_end = local_header + 30 + local_name_length
     bundle[local_name_end:local_name_end] = suffix
     struct.pack_into("<H", bundle, local_header + 26, local_name_length + delta)
 
-    central_header = bundle.find(b"PK\\x01\\x02")
+    central_header = bundle.find(b"PK\x01\x02")
     central_name_length = struct.unpack_from("<H", bundle, central_header + 28)[0]
     central_name_end = central_header + 46 + central_name_length
     bundle[central_name_end:central_name_end] = suffix
     struct.pack_into("<H", bundle, central_header + 28, central_name_length + delta)
 
-    eocd = bundle.find(b"PK\\x05\\x06")
+    eocd = bundle.find(b"PK\x05\x06")
     central_offset = struct.unpack_from("<I", bundle, eocd + 16)[0]
     central_size = struct.unpack_from("<I", bundle, eocd + 12)[0]
     struct.pack_into("<I", bundle, eocd + 16, central_offset + delta)
