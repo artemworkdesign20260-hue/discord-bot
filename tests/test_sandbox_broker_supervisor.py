@@ -1,3 +1,4 @@
+import hashlib
 import json
 import unittest
 from datetime import datetime, timezone
@@ -162,6 +163,103 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(BrokerSupervisorError):
             await client.list_cleanup_pending()
+
+
+    async def test_claim_calls_atomic_procedure_and_keeps_only_hash_in_database_args(self):
+        response = {
+            "job_id": "cleanup-job-claim",
+            "tenant_id": "cleanup-tenant-1",
+            "outcome_candidate": "FAIL",
+            "revision": 7,
+            "cleanup_attempt_count": 1,
+            "cleanup_revision": 1,
+            "cleanup_lease_expires_at": "2026-12-20T12:01:00+00:00",
+        }
+        connection = FakeConnection(response)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+
+        claim = await client.claim_next_cleanup(supervisor_id="supervisor-a")
+
+        self.assertEqual(claim["job_id"], "cleanup-job-claim")
+        self.assertEqual(claim["cleanup_attempt_count"], 1)
+        self.assertTrue(claim["lease_token"])
+        query, args = connection.calls[0]
+        self.assertEqual(
+            query,
+            "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+        )
+        self.assertEqual(args[0], "supervisor-a")
+        self.assertEqual(args[2], 60)
+        self.assertEqual(
+            args[1],
+            hashlib.sha256(claim["lease_token"].encode("utf-8")).hexdigest(),
+        )
+        self.assertNotEqual(args[1], claim["lease_token"])
+
+    async def test_empty_claim_queue_returns_none(self):
+        connection = FakeConnection(None)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        self.assertIsNone(
+            await client.claim_next_cleanup(supervisor_id="supervisor-a")
+        )
+
+    async def test_invalid_claim_arguments_fail_before_database_call(self):
+        connection = FakeConnection(None)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        for supervisor_id, lease_seconds in (
+            ("bad supervisor", 60),
+            ("../root", 60),
+            ("supervisor-a", 9),
+            ("supervisor-a", 301),
+            ("supervisor-a", True),
+        ):
+            with self.subTest(supervisor_id=supervisor_id, lease_seconds=lease_seconds):
+                with self.assertRaises(ValueError):
+                    await client.claim_next_cleanup(
+                        supervisor_id=supervisor_id,
+                        lease_seconds=lease_seconds,
+                    )
+        self.assertEqual(connection.calls, [])
+
+    async def test_malformed_claim_response_fails_closed(self):
+        malformed = [
+            {},
+            {"job_id": "bad id"},
+            {
+                "job_id": "cleanup-job-1",
+                "tenant_id": "cleanup-tenant-1",
+                "outcome_candidate": "PASS",
+                "revision": 1,
+                "cleanup_attempt_count": 1,
+                "cleanup_revision": 1,
+                "cleanup_lease_expires_at": "2026-12-20T12:01:00+00:00",
+            },
+            {
+                "job_id": "cleanup-job-1",
+                "tenant_id": "cleanup-tenant-1",
+                "outcome_candidate": "FAIL",
+                "revision": True,
+                "cleanup_attempt_count": 1,
+                "cleanup_revision": 1,
+                "cleanup_lease_expires_at": "2026-12-20T12:01:00+00:00",
+            },
+            {
+                "job_id": "cleanup-job-1",
+                "tenant_id": "cleanup-tenant-1",
+                "outcome_candidate": "FAIL",
+                "revision": 1,
+                "cleanup_attempt_count": 0,
+                "cleanup_revision": 1,
+                "cleanup_lease_expires_at": "2026-12-20T12:01:00",
+            },
+        ]
+        for response in malformed:
+            with self.subTest(response=response):
+                client = PostgresBrokerSupervisorClient(
+                    FakePool(FakeConnection(response))
+                )
+                with self.assertRaises(BrokerSupervisorError):
+                    await client.claim_next_cleanup(supervisor_id="supervisor-a")
 
 
 if __name__ == "__main__":
