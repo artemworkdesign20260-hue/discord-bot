@@ -24,6 +24,12 @@ from sandbox_broker_protocol import (
 
 MAX_SIGNED_ENVELOPE_BYTES = MAX_REQUEST_BYTES + 512
 ENVELOPE_FIELDS = {"request", "key_id", "signature_algorithm", "signature"}
+SIGNATURE_CONTEXT = b"grox-sandbox-job-request-v1\\x00"
+
+
+def _signature_message(key_id: str, canonical_request: bytes) -> bytes:
+    """Domain-separate signatures and bind them to the selected key identity."""
+    return SIGNATURE_CONTEXT + key_id.encode("ascii") + b"\\x00" + canonical_request
 
 
 class SandboxRequestAuthError(ValueError):
@@ -89,7 +95,9 @@ def verify_signed_job_request(
         if type(request_payload) is not dict:
             raise SandboxRequestAuthError("signed request payload must be an object")
         canonical = _canonical_json(request_payload)
-        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, canonical)
+        Ed25519PublicKey.from_public_bytes(public_key).verify(
+            signature, _signature_message(key_id, canonical)
+        )
     except (ValueError, TypeError, binascii.Error, InvalidSignature, SandboxJobError) as exc:
         raise SandboxRequestAuthError("request signature verification failed") from exc
 
