@@ -200,7 +200,11 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_principals (
 REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_principals
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_api_owner;
-GRANT SELECT ON sandbox_broker_tenant_principals, sandbox_broker_jobs
+GRANT SELECT, INSERT ON sandbox_broker_jobs
+    TO sandbox_broker_api_owner;
+GRANT SELECT ON sandbox_broker_tenant_principals
+    TO sandbox_broker_api_owner;
+GRANT INSERT ON sandbox_broker_tenant_scheduler
     TO sandbox_broker_api_owner;
 
 -- Minimal tenant-scoped read API. session_user is the authenticated login
@@ -242,6 +246,1187 @@ REVOKE ALL ON FUNCTION sandbox_broker_get_own_job(TEXT)
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
 GRANT EXECUTE ON FUNCTION sandbox_broker_get_own_job(TEXT)
     TO sandbox_broker_worker;
+
+-- Tenant-scoped admission API. The caller supplies a prevalidated, signed
+-- request record, but tenant authority always comes from session_user.
+CREATE OR REPLACE FUNCTION sandbox_broker_accept_own_job(p_record JSONB)
+RETURNS TABLE(job_record JSONB, created BOOLEAN)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $tenant_accept$
+DECLARE
+    bound_tenant TEXT;
+    existing_record JSONB;
+    supplied_fingerprint TEXT;
+    supplied_job_id TEXT;
+    supplied_idempotency_key TEXT;
+    supplied_nonce TEXT;
+    global_active_count BIGINT;
+    tenant_active_count BIGINT;
+BEGIN
+    SELECT tenant_id INTO bound_tenant
+    FROM public.sandbox_broker_tenant_principals
+    WHERE database_role = session_user;
+
+    IF bound_tenant IS NULL THEN
+        RAISE EXCEPTION 'database principal is not bound to a broker tenant'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF p_record IS NULL
+       OR jsonb_typeof(p_record) <> 'object'
+       OR jsonb_object_length(p_record) <> 17
+       OR NOT (p_record ?& ARRAY[
+           'schema_version', 'job_id', 'tenant_id', 'idempotency_key',
+           'request_nonce', 'issued_at', 'expires_at', 'project_digest',
+           'criteria_digest', 'harness_version', 'harness_digest',
+           'dsl_version', 'resource_profile_version', 'bundle_size_bytes',
+           'request_fingerprint', 'state', 'revision'
+       ]) THEN
+        RAISE EXCEPTION 'broker job record fields are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF p_record->>'tenant_id' IS DISTINCT FROM bound_tenant THEN
+        RAISE EXCEPTION 'broker tenant does not match authenticated database principal'
+            USING ERRCODE = '42501';
+    END IF;
+
+    supplied_job_id := p_record->>'job_id';
+    supplied_idempotency_key := p_record->>'idempotency_key';
+    supplied_nonce := p_record->>'request_nonce';
+    supplied_fingerprint := p_record->>'request_fingerprint';
+
+    IF p_record->>'schema_version' <> '1'
+       OR p_record->>'state' <> 'QUEUED'
+       OR p_record->>'revision' <> '0'
+       OR supplied_job_id !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR supplied_idempotency_key !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR supplied_nonce !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR supplied_fingerprint !~ '^[0-9a-f]{64}
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR p_record->>'project_digest' !~ '^[0-9a-f]{64}
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR p_record->>'criteria_digest' !~ '^[0-9a-f]{64}
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR p_record->>'harness_digest' !~ '^[0-9a-f]{64}
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR p_record->>'dsl_version' <> '1'
+       OR p_record->>'resource_profile_version' <> 'discord-small-v1'
+       OR (p_record->>'bundle_size_bytes') !~ '^[0-9]+
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR (p_record->>'bundle_size_bytes')::BIGINT NOT BETWEEN 1 AND 20971520
+       OR p_record->>'harness_version' !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $guard$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user <> 'sandbox_broker_supervisor' AND (
+        NEW.job_id IS DISTINCT FROM OLD.job_id
+        OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+        OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+        OR NEW.request_nonce IS DISTINCT FROM OLD.request_nonce
+        OR NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
+        OR (NEW.record - ARRAY['state', 'revision'])
+           IS DISTINCT FROM (OLD.record - ARRAY['state', 'revision'])
+    ) THEN
+        RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
+    END IF;
+
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
+        ) THEN
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$guard$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
+    ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
+    WHERE cancel_requested = TRUE
+      AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
+
+       OR p_record->>'issued_at' !~ '^\\d{4}-\\d{2}-\\d{2}T'
+       OR p_record->>'expires_at' !~ '^\\d{4}-\\d{2}-\\d{2}T' THEN
+        RAISE EXCEPTION 'broker job record violates admission policy'
+            USING ERRCODE = '22023';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('sandbox-broker-global-admission', 0)
+    );
+    PERFORM pg_advisory_xact_lock(hashtextextended(bound_tenant, 0));
+
+    SELECT j.record INTO existing_record
+    FROM public.sandbox_broker_jobs AS j
+    WHERE j.tenant_id = bound_tenant
+      AND j.idempotency_key = supplied_idempotency_key
+    FOR UPDATE;
+
+    IF existing_record IS NOT NULL THEN
+        IF existing_record->>'request_fingerprint' <> supplied_fingerprint THEN
+            RAISE EXCEPTION 'idempotency key belongs to a different request'
+                USING ERRCODE = '23505';
+        END IF;
+        RETURN QUERY SELECT existing_record, FALSE;
+        RETURN;
+    END IF;
+
+    SELECT count(*) INTO global_active_count
+    FROM public.sandbox_broker_jobs
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING',
+        'COLLECTING', 'CLEANUP_PENDING'
+    );
+    IF global_active_count >= 1000 THEN
+        RAISE EXCEPTION 'broker global active-job quota exceeded'
+            USING ERRCODE = '54000';
+    END IF;
+
+    SELECT count(*) INTO tenant_active_count
+    FROM public.sandbox_broker_jobs
+    WHERE tenant_id = bound_tenant
+      AND state IN (
+          'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING',
+          'COLLECTING', 'CLEANUP_PENDING'
+      );
+    IF tenant_active_count >= 3 THEN
+        RAISE EXCEPTION 'tenant active-job quota exceeded'
+            USING ERRCODE = '54000';
+    END IF;
+
+    INSERT INTO public.sandbox_broker_jobs (
+        job_id, tenant_id, idempotency_key, request_nonce,
+        request_fingerprint, state, revision, record
+    ) VALUES (
+        supplied_job_id, bound_tenant, supplied_idempotency_key, supplied_nonce,
+        supplied_fingerprint, 'QUEUED', 0, p_record
+    );
+
+    INSERT INTO public.sandbox_broker_tenant_scheduler (tenant_id)
+    VALUES (bound_tenant)
+    ON CONFLICT (tenant_id) DO NOTHING;
+
+    RETURN QUERY SELECT p_record, TRUE;
+END;
+$tenant_accept$;
+ALTER FUNCTION sandbox_broker_accept_own_job(JSONB) OWNER TO sandbox_broker_api_owner;
+REVOKE ALL ON FUNCTION sandbox_broker_accept_own_job(JSONB)
+    FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
+GRANT EXECUTE ON FUNCTION sandbox_broker_accept_own_job(JSONB)
+    TO sandbox_broker_worker;
+
 
 
 CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
