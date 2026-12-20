@@ -122,6 +122,9 @@ BEGIN
     WHERE job_id = p_job_id
       AND lease_owner = p_worker_id
       AND lease_token_hash = p_lease_token_hash
+      AND state = ANY(ARRAY[
+          'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING'
+      ]::TEXT[])
       AND lease_expires_at > now()
       AND lease_deadline_at > now()
     RETURNING lease_expires_at, lease_deadline_at, cancel_requested,
