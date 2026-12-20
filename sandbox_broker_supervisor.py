@@ -6,8 +6,10 @@ release quota, or claim that a provider resource has been terminated.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import secrets
 from datetime import datetime
 from typing import Any
 
@@ -75,6 +77,45 @@ def _parse_queue(raw: Any) -> list[dict[str, Any]]:
     return parsed
 
 
+def _parse_cleanup_claim(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            raise BrokerSupervisorError("cleanup claim response is malformed") from None
+    expected = {
+        "job_id", "tenant_id", "outcome_candidate", "revision",
+        "cleanup_attempt_count", "cleanup_revision", "cleanup_lease_expires_at",
+    }
+    if type(raw) is not dict or set(raw) != expected:
+        raise BrokerSupervisorError("cleanup claim response fields are invalid")
+    if type(raw["job_id"]) is not str or not _SAFE_ID.fullmatch(raw["job_id"]):
+        raise BrokerSupervisorError("cleanup claim job ID is invalid")
+    if type(raw["tenant_id"]) is not str or not _SAFE_ID.fullmatch(raw["tenant_id"]):
+        raise BrokerSupervisorError("cleanup claim tenant ID is invalid")
+    if type(raw["outcome_candidate"]) is not str or raw["outcome_candidate"] not in _OUTCOME_CANDIDATES:
+        raise BrokerSupervisorError("cleanup claim outcome candidate is invalid")
+    for field in ("revision", "cleanup_attempt_count", "cleanup_revision"):
+        if type(raw[field]) is not int or raw[field] < 0:
+            raise BrokerSupervisorError("cleanup claim counters are invalid")
+    if raw["cleanup_attempt_count"] < 1 or raw["cleanup_revision"] < 1:
+        raise BrokerSupervisorError("cleanup claim counters must advance")
+    expiry = raw["cleanup_lease_expires_at"]
+    if type(expiry) is not str:
+        raise BrokerSupervisorError("cleanup claim expiry is invalid")
+    try:
+        parsed_expiry = datetime.fromisoformat(
+            expiry[:-1] + "+00:00" if expiry.endswith("Z") else expiry
+        )
+    except ValueError:
+        raise BrokerSupervisorError("cleanup claim expiry is malformed") from None
+    if parsed_expiry.tzinfo is None or parsed_expiry.utcoffset() is None:
+        raise BrokerSupervisorError("cleanup claim expiry must include a timezone")
+    return dict(raw)
+
+
 class PostgresBrokerSupervisorClient:
     """Read cleanup-pending metadata through the supervisor-only procedure."""
 
@@ -124,3 +165,36 @@ class PostgresBrokerSupervisorClient:
                 ) from None
             raise
         return _parse_queue(raw)
+
+    async def claim_next_cleanup(
+        self, *, supervisor_id: str, lease_seconds: int = 60
+    ) -> dict[str, Any] | None:
+        """Atomically claim one due cleanup task; this is not provider proof."""
+        if type(supervisor_id) is not str or not _SAFE_ID.fullmatch(supervisor_id):
+            raise ValueError("supervisor_id must be a safe bounded identifier")
+        if type(lease_seconds) is not int or not 10 <= lease_seconds <= 300:
+            raise ValueError("lease_seconds must be an integer between 10 and 300")
+
+        lease_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        try:
+            async with self._pool.acquire() as connection:
+                raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                    supervisor_id,
+                    token_hash,
+                    lease_seconds,
+                )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "42501":
+                raise BrokerSupervisorError(
+                    "database principal is not authorized to claim cleanup tasks"
+                ) from None
+            raise
+
+        claim = _parse_cleanup_claim(raw)
+        if claim is None:
+            return None
+        claim["lease_token"] = lease_token
+        return claim
+
