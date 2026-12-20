@@ -6,7 +6,11 @@ from datetime import datetime, timezone
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from sandbox_broker_auth import SandboxRequestAuthError, verify_signed_job_request
+from sandbox_broker_auth import (
+    SandboxRequestAuthError,
+    _signature_message,
+    verify_signed_job_request,
+)
 from sandbox_broker_protocol import _canonical_json
 
 
@@ -43,7 +47,9 @@ class SandboxBrokerAuthTests(unittest.TestCase):
 
     def envelope(self, request=None):
         payload = valid_request() if request is None else request
-        signature = self.private_key.sign(_canonical_json(payload))
+        signature = self.private_key.sign(
+            _signature_message("broker-client-key-1", _canonical_json(payload))
+        )
         return json.dumps({
             "request": payload,
             "key_id": "broker-client-key-1",
