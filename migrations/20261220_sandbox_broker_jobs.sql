@@ -249,6 +249,7 @@ GRANT EXECUTE ON FUNCTION sandbox_broker_get_own_job(TEXT)
 
 -- Tenant-scoped admission API. The caller supplies a prevalidated, signed
 -- request record, but tenant authority always comes from session_user.
+
 CREATE OR REPLACE FUNCTION sandbox_broker_accept_own_job(p_record JSONB)
 RETURNS TABLE(job_record JSONB, created BOOLEAN)
 LANGUAGE plpgsql
@@ -276,7 +277,7 @@ BEGIN
 
     IF p_record IS NULL
        OR jsonb_typeof(p_record) <> 'object'
-       OR jsonb_object_length(p_record) <> 17
+       OR (SELECT count(*) FROM jsonb_object_keys(p_record)) <> 17
        OR NOT (p_record ?& ARRAY[
            'schema_version', 'job_id', 'tenant_id', 'idempotency_key',
            'request_nonce', 'issued_at', 'expires_at', 'project_digest',
@@ -298,11 +299,109 @@ BEGIN
     supplied_nonce := p_record->>'request_nonce';
     supplied_fingerprint := p_record->>'request_fingerprint';
 
-    IF p_record->>'schema_version' <> '1'
-       OR p_record->>'state' <> 'QUEUED'
-       OR p_record->>'revision' <> '0'
-       OR supplied_job_id !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+    IF jsonb_typeof(p_record->'schema_version') IS DISTINCT FROM 'number'
+       OR jsonb_typeof(p_record->'bundle_size_bytes') IS DISTINCT FROM 'number'
+       OR jsonb_typeof(p_record->'revision') IS DISTINCT FROM 'number'
+       OR jsonb_typeof(p_record->'job_id') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'tenant_id') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'idempotency_key') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'request_nonce') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'issued_at') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'expires_at') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'project_digest') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'criteria_digest') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'harness_version') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'harness_digest') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'dsl_version') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'resource_profile_version') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'request_fingerprint') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(p_record->'state') IS DISTINCT FROM 'string'
+       OR p_record->>'schema_version' IS DISTINCT FROM '1'
+       OR p_record->>'state' IS DISTINCT FROM 'QUEUED'
+       OR p_record->>'revision' IS DISTINCT FROM '0'
+       OR COALESCE(supplied_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(supplied_idempotency_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(supplied_nonce, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(supplied_fingerprint, '') !~ '^[0-9a-f]{64}$'
+       OR COALESCE(p_record->>'project_digest', '') !~ '^[0-9a-f]{64}$'
+       OR COALESCE(p_record->>'criteria_digest', '') !~ '^[0-9a-f]{64}$'
+       OR COALESCE(p_record->>'harness_digest', '') !~ '^[0-9a-f]{64}$'
+       OR p_record->>'dsl_version' IS DISTINCT FROM '1'
+       OR p_record->>'resource_profile_version' IS DISTINCT FROM 'discord-small-v1'
+       OR COALESCE(p_record->>'bundle_size_bytes', '') !~ '^[0-9]+$'
+       OR (p_record->>'bundle_size_bytes')::BIGINT NOT BETWEEN 1 AND 20971520
+       OR COALESCE(p_record->>'harness_version', '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_record->>'issued_at', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
+       OR COALESCE(p_record->>'expires_at', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$' THEN
+        RAISE EXCEPTION 'broker job record violates admission policy'
+            USING ERRCODE = '22023';
+    END IF;
 
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended('sandbox-broker-global-admission', 0)
+    );
+    PERFORM pg_advisory_xact_lock(hashtextextended(bound_tenant, 0));
+
+    SELECT j.record INTO existing_record
+    FROM public.sandbox_broker_jobs AS j
+    WHERE j.tenant_id = bound_tenant
+      AND j.idempotency_key = supplied_idempotency_key
+    FOR UPDATE;
+
+    IF existing_record IS NOT NULL THEN
+        IF existing_record->>'request_fingerprint' <> supplied_fingerprint THEN
+            RAISE EXCEPTION 'idempotency key belongs to a different request'
+                USING ERRCODE = '23505';
+        END IF;
+        RETURN QUERY SELECT existing_record, FALSE;
+        RETURN;
+    END IF;
+
+    SELECT count(*) INTO global_active_count
+    FROM public.sandbox_broker_jobs
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING',
+        'COLLECTING', 'CLEANUP_PENDING'
+    );
+    IF global_active_count >= 1000 THEN
+        RAISE EXCEPTION 'broker global active-job quota exceeded'
+            USING ERRCODE = '54000';
+    END IF;
+
+    SELECT count(*) INTO tenant_active_count
+    FROM public.sandbox_broker_jobs
+    WHERE tenant_id = bound_tenant
+      AND state IN (
+          'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING',
+          'COLLECTING', 'CLEANUP_PENDING'
+      );
+    IF tenant_active_count >= 3 THEN
+        RAISE EXCEPTION 'tenant active-job quota exceeded'
+            USING ERRCODE = '54000';
+    END IF;
+
+    INSERT INTO public.sandbox_broker_jobs (
+        job_id, tenant_id, idempotency_key, request_nonce,
+        request_fingerprint, state, revision, record
+    ) VALUES (
+        supplied_job_id, bound_tenant, supplied_idempotency_key, supplied_nonce,
+        supplied_fingerprint, 'QUEUED', 0, p_record
+    );
+
+    INSERT INTO public.sandbox_broker_tenant_scheduler (tenant_id)
+    VALUES (bound_tenant)
+    ON CONFLICT (tenant_id) DO NOTHING;
+
+    RETURN QUERY SELECT p_record, TRUE;
+END;
+$tenant_accept$;
+GRANT CREATE ON SCHEMA public TO sandbox_broker_api_owner;
+ALTER FUNCTION sandbox_broker_accept_own_job(JSONB) OWNER TO sandbox_broker_api_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_api_owner;
+REVOKE ALL ON FUNCTION sandbox_broker_accept_own_job(JSONB)
+    FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
+GRANT EXECUTE ON FUNCTION sandbox_broker_accept_own_job(JSONB)
+    TO sandbox_broker_worker;
 
 CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
 RETURNS trigger
