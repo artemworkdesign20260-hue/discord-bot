@@ -62,7 +62,14 @@ ALTER TABLE sandbox_broker_jobs
     ADD CONSTRAINT sandbox_broker_jobs_lease_shape_check CHECK (
         (lease_owner IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL)
         OR
-        (lease_owner IS NOT NULL AND lease_token_hash ~ '^[0-9a-f]{64}$'
+        (lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL
+         AND lease_token_hash ~ '^[0-9a-f]{64}
+    );
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+
          AND lease_expires_at IS NOT NULL)
     );
 
