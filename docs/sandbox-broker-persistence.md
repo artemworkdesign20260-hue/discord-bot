@@ -15,7 +15,12 @@
 - `sandbox_broker_service.py` composes signature verification and durable
   acceptance. It requires an authenticated tenant identity from the caller,
   checks that the signing key is registered to that tenant and that the signed
-  payload names that same tenant, then persists it.
+  payload names that same tenant, then passes the validated request to
+  `PostgresBrokerAdmissionClient` in `sandbox_broker_api.py`. That adapter calls
+  only `sandbox_broker_accept_own_job`; the database derives tenant authority
+  from `session_user`. The older `PostgresBrokerStore` remains a privileged
+  direct-SQL test/development adapter and must not be used with restricted API
+  or worker logins.
 - Worker coordination in `sandbox_broker_postgres.py` atomically claims the
   oldest queued or expired active job with `FOR UPDATE SKIP LOCKED`, issues a
   random lease token (stores only its SHA-256 hash), tracks attempt count,
@@ -42,10 +47,15 @@
 
 1. Authenticate the transport principal and derive its tenant ID outside the
    request body (for example, from a verified mTLS client identity).
-2. Call `accept_signed_request(..., authenticated_tenant_id=...)`.
-3. The service verifies the Ed25519 envelope, checks the key-to-tenant
+2. Construct `PostgresBrokerAdmissionClient` with a pool authenticated as the
+   tenant's dedicated database login; map that login to exactly one tenant in
+   `sandbox_broker_tenant_principals`.
+3. Call `accept_signed_request(..., authenticated_tenant_id=...,
+   store=admission_client)`.
+4. The service verifies the Ed25519 envelope, checks the key-to-tenant
    registry, binds the payload tenant to the authenticated principal, then
-   calls `accept_request(validated_request)`.
+   calls the restricted admission procedure. The database independently checks
+   that the signed record's tenant matches `session_user`.
 4. A new request returns `(record, True)`.
 5. A retry with the same tenant, idempotency key, and fingerprint returns the
    original record with `created=False`; it does not enqueue a second job.
