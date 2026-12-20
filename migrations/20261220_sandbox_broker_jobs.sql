@@ -22,7 +22,12 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_jobs (
         UNIQUE (tenant_id, request_nonce),
 
     CONSTRAINT sandbox_broker_jobs_record_matches_columns CHECK (
-        record->>'job_id' = job_id
+        jsonb_typeof(record) = 'object'
+        AND record ?& ARRAY[
+            'job_id', 'tenant_id', 'idempotency_key', 'request_nonce',
+            'request_fingerprint', 'state', 'revision'
+        ]
+        AND record->>'job_id' = job_id
         AND record->>'tenant_id' = tenant_id
         AND record->>'idempotency_key' = idempotency_key
         AND record->>'request_nonce' = request_nonce
