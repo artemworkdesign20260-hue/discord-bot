@@ -88,3 +88,16 @@ CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_global_state_idx
     ON sandbox_broker_jobs (state, created_at)
     WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+
+
+-- Round-robin tenant dispatch state. A tenant is selected by least-recently
+-- served timestamp; scheduler rows are locked with SKIP LOCKED by claimers.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
+    tenant_id TEXT PRIMARY KEY,
+    last_claimed_at TIMESTAMPTZ,
+    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
+);
+
+INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
+ON CONFLICT (tenant_id) DO NOTHING;
