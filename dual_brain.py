@@ -60,6 +60,18 @@ def _text_chunks(value: str, chunk_size: int = REVIEW_CHUNK_SIZE,
     return chunks
 
 
+def _attribute_chain(node):
+    """Return a dotted name for a simple attribute chain, or None."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
 def _iter_scope_nodes(scope):
     """Walk one function/method scope without attributing nested scopes to it."""
     yield scope
@@ -116,12 +128,10 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                         and item.func.id != node.name
                     ):
                         calls.add(item.func.id)
-                    elif (
-                        isinstance(item.func, ast.Attribute)
-                        and isinstance(item.func.value, ast.Name)
-                        and item.func.value.id in imported_modules
-                    ):
-                        calls.add(f"{item.func.value.id}.{item.func.attr}")
+                    elif isinstance(item.func, ast.Attribute):
+                        qualified_call = _attribute_chain(item.func)
+                        if qualified_call and qualified_call.split(".", 1)[0] in imported_modules:
+                            calls.add(qualified_call)
                 calls = sorted(calls)
                 if calls:
                     entries.append(
