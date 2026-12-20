@@ -280,6 +280,51 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("main entrypoint" in error for error in errors))
 
+    def test_bot2_rejects_nested_self_test_function(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "def test_lead_classification():\n    assert classify_lead('discord bot request')",
+            "def wrapper():\n    def test_lead_classification():\n        assert classify_lead('discord bot request')",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("self-test test_lead_classification" in error for error in errors))
+
+    def test_bot2_rejects_nested_helper_implementation(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "def classify_lead(text):\n    return 'discord bot' in text.casefold()",
+            "def hidden_helpers():\n    def classify_lead(text):\n        return 'discord bot' in text.casefold()",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("функцію classify_lead()" in error for error in errors))
+
+    def test_bot2_rejects_assertions_hidden_in_nested_test_function(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "def test_lead_classification():\n    assert classify_lead('discord bot request')",
+            "def test_lead_classification():\n    def hidden_assertion():\n        assert classify_lead('discord bot request')",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("assert-перевірки" in error for error in errors))
+
+    def test_bot2_rejects_tests_hidden_in_nested_runner_function(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\n    test_lead_classification()",
+            "def run_self_tests():\n    def hidden_runner():\n        test_lead_classification()",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("run_self_tests() має запускати всі перевірки" in error for error in errors))
+
+    def test_bot2_rejects_cli_runner_hidden_in_nested_function(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            '        run_self_tests()\n',
+            '        def hidden_runner():\n            run_self_tests()\n',
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("main entrypoint" in error for error in errors))
+
     def test_bot2_rejects_self_test_function_without_assertions(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
