@@ -3323,7 +3323,7 @@ def validate_generated_project(
             acceptance = None
             errors.append("ACCEPTANCE_TESTS.json містить некоректний JSON.")
         if isinstance(acceptance, dict):
-            if acceptance.get("schema_version") != 1:
+            if type(acceptance.get("schema_version")) is not int or acceptance.get("schema_version") != 1:
                 errors.append("Непідтримувана schema_version у ACCEPTANCE_TESTS.json.")
             if acceptance.get("execution_status") != "NOT_RUN":
                 errors.append("ACCEPTANCE_TESTS.json має залишатися зі статусом NOT_RUN.")
@@ -3365,8 +3365,20 @@ def validate_generated_project(
                         seen_ids.add(criterion_id)
                     if case.get("execution_status") != "NOT_RUN":
                         errors.append("Кожен test case має залишатися зі статусом NOT_RUN.")
-                    if case.get("testability") not in {"AUTOMATED", "MANUAL_REQUIRED", "NOT_TESTABLE"}:
+                    testability = case.get("testability")
+                    if not isinstance(testability, str) or testability not in {
+                        "AUTOMATED", "MANUAL_REQUIRED", "NOT_TESTABLE"
+                    }:
                         errors.append("Невідомий testability у ACCEPTANCE_TESTS.json.")
+                    for text_field in (
+                        "criterion", "setup", "action", "expected_effect",
+                        "expected_response", "negative_case",
+                    ):
+                        text_value = case.get(text_field)
+                        if not isinstance(text_value, str) or not text_value.strip() or len(text_value) > 400:
+                            errors.append(
+                                f"Некоректне текстове поле {text_field} у ACCEPTANCE_TESTS.json."
+                            )
                     criterion = case.get("criterion")
                     if not isinstance(criterion, str):
                         errors.append("Кожен test case має містити criterion-рядок.")
