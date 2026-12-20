@@ -34,7 +34,9 @@ Retry scheduling should use bounded exponential backoff with jitter. The pure
 `cleanup_retry_delay_seconds` helper supplies a deterministic delay calculation
 when the caller provides a jitter sample; it does not schedule work, persist
 attempt counts, or replace a durable supervisor lease. The scheduler must
-persist attempt state and use a trusted random source.
+persist attempt state and use a trusted random source. The companion
+`cleanup_retry_at_utc` helper converts the delay into an absolute UTC due time;
+that timestamp is a scheduling hint, not proof that cleanup has completed.
 
 A successful terminate API response is not proof of termination. An ABSENT
 result is valid only when the adapter's provider read is authoritative and
