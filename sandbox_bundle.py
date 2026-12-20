@@ -190,6 +190,25 @@ def _open_directory_chain(root_fd: int, components: list[str]) -> int:
         raise
 
 
+def _open_directory_path_no_follow(path: str) -> int:
+    """Open an absolute directory path component-by-component without symlinks."""
+    if not os.path.isabs(path):
+        raise ValueError("Trusted parent path must be absolute.")
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current_fd = os.open(os.path.sep, directory_flags)
+    try:
+        for component in path.split(os.path.sep):
+            if not component:
+                continue
+            next_fd = os.open(component, directory_flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd
+    except Exception:
+        os.close(current_fd)
+        raise
+
+
 def extract_zip_bundle(bundle: bytes, destination: str | os.PathLike) -> tuple[BundleEntry, ...]:
     """Extract a validated ZIP into a new private directory without following links.
 
@@ -210,12 +229,7 @@ def extract_zip_bundle(bundle: bytes, destination: str | os.PathLike) -> tuple[B
     parent_path, leaf_name = os.path.split(os.path.abspath(destination_text))
     if leaf_name in {"", ".", ".."}:
         raise ValueError("Extraction destination must name a new directory.")
-    parent_path = os.path.realpath(parent_path)
-    destination_path = os.path.join(parent_path, leaf_name)
-    parent_fd = os.open(
-        parent_path,
-        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-    )
+    parent_fd = _open_directory_path_no_follow(parent_path)
     root_fd = None
     created = False
     try:
@@ -279,7 +293,7 @@ def extract_zip_bundle(bundle: bytes, destination: str | os.PathLike) -> tuple[B
     except Exception:
         if created:
             try:
-                shutil.rmtree(destination_path)
+                shutil.rmtree(leaf_name, dir_fd=parent_fd)
             except FileNotFoundError:
                 pass
         raise
