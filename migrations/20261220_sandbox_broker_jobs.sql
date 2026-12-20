@@ -165,7 +165,7 @@ ALTER TABLE sandbox_broker_jobs
 
 -- Dedicated database roles are trust boundaries; grant login/service roles
 -- membership only through the database administration process.
-DO $
+DO $roles$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_broker_worker') THEN
         CREATE ROLE sandbox_broker_worker NOLOGIN;
@@ -174,14 +174,14 @@ BEGIN
         CREATE ROLE sandbox_broker_supervisor NOLOGIN;
     END IF;
 END
-$;
+$roles$;
 GRANT SELECT, INSERT, UPDATE ON sandbox_broker_jobs TO sandbox_broker_worker;
 GRANT SELECT, UPDATE ON sandbox_broker_jobs TO sandbox_broker_supervisor;
 
 CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $guard$
 BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.state <> 'QUEUED' THEN
@@ -219,7 +219,7 @@ BEGIN
 
     RETURN NEW;
 END;
-$;
+$guard$;
 
 DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
     ON sandbox_broker_jobs;
