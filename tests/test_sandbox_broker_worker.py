@@ -1,0 +1,160 @@
+import hashlib
+import json
+import unittest
+from datetime import datetime, timezone
+
+from sandbox_broker_postgres import BrokerLeaseLost, BrokerPersistenceError
+from sandbox_broker_protocol import create_job_record, validate_job_request
+from sandbox_broker_worker import PostgresBrokerWorkerClient
+
+
+NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+
+def job_record():
+    request = {
+        "schema_version": 1,
+        "job_id": "worker-client-job",
+        "tenant_id": "worker-client-tenant",
+        "idempotency_key": "worker-client-idem",
+        "request_nonce": "worker-client-nonce",
+        "issued_at": "2026-12-20T11:59:30Z",
+        "expires_at": "2026-12-20T12:01:30Z",
+        "project_digest": "a" * 64,
+        "criteria_digest": "b" * 64,
+        "harness_version": "harness-1",
+        "harness_digest": "c" * 64,
+        "dsl_version": "1",
+        "resource_profile_version": "discord-small-v1",
+        "bundle_size_bytes": 1024,
+    }
+    validated = validate_job_request(json.dumps(request), now=NOW)
+    return create_job_record(validated)
+
+
+class FakeAcquire:
+    def __init__(self, connection):
+        self.connection = connection
+
+    async def __aenter__(self):
+        return self.connection
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakePool:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def acquire(self):
+        return FakeAcquire(self.connection)
+
+
+class FakeConnection:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    async def fetchval(self, query, *args):
+        self.calls.append((query, args))
+        return self.response
+
+
+class PostgresBrokerWorkerClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_claim_returns_plaintext_token_once_and_sends_only_hash(self):
+        record = job_record()
+        response = {
+            "record": record,
+            "cancel_requested": False,
+            "attempt_count": 1,
+            "lease_expires_at": "2026-12-20T12:01:00+00:00",
+            "lease_deadline_at": "2026-12-20T13:00:00+00:00",
+        }
+        connection = FakeConnection(json.dumps(response))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-1"
+        )
+
+        claimed = await client.claim_next(lease_seconds=60)
+
+        self.assertEqual(claimed["record"], record)
+        self.assertEqual(claimed["worker_id"], "worker-unit-1")
+        self.assertEqual(claimed["attempt_count"], 1)
+        self.assertEqual(len(connection.calls), 1)
+        query, args = connection.calls[0]
+        self.assertIn("sandbox_broker_claim_next", query)
+        self.assertEqual(args[0], "worker-unit-1")
+        self.assertEqual(args[1], hashlib.sha256(
+            claimed["lease_token"].encode("ascii")
+        ).hexdigest())
+        self.assertEqual(args[2], 60)
+        self.assertNotIn("lease_token", response)
+
+    async def test_claim_returns_none_when_no_job_is_available(self):
+        connection = FakeConnection(None)
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-2"
+        )
+        self.assertIsNone(await client.claim_next())
+
+    async def test_claim_rejects_malformed_database_response(self):
+        connection = FakeConnection(json.dumps({"record": {}}))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-3"
+        )
+        with self.assertRaises(BrokerPersistenceError):
+            await client.claim_next()
+
+    async def test_heartbeat_sends_hash_and_returns_lease_state(self):
+        response = {
+            "lease_expires_at": "2026-12-20T12:02:00+00:00",
+            "lease_deadline_at": "2026-12-20T13:00:00+00:00",
+            "cancel_requested": False,
+            "cancellation_deadline_at": None,
+        }
+        connection = FakeConnection(json.dumps(response))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-4"
+        )
+        token = "one-time-lease-token"
+        result = await client.heartbeat(
+            job_id="worker-client-job", lease_token=token, lease_seconds=120
+        )
+
+        self.assertEqual(result, response)
+        query, args = connection.calls[0]
+        self.assertIn("sandbox_broker_heartbeat", query)
+        self.assertEqual(args, (
+            "worker-client-job",
+            "worker-unit-4",
+            hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            120,
+        ))
+
+    async def test_heartbeat_raises_when_database_rejects_lease(self):
+        connection = FakeConnection(None)
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-5"
+        )
+        with self.assertRaises(BrokerLeaseLost):
+            await client.heartbeat(
+                job_id="worker-client-job", lease_token="expired-token"
+            )
+
+    async def test_invalid_inputs_are_rejected_before_database_access(self):
+        connection = FakeConnection(None)
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-6"
+        )
+        with self.assertRaises(ValueError):
+            await client.claim_next(lease_seconds=9)
+        with self.assertRaises(ValueError):
+            await client.heartbeat(
+                job_id="bad id", lease_token="token"
+            )
+        self.assertEqual(connection.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
