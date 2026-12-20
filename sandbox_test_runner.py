@@ -149,7 +149,7 @@ def run_test_dsl(
             criterion_status = "CANNOT_VERIFY"
             total_unverified += 1
             step_results.append({
-                "step_id": step.get("step_id", "adapter"),
+                "step_id": active_step_id,
                 "status": "CANNOT_VERIFY",
                 "error_class": type(exc).__name__[:80],
             })
