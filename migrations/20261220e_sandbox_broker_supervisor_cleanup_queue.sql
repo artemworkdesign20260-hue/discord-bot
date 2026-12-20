@@ -10,6 +10,7 @@ CREATE OR REPLACE FUNCTION sandbox_broker_list_cleanup_pending(
 )
 RETURNS JSONB
 LANGUAGE plpgsql
+STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog
 AS $cleanup_queue$
