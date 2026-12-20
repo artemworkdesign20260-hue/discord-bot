@@ -1,5 +1,5 @@
 -- Tenant-scoped cancellation request API.
--- Apply after the base and worker procedure migrations.
+-- Apply after 20261220a and 20261220b worker procedure migrations.
 -- A tenant API login is mapped to one immutable tenant through
 -- sandbox_broker_tenant_principals; caller-supplied tenant IDs are not accepted.
 
