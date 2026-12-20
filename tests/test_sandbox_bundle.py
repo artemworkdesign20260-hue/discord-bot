@@ -1,6 +1,7 @@
 import io
 import os
 import random
+import struct
 import stat
 import tempfile
 import unittest
@@ -26,6 +27,35 @@ def make_zip(entries, compression=zipfile.ZIP_STORED):
             else:
                 archive.writestr(name, value)
     return stream.getvalue()
+
+
+def make_zip_with_nul_filename():
+    """Build a valid ZIP whose raw filename contains a NUL byte."""
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("safe.py", b"payload")
+    bundle = bytearray(stream.getvalue())
+    suffix = b"\\x00evil"
+    delta = len(suffix)
+
+    local_header = bundle.find(b"PK\\x03\\x04")
+    local_name_length = struct.unpack_from("<H", bundle, local_header + 26)[0]
+    local_name_end = local_header + 30 + local_name_length
+    bundle[local_name_end:local_name_end] = suffix
+    struct.pack_into("<H", bundle, local_header + 26, local_name_length + delta)
+
+    central_header = bundle.find(b"PK\\x01\\x02")
+    central_name_length = struct.unpack_from("<H", bundle, central_header + 28)[0]
+    central_name_end = central_header + 46 + central_name_length
+    bundle[central_name_end:central_name_end] = suffix
+    struct.pack_into("<H", bundle, central_header + 28, central_name_length + delta)
+
+    eocd = bundle.find(b"PK\\x05\\x06")
+    central_offset = struct.unpack_from("<I", bundle, eocd + 16)[0]
+    central_size = struct.unpack_from("<I", bundle, eocd + 12)[0]
+    struct.pack_into("<I", bundle, eocd + 16, central_offset + delta)
+    struct.pack_into("<I", bundle, eocd + 12, central_size + delta)
+    return bytes(bundle)
 
 
 class SandboxBundleMetadataTests(unittest.TestCase):
@@ -60,6 +90,15 @@ class SandboxBundleMetadataTests(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
                     validate_zip_bundle(make_zip([(name, b"x")]))
+
+    def test_rejects_raw_nul_byte_in_filename_before_zipfile_truncates_it(self):
+        bundle = make_zip_with_nul_filename()
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            info = archive.infolist()[0]
+            self.assertEqual(info.filename, "safe.py")
+            self.assertIn("\\x00", info.orig_filename)
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            validate_zip_bundle(bundle)
 
     def test_rejects_backslash_and_control_character_paths(self):
         for name in ("..\\evil.py", "src\\evil.py", "bad\x01name.py"):
