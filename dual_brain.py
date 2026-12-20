@@ -64,13 +64,15 @@ def _iter_scope_nodes(scope):
     """Walk one function/method scope without attributing nested scopes to it."""
     yield scope
     for child in ast.iter_child_nodes(scope):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             continue
         yield from _iter_scope_nodes(child)
 
 
 def _python_structure_context(source: str, limit: int = 6000) -> str:
     """Build a bounded symbol and call map for cross-chunk code review."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Ліміт структурної карти має бути додатним цілим числом.")
     if not isinstance(source, str) or not source.strip():
         return ""
     try:
