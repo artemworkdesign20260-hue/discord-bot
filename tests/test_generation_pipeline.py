@@ -13,6 +13,18 @@ PLAN = {
     "constraints": ["No extra integrations"],
     "implementation_steps": ["Create the bot"],
     "acceptance_criteria": ["/ping responds"],
+    "acceptance_test_cases": [
+        {
+            "criterion_id": "AC-01",
+            "criterion": "/ping responds",
+            "testability": "AUTOMATED",
+            "setup": "Create a fake Discord interaction.",
+            "action": "Invoke the /ping callback.",
+            "expected_effect": "No external side effect occurs.",
+            "expected_response": "The interaction receives pong.",
+            "negative_case": "A missing interaction context is rejected safely.",
+        }
+    ],
 }
 
 
