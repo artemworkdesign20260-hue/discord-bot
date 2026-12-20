@@ -1989,6 +1989,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """)
                 self.assertFalse(can_read_jobs)
                 self.assertFalse(can_write_jobs)
+                can_heartbeat = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_heartbeat_cleanup(text,text,text,bigint,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                self.assertTrue(can_heartbeat)
+                # A valid call for a nonexistent job is authorized but changes nothing.
+                heartbeat_noop = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                    "missing-job", "supervisor-check", "a" * 64, 1, 60,
+                )
+                self.assertFalse(heartbeat_noop)
                 rows = await connection.fetchval(
                     "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
                     2, None, None,
@@ -2119,6 +2133,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             )
                         """)
                         self.assertFalse(can_execute)
+                        can_heartbeat = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_heartbeat_cleanup(text,text,text,bigint,integer)',
+                                'EXECUTE'
+                            )
+                        """)
+                        self.assertFalse(can_heartbeat)
                         with self.assertRaises(Exception) as denied:
                             await connection.fetchval(
                                 "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
@@ -2126,6 +2148,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             )
                         self.assertEqual(
                             getattr(denied.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        with self.assertRaises(Exception) as heartbeat_denied:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                                "missing-job", "denied-supervisor", "a" * 64, 1, 60,
+                            )
+                        self.assertEqual(
+                            getattr(heartbeat_denied.exception, "sqlstate", None),
                             "42501",
                         )
                         await connection.execute("RESET SESSION AUTHORIZATION")
