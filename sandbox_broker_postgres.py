@@ -122,6 +122,7 @@ class PostgresBrokerStore:
         max_active_jobs_per_tenant: int = 3,
         max_active_jobs_global: int = 1000,
         max_worker_attempts: int = 3,
+        max_job_runtime_seconds: int = 3600,
     ):
         if pool is None or not callable(getattr(pool, "acquire", None)):
             raise TypeError("an asyncpg-compatible pool is required")
@@ -133,11 +134,14 @@ class PostgresBrokerStore:
             raise ValueError("max_active_jobs_global must be between 1 and 100000")
         if type(max_worker_attempts) is not int or not 1 <= max_worker_attempts <= 10:
             raise ValueError("max_worker_attempts must be between 1 and 10")
+        if type(max_job_runtime_seconds) is not int or not 60 <= max_job_runtime_seconds <= 86400:
+            raise ValueError("max_job_runtime_seconds must be between 60 and 86400")
         self._pool = pool
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._max_active_jobs_per_tenant = max_active_jobs_per_tenant
         self._max_active_jobs_global = max_active_jobs_global
         self._max_worker_attempts = max_worker_attempts
+        self._max_job_runtime_seconds = max_job_runtime_seconds
 
     async def accept_request(
         self, validated_request: Mapping[str, Any]
@@ -297,11 +301,12 @@ class PostgresBrokerStore:
                     UPDATE sandbox_broker_jobs
                     SET lease_owner = $1, lease_token_hash = $2,
                         lease_expires_at = now() + ($3 * interval '1 second'),
+                        lease_deadline_at = now() + ($4 * interval '1 second'),
                         heartbeat_at = now(), attempt_count = attempt_count + 1,
                         updated_at = now()
                     WHERE job_id = $4 AND tenant_id = $5
                     """,
-                    worker_id, token_hash, lease_seconds,
+                    worker_id, token_hash, lease_seconds, self._max_job_runtime_seconds,
                     row["job_id"], row["tenant_id"],
                 )
                 if status != "UPDATE 1":
@@ -328,11 +333,14 @@ class PostgresBrokerStore:
             row = await connection.fetchrow(
                 """
                 UPDATE sandbox_broker_jobs
-                SET lease_expires_at = now() + ($1 * interval '1 second'),
+                SET lease_expires_at = LEAST(
+                        now() + ($1 * interval '1 second'), lease_deadline_at
+                    ),
                     heartbeat_at = now(), updated_at = now()
                 WHERE job_id = $2 AND lease_owner = $3
                   AND lease_token_hash = $4 AND lease_expires_at > now()
-                RETURNING lease_expires_at, cancel_requested
+                  AND lease_deadline_at > now()
+                RETURNING lease_expires_at, lease_deadline_at, cancel_requested
                 """,
                 lease_seconds, job_id, worker_id, token_hash,
             )
@@ -340,6 +348,7 @@ class PostgresBrokerStore:
             raise BrokerLeaseLost("worker lease is no longer valid")
         return {
             "lease_expires_at": row["lease_expires_at"],
+            "lease_deadline_at": row["lease_deadline_at"],
             "cancel_requested": row["cancel_requested"],
         }
 
@@ -418,7 +427,7 @@ class PostgresBrokerStore:
                 row = await connection.fetchrow(
                     """
                     SELECT record, cancel_requested, lease_token_hash,
-                           lease_owner, lease_expires_at
+                           lease_owner, lease_expires_at, lease_deadline_at
                     FROM sandbox_broker_jobs
                     WHERE tenant_id = $1 AND job_id = $2
                     FOR UPDATE
@@ -460,10 +469,12 @@ class PostgresBrokerStore:
                         lease_owner = CASE WHEN $4 THEN NULL ELSE lease_owner END,
                         lease_token_hash = CASE WHEN $4 THEN NULL ELSE lease_token_hash END,
                         lease_expires_at = CASE WHEN $4 THEN NULL ELSE lease_expires_at END,
+                        lease_deadline_at = CASE WHEN $4 THEN NULL ELSE lease_deadline_at END,
                         updated_at = now()
                     WHERE tenant_id = $5 AND job_id = $6 AND revision = $7
                       AND lease_token_hash = $8
                       AND lease_expires_at > now()
+                      AND lease_deadline_at > now()
                     """,
                     updated["state"], updated["revision"],
                     json.dumps(updated, sort_keys=True, separators=(",", ":")),
