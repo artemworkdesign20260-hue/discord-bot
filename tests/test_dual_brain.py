@@ -231,6 +231,20 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             context,
         )
 
+    def test_class_method_map_includes_instance_dependency_calls(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "class DiscordBot:\n"
+            "    def sync(self):\n"
+            "        return self.bot.tree.sync()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "DiscordBot.sync -> self.bot.tree.sync",
+            context,
+        )
+
     def test_class_method_map_includes_top_level_helper_calls(self):
         from dual_brain import _python_structure_context
 
