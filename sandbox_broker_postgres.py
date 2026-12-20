@@ -300,8 +300,11 @@ class PostgresBrokerStore:
                     """
                     UPDATE sandbox_broker_jobs
                     SET lease_owner = $1, lease_token_hash = $2,
-                        lease_expires_at = now() + ($3 * interval '1 second'),
                         lease_deadline_at = now() + ($4 * interval '1 second'),
+                        lease_expires_at = LEAST(
+                            now() + ($3 * interval '1 second'),
+                            now() + ($4 * interval '1 second')
+                        ),
                         heartbeat_at = now(), attempt_count = attempt_count + 1,
                         updated_at = now()
                     WHERE job_id = $5 AND tenant_id = $6
