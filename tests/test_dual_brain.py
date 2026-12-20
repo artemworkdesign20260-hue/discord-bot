@@ -140,6 +140,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ВМІСТ ФАЙЛУ nested/worker.py", prompts[2])
         self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
         self.assertFalse(any("README.md" in prompt for prompt in prompts))
+
     def test_structure_map_includes_nested_imported_module_call_chain(self):
         from dual_brain import _python_structure_context
 
@@ -168,7 +169,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             context,
         )
 
-    async def test_structure_map_includes_calls_through_imported_module_alias(self):
+    def test_structure_map_includes_calls_through_imported_module_alias(self):
         from dual_brain import _python_structure_context
 
         source = (
@@ -214,7 +215,6 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         context = _python_structure_context(source)
         self.assertIn("outer", context)
         self.assertNotIn("outer -> sensitive_helper", context)
-
 
     def test_class_method_map_includes_imported_api_calls(self):
         from dual_brain import _python_structure_context
@@ -319,7 +319,6 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("generated_helper_000", context)
         self.assertIn("generated_helper_219", context)
         self.assertIn("середину структурної карти скорочено", context)
-
 
 
 if __name__ == "__main__":
