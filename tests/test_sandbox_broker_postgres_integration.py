@@ -2369,6 +2369,107 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["cleanup_last_error_code"], "ATTEMPTS_EXHAUSTED")
         self.assertIsNone(state["cleanup_lease_owner"])
 
+    async def test_cleanup_heartbeat_is_token_fenced_and_capped_by_attempt_deadline(self):
+        await self.store.accept_request(validated_request(
+            job_id="integration-heartbeat-job",
+            tenant_id="integration-heartbeat-tenant",
+            idempotency_key="integration-heartbeat-idem",
+            request_nonce="integration-heartbeat-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="cleanup-heartbeat-worker", lease_seconds=60,
+        )
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            await self.store.transition_with_lease(
+                tenant_id="integration-heartbeat-tenant",
+                job_id="integration-heartbeat-job",
+                worker_id="cleanup-heartbeat-worker",
+                lease_token=worker_claim["lease_token"],
+                next_state=state,
+                expected_revision=revision,
+            )
+            revision += 1
+        await self.store.transition_with_lease(
+            tenant_id="integration-heartbeat-tenant",
+            job_id="integration-heartbeat-job",
+            worker_id="cleanup-heartbeat-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=revision,
+            outcome_candidate="FAIL",
+        )
+        supervisor_id = "supervisor-heartbeat-test"
+        token_hash = hashlib.sha256(b"heartbeat-token").hexdigest()
+        async with self.pool.acquire() as connection:
+            raw = await connection.fetchval(
+                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                supervisor_id, token_hash, 60,
+            )
+            claim = json.loads(raw) if isinstance(raw, str) else raw
+            original_expiry = datetime.fromisoformat(
+                claim["cleanup_lease_expires_at"].replace("Z", "+00:00")
+            )
+            extended = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 120,
+            )
+            self.assertTrue(extended)
+            stale = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id,
+                hashlib.sha256(b"wrong-token").hexdigest(),
+                claim["cleanup_revision"], 120,
+            )
+            self.assertFalse(stale)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertGreater(row["cleanup_lease_expires_at"], original_expiry)
+            self.assertLessEqual(
+                row["cleanup_lease_expires_at"], row["cleanup_lease_deadline_at"]
+            )
+
+            # Even a valid owner cannot extend beyond the fixed 10-minute cap.
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_deadline_at = now() + interval '5 seconds' "
+                "WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            capped = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 300,
+            )
+            self.assertTrue(capped)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertLessEqual(
+                row["cleanup_lease_expires_at"], row["cleanup_lease_deadline_at"]
+            )
+
+            # An expired lease cannot be revived by a delayed heartbeat.
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            expired = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 120,
+            )
+            self.assertFalse(expired)
+
+
 
 if __name__ == "__main__":
     unittest.main()
