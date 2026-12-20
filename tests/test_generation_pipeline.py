@@ -197,10 +197,7 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
 
     def test_duplicate_criterion_mapping_is_rejected(self):
         self.plan["acceptance_criteria"].append("The bot starts successfully")
-        second = self.case(
-            criterion_id="AC-02",
-            criterion="The bot starts successfully",
-        )
+        second = self.case(criterion_id="AC-02")
         self.plan["acceptance_test_cases"] = [self.case(), second]
         with self.assertRaisesRegex(ValueError, "лише один тестовий сценарій"):
             self.parse()
