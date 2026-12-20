@@ -434,6 +434,11 @@ class PostgresBrokerStore:
                     raise BrokerCancellationRequested(
                         "job cancellation must be acknowledged before further work"
                     )
+                if (next_state == "CANCELLED" and row["lease_owner"] is not None
+                    and not vm_cleanup_confirmed):
+                    raise BrokerPersistenceError(
+                        "a claimed job requires cleanup confirmation before cancellation"
+                    )
                 try:
                     updated = transition_job(
                         current, next_state,
