@@ -248,6 +248,22 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(row["lease_token_hash"], claim["lease_token"])
         self.assertEqual(row["attempt_count"], 1)
 
+    async def test_heartbeat_cannot_extend_past_fixed_attempt_deadline(self):
+        bounded = PostgresBrokerStore(self.pool, max_job_runtime_seconds=60)
+        await bounded.accept_request(validated_request())
+        claim = await bounded.claim_next(worker_id="bounded-worker", lease_seconds=10)
+        heartbeat = await bounded.heartbeat(
+            job_id="integration-job-1", worker_id="bounded-worker",
+            lease_token=claim["lease_token"], lease_seconds=900,
+        )
+        self.assertEqual(heartbeat["lease_expires_at"], heartbeat["lease_deadline_at"])
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT lease_expires_at, lease_deadline_at FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertEqual(row["lease_expires_at"], row["lease_deadline_at"])
+
     async def test_claims_rotate_to_tenant_waiting_longest(self):
         for index in range(3):
             await self.store.accept_request(validated_request(
