@@ -907,6 +907,27 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("не нижче 2.7.1" in error for error in errors))
         self.assertTrue(any("aiohttp не нижче 3.14.5" in error for error in errors))
 
+    def test_rejects_composed_protected_environment_variable_names(self):
+        protected_lookups = (
+            'key = os.getenv("GITHUB_" + "TOKEN")\n',
+            'key = os.environ.get("RENDER_" + "API_KEY")\n',
+            'key = os.environ["GROX_DATABASE_" + "URL"]\n',
+            'from os import getenv as read_env\nkey = read_env("VERCEL_" + "TOKEN")\n',
+        )
+        for index, lookup in enumerate(protected_lookups):
+            with self.subTest(lookup=lookup):
+                files = self.valid_files()
+                files[f"helper_{index}.py"] = "import os\n" + lookup
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(
+                    any(
+                        "захищену змінну" in error
+                        and f"helper_{index}.py" in error
+                        for error in errors
+                    ),
+                    errors,
+                )
+
     def test_rejects_secret_access_through_environ_get_in_helper(self):
         files = self.valid_files()
         files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
