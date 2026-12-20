@@ -2518,6 +2518,33 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(expired)
 
+        # A heartbeat that begins while the lease is live but waits on a row
+        # lock until after expiry must not use transaction-start time to revive it.
+        async with self.pool.acquire() as locker:
+            async with self.pool.acquire() as caller:
+                async with locker.transaction():
+                    await locker.fetchrow(
+                        "SELECT job_id FROM public.sandbox_broker_jobs "
+                        "WHERE job_id = $1 FOR UPDATE",
+                        "integration-heartbeat-job",
+                    )
+                    await locker.execute(
+                        "UPDATE public.sandbox_broker_jobs "
+                        "SET cleanup_lease_expires_at = clock_timestamp() + interval '1 second', "
+                        "cleanup_lease_deadline_at = clock_timestamp() + interval '5 minutes' "
+                        "WHERE job_id = $1",
+                        "integration-heartbeat-job",
+                    )
+                    delayed_heartbeat = asyncio.create_task(caller.fetchval(
+                        "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                        "integration-heartbeat-job", supervisor_id, token_hash,
+                        claim["cleanup_revision"], 120,
+                    ))
+                    # Give PostgreSQL time to start the statement and block on
+                    # the row lock, then let the lease expire before releasing it.
+                    await asyncio.sleep(1.25)
+                delayed_result = await delayed_heartbeat
+                self.assertFalse(delayed_result)
 
 
 if __name__ == "__main__":
