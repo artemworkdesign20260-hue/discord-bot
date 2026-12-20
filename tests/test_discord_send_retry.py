@@ -111,6 +111,22 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(calls), 1)
 
+    async def test_recovery_verification_uses_nonce_protected_completion_sender(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        recovery = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "verify_recovered_render_orders"
+        )
+        calls = [
+            node for node in ast.walk(recovery)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "send_order_completion"
+        ]
+        self.assertEqual(len(calls), 1)
+
     async def test_completion_sender_uses_stable_bounded_nonce(self):
         send, calls = load_completion_sender()
         send_callable = object()
