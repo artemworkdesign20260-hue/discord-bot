@@ -172,6 +172,21 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Повторюваний ключ JSON"):
             _parse_technical_plan(raw)
 
+    def test_duplicate_acceptance_criteria_are_rejected(self):
+        self.plan["acceptance_criteria"].append(self.plan["acceptance_criteria"][0])
+        with self.assertRaisesRegex(ValueError, "Повторюваний критерій"):
+            self.parse()
+
+    def test_duplicate_nested_json_keys_are_rejected(self):
+        raw = (
+            '{"summary":"ok","features":[],"commands":[],"data_and_state":[],'
+            '"integrations":[],"constraints":[],"implementation_steps":[],'
+            '"acceptance_criteria":[],"acceptance_test_cases":['
+            '{"criterion_id":"AC-01","criterion":"x","criterion":"y"}]}'
+        )
+        with self.assertRaisesRegex(ValueError, "Повторюваний ключ JSON"):
+            _parse_technical_plan(raw)
+
     def test_unknown_top_level_fields_are_rejected(self):
         self.plan["unreviewed_metadata"] = "must not be silently ignored"
         with self.assertRaisesRegex(ValueError, "Невідомі поля"):
