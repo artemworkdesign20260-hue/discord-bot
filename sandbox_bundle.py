@@ -61,7 +61,7 @@ def _normalized_archive_path(raw_path: str, is_directory: bool) -> str:
     for part in parts:
         if ":" in part or part.endswith((" ", ".")):
             raise ValueError("ZIP bundle contains a non-portable path component.")
-        if any(ord(char) < 32 or ord(char) == 127 for char in part):
+        if any(unicodedata.category(char) == "Cc" for char in part):
             raise ValueError("ZIP bundle contains a control character in a path.")
         device_stem = part.split(".", 1)[0].rstrip(" .").upper()
         if device_stem in {
