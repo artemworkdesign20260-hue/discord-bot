@@ -7,7 +7,8 @@ SECURITY DEFINER admission procedure; it never queries or writes broker tables.
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping
 
 from sandbox_broker_postgres import (
     BrokerIdempotencyConflict,
@@ -22,15 +23,20 @@ from sandbox_broker_postgres import (
 class PostgresBrokerAdmissionClient:
     """Accept validated requests through the tenant-bound API procedure."""
 
-    def __init__(self, pool: Any):
+    def __init__(
+        self, pool: Any, *, clock: Callable[[], datetime] | None = None
+    ):
         if pool is None or not callable(getattr(pool, "acquire", None)):
             raise TypeError("an asyncpg-compatible pool is required")
+        if clock is not None and not callable(clock):
+            raise TypeError("clock must be callable")
         self._pool = pool
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     async def accept_request(
         self, validated_request: Mapping[str, Any]
     ) -> tuple[dict[str, Any], bool]:
-        record = _validated_record(validated_request, now=None)
+        record = _validated_record(validated_request, now=self._clock())
         try:
             async with self._pool.acquire() as connection:
                 row = await connection.fetchrow(
