@@ -323,6 +323,8 @@ def _parse_technical_plan(content):
         if (
             len(criterion_id) > 32
             or not criterion_id.startswith("AC-")
+            or len(criterion_id[3:]) < 2
+            or not criterion_id[3:].isascii()
             or not criterion_id[3:].isdigit()
         ):
             raise ValueError("criterion_id має відповідати формату AC-01.")
