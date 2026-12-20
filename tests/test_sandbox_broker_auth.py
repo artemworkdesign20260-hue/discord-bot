@@ -58,12 +58,35 @@ class SandboxBrokerAuthTests(unittest.TestCase):
         })
 
     def verify(self, raw):
-        return verify_signed_job_request(raw, trusted_keys=self.keys, now=NOW)
+        return verify_signed_job_request(
+            raw,
+            trusted_keys=self.keys,
+            expected_tenant_id="tenant-1",
+            now=NOW,
+        )
 
     def test_valid_signed_request_is_authenticated_and_validated(self):
         result = self.verify(self.envelope())
         self.assertEqual(result["job_id"], "job-auth-1")
         self.assertEqual(len(result["request_fingerprint"]), 64)
+
+    def test_signed_request_cannot_claim_another_tenant(self):
+        request = valid_request()
+        request["tenant_id"] = "tenant-2"
+        with self.assertRaises(SandboxRequestAuthError):
+            self.verify(self.envelope(request))
+
+    def test_authenticated_tenant_must_be_explicit_and_valid(self):
+        raw = self.envelope()
+        with self.assertRaises(TypeError):
+            verify_signed_job_request(raw, trusted_keys=self.keys, now=NOW)
+        with self.assertRaises(SandboxRequestAuthError):
+            verify_signed_job_request(
+                raw,
+                trusted_keys=self.keys,
+                expected_tenant_id="bad tenant",
+                now=NOW,
+            )
 
     def test_tampered_request_is_rejected(self):
         envelope = json.loads(self.envelope())
