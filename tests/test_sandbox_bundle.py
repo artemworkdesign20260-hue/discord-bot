@@ -176,6 +176,22 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "filenames do not match"):
             validate_zip_bundle(bytes(bundle))
 
+    def test_rejects_local_central_directory_flag_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        bundle[local_header + 6] ^= 0x08
+        with self.assertRaisesRegex(ValueError, "flags do not match"):
+            validate_zip_bundle(bytes(bundle))
+
+    def test_rejects_local_central_directory_compression_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        bundle[local_header + 8:local_header + 10] = (zipfile.ZIP_BZIP2).to_bytes(2, "little")
+        with self.assertRaisesRegex(ValueError, "compression methods do not match"):
+            validate_zip_bundle(bytes(bundle))
+
     def test_rejects_backslash_and_control_character_paths(self):
         for name in ("..\\evil.py", "src\\evil.py", "bad\x01name.py", "bad\u0085name.py", "bad\u009fname.py"):
             with self.subTest(name=repr(name)):
