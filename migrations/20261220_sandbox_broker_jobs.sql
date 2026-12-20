@@ -83,3 +83,8 @@ CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
     ON sandbox_broker_jobs (state, created_at, job_id)
     WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+
+-- Supports bounded global admission checks over active jobs.
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_global_state_idx
+    ON sandbox_broker_jobs (state, created_at)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
