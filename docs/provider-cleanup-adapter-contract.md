@@ -71,3 +71,16 @@ scope, wrong resource ID, provider timeouts/rate limits/auth failures, stale
 status, eventual consistency, resource already absent, ambiguous terminate
 response, supervisor crash/restart, and reconciliation without duplicate
 resource creation.
+
+
+## Durable retry exhaustion policy
+
+The supervisor cleanup-claim migration defaults each job to at most 10 cleanup
+claims (the database allows an explicitly configured limit from 1 through 50).
+A failed final permitted attempt releases its lease but marks
+`cleanup_manual_review_required`. The job remains `CLEANUP_PENDING`, is no
+longer eligible for automatic claims, and continues to occupy quota. This is
+a quarantine for operator reconciliation, not a terminal state and not proof
+that the provider resource has stopped. A manual-review action must be a
+separately authorized, audited workflow; no manual override is implemented by
+this policy.
