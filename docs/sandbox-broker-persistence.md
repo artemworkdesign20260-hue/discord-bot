@@ -164,3 +164,23 @@ never-claimed `QUEUED` job can still be cancelled immediately. No supervisor
 finalization method or provider-backed resource identity store exists yet;
 therefore there is currently no automated path that releases quota from
 `CLEANUP_PENDING`. This is intentionally fail-closed.
+
+
+## PostgreSQL terminal-state guard
+
+The migration creates two NOLOGIN roles: `sandbox_broker_worker` and
+`sandbox_broker_supervisor`. Worker-role inserts are restricted to initial
+`QUEUED` jobs, and a database trigger rejects worker-role attempts to move a
+claimed job into any terminal state or alter an already pending cleanup
+outcome. The only terminal exception is cancelling a never-claimed queued job.
+The supervisor role is the only role permitted by the trigger to finalize
+`CLEANUP_PENDING`.
+
+The migration grants the worker role table read/insert/update and the
+supervisor role read/update. Deployment administrators must explicitly grant
+the appropriate NOLOGIN role membership to separate service login roles.
+Do not give the worker service membership in the supervisor role. The current
+Python adapter does not yet include a supervisor finalization method or
+provider-resource persistence; this guard deliberately leaves pending jobs
+quarantined. Table owners and database superusers remain trusted administrators
+and can bypass normal role protections.
