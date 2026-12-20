@@ -227,6 +227,7 @@ BEGIN
 END;
 $tenant_read$;
 ALTER FUNCTION sandbox_broker_get_own_job(TEXT) OWNER TO sandbox_broker_api_owner;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_worker;
 REVOKE ALL ON FUNCTION sandbox_broker_get_own_job(TEXT)
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
 GRANT EXECUTE ON FUNCTION sandbox_broker_get_own_job(TEXT)
