@@ -3312,8 +3312,15 @@ def validate_generated_project(
     main_code = files.get("main.py", "")
     python_trees = {}
     forbidden_secrets = {
-        "GITHUB_TOKEN", "RENDER_API_KEY",
-        "VERCEL_TOKEN", "GROX_DATABASE_URL",
+        "GITHUB_TOKEN",
+        "RENDER_API_KEY",
+        "VERCEL_TOKEN",
+        "GROX_DATABASE_URL",
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "GROX_BUILDER_GROQ_API_KEY",
+        "TELEGRAM_API_HASH",
+        "TELEGRAM_BOT_TOKEN",
     }
     secret_literal_patterns = (
         re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
