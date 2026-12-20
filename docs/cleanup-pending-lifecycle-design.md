@@ -155,13 +155,17 @@ boundary:
   provision this mapping.
 - `sandbox_broker_get_own_job(job_id)` accepts no tenant ID. It derives the
   tenant from PostgreSQL `session_user`, then returns only a matching row.
-- The function is `SECURITY DEFINER`, owned by a dedicated `NOLOGIN`
-  `sandbox_broker_api_owner` role with SELECT-only access to the two required
-  tables. Its search path is restricted, object references are schema
-  qualified, and public execution is revoked.
-- The worker group receives EXECUTE on this one function and schema USAGE,
+- Both `sandbox_broker_get_own_job(job_id)` and
+  `sandbox_broker_accept_own_job(record)` are `SECURITY DEFINER` procedures
+  owned by a dedicated `NOLOGIN` `sandbox_broker_api_owner` role. That owner
+  has only the SELECT/INSERT table privileges needed for these procedures.
+  Their search paths are restricted, object references are schema qualified,
+  and public execution is revoked.
+- The worker group receives EXECUTE on these two functions and schema USAGE,
   but no direct table privileges. The supervisor group has no direct table
-  access and no finalization API yet.
+  access and no finalization API yet. The admission function enforces
+  principal-to-tenant binding, idempotency, nonce uniqueness through the
+  database constraint, and the configured global/tenant active-job quotas.
 
 The PostgreSQL integration test provisions two login principals, maps them
 to different tenants, and checks that principal A can read its own job but
@@ -171,12 +175,17 @@ gets no row for principal B's job. It also changes a caller-settable
 the jobs table or the principal mapping table and verifies the function owner.
 
 Important limitations:
-- This is only a tenant-scoped single-job read primitive. It does not yet
-  replace the direct SQL statements in `PostgresBrokerStore`; the store is
-  not compatible with these restricted application permissions yet.
-- There is no tenant-scoped insert, list, claim, heartbeat, or transition
-  procedure. Cross-tenant dispatch needs a separate tightly constrained
-  dispatcher identity and API.
+- These are still narrow SQL prototypes; they do not yet replace the direct
+  SQL statements in `PostgresBrokerStore`. The Python store is not compatible
+  with these restricted application permissions yet.
+- There is no tenant-scoped list, claim, heartbeat, cancellation, or
+  transition procedure. Cross-tenant dispatch needs a separate tightly
+  constrained dispatcher identity and API.
+- Request signature verification and full protocol validation still happen
+  before the admission procedure in the broker service. The SQL function
+  checks record shape, tenant binding, allowed versions/profile, bounded
+  identifiers/digests, and quotas; it is not a replacement for the signed
+  request verifier.
 - Provisioning and rotation of per-tenant PostgreSQL login credentials,
   pool isolation, and connection lifecycle are not implemented.
 - The test and migration must pass CI before this primitive is considered
