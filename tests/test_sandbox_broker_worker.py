@@ -4,7 +4,8 @@ import unittest
 from datetime import datetime, timezone
 
 from sandbox_broker_postgres import (
-    BrokerLeaseLost, BrokerPersistenceError, BrokerRevisionConflict,
+    BrokerCancellationRequested, BrokerLeaseLost, BrokerPersistenceError,
+    BrokerRevisionConflict,
 )
 from sandbox_broker_protocol import create_job_record, validate_job_request
 from sandbox_broker_worker import PostgresBrokerWorkerClient
@@ -154,6 +155,23 @@ class PostgresBrokerWorkerClientTests(unittest.IsolatedAsyncioTestCase):
             await client.transition(
                 record=job_record(),
                 lease_token="revision-token",
+                next_state="VALIDATING",
+                expected_revision=0,
+            )
+
+
+    async def test_transition_maps_database_cancellation_request(self):
+        class CancellationRequested(Exception):
+            sqlstate = "55000"
+
+        connection = FakeConnection(CancellationRequested("cancel requested"))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-cancel"
+        )
+        with self.assertRaises(BrokerCancellationRequested):
+            await client.transition(
+                record=job_record(),
+                lease_token="cancel-token",
                 next_state="VALIDATING",
                 expected_revision=0,
             )
