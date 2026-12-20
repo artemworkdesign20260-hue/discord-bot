@@ -204,16 +204,20 @@ BEGIN
         END IF;
     END IF;
 
-    IF NEW.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
-       AND NEW.state IS DISTINCT FROM OLD.state
+    IF NEW.state IS DISTINCT FROM OLD.state
        AND current_user <> 'sandbox_broker_supervisor' THEN
         IF NOT (
-            OLD.state = 'QUEUED'
-            AND NEW.state = 'CANCELLED'
-            AND OLD.lease_owner IS NULL
-            AND NEW.lease_owner IS NULL
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
+            OR (OLD.state = 'COLLECTING' AND NEW.state = 'CLEANUP_PENDING')
         ) THEN
-            RAISE EXCEPTION 'only cleanup supervisor may write terminal broker states';
+            RAISE EXCEPTION 'broker state transition is not permitted for this role';
+        END IF;
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED'
+           AND (OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL) THEN
+            RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
         END IF;
     END IF;
 
