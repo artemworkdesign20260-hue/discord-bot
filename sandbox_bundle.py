@@ -1,8 +1,9 @@
-"""Metadata-only validation for untrusted generated-project ZIP bundles.
+"""Validate and safely extract untrusted generated-project ZIP bundles.
 
-This module deliberately does not extract files or execute project code. Passing
-this check is only permission to continue to a separately isolated extraction
-stage; it is not proof that an archive is safe to execute.
+Extraction writes files into a new private directory using POSIX no-follow
+filesystem operations. This module never installs dependencies or executes
+project code; successful validation/extraction is not proof that a bundle is
+safe to execute.
 """
 from dataclasses import dataclass
 import io
@@ -29,7 +30,7 @@ _DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 
 @dataclass(frozen=True)
 class BundleEntry:
-    """A validated regular-file entry; no file bytes have been extracted."""
+    """Metadata for a validated regular-file entry in the ZIP bundle."""
 
     path: str
     size: int
