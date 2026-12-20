@@ -90,7 +90,10 @@ class SandboxBundleMetadataTests(unittest.TestCase):
                     validate_zip_bundle(make_zip([("ignored", info)]))
 
     def test_rejects_reserved_and_nonportable_names(self):
-        for name in ("CON.txt", "folder/NUL", "trailing./file.py", "name:stream"):
+        for name in (
+            "CON.txt", "folder/NUL", "trailing./file.py",
+            "name:stream", "folder/CON .txt",
+        ):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
                     validate_zip_bundle(make_zip([(name, b"x")]))
@@ -99,6 +102,16 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         name = "/".join(["a"] * 9 + ["file.py"])
         with self.assertRaisesRegex(ValueError, "depth"):
             validate_zip_bundle(make_zip([(name, b"x")]))
+
+    def test_rejects_excessive_path_or_component_length(self):
+        for name in ("a" * 241, "folder/" + "b" * 101):
+            with self.subTest(name_length=len(name)):
+                with self.assertRaisesRegex(ValueError, "path-length"):
+                    validate_zip_bundle(make_zip([(name, b"x")]))
+
+    def test_rejects_directory_only_archives(self):
+        with self.assertRaisesRegex(ValueError, "no regular files"):
+            validate_zip_bundle(make_zip([("empty/", b"")]))
 
     def test_rejects_file_directory_prefix_conflict(self):
         with self.assertRaisesRegex(ValueError, "parent directory"):
@@ -126,6 +139,20 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         ])
         with self.assertRaisesRegex(ValueError, "total uncompressed"):
             validate_zip_bundle(bundle)
+
+    def test_rejects_unsupported_compression(self):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_BZIP2) as archive:
+            archive.writestr("main.py", b"print('hello')")
+        with self.assertRaisesRegex(ValueError, "unsupported compression"):
+            validate_zip_bundle(stream.getvalue())
+
+    def test_rejects_excessive_compression_ratio(self):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("repeat.txt", b"A" * 100_000)
+        with self.assertRaisesRegex(ValueError, "compression ratio"):
+            validate_zip_bundle(stream.getvalue())
 
     def test_rejects_encrypted_entries(self):
         # The encrypted flag is metadata; patch the central-directory and local
