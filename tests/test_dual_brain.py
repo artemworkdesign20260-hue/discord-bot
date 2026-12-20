@@ -38,7 +38,8 @@ class DualBrainReviewTests(unittest.TestCase):
             parse_review_response('{"approved": false, "issues": [" ", ""]}')
 
 
-class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):    def test_text_chunks_cover_source_with_exact_overlap(self):
+class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
+    def test_text_chunks_cover_source_with_exact_overlap(self):
         from dual_brain import _text_chunks
 
         source = "".join(str(index % 10) for index in range(137))
