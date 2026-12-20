@@ -73,8 +73,8 @@ class CleanupRetryPolicyTests(unittest.TestCase):
             3, base_delay_seconds=10, max_delay_seconds=100,
             jitter_ratio=0.2, jitter_sample=1,
         )
-        self.assertEqual(low, 32)
-        self.assertEqual(high, 48)
+        self.assertAlmostEqual(low, 32)
+        self.assertAlmostEqual(high, 48)
 
     def test_jitter_never_exceeds_maximum_delay(self):
         delay = cleanup_retry_delay_seconds(
