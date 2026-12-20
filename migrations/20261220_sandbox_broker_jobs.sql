@@ -1,0 +1,36 @@
+-- Apply explicitly to the dedicated broker database only.
+-- This migration is not invoked by Grox startup or CI.
+CREATE TABLE IF NOT EXISTS sandbox_broker_jobs (
+    job_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_nonce TEXT NOT NULL,
+    request_fingerprint CHAR(64) NOT NULL
+        CHECK (request_fingerprint ~ '^[0-9a-f]{64}$'),
+    state TEXT NOT NULL CHECK (state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING',
+        'PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED'
+    )),
+    revision BIGINT NOT NULL CHECK (revision >= 0),
+    record JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT sandbox_broker_jobs_tenant_idempotency_key
+        UNIQUE (tenant_id, idempotency_key),
+    CONSTRAINT sandbox_broker_jobs_tenant_nonce_key
+        UNIQUE (tenant_id, request_nonce),
+
+    CONSTRAINT sandbox_broker_jobs_record_matches_columns CHECK (
+        record->>'job_id' = job_id
+        AND record->>'tenant_id' = tenant_id
+        AND record->>'idempotency_key' = idempotency_key
+        AND record->>'request_nonce' = request_nonce
+        AND record->>'request_fingerprint' = request_fingerprint
+        AND record->>'state' = state
+        AND (record->>'revision')::BIGINT = revision
+    )
+);
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
