@@ -1031,6 +1031,27 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'EXECUTE'
                     )
                 """)
+                worker_can_read_own_job = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_get_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_read_own_job = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_get_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_read_own_job = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_get_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
                 api_can_admit = await connection.fetchval("""
                     SELECT has_function_privilege(
                         'sandbox_broker_api',
@@ -1159,6 +1180,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(public_execute_grants, 0)
                 self.assertFalse(worker_can_admit)
                 self.assertTrue(api_can_admit)
+                self.assertTrue(worker_can_read_own_job)
+                self.assertFalse(api_can_read_own_job)
+                self.assertFalse(supervisor_can_read_own_job)
                 self.assertTrue(worker_can_claim)
                 self.assertFalse(api_can_claim)
                 self.assertTrue(worker_can_transition)
