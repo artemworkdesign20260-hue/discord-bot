@@ -5291,6 +5291,20 @@ def validate_generated_project(
                     return expression.value.id in module_names
                 return False
 
+            changed_exception_alias = True
+            while changed_exception_alias:
+                changed_exception_alias = False
+                for statement in command_tree.body:
+                    if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    if not is_not_implemented_expression(statement.value):
+                        continue
+                    targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id not in not_implemented_names:
+                            not_implemented_names.add(target.id)
+                            changed_exception_alias = True
+
             for handler in command_tree.body:
                 if not isinstance(handler, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
@@ -5375,8 +5389,9 @@ def validate_generated_project(
                     for scoped_node in handler_scope:
                         if not isinstance(scoped_node, (ast.Assign, ast.AnnAssign)):
                             continue
-                        value = scoped_node.value
-                        if not isinstance(value, ast.Name) or value.id not in handler_exception_names:
+                        if not is_not_implemented_expression(
+                            scoped_node.value, handler_exception_names, handler_module_names
+                        ):
                             continue
                         targets = scoped_node.targets if isinstance(scoped_node, ast.Assign) else [scoped_node.target]
                         for target in targets:
