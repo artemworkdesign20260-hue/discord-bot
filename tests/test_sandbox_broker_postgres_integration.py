@@ -92,6 +92,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261220e_sandbox_broker_supervisor_cleanup_queue.sql"
         ).read_text(encoding="utf-8")
+        supervisor_cleanup_claim_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261220f_sandbox_broker_supervisor_cleanup_claim.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -99,6 +104,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(cancel_migration)
             await connection.execute(worker_read_validation_migration)
             await connection.execute(supervisor_cleanup_queue_migration)
+            await connection.execute(supervisor_cleanup_claim_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_jobs, sandbox_broker_tenant_scheduler"
             )
@@ -2129,6 +2135,69 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.fetchval("SELECT session_user"),
                 original_session_user,
             )
+
+
+    async def test_supervisor_cleanup_claim_is_atomic_and_expired_lease_is_reclaimable(self):
+        await self.store.accept_request(validated_request())
+        worker_claim = await self.store.claim_next(
+            worker_id="cleanup-worker", lease_seconds=60,
+        )
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            await self.store.transition_with_lease(
+                tenant_id="integration-tenant",
+                job_id="integration-job-1",
+                worker_id="cleanup-worker",
+                lease_token=worker_claim["lease_token"],
+                next_state=state,
+                expected_revision=revision,
+            )
+            revision += 1
+        await self.store.transition_with_lease(
+            tenant_id="integration-tenant",
+            job_id="integration-job-1",
+            worker_id="cleanup-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=revision,
+            outcome_candidate="FAIL",
+        )
+
+        async def claim(supervisor_id, token_hash):
+            async with self.pool.acquire() as connection:
+                return await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                    supervisor_id, token_hash, 60,
+                )
+
+        hashes = [
+            hashlib.sha256(b"supervisor-claim-a").hexdigest(),
+            hashlib.sha256(b"supervisor-claim-b").hexdigest(),
+        ]
+        first, second = await asyncio.gather(
+            claim("supervisor-a", hashes[0]),
+            claim("supervisor-b", hashes[1]),
+        )
+        winners = [item for item in (first, second) if item is not None]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        self.assertEqual(winner["cleanup_attempt_count"], 1)
+        self.assertEqual(winner["cleanup_revision"], 1)
+
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-job-1",
+            )
+        reclaimed = await claim(
+            "supervisor-reclaimed",
+            hashlib.sha256(b"supervisor-claim-reclaimed").hexdigest(),
+        )
+        self.assertIsNotNone(reclaimed)
+        self.assertEqual(reclaimed["cleanup_attempt_count"], 2)
+        self.assertEqual(reclaimed["cleanup_revision"], 2)
 
 
 if __name__ == "__main__":
