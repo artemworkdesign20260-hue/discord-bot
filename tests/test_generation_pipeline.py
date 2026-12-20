@@ -222,6 +222,12 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Невідомі поля"):
             self.parse()
 
+    def test_oversized_raw_plan_is_rejected_before_json_parsing(self):
+        import json
+        raw = json.dumps(self.plan)[:-1] + (" " * 20001) + "}"
+        with self.assertRaisesRegex(ValueError, "вхідного розміру"):
+            _parse_technical_plan(raw)
+
     def test_prose_wrapped_json_is_rejected(self):
         import json
         raw = "Here is the plan:\n" + json.dumps(self.plan) + "\nDone."
