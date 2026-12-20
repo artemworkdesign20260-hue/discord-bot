@@ -178,6 +178,8 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                             and item.func.attr != member.name
                         ):
                             method_calls.add(f"{node.name}.{item.func.attr}")
+                        elif root_name in {"self", "cls"}:
+                            method_calls.add(qualified_call)
                         elif root_name in imported_modules or root_name in top_level_names:
                             method_calls.add(qualified_call)
                     method_calls = sorted(method_calls)
