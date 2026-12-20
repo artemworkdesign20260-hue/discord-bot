@@ -102,6 +102,18 @@ ALTER TABLE sandbox_broker_jobs
     ADD CONSTRAINT sandbox_broker_jobs_cleanup_pending_candidate_check CHECK (
         state <> 'CLEANUP_PENDING' OR outcome_candidate IS NOT NULL
     );
+ALTER TABLE sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_pending_shape_check;
+ALTER TABLE sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_cleanup_pending_shape_check CHECK (
+        state <> 'CLEANUP_PENDING' OR (
+            outcome_candidate IS NOT NULL
+            AND lease_owner IS NULL
+            AND lease_token_hash IS NULL
+            AND lease_expires_at IS NULL
+            AND lease_deadline_at IS NULL
+        )
+    );
 
 -- Never extend an existing lease while upgrading the schema.
 UPDATE sandbox_broker_jobs
