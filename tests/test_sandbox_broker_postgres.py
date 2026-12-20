@@ -202,6 +202,18 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BrokerJobNotFound):
             await self.store.get_job(tenant_id="tenant-2", job_id="job-store-1")
 
+    async def test_tampered_persisted_record_is_rejected_on_read(self):
+        await self.store.accept_request(validated_request())
+        self.pool.connection.rows["job-store-1"]["record"]["tenant_id"] = "other-tenant"
+        with self.assertRaises(BrokerPersistenceError):
+            await self.store.get_job(tenant_id="tenant-1", job_id="job-store-1")
+
+    async def test_unknown_persisted_state_is_rejected_on_read(self):
+        await self.store.accept_request(validated_request())
+        self.pool.connection.rows["job-store-1"]["record"]["state"] = "MAGIC_PASS"
+        with self.assertRaises(BrokerPersistenceError):
+            await self.store.get_job(tenant_id="tenant-1", job_id="job-store-1")
+
     async def test_invalid_request_is_rejected_before_database_access(self):
         malformed = validated_request()
         malformed["request_fingerprint"] = "0" * 64
