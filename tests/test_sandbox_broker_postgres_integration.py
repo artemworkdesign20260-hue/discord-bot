@@ -546,6 +546,31 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIsNone(row["lease_owner"])
 
+    async def test_generic_terminal_transition_cannot_bypass_claimed_job_cleanup(self):
+        await self.store.accept_request(validated_request())
+        await self.store.claim_next(worker_id="worker-generic-cancel", lease_seconds=60)
+        with self.assertRaises(BrokerPersistenceError):
+            await self.store.transition(
+                tenant_id="integration-tenant", job_id="integration-job-1",
+                next_state="CANCELLED", expected_revision=0,
+            )
+        cancelled = await self.store.transition(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            next_state="CANCELLED", expected_revision=0,
+            vm_cleanup_confirmed=True,
+        )
+        self.assertEqual(cancelled["state"], "CANCELLED")
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT lease_owner, lease_token_hash, lease_expires_at, lease_deadline_at "
+                "FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertIsNone(row["lease_owner"])
+        self.assertIsNone(row["lease_token_hash"])
+        self.assertIsNone(row["lease_expires_at"])
+        self.assertIsNone(row["lease_deadline_at"])
+
     async def test_cancellation_is_durable_and_worker_must_acknowledge(self):
         await self.store.accept_request(validated_request())
         claim = await self.store.claim_next(worker_id="worker-cancel", lease_seconds=60)
