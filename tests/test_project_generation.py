@@ -8,7 +8,12 @@ async def _fake_plan(*args, **kwargs):
         '{"summary":"Discord bot","features":["basic bot"],"commands":["/ping"],'
         '"data_and_state":[],"integrations":[],"constraints":["Use DISCORD_TOKEN"],'
         '"implementation_steps":["Build command handler"],'
-        '"acceptance_criteria":["/ping responds"]}'
+        '"acceptance_criteria":["/ping responds"],'
+        '"acceptance_test_cases":[{"criterion_id":"AC-01","criterion":"/ping responds",'
+        '"testability":"AUTOMATED","setup":"Create a fake interaction.",'
+        '"action":"Invoke /ping.","expected_effect":"No external side effect occurs.",'
+        '"expected_response":"The interaction receives pong.",'
+        '"negative_case":"Missing interaction context is rejected safely."}]}'
     )
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
