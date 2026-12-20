@@ -298,8 +298,12 @@ cursor values before querying PostgreSQL. The database
 procedure independently enforces a 1–100 row limit, uses a stable
 `(updated_at, job_id)` keyset cursor, and returns metadata only; this allows
 supervisors to progress beyond the first 100 rows without changing job state.
-It does not return the full broker record or mutate job state. PostgreSQL
-integration tests verify supervisor-only EXECUTE privileges, no direct table
-read, deterministic bounded ordering, limit rejection, and that listing leaves
-all pending jobs pending. This is a read-only reconciliation foundation, not
-an automated cleanup or finalization implementation.
+It does not return the full broker record or mutate job state. Reads are not
+exclusive claims: multiple supervisors can observe the same pending job, so a
+future provider cleanup adapter must make termination idempotent by broker job
+ID and must independently re-read provider state before recording evidence.
+PostgreSQL integration tests verify supervisor-only EXECUTE privileges, no
+direct table read/write, deterministic bounded ordering, cursor validation,
+limit rejection, and that listing leaves all pending jobs pending. This is a
+read-only reconciliation foundation, not an automated cleanup or finalization
+implementation.
