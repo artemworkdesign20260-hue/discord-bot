@@ -1,0 +1,215 @@
+import copy
+import hashlib
+import json
+import unittest
+from datetime import datetime, timezone
+
+from sandbox_broker_postgres import (
+    BrokerIdempotencyConflict,
+    BrokerJobNotFound,
+    BrokerPersistenceError,
+    BrokerReplayError,
+    BrokerRevisionConflict,
+    PostgresBrokerStore,
+)
+from sandbox_broker_protocol import _canonical_json, validate_job_request
+
+
+NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+
+def validated_request(**overrides):
+    request = {
+        "schema_version": 1,
+        "job_id": "job-store-1",
+        "tenant_id": "tenant-1",
+        "idempotency_key": "idem-store-1",
+        "request_nonce": "nonce-store-1",
+        "issued_at": "2026-12-20T11:59:30Z",
+        "expires_at": "2026-12-20T12:01:30Z",
+        "project_digest": "a" * 64,
+        "criteria_digest": "b" * 64,
+        "harness_version": "harness-1",
+        "harness_digest": "c" * 64,
+        "dsl_version": "1",
+        "resource_profile_version": "discord-small-v1",
+        "bundle_size_bytes": 1024,
+    }
+    request.update(overrides)
+    raw = json.dumps(request)
+    return validate_job_request(raw, now=NOW)
+
+
+class FakeUniqueViolation(Exception):
+    sqlstate = "23505"
+
+
+class FakeTransaction:
+    def __init__(self, connection):
+        self.connection = connection
+
+    async def __aenter__(self):
+        self.snapshot = copy.deepcopy(self.connection.rows)
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            self.connection.rows = self.snapshot
+        return False
+
+
+class FakeConnection:
+    def __init__(self):
+        self.rows = {}
+
+    def transaction(self):
+        return FakeTransaction(self)
+
+    async def fetchrow(self, query, *args):
+        if query.lstrip().startswith("INSERT INTO sandbox_broker_jobs"):
+            job_id, tenant, idem, nonce, fingerprint, encoded = args
+            idem_key = (tenant, idem)
+            if idem_key in self.rows:
+                return None
+            if any(row["request_nonce"] == nonce and row["tenant_id"] == tenant
+                   for row in self.rows.values()):
+                raise FakeUniqueViolation()
+            if job_id in self.rows:
+                raise FakeUniqueViolation()
+            record = json.loads(encoded)
+            self.rows[job_id] = {
+                "job_id": job_id, "tenant_id": tenant,
+                "idempotency_key": idem, "request_nonce": nonce,
+                "request_fingerprint": fingerprint, "state": "QUEUED",
+                "revision": 0, "record": record,
+            }
+            return {"record": record}
+        if "WHERE tenant_id = $1 AND idempotency_key = $2" in query:
+            tenant, idem = args
+            for row in self.rows.values():
+                if row["tenant_id"] == tenant and row["idempotency_key"] == idem:
+                    return {"record": row["record"]}
+            return None
+        if "WHERE tenant_id = $1 AND job_id = $2" in query:
+            tenant, job_id = args
+            row = self.rows.get(job_id)
+            if row and row["tenant_id"] == tenant:
+                return {"record": row["record"]}
+            return None
+        raise AssertionError("unexpected fetchrow query")
+
+    async def execute(self, query, *args):
+        state, revision, encoded, tenant, job_id, expected_revision = args
+        row = self.rows.get(job_id)
+        if not row or row["tenant_id"] != tenant or row["revision"] != expected_revision:
+            return "UPDATE 0"
+        record = json.loads(encoded)
+        row.update(state=state, revision=revision, record=record)
+        return "UPDATE 1"
+
+
+class FakeAcquire:
+    def __init__(self, connection):
+        self.connection = connection
+
+    async def __aenter__(self):
+        return self.connection
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakePool:
+    def __init__(self):
+        self.connection = FakeConnection()
+
+    def acquire(self):
+        return FakeAcquire(self.connection)
+
+
+class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.pool = FakePool()
+        self.store = PostgresBrokerStore(self.pool)
+
+    async def test_accepts_and_persists_initial_job_once(self):
+        record, created = await self.store.accept_request(validated_request())
+        self.assertTrue(created)
+        self.assertEqual(record["state"], "QUEUED")
+        self.assertEqual(record["revision"], 0)
+        self.assertEqual(len(self.pool.connection.rows), 1)
+
+    async def test_same_idempotent_request_returns_existing_job(self):
+        request = validated_request()
+        first, created_first = await self.store.accept_request(request)
+        second, created_second = await self.store.accept_request(request)
+        self.assertTrue(created_first)
+        self.assertFalse(created_second)
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.pool.connection.rows), 1)
+
+    async def test_idempotency_key_with_different_payload_is_rejected(self):
+        await self.store.accept_request(validated_request())
+        altered = validated_request(
+            job_id="job-store-2",
+            request_nonce="nonce-store-2",
+            project_digest="d" * 64,
+        )
+        with self.assertRaises(BrokerIdempotencyConflict):
+            await self.store.accept_request(altered)
+        self.assertEqual(len(self.pool.connection.rows), 1)
+
+    async def test_reused_nonce_for_another_job_is_rejected(self):
+        await self.store.accept_request(validated_request())
+        replay = validated_request(job_id="job-store-2", idempotency_key="idem-store-2")
+        with self.assertRaises(BrokerReplayError):
+            await self.store.accept_request(replay)
+        self.assertEqual(len(self.pool.connection.rows), 1)
+
+    async def test_job_id_collision_is_rejected(self):
+        await self.store.accept_request(validated_request())
+        collision = validated_request(
+            tenant_id="tenant-2",
+            idempotency_key="idem-store-2",
+            request_nonce="nonce-store-2",
+        )
+        with self.assertRaises(BrokerReplayError):
+            await self.store.accept_request(collision)
+
+    async def test_transition_uses_revision_and_updates_record(self):
+        await self.store.accept_request(validated_request())
+        updated = await self.store.transition(
+            tenant_id="tenant-1", job_id="job-store-1",
+            next_state="VALIDATING", expected_revision=0,
+        )
+        self.assertEqual((updated["state"], updated["revision"]), ("VALIDATING", 1))
+        stored = await self.store.get_job(tenant_id="tenant-1", job_id="job-store-1")
+        self.assertEqual(stored, updated)
+
+    async def test_stale_transition_is_rejected(self):
+        await self.store.accept_request(validated_request())
+        await self.store.transition(
+            tenant_id="tenant-1", job_id="job-store-1",
+            next_state="VALIDATING", expected_revision=0,
+        )
+        with self.assertRaises(BrokerRevisionConflict):
+            await self.store.transition(
+                tenant_id="tenant-1", job_id="job-store-1",
+                next_state="STARTING", expected_revision=0,
+            )
+
+    async def test_tenant_cannot_read_another_tenants_job(self):
+        await self.store.accept_request(validated_request())
+        with self.assertRaises(BrokerJobNotFound):
+            await self.store.get_job(tenant_id="tenant-2", job_id="job-store-1")
+
+    async def test_invalid_request_is_rejected_before_database_access(self):
+        malformed = validated_request()
+        malformed["request_fingerprint"] = "0" * 64
+        with self.assertRaises(BrokerPersistenceError):
+            await self.store.accept_request(malformed)
+        self.assertEqual(self.pool.connection.rows, {})
+
+
+if __name__ == "__main__":
+    unittest.main()
