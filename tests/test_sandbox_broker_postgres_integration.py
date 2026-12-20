@@ -66,8 +66,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261220_sandbox_broker_jobs.sql"
         ).read_text(encoding="utf-8")
+        worker_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261221_sandbox_broker_worker_procedures.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
+            await connection.execute(worker_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_jobs, sandbox_broker_tenant_scheduler"
             )
