@@ -120,6 +120,7 @@ class PostgresBrokerStore:
         *,
         clock: Callable[[], datetime] | None = None,
         max_active_jobs_per_tenant: int = 3,
+        max_active_jobs_global: int = 1000,
         max_worker_attempts: int = 3,
     ):
         if pool is None or not callable(getattr(pool, "acquire", None)):
@@ -128,11 +129,14 @@ class PostgresBrokerStore:
             raise TypeError("clock must be callable")
         if type(max_active_jobs_per_tenant) is not int or not 1 <= max_active_jobs_per_tenant <= 100:
             raise ValueError("max_active_jobs_per_tenant must be between 1 and 100")
+        if type(max_active_jobs_global) is not int or not 1 <= max_active_jobs_global <= 100000:
+            raise ValueError("max_active_jobs_global must be between 1 and 100000")
         if type(max_worker_attempts) is not int or not 1 <= max_worker_attempts <= 10:
             raise ValueError("max_worker_attempts must be between 1 and 10")
         self._pool = pool
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._max_active_jobs_per_tenant = max_active_jobs_per_tenant
+        self._max_active_jobs_global = max_active_jobs_global
         self._max_worker_attempts = max_worker_attempts
 
     async def accept_request(
@@ -151,8 +155,13 @@ class PostgresBrokerStore:
         try:
             async with self._pool.acquire() as connection:
                 async with connection.transaction():
-                    # Serialize admission per tenant. A hash collision only
-                    # causes harmless extra serialization, never quota bypass.
+                    # All admissions acquire the global lock first, then the
+                    # tenant lock. This fixed order prevents deadlocks and makes
+                    # both global and tenant quotas race-safe across processes.
+                    await connection.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        "sandbox-broker-global-admission",
+                    )
                     await connection.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                         tenant_id,
@@ -172,6 +181,18 @@ class PostgresBrokerStore:
                                 "idempotency key belongs to a different request"
                             )
                         return existing_record, False
+
+                    global_active_count = await connection.fetchval(
+                        """
+                        SELECT count(*) FROM sandbox_broker_jobs
+                        WHERE state = ANY($1::text[])
+                        """,
+                        list(ACTIVE_JOB_STATES),
+                    )
+                    if global_active_count >= self._max_active_jobs_global:
+                        raise BrokerQuotaExceeded(
+                            "broker has reached its global active job limit"
+                        )
 
                     active_count = await connection.fetchval(
                         """
