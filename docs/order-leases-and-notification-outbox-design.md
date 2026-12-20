@@ -88,9 +88,12 @@ Notes:
 ### Claim
 Claim one eligible row in a short transaction using `SELECT ... FOR UPDATE SKIP LOCKED`, or a single `UPDATE ... WHERE ... RETURNING` statement.
 
-Eligibility:
-- a new `WAITING_TZ` order with no lease; or
-- a nonterminal in-progress order whose lease is expired.
+Eligibility must be explicit about worker role:
+- a new `WAITING_TZ` order with no lease may be claimed by the normal order worker;
+- an `IN_PROGRESS` order may be reclaimed only after its lease expires and only under the recovery policy;
+- a `DEPLOYMENT_RECOVERED` order may be claimed by the recovery-verification worker when it has no lease or its prior lease has expired. It must not be claimed by the normal generation/deployment worker.
+
+Use separate claim predicates (or a required worker-role parameter) so a normal worker cannot accidentally process a recovered deployment as a fresh order. The partial recovery index includes `DEPLOYMENT_RECOVERED` for this recovery path.
 
 On claim:
 - set a new `lease_owner`;
@@ -217,6 +220,7 @@ This is a separate acceptance-test family: simulate lease loss while a mocked pr
 15. Integration tests exercise actual PostgreSQL transaction isolation and `SKIP LOCKED`, not only mocked SQL helpers.
 16. Lease loss during an in-flight provider request prevents the old worker from starting any subsequent side effect; recovery reconciles the provider state before retrying.
 17. Every order mutation keeps the SQL `status` column and `payload.status` synchronized.
+18. A `DEPLOYMENT_RECOVERED` row is claimable by the recovery-verification worker but not by the normal order worker.
 
 ## 10. Rollback and operational safety
 
