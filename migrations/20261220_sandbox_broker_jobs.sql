@@ -1357,8 +1357,8 @@ INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
 SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
 ON CONFLICT (tenant_id) DO NOTHING;
 
-       OR p_record->>'issued_at' !~ '^\\d{4}-\\d{2}-\\d{2}T'
-       OR p_record->>'expires_at' !~ '^\\d{4}-\\d{2}-\\d{2}T' THEN
+       OR p_record->>'issued_at' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+       OR p_record->>'expires_at' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN
         RAISE EXCEPTION 'broker job record violates admission policy'
             USING ERRCODE = '22023';
     END IF;
