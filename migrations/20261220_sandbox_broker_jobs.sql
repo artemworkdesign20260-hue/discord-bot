@@ -181,6 +181,49 @@ $roles$;
 -- logins until that boundary and its tests are implemented.
 REVOKE ALL PRIVILEGES ON sandbox_broker_jobs
     FROM sandbox_broker_worker, sandbox_broker_supervisor;
+ 
+-- Trusted database-principal mapping. Only a database administrator may
+-- provision mappings; application roles cannot self-assign a tenant.
+CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_principals (
+    database_role NAME PRIMARY KEY,
+    tenant_id TEXT NOT NULL CHECK (length(tenant_id) BETWEEN 1 AND 128)
+);
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_principals
+    FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
+
+-- Minimal tenant-scoped read API. session_user is the authenticated login
+-- principal; unlike a caller-provided tenant_id or custom GUC, an ordinary
+-- login cannot change it. This function intentionally accepts no tenant ID.
+CREATE OR REPLACE FUNCTION sandbox_broker_get_own_job(p_job_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $tenant_read$
+DECLARE
+    bound_tenant TEXT;
+    job_record JSONB;
+BEGIN
+    SELECT tenant_id INTO bound_tenant
+    FROM public.sandbox_broker_tenant_principals
+    WHERE database_role = session_user;
+
+    IF bound_tenant IS NULL THEN
+        RAISE EXCEPTION 'database principal is not bound to a broker tenant'
+            USING ERRCODE = '42501';
+    END IF;
+
+    SELECT record INTO job_record
+    FROM public.sandbox_broker_jobs
+    WHERE tenant_id = bound_tenant AND job_id = p_job_id;
+
+    RETURN job_record;
+END;
+$tenant_read$;
+REVOKE ALL ON FUNCTION sandbox_broker_get_own_job(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sandbox_broker_get_own_job(TEXT)
+    TO sandbox_broker_worker;
+
 
 CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
 RETURNS trigger
