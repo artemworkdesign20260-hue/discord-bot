@@ -3948,9 +3948,9 @@ def validate_generated_project(
                 ):
                     errors.append(f"У {filename} заборонено десеріалізацію через pickle.")
 
-                env_key = None
-                if node.args and isinstance(node.args[0], ast.Constant):
-                    env_key = node.args[0].value
+                env_key = (
+                    static_string_value(node.args[0]) if node.args else None
+                )
                 is_getenv = (
                     isinstance(function, ast.Attribute)
                     and function.attr == "getenv"
@@ -3993,13 +3993,10 @@ def validate_generated_project(
                     and value.id in environ_aliases
                 )
                 key = node.slice
-                if (
-                    is_os_environ
-                    and isinstance(key, ast.Constant)
-                    and key.value in forbidden_secrets
-                ):
+                env_key = static_string_value(key)
+                if is_os_environ and env_key in forbidden_secrets:
                     errors.append(
-                        f"У {filename} заборонено читати захищену змінну {key.value}."
+                        f"У {filename} заборонено читати захищену змінну {env_key}."
                     )
 
     # Check common third-party imports against requirements.txt. This catches
