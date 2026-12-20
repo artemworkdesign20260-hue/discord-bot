@@ -29,6 +29,27 @@ def make_zip(entries, compression=zipfile.ZIP_STORED):
     return stream.getvalue()
 
 
+def make_zip_with_invalid_utf8_filename():
+    """Build a ZIP with a filename marked UTF-8 but containing invalid bytes."""
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("safe.py", b"payload")
+    bundle = bytearray(stream.getvalue())
+    local_header = bundle.find(b"PK\\x03\\x04")
+    central_header = bundle.find(b"PK\\x01\\x02")
+    local_name_length = struct.unpack_from("<H", bundle, local_header + 26)[0]
+    central_name_length = struct.unpack_from("<H", bundle, central_header + 28)[0]
+    if local_name_length != 7 or central_name_length != 7:
+        raise AssertionError("Unexpected ZIP fixture filename length")
+    local_name_start = local_header + 30
+    central_name_start = central_header + 46
+    bundle[local_name_start] = 0xFF
+    bundle[central_name_start] = 0xFF
+    bundle[local_header + 6] |= 0x08
+    bundle[central_header + 8] |= 0x08
+    return bytes(bundle)
+
+
 def make_zip_with_nul_filename():
     """Build a valid ZIP whose raw filename contains a NUL byte."""
     stream = io.BytesIO()
@@ -90,6 +111,10 @@ class SandboxBundleMetadataTests(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
                     validate_zip_bundle(make_zip([(name, b"x")]))
+
+    def test_rejects_invalid_utf8_filename_as_value_error(self):
+        with self.assertRaisesRegex(ValueError, "not valid UTF-8"):
+            validate_zip_bundle(make_zip_with_invalid_utf8_filename())
 
     def test_rejects_raw_nul_byte_in_filename_before_zipfile_truncates_it(self):
         bundle = make_zip_with_nul_filename()
