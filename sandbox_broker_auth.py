@@ -49,6 +49,7 @@ def verify_signed_job_request(
     raw_envelope: str | bytes,
     *,
     trusted_keys: Mapping[str, bytes],
+    expected_tenant_id: str,
     now=None,
     max_bundle_bytes: int = 20 * 1024 * 1024,
 ) -> dict[str, Any]:
@@ -57,7 +58,8 @@ def verify_signed_job_request(
     The signature covers a protocol-specific context, the selected key ID,
     and canonical JSON for the nested request before its derived fingerprint
     is added. Callers must still enforce durable nonce/idempotency replay
-    protection atomically.
+    protection atomically. The caller must derive expected_tenant_id from
+    its authenticated principal, never from an untrusted request field.
     """
     if type(raw_envelope) not in (str, bytes):
         raise SandboxRequestAuthError("signed envelope must be UTF-8 text or bytes")
@@ -101,6 +103,11 @@ def verify_signed_job_request(
         )
     except (ValueError, TypeError, binascii.Error, InvalidSignature, SandboxJobError) as exc:
         raise SandboxRequestAuthError("request signature verification failed") from exc
+
+    if type(expected_tenant_id) is not str or not SAFE_ID.fullmatch(expected_tenant_id):
+        raise SandboxRequestAuthError("authenticated tenant identity is invalid")
+    if request_payload.get("tenant_id") != expected_tenant_id:
+        raise SandboxRequestAuthError("signed request tenant does not match authenticated tenant")
 
     try:
         return validate_job_request(
