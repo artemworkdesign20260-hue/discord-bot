@@ -96,7 +96,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
             info = archive.infolist()[0]
             self.assertEqual(info.filename, "safe.py")
-            self.assertIn("\\x00", info.orig_filename)
+            self.assertIn("\x00", info.orig_filename)
         with self.assertRaisesRegex(ValueError, "NUL"):
             validate_zip_bundle(bundle)
 
