@@ -52,7 +52,7 @@ def make_zip_with_invalid_utf8_filename():
 
 def make_zip_with_local_unicode_path_extra_field():
     """Build a ZIP with Unicode Path metadata only in the local header."""
-    extra = struct.pack("<HH", 0x7075, 5) + b"\\x01\\x00\\x00\\x00\\x00"
+    extra = struct.pack("<HH", 0x7075, 5) + b"\x01\x00\x00\x00\x00"
     info = zipfile.ZipInfo("safe.py")
     info.extra = extra
     stream = io.BytesIO()
@@ -60,7 +60,7 @@ def make_zip_with_local_unicode_path_extra_field():
         archive.writestr(info, b"payload")
     bundle = bytearray(stream.getvalue())
 
-    central_header = bundle.find(b"PK\\x01\\x02")
+    central_header = bundle.find(b"PK\x01\x02")
     central_name_length = struct.unpack_from("<H", bundle, central_header + 28)[0]
     central_extra_length = struct.unpack_from("<H", bundle, central_header + 30)[0]
     central_extra_start = central_header + 46 + central_name_length
@@ -68,7 +68,7 @@ def make_zip_with_local_unicode_path_extra_field():
     del bundle[central_extra_start:central_extra_end]
     struct.pack_into("<H", bundle, central_header + 30, 0)
 
-    eocd = bundle.find(b"PK\\x05\\x06")
+    eocd = bundle.find(b"PK\x05\x06")
     central_size = struct.unpack_from("<I", bundle, eocd + 12)[0]
     struct.pack_into("<I", bundle, eocd + 12, central_size - central_extra_length)
     return bytes(bundle)
