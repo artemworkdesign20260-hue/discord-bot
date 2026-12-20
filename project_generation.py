@@ -273,6 +273,7 @@ def _parse_technical_plan(content):
         raise ValueError("Некоректний розділ технічного плану Groq: acceptance_test_cases.")
     test_cases = []
     seen_ids = set()
+    seen_criteria = set()
     required_fields = (
         "criterion_id", "criterion", "testability", "setup", "action",
         "expected_effect", "expected_response", "negative_case",
@@ -292,13 +293,22 @@ def _parse_technical_plan(content):
         criterion_id = case["criterion_id"].strip()
         criterion = case["criterion"].strip()
         testability = case["testability"].strip()
+        if (
+            len(criterion_id) > 32
+            or not criterion_id.startswith("AC-")
+            or not criterion_id[3:].isdigit()
+        ):
+            raise ValueError("criterion_id має відповідати формату AC-01.")
         if criterion_id in seen_ids:
             raise ValueError("Повторюваний criterion_id у acceptance_test_cases.")
         if criterion not in criteria:
             raise ValueError("Тестовий сценарій посилається на невідомий критерій приймання.")
+        if criterion in seen_criteria:
+            raise ValueError("Критерій приймання має лише один тестовий сценарій.")
         if testability not in allowed_testability:
             raise ValueError("Невідомий статус testability у acceptance_test_cases.")
         seen_ids.add(criterion_id)
+        seen_criteria.add(criterion)
         test_cases.append({
             "criterion_id": criterion_id,
             "criterion": criterion,
@@ -309,6 +319,8 @@ def _parse_technical_plan(content):
             "expected_response": case["expected_response"].strip(),
             "negative_case": case["negative_case"].strip(),
         })
+    if test_cases and seen_criteria != criteria:
+        raise ValueError("Не кожен критерій приймання має структурований тестовий сценарій.")
     normalized["acceptance_test_cases"] = test_cases
     serialized = json.dumps(normalized, ensure_ascii=False, indent=2)
     return serialized
@@ -328,8 +340,8 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         "до 10 пунктів кожен) та acceptance_test_cases (масив до 10 об'єктів). "
         "Кожен тестовий об'єкт має містити рівно поля: criterion_id, criterion, "
         "testability, setup, action, expected_effect, expected_response, negative_case. "
-        "criterion_id — унікальний стабільний ID; criterion має дослівно відповідати "
-        "одному acceptance_criteria; testability — AUTOMATED, MANUAL_REQUIRED або "
+        "criterion_id — унікальний ID формату AC-01; для кожного acceptance_criteria "
+        "створи рівно один об'єкт із дослівним criterion; testability — AUTOMATED, MANUAL_REQUIRED або "
         "NOT_TESTABLE. Не заявляй, що тест виконано: це лише специфікація майбутньої "
         "перевірки. Без Markdown і без коду.\n\n"
         f"BOT2: {bool(bot2)}\nТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
