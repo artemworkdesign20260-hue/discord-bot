@@ -202,6 +202,25 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(row["lease_token_hash"], claim["lease_token"])
         self.assertEqual(row["attempt_count"], 1)
 
+    async def test_concurrent_workers_claim_distinct_jobs(self):
+        await self.store.accept_request(validated_request())
+        await self.store.accept_request(validated_request(
+            job_id="integration-job-2",
+            idempotency_key="integration-idem-2",
+            request_nonce="integration-nonce-2",
+        ))
+        first, second = await asyncio.gather(
+            self.store.claim_next(worker_id="worker-one"),
+            self.store.claim_next(worker_id="worker-two"),
+        )
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertNotEqual(first["record"]["job_id"], second["record"]["job_id"])
+        self.assertEqual(
+            {first["record"]["job_id"], second["record"]["job_id"]},
+            {"integration-job-1", "integration-job-2"},
+        )
+
     async def test_expired_worker_lease_can_be_reclaimed_and_old_worker_fenced(self):
         await self.store.accept_request(validated_request())
         first = await self.store.claim_next(worker_id="worker-old", lease_seconds=60)
