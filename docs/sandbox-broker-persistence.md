@@ -219,8 +219,10 @@ tests verify token hashing, one-time token return, protocol-matched revisions,
 cleanup handoff validation, malformed responses, and lease-loss handling. The
 older `PostgresBrokerStore` methods still contain direct SQL and have not
 been replaced or wired to the new worker client. The new tenant cancellation
-procedure is also not yet wired to a tenant API client. Supervisor
-finalization and provider-evidence verification remain missing. The
+procedure is exposed through `PostgresBrokerTenantClient` in
+`sandbox_broker_tenant.py`; its pool must authenticate as a database login
+mapped to one tenant, and the method accepts no caller-supplied tenant ID.
+Supervisor finalization and provider-evidence verification remain missing. The
 restricted-role workflow is therefore not yet a deployable end-to-end
 service configuration. The current migration is a security design/test boundary, not a
 deployable end-to-end service configuration. Table owners and database
