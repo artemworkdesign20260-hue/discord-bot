@@ -317,6 +317,14 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(created)
         self.assertEqual(record["state"], "QUEUED")
 
+    def test_maximum_job_runtime_configuration_is_bounded(self):
+        for invalid in (59, 86401, True, 1.5, "3600"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    PostgresBrokerStore(self.pool, max_job_runtime_seconds=invalid)
+        store = PostgresBrokerStore(self.pool, max_job_runtime_seconds=60)
+        self.assertEqual(store._max_job_runtime_seconds, 60)
+
     async def test_invalid_request_is_rejected_before_database_access(self):
         malformed = validated_request()
         malformed["request_fingerprint"] = "0" * 64
