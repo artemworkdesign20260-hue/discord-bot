@@ -933,6 +933,25 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                     errors,
                 )
 
+    def test_rejects_protected_environment_reads_through_import_aliases(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "import os as operating_system\n"
+            "from os import environ as env_map\n"
+            "mapping = operating_system.environ\n"
+            'first = mapping["GEMINI_API_KEY"]\n'
+            'second = env_map.get("GROQ_API_KEY")\n'
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(
+            any("GEMINI_API_KEY" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("GROQ_API_KEY" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+
     def test_rejects_protected_environment_reads_through_getter_aliases(self):
         files = self.valid_files()
         files["helpers.py"] = (
