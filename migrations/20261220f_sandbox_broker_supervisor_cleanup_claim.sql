@@ -94,6 +94,27 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
+    -- If the supervisor crashed during the final permitted attempt,
+    -- quarantine the job once its lease expires instead of leaving it
+    -- silently ineligible for another claim.
+    UPDATE public.sandbox_broker_jobs
+    SET cleanup_manual_review_required = TRUE,
+        cleanup_lease_owner = NULL,
+        cleanup_lease_token_hash = NULL,
+        cleanup_lease_expires_at = NULL,
+        cleanup_last_error_code = COALESCE(
+            cleanup_last_error_code, 'ATTEMPTS_EXHAUSTED'
+        ),
+        cleanup_revision = cleanup_revision + 1,
+        updated_at = now()
+    WHERE state = 'CLEANUP_PENDING'
+      AND cleanup_attempt_count >= cleanup_attempt_limit
+      AND cleanup_manual_review_required = FALSE
+      AND (
+          cleanup_lease_expires_at IS NULL
+          OR cleanup_lease_expires_at <= now()
+      );
+
     SELECT job_id
     INTO selected_job
     FROM public.sandbox_broker_jobs
