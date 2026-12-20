@@ -129,7 +129,7 @@ class FakePool:
 class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.pool = FakePool()
-        self.store = PostgresBrokerStore(self.pool)
+        self.store = PostgresBrokerStore(self.pool, clock=lambda: NOW)
 
     async def test_accepts_and_persists_initial_job_once(self):
         record, created = await self.store.accept_request(validated_request())
@@ -213,6 +213,29 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
         self.pool.connection.rows["job-store-1"]["record"]["state"] = "MAGIC_PASS"
         with self.assertRaises(BrokerPersistenceError):
             await self.store.get_job(tenant_id="tenant-1", job_id="job-store-1")
+
+    async def test_expired_request_is_rejected_at_persistence_boundary(self):
+        earlier = datetime(2026, 12, 20, 11, 59, tzinfo=timezone.utc)
+        request = {
+            "schema_version": 1,
+            "job_id": "job-expired",
+            "tenant_id": "tenant-1",
+            "idempotency_key": "idem-expired",
+            "request_nonce": "nonce-expired",
+            "issued_at": "2026-12-20T11:58:30Z",
+            "expires_at": "2026-12-20T11:59:30Z",
+            "project_digest": "a" * 64,
+            "criteria_digest": "b" * 64,
+            "harness_version": "harness-1",
+            "harness_digest": "c" * 64,
+            "dsl_version": "1",
+            "resource_profile_version": "discord-small-v1",
+            "bundle_size_bytes": 1024,
+        }
+        stale = validate_job_request(json.dumps(request), now=earlier)
+        with self.assertRaises(BrokerPersistenceError):
+            await self.store.accept_request(stale)
+        self.assertEqual(self.pool.connection.rows, {})
 
     async def test_invalid_request_is_rejected_before_database_access(self):
         malformed = validated_request()
