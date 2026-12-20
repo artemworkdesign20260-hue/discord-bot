@@ -273,9 +273,12 @@ BEGIN
             USING ERRCODE = '42501';
     END IF;
 
-    IF p_record IS NULL
-       OR jsonb_typeof(p_record) <> 'object'
-       OR (SELECT count(*) FROM jsonb_object_keys(p_record)) <> 17
+    IF p_record IS NULL OR jsonb_typeof(p_record) <> 'object' THEN
+        RAISE EXCEPTION 'broker job record must be a JSON object'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF (SELECT count(*) FROM jsonb_object_keys(p_record)) <> 17
        OR NOT (p_record ?& ARRAY[
            'schema_version', 'job_id', 'tenant_id', 'idempotency_key',
            'request_nonce', 'issued_at', 'expires_at', 'project_digest',
