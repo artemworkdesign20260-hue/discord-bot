@@ -82,11 +82,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261220c_sandbox_broker_tenant_cancel.sql"
         ).read_text(encoding="utf-8")
+        worker_read_validation_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261220d_sandbox_broker_worker_read_validation.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
             await connection.execute(transition_migration)
             await connection.execute(cancel_migration)
+            await connection.execute(worker_read_validation_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_jobs, sandbox_broker_tenant_scheduler"
             )
@@ -1812,6 +1818,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "tenant-a",
             )
         self.assertEqual(scheduler_rows, 1)
+
+
+    async def test_worker_read_procedure_rejects_malformed_job_ids(self):
+        import asyncpg
+
+        async with self.pool.acquire() as connection:
+            for invalid_job_id in ("", "bad id", "../tenant-b/job", "x" * 129):
+                with self.subTest(job_id=invalid_job_id):
+                    with self.assertRaises(asyncpg.PostgresError) as raised:
+                        await connection.fetchval(
+                            "SELECT public.sandbox_broker_get_own_job($1)",
+                            invalid_job_id,
+                        )
+                    self.assertEqual(raised.exception.sqlstate, "22023")
 
 
 if __name__ == "__main__":
