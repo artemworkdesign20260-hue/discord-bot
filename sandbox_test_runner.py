@@ -53,10 +53,11 @@ def _preflight_case(case: dict[str, Any]) -> None:
             key = (args["guild_id"], args["user_id"])
             if args["guild_id"] not in guilds or key not in members:
                 raise TestDSLExecutionError("interaction references an unknown guild or member")
-            if active_interaction is not None and not invoked:
-                raise TestDSLExecutionError("previous interaction was never invoked")
+            if active_interaction is not None and (not invoked or active_assertion_count == 0):
+                raise TestDSLExecutionError("previous interaction was not fully asserted")
             active_interaction = (args["guild_id"], args["user_id"], args["command_name"])
             invoked = False
+            active_assertion_count = 0
         elif op == "command.invoke":
             if active_interaction is None or invoked:
                 raise TestDSLExecutionError("command invocation has no unique active interaction")
@@ -68,7 +69,7 @@ def _preflight_case(case: dict[str, Any]) -> None:
                 raise TestDSLExecutionError("assertion must follow command invocation")
             active_assertion_count += 1
 
-    if not invoked or assertion_count == 0:
+    if not invoked or active_assertion_count == 0:
         raise TestDSLExecutionError("case must invoke a command and assert its outcome")
 
 
