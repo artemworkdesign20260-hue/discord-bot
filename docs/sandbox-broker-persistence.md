@@ -95,7 +95,7 @@ persistence.
 - provision a separate broker service and dedicated PostgreSQL database;
 - provision and rotate signing keys through a secret manager;
 - atomically enforce tenant authorization at the authenticated API boundary;
-- add fair tenant scheduling/weighted worker selection, lease renewal
+- add weighted service classes or explicit tenant priorities only if product policy requires them; current baseline is round-robin by least-recently-served tenant.
   supervision, cancellation deadlines/escalation, and a crash-recovery policy
   for jobs whose external side effects may have completed before a worker died;
   current leases provide fencing and reclaim, not exactly-once execution;
