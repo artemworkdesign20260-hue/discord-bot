@@ -291,6 +291,8 @@ def _parse_technical_plan(content):
         normalized[field] = [item.strip() for item in values]
 
     acceptance_criteria = normalized["acceptance_criteria"]
+    if not acceptance_criteria:
+        raise ValueError("Технічний план Groq має містити хоча б один критерій приймання.")
     if len(set(acceptance_criteria)) != len(acceptance_criteria):
         raise ValueError("Повторюваний критерій приймання у технічному плані Groq.")
 
@@ -368,8 +370,8 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         "безпеки, послідовність реалізації та перевірні критерії приймання. "
         "Не вигадуй непроханих інтеграцій. Поверни ТІЛЬКИ JSON з полями: "
         "summary (рядок), features, commands, data_and_state, integrations, "
-        "constraints, implementation_steps, acceptance_criteria (масиви рядків, "
-        "до 10 пунктів кожен) та acceptance_test_cases (масив до 10 об'єктів). "
+        "constraints, implementation_steps, acceptance_criteria (непорожній масив "
+        "із 1–10 рядків) та acceptance_test_cases (масив до 10 об'єктів). "
         "Кожен тестовий об'єкт має містити рівно поля: criterion_id, criterion, "
         "testability, setup, action, expected_effect, expected_response, negative_case. "
         "criterion_id — унікальний ID формату AC-01; для кожного acceptance_criteria "
