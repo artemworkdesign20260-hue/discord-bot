@@ -912,6 +912,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
         self.assertTrue(any("GITHUB_TOKEN" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_groq_key_assembled_from_string_fragments(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            'API_KEY = "gsk_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("конкатенацію рядків" in error and "helpers.py" in error for error in errors))
+
     def test_rejects_hardcoded_groq_key_pattern(self):
         files = self.valid_files()
         files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
