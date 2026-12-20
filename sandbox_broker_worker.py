@@ -71,9 +71,9 @@ class PostgresBrokerWorkerClient:
         if (
             type(payload["cancel_requested"]) is not bool
             or type(payload["attempt_count"]) is not int
-            or payload["attempt_count"] < 1
-            or payload["lease_expires_at"] is None
-            or payload["lease_deadline_at"] is None
+            or not 1 <= payload["attempt_count"] <= 3
+            or type(payload["lease_expires_at"]) is not str
+            or type(payload["lease_deadline_at"]) is not str
         ):
             raise BrokerPersistenceError("worker claim response values are invalid")
 
@@ -123,9 +123,13 @@ class PostgresBrokerWorkerClient:
             label="worker heartbeat",
         )
         if (
-            payload["lease_expires_at"] is None
-            or payload["lease_deadline_at"] is None
+            or type(payload["lease_expires_at"]) is not str
+            or type(payload["lease_deadline_at"]) is not str
             or type(payload["cancel_requested"]) is not bool
+            or (
+                payload["cancellation_deadline_at"] is not None
+                and type(payload["cancellation_deadline_at"]) is not str
+            )
         ):
             raise BrokerPersistenceError("worker heartbeat response values are invalid")
         return payload
