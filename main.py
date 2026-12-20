@@ -927,7 +927,7 @@ async def release_orphaned_generated_discord_tokens() -> int:
             DELETE FROM grox_discord_token_reservations AS reservations
             USING grox_orders AS orders
             WHERE reservations.order_id = orders.order_id
-              AND orders.status IN ('INTERRUPTED', 'ERROR')
+              AND orders.status = 'ERROR'
               AND COALESCE(orders.payload->>'render_service_name', '') = ''
               AND COALESCE(orders.payload->>'render_service_id', '') = ''
             """
