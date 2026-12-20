@@ -99,6 +99,7 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             {"after_updated_at": None, "after_job_id": "cleanup-job"},
             {"after_updated_at": "2026-12-20T12:00:00Z", "after_job_id": None},
             {"after_updated_at": "2026-12-20T12:00:00", "after_job_id": "cleanup-job"},
+            {"after_updated_at": "2026-12-20T14:00:00+02:00", "after_job_id": "cleanup-job"},
             {"after_updated_at": "not-a-time", "after_job_id": "cleanup-job"},
             {"after_updated_at": "2026-12-20T12:00:00Z", "after_job_id": "../other"},
         ]
@@ -127,6 +128,7 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             cleanup_item(revision=-1),
             cleanup_item(updated_at="not-a-time"),
             cleanup_item(updated_at="2026-12-20T12:00:00"),
+            cleanup_item(updated_at="2026-12-20T14:00:00+02:00"),
             cleanup_item(extra="untrusted"),
         ]
         for item in bad_items:

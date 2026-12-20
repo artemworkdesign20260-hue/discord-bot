@@ -9,6 +9,10 @@ or claim that provider cleanup has been independently verified.
 
 The current implementation moves claimed jobs into nonterminal
 `CLEANUP_PENDING`, retains their quota, and records an outcome candidate.
+The read-only supervisor queue client validates each returned timestamp as UTC
+and rejects non-UTC cursor or row timestamps rather than silently normalizing
+them. This protects deterministic ordering and cursor handling; it does not add
+supervisor leases or provider cleanup execution.
 This is only a partial safety boundary. There is still no production provider
 adapter, durable provider-resource evidence path, or supervisor finalization
 procedure, so this document is both a design and an implementation-status
