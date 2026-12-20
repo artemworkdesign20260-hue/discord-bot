@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from sandbox_broker_postgres import (
     BrokerIdempotencyConflict,
     BrokerJobNotFound,
+    BrokerLeaseLost,
     BrokerPersistenceError,
     BrokerQuotaExceeded,
     BrokerReplayError,
