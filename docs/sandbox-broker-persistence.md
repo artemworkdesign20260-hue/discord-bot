@@ -11,7 +11,8 @@
   tenant-scoped idempotency key in one PostgreSQL transaction.
 - `sandbox_broker_service.py` composes signature verification and durable
   acceptance. It requires an authenticated tenant identity from the caller,
-  checks that the signed payload names that same tenant, then persists it.
+  checks that the signing key is registered to that tenant and that the signed
+  payload names that same tenant, then persists it.
 - `migrations/20261220_sandbox_broker_jobs.sql` defines the required table,
   uniqueness constraints, and record/column consistency checks.
 
@@ -39,7 +40,10 @@ This code is not connected to the live Grox request path. It does not create a
 connection pool, select credentials, run migrations, or modify any Neon
 database. The service helper is not an HTTP server or authentication provider;
 a future API must authenticate the caller before passing the tenant identity
-to it. The caller must not derive this identity from an untrusted JSON field. The SQL file must be reviewed and applied manually to a dedicated
+to it. The caller must not derive this identity from an untrusted JSON field. The
+trusted key registry must also be provisioned from a protected source and map
+each active key ID to exactly one tenant. Key registration, revocation, and
+rotation are not yet implemented; no key registry is currently provisioned. The SQL file must be reviewed and applied manually to a dedicated
 broker database only after explicit approval. Do not apply it to Grox's
 production database as part of this PR.
 
