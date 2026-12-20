@@ -44,6 +44,11 @@ verified observation. Workers must not be able to turn a boolean assertion
 into cleanup proof.
 
 The pure `sandbox_provider_cleanup.py` module defines and tests this contract.
+Each provider operation (`terminate` and `get_status`) has its own bounded timeout
+(default 30 seconds, configurable up to 300 seconds). A timeout is treated as an
+unconfirmed provider error; the status lookup is not attempted after a termination
+timeout. This bounds one cleanup attempt but does not replace durable retry and
+reconciliation scheduling.
 It is not currently connected to `PostgresBrokerStore`; therefore it does not
 change terminal-state transitions or quota accounting. The existing worker
 attestation limitation remains. Do not deploy the broker or claim independent

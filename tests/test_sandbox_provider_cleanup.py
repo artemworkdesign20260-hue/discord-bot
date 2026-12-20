@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from datetime import datetime, timezone
 
@@ -113,6 +114,44 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.confirmed)
         self.assertEqual(result.reason, "provider_error")
         self.assertEqual(adapter.status_calls, [])
+
+    async def test_provider_termination_timeout_fails_closed(self):
+        class HangingProvider(FakeProvider):
+            async def terminate(self, resource):
+                self.terminate_calls.append(resource)
+                await asyncio.sleep(0.1)
+
+        adapter = HangingProvider(observation(CleanupStatus.TERMINATED))
+        result = await request_and_verify_cleanup(
+            adapter, RESOURCE, now=NOW, provider_call_timeout_seconds=0.01
+        )
+        self.assertFalse(result.confirmed)
+        self.assertEqual(result.reason, "provider_error")
+        self.assertEqual(adapter.status_calls, [])
+
+    async def test_provider_status_timeout_fails_closed(self):
+        class HangingProvider(FakeProvider):
+            async def get_status(self, resource):
+                self.status_calls.append(resource)
+                await asyncio.sleep(0.1)
+
+        adapter = HangingProvider()
+        result = await request_and_verify_cleanup(
+            adapter, RESOURCE, now=NOW, provider_call_timeout_seconds=0.01
+        )
+        self.assertFalse(result.confirmed)
+        self.assertEqual(result.reason, "provider_error")
+
+    async def test_invalid_provider_timeout_is_rejected(self):
+        adapter = FakeProvider(observation(CleanupStatus.TERMINATED))
+        for timeout in (0, -1, 301, True, None, "1"):
+            with self.subTest(timeout=timeout):
+                with self.assertRaises(ValueError):
+                    await request_and_verify_cleanup(
+                        adapter, RESOURCE, now=NOW,
+                        provider_call_timeout_seconds=timeout,
+                    )
+        self.assertEqual(adapter.terminate_calls, [])
 
     async def test_invalid_freshness_policy_is_rejected(self):
         with self.assertRaises(ValueError):
