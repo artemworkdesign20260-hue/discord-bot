@@ -6,10 +6,23 @@ import unittest
 
 
 class FakeHTTPException(Exception):
-    def __init__(self, status, message="rate limit"):
+    def __init__(self, status, message="rate limit", retry_after="0"):
         super().__init__(message)
         self.status = status
-        self.response = SimpleNamespace(headers={"Retry-After": "0"})
+        self.response = SimpleNamespace(headers={"Retry-After": retry_after})
+
+
+class FakeClientError(Exception):
+    pass
+
+
+class FakeAsyncio:
+    CancelledError = asyncio.CancelledError
+    TimeoutError = asyncio.TimeoutError
+
+    @staticmethod
+    async def sleep(_delay):
+        return None
 
 
 def load_retry_function():
@@ -21,10 +34,16 @@ def load_retry_function():
         and node.name == "retry_discord_request"
     )
     module = ast.Module(body=[function], type_ignores=[])
+    def retry_delay(error, attempt):
+        if "1015" in str(error):
+            return 1800, "Cloudflare test"
+        return int(float(error.response.headers["Retry-After"])), "test retry"
+
     namespace = {
-        "asyncio": asyncio,
+        "asyncio": FakeAsyncio,
+        "aiohttp": SimpleNamespace(ClientError=FakeClientError),
         "discord": SimpleNamespace(HTTPException=FakeHTTPException),
-        "discord_retry_delay": lambda error, attempt: (0, "test retry"),
+        "discord_retry_delay": retry_delay,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["retry_discord_request"]
@@ -98,6 +117,65 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, "sent")
         self.assertEqual(attempts, ["g2001c", "g2001c"])
+
+
+    async def test_retries_ambiguous_network_failure_with_same_nonce(self):
+        retry = load_retry_function()
+        attempts = []
+
+        async def send(*args, **kwargs):
+            attempts.append(kwargs["nonce"])
+            if len(attempts) == 1:
+                raise FakeClientError("connection reset after request")
+            return "sent"
+
+        result = await retry(send, "completion", nonce="g2001c")
+
+        self.assertEqual(result, "sent")
+        self.assertEqual(attempts, ["g2001c", "g2001c"])
+
+    async def test_retries_server_error_only_for_nonce_protected_send(self):
+        retry = load_retry_function()
+        attempts = []
+
+        async def send(*args, **kwargs):
+            attempts.append(kwargs.get("nonce"))
+            if len(attempts) == 1:
+                raise FakeHTTPException(502, "bad gateway")
+            return "sent"
+
+        result = await retry(send, "completion", nonce="g2001c")
+
+        self.assertEqual(result, "sent")
+        self.assertEqual(attempts, ["g2001c", "g2001c"])
+
+    async def test_does_not_reuse_nonce_after_long_rate_limit_delay(self):
+        retry = load_retry_function()
+        attempts = 0
+
+        async def send(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            raise FakeHTTPException(429, retry_after="300")
+
+        with self.assertRaises(FakeHTTPException):
+            await retry(send, "completion", nonce="g2001c")
+
+        self.assertEqual(attempts, 1)
+
+    async def test_does_not_retry_ambiguous_network_failure_without_nonce(self):
+        retry = load_retry_function()
+        attempts = 0
+
+        async def send():
+            nonlocal attempts
+            attempts += 1
+            raise FakeClientError("connection reset")
+
+        with self.assertRaises(FakeClientError):
+            await retry(send)
+
+        self.assertEqual(attempts, 1)
 
 
     async def test_progress_notification_failure_does_not_abort_workflow(self):
