@@ -4700,16 +4700,17 @@ def validate_generated_project(
                     for handler in ready_handlers_for_sync
                     for node in ast.walk(handler)
                 )
+                # Discord event handlers must be registered at module scope
+                # on the actual bot/client object, not nested or decorated on
+                # an unrelated object that merely has an .event attribute.
                 guild_join_handlers = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in discord_tree.body
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_guild_join"
                 ]
                 guild_join_registered = any(
-                    isinstance(decorator, ast.Attribute)
-                    and decorator.attr == "event"
+                    is_registered_discord_event(handler)
                     for handler in guild_join_handlers
-                    for decorator in handler.decorator_list
                 )
                 guild_join_syncs = any(
                     isinstance(node, ast.Await)
@@ -5132,6 +5133,56 @@ def validate_generated_project(
                         "Не виконано вимоги каркаса запуску: "
                         + "; ".join(missing_runtime_checks)
                     )
+
+    # Guild-scoped slash commands must also be registered when Discord adds
+    # the bot to a new server after startup. Otherwise the process can be healthy
+    # while the newly joined server has no application commands until a restart.
+    if require_discord and main_code and discord_tree is not None:
+        guild_join_handlers = []
+        for candidate in ast.walk(discord_tree):
+            if not isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if candidate.name != "on_guild_join":
+                continue
+            has_bot_event_decorator = any(
+                (
+                    isinstance(decorator, ast.Attribute)
+                    and decorator.attr == "event"
+                    and isinstance(decorator.value, ast.Name)
+                    and decorator.value.id in bot_variable_names
+                )
+                or (
+                    isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Attribute)
+                    and decorator.func.attr == "event"
+                    and isinstance(decorator.func.value, ast.Name)
+                    and decorator.func.value.id in bot_variable_names
+                )
+                for decorator in candidate.decorator_list
+            )
+            if has_bot_event_decorator:
+                guild_join_handlers.append(candidate)
+
+        registers_joined_guild = any(
+            isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "sync_guild_commands"
+            and bool(handler.args.args)
+            and any(
+                isinstance(argument, ast.Name)
+                and argument.id == handler.args.args[0].arg
+                for argument in node.value.args
+            )
+            for handler in guild_join_handlers
+            for node in ast.walk(handler)
+        )
+        if not registers_joined_guild:
+            errors.append(
+                "Discord-проєкт має реєструвати slash-команди для нових серверів: "
+                "додай @bot.event async def on_guild_join(guild) з "
+                "await sync_guild_commands(guild)."
+            )
 
     # AI chat history is mutable shared state. Require a bounded async lock
     # around generation whenever a bot keeps per-conversation chat history.
