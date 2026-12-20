@@ -19,6 +19,34 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_review_response("Looks good to me.")
 
+    def test_rejects_missing_issues_field(self):
+        with self.assertRaisesRegex(ValueError, "рівно поля"):
+            parse_review_response('{"approved": true}')
+
+    def test_rejects_unexpected_review_fields(self):
+        with self.assertRaisesRegex(ValueError, "рівно поля"):
+            parse_review_response(
+                '{"approved": true, "issues": [], "confidence": 1.0}'
+            )
+
+    def test_rejects_duplicate_approval_field(self):
+        with self.assertRaisesRegex(ValueError, "повторив JSON-поле"):
+            parse_review_response(
+                '{"approved": false, "approved": true, "issues": []}'
+            )
+
+    def test_rejects_json_embedded_in_unrequested_prose(self):
+        with self.assertRaisesRegex(ValueError, "текст поза"):
+            parse_review_response(
+                'Review result: {"approved": true, "issues": []}'
+            )
+
+    def test_rejects_malformed_fenced_json_block(self):
+        with self.assertRaisesRegex(ValueError, "некоректний JSON"):
+            parse_review_response(
+                '```json\n{"approved": true, "issues": []}\nextra\n```'
+            )
+
     def test_rejects_missing_approval_flag(self):
         with self.assertRaises(ValueError):
             parse_review_response('{"issues": []}')
@@ -55,6 +83,33 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(result["approved"])
         self.assertIn("/ping works", prompts[0])
+
+    async def test_reviewer_must_trace_behavior_not_command_names(self):
+        prompts = []
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return {"content": '{"approved": true, "issues": []}'}
+
+        await review_generated_project(
+            client_task="Create a moderation bot with /ban.",
+            files={"main.py": "import discord\\n"},
+            bot2=False,
+            special_requirements="",
+            technical_plan=(
+                '{"summary":"Moderation bot",'
+                '"commands":["/ban"],'
+                '"acceptance_criteria":["/ban checks permissions and bans the target"]}'
+            ),
+            groq_request=fake_groq,
+        )
+
+        self.assertIn("кожним критерієм приймання", prompts[0])
+        self.assertIn("перевірки дозволів", prompts[0])
+        self.assertIn("фактичну дію", prompts[0])
+        self.assertIn("Не вважай саму назву slash-команди", prompts[0])
+        self.assertIn("критерій, символ/команду й причину", prompts[0])
+        self.assertIn("/ban checks permissions and bans the target", prompts[0])
 
 
     async def test_chunk_review_receives_whole_file_structure_map(self):
@@ -159,6 +214,28 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
                 special_requirements="",
                 groq_request=fake_groq,
             )
+
+
+    async def test_malformed_later_chunk_cannot_follow_earlier_approval(self):
+        calls = 0
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"content": '{"approved": true, "issues": []}'}
+            return {"content": "Approved, no issues found."}
+
+        source = "value = 1\\n" * 900
+        with self.assertRaisesRegex(ValueError, "текст поза"):
+            await review_generated_project(
+                client_task="Create a Discord bot.",
+                files={"main.py": source},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+        self.assertGreaterEqual(calls, 2)
 
 
 if __name__ == "__main__":
