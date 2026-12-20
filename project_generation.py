@@ -242,18 +242,41 @@ def _parse_technical_plan(content):
     candidate = content.strip()
     if candidate.startswith("```"):
         lines = candidate.splitlines()
-        lines = lines[1:] if lines else []
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        candidate = "\n".join(lines).strip()
-    if not candidate.startswith("{"):
-        start, end = candidate.find("{"), candidate.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError("Технічний план Groq не є JSON.")
-        candidate = candidate[start:end + 1]
-    data = json.loads(candidate)
+        if len(lines) < 3 or lines[-1].strip() != "```":
+            raise ValueError("Некоректна огорожа JSON технічного плану Groq.")
+        if lines[0].strip() not in ("```", "```json"):
+            raise ValueError("Технічний план Groq має бути JSON або fenced JSON.")
+        candidate = "\n".join(lines[1:-1]).strip()
+    if not candidate.startswith("{") or not candidate.endswith("}"):
+        raise ValueError("Технічний план Groq має бути чистим JSON без стороннього тексту.")
+
+    def reject_duplicate_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Повторюваний ключ JSON технічного плану: {key}.")
+            result[key] = value
+        return result
+
+    try:
+        data = json.loads(candidate, object_pairs_hook=reject_duplicate_keys)
+    except json.JSONDecodeError as error:
+        raise ValueError("Технічний план Groq містить некоректний JSON.") from error
     if not isinstance(data, dict):
         raise ValueError("Технічний план Groq має бути JSON-об'єктом.")
+
+    allowed_fields = {
+        "summary", "features", "commands", "data_and_state", "integrations",
+        "constraints", "implementation_steps", "acceptance_criteria",
+        "acceptance_test_cases",
+    }
+    unknown_fields = set(data) - allowed_fields
+    if unknown_fields:
+        raise ValueError(
+            "Невідомі поля технічного плану Groq: "
+            + ", ".join(sorted(unknown_fields))
+        )
+
     summary = data.get("summary")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 1200:
         raise ValueError("Технічний план Groq має містити короткий summary.")
@@ -267,7 +290,6 @@ def _parse_technical_plan(content):
             raise ValueError(f"Некоректний пункт технічного плану Groq: {field}.")
         normalized[field] = [item.strip() for item in values]
 
-    # Optional for older plans; strict when present.
     has_structured_cases = "acceptance_test_cases" in data
     raw_cases = data.get("acceptance_test_cases", [])
     if not isinstance(raw_cases, list) or len(raw_cases) > 10:
@@ -324,6 +346,8 @@ def _parse_technical_plan(content):
         raise ValueError("Не кожен критерій приймання має структурований тестовий сценарій.")
     normalized["acceptance_test_cases"] = test_cases
     serialized = json.dumps(normalized, ensure_ascii=False, indent=2)
+    if len(serialized) > 7000:
+        raise ValueError("Технічний план Groq перевищує безпечний розмір (7000 символів).")
     return serialized
 
 
