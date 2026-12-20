@@ -519,8 +519,6 @@ INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
 SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
 ON CONFLICT (tenant_id) DO NOTHING;
 
-       OR supplied_idempotency_key !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
-
 
 CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
 RETURNS trigger
