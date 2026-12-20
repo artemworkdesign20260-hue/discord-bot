@@ -77,6 +77,25 @@ def _references_thread(node: ast.AST, thread_variables: set[str]) -> bool:
     )
 
 
+def _references_message(node: ast.AST, message_variables: set[str]) -> bool:
+    """Recognize common Discord message receivers for moderation operations."""
+    return any(
+        (
+            isinstance(child, ast.Name)
+            and (
+                child.id in message_variables
+                or "message" in child.id.casefold()
+                or child.id.casefold() in {"msg", "msg_obj"}
+            )
+        )
+        or (
+            isinstance(child, ast.Attribute)
+            and child.attr.casefold() in {"message", "messages"}
+        )
+        for child in ast.walk(node)
+    )
+
+
 def infer_invite_permissions(files: dict[str, str]) -> int:
     """Return baseline messaging rights plus only permissions evidenced by code."""
     source = files.get("main.py", "")
@@ -131,6 +150,50 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
                 ):
                     thread_variables.add(argument.arg)
 
+    message_variables: set[str] = set()
+    for assignment in ast.walk(tree):
+        if not isinstance(assignment, (ast.Assign, ast.AnnAssign)):
+            continue
+        value = assignment.value
+        if isinstance(value, ast.Await):
+            value = value.value
+        is_message_factory = (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and value.func.attr in {"fetch_message", "get_partial_message", "fetch_partial_message"}
+        )
+        annotation = getattr(assignment, "annotation", None)
+        is_message_annotation = annotation is not None and any(
+            isinstance(child, ast.Attribute) and child.attr == "Message"
+            or isinstance(child, ast.Name) and child.id == "Message"
+            for child in ast.walk(annotation)
+        )
+        if is_message_factory or is_message_annotation:
+            targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+            message_variables.update(
+                target.id for target in targets if isinstance(target, ast.Name)
+            )
+
+    for function_node in ast.walk(tree):
+        if isinstance(function_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            arguments = (
+                list(function_node.args.posonlyargs)
+                + list(function_node.args.args)
+                + list(function_node.args.kwonlyargs)
+            )
+            if function_node.args.vararg is not None:
+                arguments.append(function_node.args.vararg)
+            if function_node.args.kwarg is not None:
+                arguments.append(function_node.args.kwarg)
+            for argument in arguments:
+                annotation = argument.annotation
+                if annotation is not None and any(
+                    isinstance(child, ast.Attribute) and child.attr == "Message"
+                    or isinstance(child, ast.Name) and child.id == "Message"
+                    for child in ast.walk(annotation)
+                ):
+                    message_variables.add(argument.arg)
+
     permission_names = set(BASE_PERMISSION_NAMES)
 
     for node in ast.walk(tree):
@@ -143,6 +206,13 @@ def infer_invite_permissions(files: dict[str, str]) -> int:
             )
 
             permission_names.update(CALL_PERMISSION_MAP.get(function_name, ()))
+
+            if (
+                isinstance(function, ast.Attribute)
+                and function_name in {"delete", "pin", "unpin", "clear_reactions"}
+                and _references_message(function.value, message_variables)
+            ):
+                permission_names.add("manage_messages")
 
             if function_name == "create_thread":
                 private_thread = any(
