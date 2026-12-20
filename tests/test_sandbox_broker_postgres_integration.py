@@ -299,7 +299,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((failed["state"], failed["revision"]), ("QUEUED", 0))
         async with self.pool.acquire() as connection:
             row = await connection.fetchrow(
-                "SELECT lease_owner, lease_token_hash, attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
+                "SELECT lease_owner, lease_token_hash, lease_expires_at, attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
             )
         self.assertEqual(row["lease_owner"], "worker-first")
