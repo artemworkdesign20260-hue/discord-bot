@@ -36,11 +36,19 @@ broker database only after explicit approval. Do not apply it to Grox's
 production database as part of this PR.
 
 The persistence unit tests use an in-memory fake asyncpg-compatible connection.
-They verify adapter decisions and transaction-shaped control flow, but they do
-not prove PostgreSQL locking, constraint behavior, crash recovery, or concurrent
-transaction semantics. Before production use, add integration tests against a
-disposable PostgreSQL instance covering simultaneous idempotency submissions,
-nonce races, rollback on constraint violation, and revision compare-and-swap.
+A separate GitHub Actions workflow also runs
+`tests/test_sandbox_broker_postgres_integration.py` against an ephemeral
+PostgreSQL 16 service container. It covers concurrent idempotency submissions,
+nonce races, row-locked revision transitions, tenant scoping, and database
+record constraints. Its results must be green on both supported Python versions
+before this adapter is considered verified. These tests still do not prove
+production deployment safety, crash recovery across a broker fleet, or
+operational failover.
+
+The request fingerprint is an unkeyed consistency check, not a cryptographic
+defense against an attacker who can rewrite the database; the database remains
+a trusted component and signed request authentication is performed before
+persistence.
 
 ## Remaining production requirements
 
