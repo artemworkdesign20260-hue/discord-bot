@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_jobs (
 
 -- Defensive additions for databases created from an earlier draft of this
 -- migration. Existing leases receive no more than their current expiry as the
--- absolute deadline, so this upgrade never silently extends a worker's lease.
+-- absolute deadline, so this upgrade never silently extends a worker lease.
 ALTER TABLE sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS lease_owner TEXT,
     ADD COLUMN IF NOT EXISTS lease_token_hash CHAR(64),
