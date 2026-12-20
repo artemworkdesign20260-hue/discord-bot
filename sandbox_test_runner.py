@@ -119,9 +119,11 @@ def run_test_dsl(
         criterion_id = case["criterion_id"]
         step_results = []
         criterion_status = "PASS"
+        active_step_id = "adapter.reset_case"
         try:
             adapter.reset_case(criterion_id)
             for step in case["steps"]:
+                active_step_id = step["step_id"]
                 op, args = step["op"], step["args"]
                 if op == "fixture.create_guild":
                     adapter.create_guild(args["guild_id"], args["owner_id"])
