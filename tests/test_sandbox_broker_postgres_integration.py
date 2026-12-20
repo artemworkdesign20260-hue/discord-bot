@@ -717,6 +717,32 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((stored["state"], stored["revision"]), ("QUEUED", 0))
 
+        await self.store.transition(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            next_state="CANCELLED", expected_revision=0,
+        )
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute("SET LOCAL ROLE sandbox_broker_worker")
+                with self.assertRaises(asyncpg.PostgresError):
+                    async with connection.transaction():
+                        await connection.execute(
+                            """
+                            UPDATE sandbox_broker_jobs
+                            SET state = 'QUEUED', revision = 2,
+                                record = jsonb_set(
+                                    jsonb_set(record, '{state}', '"QUEUED"'),
+                                    '{revision}', '2'
+                                )
+                            WHERE job_id = $1
+                            """,
+                            "integration-job-1",
+                        )
+        stored = await self.store.get_job(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        )
+        self.assertEqual((stored["state"], stored["revision"]), ("CANCELLED", 1))
+
     async def test_tenant_scoping_and_database_record_constraint(self):
         await self.store.accept_request(validated_request())
         with self.assertRaises(BrokerJobNotFound):
