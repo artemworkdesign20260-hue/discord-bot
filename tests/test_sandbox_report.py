@@ -201,6 +201,12 @@ class SandboxReportVerificationTests(unittest.TestCase):
         with self.assertRaises(SandboxReportError):
             self.verify(self.signed(report))
 
+    def test_report_is_expired_at_exact_expiry_instant(self):
+        report = self.valid_report()
+        report["expires_at"] = "2026-12-20T12:00:00Z"
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
+
     def test_duplicate_json_keys_are_rejected(self):
         with self.assertRaises(SandboxReportError):
             self.verify('{"report_id":"first","report_id":"second"}')
