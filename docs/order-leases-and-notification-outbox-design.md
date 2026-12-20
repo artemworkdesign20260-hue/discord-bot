@@ -183,6 +183,44 @@ A read-only inspection of current `main` (blob SHA `d8c0bac619ff25229691d47c1cb4
 
 This inventory means lease integration is a cross-cutting refactor, not a safe one-line SQL replacement. Before implementation, enumerate all 25 callers in a checklist and prove no call path can write without the explicit work context.
 
+## 7.3 Recovery must be stage-aware, not a blind retry
+
+An expired IN_PROGRESS lease does not prove that the order can safely restart from the beginning. The current workflow performs non-transactional external actions (Discord thread creation, provider calls, GitHub publication, Render service creation) and does not persist a complete resumable execution checkpoint for every step.
+
+Therefore, an expired IN_PROGRESS row must first be claimed by a recovery coordinator, not directly by the normal generation/deployment worker. The coordinator must:
+
+1. Read the last durable stage/checkpoint and any provider resource IDs already persisted.
+2. Determine whether the previous stage is known to be side-effect-free, idempotent, or externally ambiguous.
+3. Resume only from an explicitly supported checkpoint with an idempotency/reconciliation rule.
+4. Move ambiguous external outcomes to a reconciliation/UNKNOWN path; do not blindly repeat create/deploy/publish calls.
+5. If there is no safe checkpoint, mark the order for manual recovery and enqueue a truthful owner notification. Preserve all known resource identifiers.
+
+Do not infer a safe resume point from status = IN_PROGRESS alone. DEPLOYMENT_RECOVERED remains a separate verification role and must not be sent through normal generation.
+
+## 7.4 State and worker-role matrix
+
+| Order state | Normal intake/clarification worker | Build/deploy worker | Recovery coordinator | Render verification worker |
+|---|---:|---:|---:|---:|
+| WAITING_TZ | Claim new row | No | Expired lease only | No |
+| IN_PROGRESS | No | Only after explicit stage handoff | Expired lease; inspect checkpoint first | No |
+| DEPLOYMENT_RECOVERED | No | No | May inspect and route | Claim for readiness verification |
+| Terminal states | No | No | Read/reconcile only | No |
+
+A single generic claim_next_order() that treats every nonterminal status alike is prohibited. Use role-specific SQL predicates and test that each role rejects every state outside its column.
+
+Clarification can last up to the configured client timeout, so it must have a heartbeat while waiting. If the heartbeat fails, the worker must stop accepting/processing the reply and must not persist it under an expired lease. A later owner may continue clarification only if the conversation checkpoint is durable and the reply can be correlated without duplication.
+
+## 7.5 Lease-loss behavior around external side effects
+
+For each external operation, persist an intent/checkpoint before the request and its provider result after the request, both fenced by the current lease. The operation record should identify provider, operation type, deterministic idempotency key (if supported), request fingerprint (never raw secrets), and state such as PREPARED, IN_FLIGHT, CONFIRMED, or UNKNOWN.
+
+If lease ownership is lost while a request is in flight:
+- the old worker must not start another external operation or write any order/outbox state;
+- the new owner must inspect the operation record and provider state before retrying;
+- if provider state cannot be established safely, preserve UNKNOWN and require reconciliation rather than risking duplicate resources.
+
+This intent/result ledger is needed for non-idempotent Render service creation and GitHub repository publication. A Neon lease alone cannot prevent an already-issued external request from succeeding after lease expiry.
+
 ## 8. Rollout plan
 
 ### Phase A — design and tests (no production writes)
@@ -237,6 +275,11 @@ This inventory means lease integration is a cross-cutting refactor, not a safe o
 17. Every order mutation keeps the SQL `status` column and `payload.status` synchronized.
 18. A `DEPLOYMENT_RECOVERED` row is claimable by the recovery-verification worker but not by the normal order worker.
 19. Every one of the 25 persistence call sites receives an explicit work context; no helper or finalizer can persist an order through an unfenced fallback.
+20. An expired IN_PROGRESS order is first claimed by a recovery coordinator; it is never blindly restarted by a normal worker.
+21. Each worker role can claim only the exact states in the state/role matrix; a generic nonterminal-state claim is rejected.
+22. Lease loss during a mocked external request prevents all subsequent side effects by the old worker.
+23. A recovered external operation in IN_FLIGHT or UNKNOWN is reconciled before any retry; the system does not create a duplicate Render service or GitHub repository.
+24. A clarification worker heartbeat expiry prevents a late customer reply from being persisted by the stale worker.
 
 ## 10. Rollback and operational safety
 
