@@ -1009,6 +1009,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'EXECUTE'
                     )
                 """)
+                api_role_direct_table_access = await connection.fetchval("""
+                    SELECT has_table_privilege(
+                        'sandbox_broker_api', 'public.sandbox_broker_jobs', 'SELECT'
+                    ) OR has_table_privilege(
+                        'sandbox_broker_api', 'public.sandbox_broker_jobs', 'INSERT'
+                    ) OR has_table_privilege(
+                        'sandbox_broker_api', 'public.sandbox_broker_jobs', 'UPDATE'
+                    ) OR has_table_privilege(
+                        'sandbox_broker_api', 'public.sandbox_broker_jobs', 'DELETE'
+                    )
+                """)
+                api_role_schema_usage = await connection.fetchval("""
+                    SELECT has_schema_privilege('sandbox_broker_api', 'public', 'USAGE')
+                """)
                 public_execute_grants = await connection.fetchval("""
                     SELECT count(*)
                     FROM pg_proc AS p
@@ -1052,6 +1066,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(public_execute_grants, 0)
                 self.assertFalse(worker_can_admit)
                 self.assertTrue(api_can_admit)
+                self.assertFalse(api_role_direct_table_access)
+                self.assertTrue(api_role_schema_usage)
                 for secured_function in secured_functions:
                     self.assertEqual(secured_function["owner"], "sandbox_broker_api_owner")
                     self.assertTrue(secured_function["prosecdef"])
@@ -1180,6 +1196,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             """)
             await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
             try:
+                direct_table_access = await connection.fetchval("""
+                    SELECT has_table_privilege(
+                        session_user, 'public.sandbox_broker_jobs', 'SELECT'
+                    ) OR has_table_privilege(
+                        session_user, 'public.sandbox_broker_jobs', 'INSERT'
+                    ) OR has_table_privilege(
+                        session_user, 'public.sandbox_broker_jobs', 'UPDATE'
+                    )
+                """)
+                self.assertFalse(direct_table_access)
                 first = await connection.fetchrow(
                     "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
                     json.dumps(record),
