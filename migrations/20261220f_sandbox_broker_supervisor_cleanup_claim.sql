@@ -116,25 +116,25 @@ BEGIN
             cleanup_last_error_code, 'ATTEMPTS_EXHAUSTED'
         ),
         cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE state = 'CLEANUP_PENDING'
       AND cleanup_attempt_count >= cleanup_attempt_limit
       AND cleanup_manual_review_required = FALSE
       AND (
           cleanup_lease_expires_at IS NULL
-          OR cleanup_lease_expires_at <= now()
+          OR cleanup_lease_expires_at <= clock_timestamp()
       );
 
     SELECT job_id
     INTO selected_job
     FROM public.sandbox_broker_jobs
     WHERE state = 'CLEANUP_PENDING'
-      AND cleanup_next_attempt_at <= now()
+      AND cleanup_next_attempt_at <= clock_timestamp()
       AND cleanup_manual_review_required = FALSE
       AND cleanup_attempt_count < cleanup_attempt_limit
       AND (
           cleanup_lease_expires_at IS NULL
-          OR cleanup_lease_expires_at <= now()
+          OR cleanup_lease_expires_at <= clock_timestamp()
       )
     ORDER BY cleanup_next_attempt_at ASC, job_id ASC
     LIMIT 1
@@ -148,11 +148,11 @@ BEGIN
     SET cleanup_attempt_count = cleanup_attempt_count + 1,
         cleanup_lease_owner = p_supervisor_id,
         cleanup_lease_token_hash = p_lease_token_hash,
-        cleanup_lease_expires_at = now() + make_interval(secs => p_lease_seconds),
-        cleanup_lease_deadline_at = now() + interval '10 minutes',
-        cleanup_last_attempt_at = now(),
+        cleanup_lease_expires_at = clock_timestamp() + make_interval(secs => p_lease_seconds),
+        cleanup_lease_deadline_at = clock_timestamp() + interval '10 minutes',
+        cleanup_last_attempt_at = clock_timestamp(),
         cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE job_id = selected_job.job_id
       AND state = 'CLEANUP_PENDING'
     RETURNING jsonb_build_object(
