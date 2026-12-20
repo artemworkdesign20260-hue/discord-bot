@@ -7,15 +7,18 @@ Nonce consumption and job creation share one database transaction.
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping
 
 from sandbox_broker_protocol import (
     ALLOWED_TRANSITIONS,
     REQUEST_FIELDS,
     TERMINAL_STATES,
     SandboxJobError,
+    _canonical_json,
     create_job_record,
     transition_job,
+    validate_job_request,
 )
 
 
@@ -39,9 +42,23 @@ class BrokerRevisionConflict(BrokerPersistenceError):
     """A concurrent state update won the revision compare-and-swap."""
 
 
-def _validated_record(validated_request: Mapping[str, Any]) -> dict[str, Any]:
+def _validated_record(
+    validated_request: Mapping[str, Any], *, now: datetime
+) -> dict[str, Any]:
     try:
-        return create_job_record(dict(validated_request))
+        if type(validated_request) is not dict:
+            raise SandboxJobError("validated request must be an object")
+        expected = REQUEST_FIELDS | {"request_fingerprint"}
+        if set(validated_request) != expected:
+            raise SandboxJobError("validated request fields are invalid")
+        immutable = {
+            key: validated_request[key]
+            for key in sorted(REQUEST_FIELDS)
+        }
+        checked = validate_job_request(_canonical_json(immutable), now=now)
+        if checked["request_fingerprint"] != validated_request["request_fingerprint"]:
+            raise SandboxJobError("validated request fingerprint is invalid")
+        return create_job_record(checked)
     except (SandboxJobError, TypeError, ValueError) as exc:
         raise BrokerPersistenceError("validated broker request is malformed") from exc
 
@@ -80,10 +97,13 @@ def _record_from_row(row: Any) -> dict[str, Any]:
 class PostgresBrokerStore:
     """Small asyncpg-pool adapter; caller owns pool lifecycle and migrations."""
 
-    def __init__(self, pool: Any):
+    def __init__(self, pool: Any, *, clock: Callable[[], datetime] | None = None):
         if pool is None or not callable(getattr(pool, "acquire", None)):
             raise TypeError("an asyncpg-compatible pool is required")
+        if clock is not None and not callable(clock):
+            raise TypeError("clock must be callable")
         self._pool = pool
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     async def accept_request(
         self, validated_request: Mapping[str, Any]
@@ -95,7 +115,7 @@ class PostgresBrokerStore:
         different fingerprint is rejected. A nonce used by another job is
         rejected by the database's unique constraint.
         """
-        record = _validated_record(validated_request)
+        record = _validated_record(validated_request, now=self._clock())
         tenant_id = record["tenant_id"]
         idempotency_key = record["idempotency_key"]
         try:
