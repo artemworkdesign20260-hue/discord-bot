@@ -293,7 +293,10 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         bundle = bytearray(make_zip([("empty/", b"")]))
         central_header = bundle.find(b"PK\x01\x02")
         self.assertNotEqual(central_header, -1)
+        local_header = bundle.find(b"PK\\x03\\x04")
+        self.assertNotEqual(local_header, -1)
         bundle[central_header + 20:central_header + 24] = (1).to_bytes(4, "little")
+        bundle[local_header + 18:local_header + 22] = (1).to_bytes(4, "little")
         with self.assertRaisesRegex(ValueError, "directory entry unexpectedly contains data"):
             validate_zip_bundle(bytes(bundle))
 
@@ -444,7 +447,10 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         bundle = bytearray(make_zip([("src/main.py", b"original payload")]))
         central_header = bundle.find(b"PK\x01\x02")
         self.assertNotEqual(central_header, -1)
+        local_header = bundle.find(b"PK\\x03\\x04")
+        self.assertNotEqual(local_header, -1)
         bundle[central_header + 16] ^= 0xFF
+        bundle[local_header + 14] ^= 0xFF
         with tempfile.TemporaryDirectory() as parent:
             destination = os.path.join(parent, "failed")
             with self.assertRaises(zipfile.BadZipFile):
@@ -456,7 +462,10 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         central_header = bundle.find(b"PK\x01\x02")
         self.assertNotEqual(central_header, -1)
         declared_size = int.from_bytes(bundle[central_header + 24:central_header + 28], "little")
+        local_header = bundle.find(b"PK\\x03\\x04")
+        self.assertNotEqual(local_header, -1)
         bundle[central_header + 24:central_header + 28] = (declared_size + 1).to_bytes(4, "little")
+        bundle[local_header + 22:local_header + 26] = (declared_size + 1).to_bytes(4, "little")
         with tempfile.TemporaryDirectory() as parent:
             destination = os.path.join(parent, "size-mismatch")
             with self.assertRaisesRegex(ValueError, "did not match"):
