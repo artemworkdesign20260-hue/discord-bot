@@ -72,13 +72,14 @@ def load_progress_notification_function():
 class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_completion_sender_uses_stable_bounded_nonce(self):
         send, calls = load_completion_sender()
-        thread = object()
+        send_callable = object()
+        thread = SimpleNamespace(send=send_callable)
         order = SimpleNamespace(order_id=2001)
 
         self.assertEqual(await send(thread, order), "sent")
         self.assertEqual(len(calls), 1)
         request, args, kwargs = calls[0]
-        self.assertIs(request, thread.send if hasattr(thread, "send") else request)
+        self.assertIs(request, send_callable)
         self.assertEqual(args, ("completed 2001",))
         self.assertEqual(kwargs["nonce"], "g2001c")
         self.assertLessEqual(len(kwargs["nonce"]), 25)
