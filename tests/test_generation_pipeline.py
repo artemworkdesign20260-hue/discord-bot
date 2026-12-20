@@ -189,6 +189,11 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "невідомий критерій"):
             self.parse()
 
+    def test_explicitly_empty_case_list_does_not_bypass_criterion_coverage(self):
+        self.plan["acceptance_test_cases"] = []
+        with self.assertRaisesRegex(ValueError, "Не кожен критерій"):
+            self.parse()
+
     def test_every_declared_criterion_must_have_exactly_one_case(self):
         self.plan["acceptance_criteria"].append("The bot starts successfully")
         self.plan["acceptance_test_cases"] = [self.case()]
