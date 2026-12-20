@@ -439,6 +439,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_is_durable_and_worker_must_acknowledge(self):
         await self.store.accept_request(validated_request())
         claim = await self.store.claim_next(worker_id="worker-cancel", lease_seconds=60)
+        validating = await self.store.transition_with_lease(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            worker_id="worker-cancel", lease_token=claim["lease_token"],
+            next_state="VALIDATING", expected_revision=0,
+        )
         self.assertTrue(await self.store.request_cancel(
             tenant_id="integration-tenant", job_id="integration-job-1"
         ))
@@ -454,8 +459,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 job_id="integration-job-1",
                 worker_id="worker-cancel",
                 lease_token=claim["lease_token"],
-                next_state="VALIDATING",
-                expected_revision=0,
+                next_state="STARTING",
+                expected_revision=validating["revision"],
+            )
+        with self.assertRaises(BrokerPersistenceError):
+            await self.store.transition_with_lease(
+                tenant_id="integration-tenant",
+                job_id="integration-job-1",
+                worker_id="worker-cancel",
+                lease_token=claim["lease_token"],
+                next_state="CANCELLED",
+                expected_revision=validating["revision"],
             )
         cancelled = await self.store.transition_with_lease(
             tenant_id="integration-tenant",
@@ -463,7 +477,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             worker_id="worker-cancel",
             lease_token=claim["lease_token"],
             next_state="CANCELLED",
-            expected_revision=0,
+            expected_revision=validating["revision"],
+            vm_cleanup_confirmed=True,
         )
         self.assertEqual(cancelled["state"], "CANCELLED")
         async with self.pool.acquire() as connection:
