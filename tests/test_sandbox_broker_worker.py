@@ -58,6 +58,8 @@ class FakeConnection:
 
     async def fetchval(self, query, *args):
         self.calls.append((query, args))
+        if isinstance(self.response, Exception):
+            raise self.response
         return self.response
 
 
@@ -136,6 +138,23 @@ class PostgresBrokerWorkerClientTests(unittest.IsolatedAsyncioTestCase):
             "VALIDATING",
             None,
         ))
+
+
+    async def test_transition_maps_database_revision_conflict(self):
+        class SerializationFailure(Exception):
+            sqlstate = "40001"
+
+        connection = FakeConnection(SerializationFailure("stale revision"))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-revision"
+        )
+        with self.assertRaises(BrokerRevisionConflict):
+            await client.transition(
+                record=job_record(),
+                lease_token="revision-token",
+                next_state="VALIDATING",
+                expected_revision=0,
+            )
 
     async def test_transition_cleanup_handoff_rejects_pass_candidate(self):
         record = job_record()
