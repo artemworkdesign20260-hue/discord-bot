@@ -4,6 +4,7 @@ Run only against a disposable database using SANDBOX_TEST_DATABASE_URL.
 The CI workflow provisions an ephemeral PostgreSQL service container.
 """
 import asyncio
+import hashlib
 import json
 import os
 import unittest
@@ -76,10 +77,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261222_sandbox_broker_worker_transition.sql"
         ).read_text(encoding="utf-8")
+        cancel_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261223_sandbox_broker_tenant_cancel.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
             await connection.execute(transition_migration)
+            await connection.execute(cancel_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_jobs, sandbox_broker_tenant_scheduler"
             )
@@ -1285,6 +1292,124 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_token_hash"], "d" * 64)
         self.assertEqual(row["attempt_count"], 3)
         self.assertEqual(scheduler["total_claims"], 3)
+
+    async def test_tenant_cancel_is_scoped_and_claimed_job_requires_worker_ack(self):
+        await self.store.accept_request(validated_request(
+            job_id="tenant-cancel-queued", tenant_id="tenant-cancel-a",
+            idempotency_key="tenant-cancel-queued-idem",
+            request_nonce="tenant-cancel-queued-nonce",
+        ))
+        await self.store.accept_request(validated_request(
+            job_id="tenant-cancel-claimed", tenant_id="tenant-cancel-a",
+            idempotency_key="tenant-cancel-claimed-idem",
+            request_nonce="tenant-cancel-claimed-nonce",
+        ))
+        claimed = await self.store.claim_next(
+            worker_id="worker-cancel-ack", lease_seconds=60
+        )
+        self.assertIsNotNone(claimed)
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_api_cancel_a'
+                    ) THEN
+                        CREATE ROLE sandbox_test_api_cancel_a LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_api_cancel_b'
+                    ) THEN
+                        CREATE ROLE sandbox_test_api_cancel_b LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_worker_cancel'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_cancel LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_api TO sandbox_test_api_cancel_a, sandbox_test_api_cancel_b;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_cancel;
+            """)
+            await connection.execute("""
+                INSERT INTO sandbox_broker_tenant_principals(database_role, tenant_id)
+                VALUES ('sandbox_test_api_cancel_a', 'tenant-cancel-a'),
+                       ('sandbox_test_api_cancel_b', 'tenant-cancel-b')
+                ON CONFLICT (database_role) DO UPDATE SET tenant_id = EXCLUDED.tenant_id
+            """)
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_api_cancel_b"
+            )
+            try:
+                wrong_tenant = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    "tenant-cancel-queued",
+                )
+                self.assertFalse(wrong_tenant)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_api_cancel_a"
+            )
+            try:
+                queued_cancelled = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    "tenant-cancel-queued",
+                )
+                self.assertTrue(queued_cancelled)
+                repeated_cancel = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    "tenant-cancel-queued",
+                )
+                self.assertTrue(repeated_cancel)
+                active_cancelled = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    claimed["record"]["job_id"],
+                )
+                self.assertTrue(active_cancelled)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            queued = await connection.fetchrow("""
+                SELECT state, revision, cancel_requested, cancel_requested_at,
+                       cancellation_deadline_at
+                FROM sandbox_broker_jobs WHERE job_id = 'tenant-cancel-queued'
+            """)
+            self.assertEqual((queued["state"], queued["revision"]), ("CANCELLED", 1))
+            self.assertTrue(queued["cancel_requested"])
+            self.assertIsNotNone(queued["cancel_requested_at"])
+            self.assertIsNotNone(queued["cancellation_deadline_at"])
+
+            active = await connection.fetchrow("""
+                SELECT state, revision, cancel_requested
+                FROM sandbox_broker_jobs WHERE job_id = $1
+            """, claimed["record"]["job_id"])
+            self.assertEqual((active["state"], active["revision"]), ("QUEUED", 0))
+            self.assertTrue(active["cancel_requested"])
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_cancel"
+            )
+            try:
+                handed_off = await connection.fetchval(
+                    "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                    claimed["record"]["job_id"],
+                    "worker-cancel-ack",
+                    hashlib.sha256(claimed["lease_token"].encode("utf-8")).hexdigest(),
+                    0,
+                    "CLEANUP_PENDING",
+                    "CANCELLED",
+                )
+                if isinstance(handed_off, str):
+                    handed_off = json.loads(handed_off)
+                self.assertEqual(handed_off["state"], "CLEANUP_PENDING")
+                self.assertEqual(handed_off["revision"], 1)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
 
     async def test_worker_transition_is_lease_fenced_and_hands_off_cleanup(self):
         await self.store.accept_request(validated_request(
