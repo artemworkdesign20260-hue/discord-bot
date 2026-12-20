@@ -175,7 +175,7 @@ def verify_sandbox_report(
             object_pairs_hook=_reject_duplicate_keys,
             parse_constant=_reject_non_json_constant,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SandboxReportError("report is not valid JSON") from exc
     if type(report) is not dict or set(report) != TOP_LEVEL_FIELDS:
         raise SandboxReportError("report fields do not match the protocol schema")
