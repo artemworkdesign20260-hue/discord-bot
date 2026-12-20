@@ -230,7 +230,9 @@ transition procedures only; it does not issue direct table SQL. Its unit
 tests verify token hashing, one-time token return, protocol-matched revisions,
 cleanup handoff validation, malformed responses, and lease-loss handling. The
 older `PostgresBrokerStore` methods still contain direct SQL and have not
-been replaced or wired to the new worker client. The new tenant cancellation
+been replaced or wired to the new worker client. The class docstring now
+explicitly labels it a legacy privileged adapter retained for integration
+tests; this warning does not remove its direct-SQL implementation. The new tenant cancellation
 procedure is exposed through `PostgresBrokerTenantClient` in
 `sandbox_broker_tenant.py`; its pool must authenticate as a database login
 mapped to one tenant, and the method accepts no caller-supplied tenant ID.
