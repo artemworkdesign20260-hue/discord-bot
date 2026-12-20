@@ -473,6 +473,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(heartbeat["cancel_requested"])
         self.assertIsNotNone(heartbeat["cancellation_deadline_at"])
+        original_deadline = heartbeat["cancellation_deadline_at"]
+        self.assertTrue(await self.store.request_cancel(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        ))
+        repeated = await self.store.heartbeat(
+            job_id="integration-job-1", worker_id="worker-overdue",
+            lease_token=claim["lease_token"],
+        )
+        self.assertEqual(repeated["cancellation_deadline_at"], original_deadline)
         async with self.pool.acquire() as connection:
             await connection.execute(
                 "UPDATE sandbox_broker_jobs SET cancellation_deadline_at = now() - interval '1 second' WHERE job_id = $1",
