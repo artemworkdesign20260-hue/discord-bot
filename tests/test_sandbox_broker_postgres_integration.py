@@ -2073,5 +2073,63 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(raised.exception.sqlstate, "22023")
 
 
+    async def test_api_and_worker_cannot_execute_supervisor_cleanup_queue(self):
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_supervisor_denied_api'
+                    ) THEN
+                        CREATE ROLE sandbox_test_supervisor_denied_api LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_supervisor_denied_worker'
+                    ) THEN
+                        CREATE ROLE sandbox_test_supervisor_denied_worker LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_api TO sandbox_test_supervisor_denied_api;
+                GRANT sandbox_broker_worker TO sandbox_test_supervisor_denied_worker;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            try:
+                for login in (
+                    "sandbox_test_supervisor_denied_api",
+                    "sandbox_test_supervisor_denied_worker",
+                ):
+                    with self.subTest(login=login):
+                        await connection.execute(
+                            f"SET SESSION AUTHORIZATION {login}"
+                        )
+                        can_execute = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)',
+                                'EXECUTE'
+                            )
+                        """)
+                        self.assertFalse(can_execute)
+                        with self.assertRaises(Exception) as denied:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                                10, None, None,
+                            )
+                        self.assertEqual(
+                            getattr(denied.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        await connection.execute("RESET SESSION AUTHORIZATION")
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            self.assertEqual(
+                await connection.fetchval("SELECT session_user"),
+                original_session_user,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
