@@ -69,7 +69,8 @@ The persistence unit tests use an in-memory fake asyncpg-compatible connection.
 A separate GitHub Actions workflow also runs
 `tests/test_sandbox_broker_postgres_integration.py` against an ephemeral
 PostgreSQL 16 service container. It covers concurrent idempotency submissions,
-nonce races, row-locked revision transitions, tenant scoping, and database
+nonce races, row-locked revision transitions, tenant scoping, worker claim
+races, lease expiry/fencing, cancellation acknowledgement, and database
 record constraints. Its results must be green on both supported Python versions
 before this adapter is considered verified. These tests still do not prove
 production deployment safety, crash recovery across a broker fleet, or
