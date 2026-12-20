@@ -81,7 +81,7 @@ def _canonical_json(value: Mapping[str, Any]) -> bytes:
             dict(value), sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
         ).encode("utf-8")
-    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+    except (TypeError, ValueError, UnicodeEncodeError, RecursionError, OverflowError) as exc:
         raise SandboxJobError("request cannot be canonicalized") from exc
 
 
