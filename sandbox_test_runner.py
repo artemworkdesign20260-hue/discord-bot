@@ -1,0 +1,176 @@
+"""Deterministic interpreter for the trusted sandbox acceptance-test DSL.
+
+This module never imports or evaluates generated project code. A narrow adapter
+must be supplied by the isolated guest harness; production use requires that
+adapter and the generated bot to live inside the disposable sandbox VM.
+"""
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+from sandbox_test_dsl import TestDSLValidationError, validate_test_dsl
+
+
+class FakeDiscordAdapter(Protocol):
+    """Trusted harness boundary; implementations must expose fake objects only."""
+
+    def reset_case(self, criterion_id: str) -> None: ...
+    def create_guild(self, guild_id: str, owner_id: str) -> None: ...
+    def create_member(self, guild_id: str, member_id: str, permissions: list[str]) -> None: ...
+    def create_interaction(self, guild_id: str, user_id: str, command_name: str) -> None: ...
+    def invoke_command(self, command_name: str) -> None: ...
+    def response_contains(self, expected: str) -> bool: ...
+    def effect_count(self, effect: str) -> int: ...
+    def effect_target(self, effect: str) -> str | None: ...
+    def no_effect(self, effect: str) -> bool: ...
+    def error_class(self) -> str | None: ...
+
+
+class TestDSLExecutionError(ValueError):
+    """Raised for a structurally valid DSL with an impossible execution flow."""
+
+
+def _preflight_case(case: dict[str, Any]) -> None:
+    """Check all references and ordering before allowing adapter side effects."""
+    guilds: set[str] = set()
+    members: set[tuple[str, str]] = set()
+    active_interaction: tuple[str, str, str] | None = None
+    invoked = False
+    assertion_count = 0
+
+    for step in case["steps"]:
+        op, args = step["op"], step["args"]
+        if op == "fixture.create_guild":
+            if args["guild_id"] in guilds:
+                raise TestDSLExecutionError("duplicate guild fixture")
+            guilds.add(args["guild_id"])
+        elif op == "fixture.create_member":
+            key = (args["guild_id"], args["member_id"])
+            if args["guild_id"] not in guilds or key in members:
+                raise TestDSLExecutionError("member fixture references unknown or duplicate guild/member")
+            members.add(key)
+        elif op == "fixture.create_interaction":
+            key = (args["guild_id"], args["user_id"])
+            if args["guild_id"] not in guilds or key not in members:
+                raise TestDSLExecutionError("interaction references an unknown guild or member")
+            if active_interaction is not None and not invoked:
+                raise TestDSLExecutionError("previous interaction was never invoked")
+            active_interaction = (args["guild_id"], args["user_id"], args["command_name"])
+            invoked = False
+        elif op == "command.invoke":
+            if active_interaction is None or invoked:
+                raise TestDSLExecutionError("command invocation has no unique active interaction")
+            if args["command_name"] != active_interaction[2]:
+                raise TestDSLExecutionError("invoked command differs from interaction command")
+            invoked = True
+        else:
+            if not invoked:
+                raise TestDSLExecutionError("assertion must follow command invocation")
+            assertion_count += 1
+
+    if not invoked or assertion_count == 0:
+        raise TestDSLExecutionError("case must invoke a command and assert its outcome")
+
+
+def _adapter_assertion(adapter: FakeDiscordAdapter, op: str, args: dict[str, Any]) -> bool:
+    if op == "assert.response":
+        result = adapter.response_contains(args["contains"])
+        return result if type(result) is bool else False
+    if op == "assert.effect_count":
+        result = adapter.effect_count(args["effect"])
+        return type(result) is int and result == args["equals"]
+    if op == "assert.effect_target":
+        result = adapter.effect_target(args["effect"])
+        return type(result) is str and result == args["target_id"]
+    if op == "assert.no_effect":
+        result = adapter.no_effect(args["effect"])
+        return result if type(result) is bool else False
+    if op == "assert.error_class":
+        result = adapter.error_class()
+        return type(result) is str and result == args["class_name"]
+    raise TestDSLExecutionError("unsupported assertion operation")
+
+
+def run_test_dsl(
+    raw: str | bytes,
+    *,
+    expected_criterion_ids: list[str],
+    adapter: FakeDiscordAdapter,
+) -> dict[str, Any]:
+    """Run validated steps against a trusted fake-Discord adapter.
+
+    Adapter exceptions fail closed as CANNOT_VERIFY. Assertion mismatches are
+    FAIL. The adapter must be hosted inside the disposable sandbox VM; this
+    function is not itself a security boundary or VM launcher.
+    """
+    if adapter is None:
+        raise TestDSLExecutionError("a sandbox fake-Discord adapter is required")
+    plan = validate_test_dsl(raw, expected_criterion_ids=expected_criterion_ids)
+    for case in plan["cases"]:
+        _preflight_case(case)
+
+    criterion_results = []
+    total_passed = 0
+    total_failed = 0
+    total_unverified = 0
+
+    for case in plan["cases"]:
+        criterion_id = case["criterion_id"]
+        step_results = []
+        criterion_status = "PASS"
+        try:
+            adapter.reset_case(criterion_id)
+            for step in case["steps"]:
+                op, args = step["op"], step["args"]
+                if op == "fixture.create_guild":
+                    adapter.create_guild(args["guild_id"], args["owner_id"])
+                    passed = True
+                elif op == "fixture.create_member":
+                    adapter.create_member(args["guild_id"], args["member_id"], list(args["permissions"]))
+                    passed = True
+                elif op == "fixture.create_interaction":
+                    adapter.create_interaction(args["guild_id"], args["user_id"], args["command_name"])
+                    passed = True
+                elif op == "command.invoke":
+                    adapter.invoke_command(args["command_name"])
+                    passed = True
+                else:
+                    passed = _adapter_assertion(adapter, op, args)
+
+                status = "PASS" if passed else "FAIL"
+                step_results.append({"step_id": step["step_id"], "status": status})
+                if not passed:
+                    criterion_status = "FAIL"
+                    total_failed += 1
+                    break
+                total_passed += 1
+        except Exception as exc:
+            # Do not copy exception messages or tracebacks into the report.
+            criterion_status = "CANNOT_VERIFY"
+            total_unverified += 1
+            step_results.append({
+                "step_id": step.get("step_id", "adapter"),
+                "status": "CANNOT_VERIFY",
+                "error_class": type(exc).__name__[:80],
+            })
+
+        criterion_results.append({
+            "criterion_id": criterion_id,
+            "status": criterion_status,
+            "steps": step_results,
+        })
+
+    statuses = {item["status"] for item in criterion_results}
+    overall = "CANNOT_VERIFY" if "CANNOT_VERIFY" in statuses else (
+        "FAIL" if "FAIL" in statuses else "PASS"
+    )
+    return {
+        "schema_version": 1,
+        "status": overall,
+        "criteria": criterion_results,
+        "step_counts": {
+            "passed": total_passed,
+            "failed": total_failed,
+            "cannot_verify": total_unverified,
+        },
+    }
