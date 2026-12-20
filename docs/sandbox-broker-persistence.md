@@ -296,7 +296,8 @@ revision, timezone-aware timestamp, and duplicate job IDs. Its optional cursor
 requires both the last timestamp and job ID and rejects partial or malformed
 cursor values before querying PostgreSQL. The database
 procedure independently enforces a 1–100 row limit, uses a stable
-`(updated_at, job_id)` keyset cursor, and returns metadata only; this allows
+`(updated_at, job_id)` keyset cursor, backed by a partial global index on
+those columns for `CLEANUP_PENDING`, and returns metadata only; this allows
 supervisors to progress beyond the first 100 rows without changing job state.
 It does not return the full broker record or mutate job state. Reads are not
 exclusive claims: multiple supervisors can observe the same pending job, so a
