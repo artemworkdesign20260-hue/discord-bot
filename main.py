@@ -5514,6 +5514,10 @@ def validate_generated_project(
                     and isinstance(node.func, ast.Name)
                     and node.func.id == "run_self_tests"
                     for statement in candidate.body
+                    if not isinstance(
+                        statement,
+                        (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+                    )
                     for node in iter_function_scope_nodes(statement)
                 )
                 if has_self_test_flag and calls_self_test_runner:
