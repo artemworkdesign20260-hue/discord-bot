@@ -70,17 +70,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         worker_migration = (
             Path(__file__).resolve().parents[1]
             / "migrations"
-            / "20261221_sandbox_broker_worker_procedures.sql"
+            / "20261220a_sandbox_broker_worker_procedures.sql"
         ).read_text(encoding="utf-8")
         transition_migration = (
             Path(__file__).resolve().parents[1]
             / "migrations"
-            / "20261222_sandbox_broker_worker_transition.sql"
+            / "20261220b_sandbox_broker_worker_transition.sql"
         ).read_text(encoding="utf-8")
         cancel_migration = (
             Path(__file__).resolve().parents[1]
             / "migrations"
-            / "20261223_sandbox_broker_tenant_cancel.sql"
+            / "20261220c_sandbox_broker_tenant_cancel.sql"
         ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
