@@ -30,8 +30,8 @@ async def accept_signed_request(
     parser, key loader, or network listener and must not be exposed directly
     to untrusted callers.
     """
-    if not isinstance(store, PostgresBrokerStore):
-        raise TypeError("a PostgresBrokerStore is required")
+    if not callable(getattr(store, "accept_request", None)):
+        raise TypeError("store must provide async accept_request")
     request = verify_signed_job_request(
         raw_envelope,
         trusted_keys=trusted_keys,
