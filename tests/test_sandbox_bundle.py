@@ -1,6 +1,8 @@
 import io
+import os
 import random
 import stat
+import tempfile
 import unittest
 import zipfile
 
@@ -10,6 +12,7 @@ from sandbox_bundle import (
     MAX_FILE_BYTES,
     MAX_TOTAL_UNCOMPRESSED_BYTES,
     BundleEntry,
+    extract_zip_bundle,
     validate_zip_bundle,
 )
 
@@ -177,6 +180,49 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         # A non-ZIP payload is enough to test the early byte-size gate.
         with self.assertRaisesRegex(ValueError, "compressed archive size"):
             validate_zip_bundle(b"x" * (MAX_ARCHIVE_BYTES + 1))
+
+    def test_extracts_regular_files_into_new_private_directory(self):
+        bundle = make_zip([
+            ("main.py", b"print('hello')"),
+            ("src/helper.py", b"VALUE = 42"),
+        ])
+        with tempfile.TemporaryDirectory() as parent:
+            destination = os.path.join(parent, "unpacked")
+            entries = extract_zip_bundle(bundle, destination)
+            self.assertEqual(len(entries), 2)
+            with open(os.path.join(destination, "main.py"), "rb") as source:
+                self.assertEqual(source.read(), b"print('hello')")
+            with open(os.path.join(destination, "src", "helper.py"), "rb") as source:
+                self.assertEqual(source.read(), b"VALUE = 42")
+            self.assertEqual(os.stat(destination).st_mode & 0o777, 0o700)
+            self.assertEqual(
+                os.stat(os.path.join(destination, "main.py")).st_mode & 0o777,
+                0o600,
+            )
+
+    def test_extraction_refuses_existing_destination_without_modifying_it(self):
+        bundle = make_zip([("main.py", b"new")])
+        with tempfile.TemporaryDirectory() as parent:
+            destination = os.path.join(parent, "existing")
+            os.mkdir(destination)
+            sentinel = os.path.join(destination, "keep.txt")
+            with open(sentinel, "wb") as target:
+                target.write(b"keep")
+            with self.assertRaises(FileExistsError):
+                extract_zip_bundle(bundle, destination)
+            with open(sentinel, "rb") as source:
+                self.assertEqual(source.read(), b"keep")
+
+    def test_extraction_removes_partial_output_after_crc_failure(self):
+        bundle = bytearray(make_zip([("src/main.py", b"original payload")]))
+        central_header = bundle.find(b"PK\\x01\\x02")
+        self.assertNotEqual(central_header, -1)
+        bundle[central_header + 16] ^= 0xFF
+        with tempfile.TemporaryDirectory() as parent:
+            destination = os.path.join(parent, "failed")
+            with self.assertRaises(zipfile.BadZipFile):
+                extract_zip_bundle(bytes(bundle), destination)
+            self.assertFalse(os.path.exists(destination))
 
 
 if __name__ == "__main__":
