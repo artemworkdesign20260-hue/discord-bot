@@ -174,7 +174,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
 
     def test_rejects_directory_entry_with_compressed_payload_metadata(self):
         bundle = bytearray(make_zip([("empty/", b"")]))
-        central_header = bundle.find(b"PK\\x01\\x02")
+        central_header = bundle.find(b"PK\x01\x02")
         self.assertNotEqual(central_header, -1)
         bundle[central_header + 20:central_header + 24] = (1).to_bytes(4, "little")
         with self.assertRaisesRegex(ValueError, "directory entry unexpectedly contains data"):
