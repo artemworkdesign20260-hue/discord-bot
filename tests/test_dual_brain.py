@@ -56,7 +56,10 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     def test_text_chunks_reject_invalid_size_and_overlap(self):
         from dual_brain import _text_chunks
 
-        for chunk_size, overlap in ((0, 0), (10, -1), (10, 10), (10, 11)):
+        for chunk_size, overlap in (
+            (0, 0), (10, -1), (10, 10), (10, 11),
+            (True, 0), (10, True), (10.5, 0), (10, 1.5),
+        ):
             with self.subTest(chunk_size=chunk_size, overlap=overlap):
                 with self.assertRaisesRegex(ValueError, "Некоректні параметри"):
                     _text_chunks("some source", chunk_size, overlap)
