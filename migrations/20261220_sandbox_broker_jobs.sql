@@ -243,6 +243,9 @@ CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
     ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
     WHERE cancel_requested = TRUE
       AND state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_idx
+    ON sandbox_broker_jobs (tenant_id, updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
 
 -- Fair tenant dispatch state: least-recently-served tenant is selected first.
 CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
