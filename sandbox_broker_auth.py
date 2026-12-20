@@ -24,12 +24,12 @@ from sandbox_broker_protocol import (
 
 MAX_SIGNED_ENVELOPE_BYTES = MAX_REQUEST_BYTES + 512
 ENVELOPE_FIELDS = {"request", "key_id", "signature_algorithm", "signature"}
-SIGNATURE_CONTEXT = b"grox-sandbox-job-request-v1\\x00"
+SIGNATURE_CONTEXT = b"grox-sandbox-job-request-v1\x00"
 
 
 def _signature_message(key_id: str, canonical_request: bytes) -> bytes:
     """Domain-separate signatures and bind them to the selected key identity."""
-    return SIGNATURE_CONTEXT + key_id.encode("ascii") + b"\\x00" + canonical_request
+    return SIGNATURE_CONTEXT + key_id.encode("ascii") + b"\x00" + canonical_request
 
 
 class SandboxRequestAuthError(ValueError):
