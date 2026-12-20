@@ -249,7 +249,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["attempt_count"], 1)
 
     async def test_heartbeat_cannot_extend_past_fixed_attempt_deadline(self):
-        bounded = PostgresBrokerStore(self.pool, max_job_runtime_seconds=60)
+        bounded = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_job_runtime_seconds=60
+        )
         await bounded.accept_request(validated_request())
         claim = await bounded.claim_next(worker_id="bounded-worker", lease_seconds=10)
         heartbeat = await bounded.heartbeat(
