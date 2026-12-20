@@ -155,6 +155,18 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
             "constraints": ["No external network calls in tests"],
             "implementation_steps": ["Register the command"],
             "acceptance_criteria": ["/ping responds with pong"],
+            "acceptance_test_cases": [
+                {
+                    "criterion_id": "AC-01",
+                    "criterion": "/ping responds with pong",
+                    "testability": "AUTOMATED",
+                    "setup": "Create a fake interaction.",
+                    "action": "Invoke the /ping callback.",
+                    "expected_effect": "No external side effect occurs.",
+                    "expected_response": "The interaction receives pong.",
+                    "negative_case": "A missing interaction context is rejected safely.",
+                }
+            ],
         }
 
     def case(self, **overrides):
@@ -222,6 +234,7 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         self.assertEqual(json.loads(_parse_technical_plan(raw))["summary"], self.plan["summary"])
 
     def test_missing_structured_cases_are_rejected(self):
+        del self.plan["acceptance_test_cases"]
         with self.assertRaisesRegex(ValueError, "не містить обов'язкових acceptance_test_cases"):
             self.parse()
 
