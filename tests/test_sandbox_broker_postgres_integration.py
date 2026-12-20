@@ -1027,7 +1027,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
                         'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure,
                         'public.sandbox_broker_cancel_own_job(text)'::regprocedure,
-                        'public.sandbox_broker_list_cleanup_pending(integer)'::regprocedure
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamp with time zone,text)'::regprocedure
                     )
                     ORDER BY proname
                 """)
@@ -1174,7 +1174,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
                         'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure,
                         'public.sandbox_broker_cancel_own_job(text)'::regprocedure,
-                        'public.sandbox_broker_list_cleanup_pending(integer)'::regprocedure
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamp with time zone,text)'::regprocedure
                     )
                       AND privilege.grantee = 0
                       AND privilege.privilege_type = 'EXECUTE'
@@ -1926,8 +1926,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """)
                 self.assertFalse(can_read_jobs)
                 rows = await connection.fetchval(
-                    "SELECT public.sandbox_broker_list_cleanup_pending($1)",
-                    2,
+                    "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                    2, None, None,
                 )
                 if isinstance(rows, str):
                     rows = json.loads(rows)
@@ -1939,21 +1939,54 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all(row["outcome_candidate"] == "FAIL" for row in rows))
                 self.assertTrue(all("record" not in row for row in rows))
                 self.assertTrue(all("resource_id" not in row for row in rows))
+                next_page = await connection.fetchval(
+                    "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                    2, rows[-1]["updated_at"], rows[-1]["job_id"],
+                )
+                if isinstance(next_page, str):
+                    next_page = json.loads(next_page)
+                self.assertEqual(
+                    [row["job_id"] for row in next_page],
+                    ["supervisor-cleanup-2"],
+                )
+                final_page = await connection.fetchval(
+                    "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                    2, next_page[-1]["updated_at"], next_page[-1]["job_id"],
+                )
+                if isinstance(final_page, str):
+                    final_page = json.loads(final_page)
+                self.assertEqual(final_page, [])
                 with self.assertRaises(Exception) as bad_limit:
                     await connection.fetchval(
-                        "SELECT public.sandbox_broker_list_cleanup_pending($1)",
-                        101,
+                        "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                        101, None, None,
                     )
                 self.assertEqual(
                     getattr(bad_limit.exception, "sqlstate", None), "22023"
                 )
                 with self.assertRaises(Exception) as no_unbounded_default:
                     await connection.fetchval(
-                        "SELECT public.sandbox_broker_list_cleanup_pending(NULL)"
+                        "SELECT public.sandbox_broker_list_cleanup_pending(NULL, NULL, NULL)"
                     )
                 self.assertEqual(
                     getattr(no_unbounded_default.exception, "sqlstate", None),
                     "22023",
+                )
+                with self.assertRaises(Exception) as partial_cursor:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                        10, None, "supervisor-cleanup-0",
+                    )
+                self.assertEqual(
+                    getattr(partial_cursor.exception, "sqlstate", None), "22023"
+                )
+                with self.assertRaises(Exception) as unsafe_cursor:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                        10, NOW, "../other-tenant",
+                    )
+                self.assertEqual(
+                    getattr(unsafe_cursor.exception, "sqlstate", None), "22023"
                 )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
