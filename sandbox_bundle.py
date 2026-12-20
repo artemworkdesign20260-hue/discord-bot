@@ -105,7 +105,7 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
                 raise ValueError("ZIP bundle contains invalid size metadata.")
 
             is_directory = info.is_dir()
-            path = _normalized_archive_path(info.filename, is_directory)
+            path = _normalized_archive_path(info.orig_filename, is_directory)
             collision_key = path.casefold()
             if collision_key in seen_paths:
                 if (
@@ -218,7 +218,7 @@ def extract_zip_bundle(bundle: bytes, destination: str | os.PathLike) -> tuple[B
             total_written = 0
             for info in archive.infolist():
                 is_directory = info.is_dir()
-                normalized_path = _normalized_archive_path(info.filename, is_directory)
+                normalized_path = _normalized_archive_path(info.orig_filename, is_directory)
                 components = normalized_path.split("/")
                 if is_directory:
                     directory_fd = _open_directory_chain(root_fd, components)
