@@ -25,7 +25,7 @@ CLOCK_SKEW = timedelta(seconds=30)
 
 TOP_LEVEL_FIELDS = {
     "schema_version", "report_id", "job_id", "project_digest",
-    "criteria_digest", "harness_version", "broker_version",
+    "criteria_digest", "harness_version", "harness_digest", "broker_version",
     "resource_profile_version", "status", "criteria", "resource_usage",
     "started_at", "finished_at", "issued_at", "expires_at", "key_id",
     "signature_algorithm", "broker_signature",
@@ -33,7 +33,7 @@ TOP_LEVEL_FIELDS = {
 CRITERION_FIELDS = {"criterion_id", "status", "assertions"}
 ASSERTION_FIELDS = {"assertion_id", "status", "summary"}
 RESOURCE_FIELDS = {
-    "cpu_seconds", "peak_memory_bytes", "disk_bytes",
+    "cpu_seconds", "process_count", "peak_memory_bytes", "disk_bytes",
     "stdout_stderr_bytes", "cleanup_confirmed", "vm_destroyed", "exit_code",
 }
 STATUSES = {"PASS", "FAIL", "CANNOT_VERIFY", "INFRA_ERROR", "TIMEOUT"}
@@ -148,9 +148,14 @@ def verify_sandbox_report(
     expected_job_id: str,
     expected_project_digest: str,
     expected_criteria_digest: str,
+    expected_harness_version: str,
+    expected_harness_digest: str,
+    expected_resource_profile_version: str,
     expected_criterion_ids: Sequence[str],
     now: datetime | None = None,
     max_cpu_seconds: int = 60,
+    max_wall_seconds: int = 60,
+    max_processes: int = 64,
     max_memory_bytes: int = 512 * 1024 * 1024,
     max_disk_bytes: int = 128 * 1024 * 1024,
     max_output_bytes: int = 256 * 1024,
@@ -201,6 +206,12 @@ def verify_sandbox_report(
         raise SandboxReportError("project digest mismatch")
     if report["criteria_digest"] != expected_criteria_digest:
         raise SandboxReportError("criteria digest mismatch")
+    if report["harness_digest"] != expected_harness_digest or not HEX_256.fullmatch(report["harness_digest"]):
+        raise SandboxReportError("harness digest mismatch or malformed digest")
+    if report["harness_version"] != expected_harness_version:
+        raise SandboxReportError("harness version mismatch")
+    if report["resource_profile_version"] != expected_resource_profile_version:
+        raise SandboxReportError("resource profile version mismatch")
     for field in ("harness_version", "broker_version", "resource_profile_version"):
         _require_text(report[field], field)
     if type(report["status"]) is not str or report["status"] not in STATUSES:
@@ -216,6 +227,8 @@ def verify_sandbox_report(
     current = current.astimezone(timezone.utc)
     if not (started <= finished <= issued <= expires):
         raise SandboxReportError("report timestamps are out of order")
+    if (finished - started).total_seconds() > max_wall_seconds:
+        raise SandboxReportError("sandbox wall-clock deadline exceeded")
     if issued - started > MAX_REPORT_TTL or expires - issued > MAX_REPORT_TTL:
         raise SandboxReportError("report validity window exceeds limit")
     if issued > current + CLOCK_SKEW or expires < current:
@@ -263,6 +276,7 @@ def verify_sandbox_report(
         raise SandboxReportError("resource usage summary has an invalid shape")
     for field, ceiling in (
         ("cpu_seconds", max_cpu_seconds),
+        ("process_count", max_processes),
         ("peak_memory_bytes", max_memory_bytes),
         ("disk_bytes", max_disk_bytes),
         ("stdout_stderr_bytes", max_output_bytes),
