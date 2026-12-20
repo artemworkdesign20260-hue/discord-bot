@@ -10,6 +10,9 @@ import json
 from typing import Any, Mapping
 
 from sandbox_broker_protocol import (
+    ALLOWED_TRANSITIONS,
+    REQUEST_FIELDS,
+    TERMINAL_STATES,
     SandboxJobError,
     create_job_record,
     transition_job,
@@ -54,6 +57,23 @@ def _record_from_row(row: Any) -> dict[str, Any]:
             raise BrokerPersistenceError("persisted broker record is malformed") from exc
     if type(record) is not dict:
         raise BrokerPersistenceError("persisted broker record is malformed")
+    required = REQUEST_FIELDS | {"request_fingerprint", "state", "revision"}
+    if set(record) != required:
+        raise BrokerPersistenceError("persisted broker record fields are invalid")
+    try:
+        create_job_record({
+            **{key: record[key] for key in REQUEST_FIELDS},
+            "request_fingerprint": record["request_fingerprint"],
+        })
+    except (SandboxJobError, TypeError, ValueError):
+        raise BrokerPersistenceError("persisted broker record fingerprint is invalid") from None
+    if type(record["state"]) is not str or (
+        record["state"] not in ALLOWED_TRANSITIONS
+        and record["state"] not in TERMINAL_STATES
+    ):
+        raise BrokerPersistenceError("persisted broker record state is invalid")
+    if type(record["revision"]) is not int or record["revision"] < 0:
+        raise BrokerPersistenceError("persisted broker record revision is invalid")
     return record
 
 
