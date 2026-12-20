@@ -995,6 +995,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     ORDER BY proname
                 """)
+                worker_can_admit = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_accept_own_job(jsonb)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_admit = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_accept_own_job(jsonb)',
+                        'EXECUTE'
+                    )
+                """)
                 public_execute_grants = await connection.fetchval("""
                     SELECT count(*)
                     FROM pg_proc AS p
@@ -1036,6 +1050,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
                 self.assertEqual(len(secured_functions), 2)
                 self.assertEqual(public_execute_grants, 0)
+                self.assertFalse(worker_can_admit)
+                self.assertTrue(api_can_admit)
                 for secured_function in secured_functions:
                     self.assertEqual(secured_function["owner"], "sandbox_broker_api_owner")
                     self.assertTrue(secured_function["prosecdef"])
@@ -1108,6 +1124,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "does-not-matter",
                     )
                 self.assertEqual(getattr(denied.exception, "sqlstate", None), "42501")
+                with self.assertRaises(Exception) as admission_denied:
+                    await connection.fetchval(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(create_job_record(validated_request(
+                            job_id="worker-forged-admission",
+                            tenant_id="tenant-forged",
+                            idempotency_key="worker-forged-idem",
+                            request_nonce="worker-forged-nonce",
+                        ))),
+                    )
+                self.assertEqual(
+                    getattr(admission_denied.exception, "sqlstate", None),
+                    "42501",
+                )
                 for statement in (
                     "INSERT INTO public.sandbox_broker_tenant_principals(database_role, tenant_id) VALUES ('sandbox_test_unmapped', 'tenant-forged')",
                     "UPDATE public.sandbox_broker_tenant_principals SET tenant_id = 'tenant-forged' WHERE database_role = 'sandbox_test_tenant_a'",
@@ -1140,7 +1170,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     END IF;
                 END;
                 $roles$;
-                GRANT sandbox_broker_worker TO sandbox_test_tenant_a;
+                REVOKE sandbox_broker_worker FROM sandbox_test_tenant_a;
+                GRANT sandbox_broker_api TO sandbox_test_tenant_a;
             """)
             await connection.execute("""
                 INSERT INTO sandbox_broker_tenant_principals(database_role, tenant_id)
