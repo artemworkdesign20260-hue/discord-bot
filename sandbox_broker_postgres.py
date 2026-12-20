@@ -322,8 +322,7 @@ class PostgresBrokerStore:
                 current = _record_from_row(row)
                 if (row["lease_owner"] != worker_id
                     or row["lease_token_hash"] != token_hash
-                    or row["lease_expires_at"] is None
-                    or row["lease_expires_at"] <= datetime.now(timezone.utc)):
+                    or row["lease_expires_at"] is None):
                     raise BrokerLeaseLost("worker lease is no longer valid")
                 if row["cancel_requested"] and next_state != "CANCELLED":
                     raise BrokerCancellationRequested(
@@ -353,6 +352,7 @@ class PostgresBrokerStore:
                         updated_at = now()
                     WHERE tenant_id = $5 AND job_id = $6 AND revision = $7
                       AND lease_token_hash = $8
+                      AND lease_expires_at > now()
                     """,
                     updated["state"], updated["revision"],
                     json.dumps(updated, sort_keys=True, separators=(",", ":")),
