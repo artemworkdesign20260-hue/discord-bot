@@ -2,9 +2,9 @@ name: Generated project validation tests
 
 on:
   push:
-    branches: ["fix/**"]
+    branches: ["fix/**", "feat/**"]
   pull_request:
-    branches: [main, "fix/**"]
+    branches: [main, "fix/**", "feat/**"]
 
 jobs:
   generated-project-tests:
@@ -21,7 +21,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install Gemini SDK for provider tests
-        run: pip install "google-genai==1.75.0"
+      - name: Install test dependencies
+        run: pip install "google-genai==1.75.0" "cryptography==46.0.3"
       - name: Run generated-project validation tests
         run: python -m unittest discover -s tests -v
