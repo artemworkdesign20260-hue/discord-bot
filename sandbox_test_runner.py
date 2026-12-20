@@ -6,6 +6,7 @@ adapter and the generated bot to live inside the disposable sandbox VM.
 """
 from __future__ import annotations
 
+import inspect
 from typing import Any, Protocol
 
 from sandbox_test_dsl import validate_test_dsl
@@ -52,11 +53,14 @@ _REQUIRED_ADAPTER_METHODS = (
 
 def _validate_adapter(adapter: Any) -> None:
     """Reject incomplete adapters before parsing can lead to any side effects."""
-    if adapter is None or any(
-        not callable(getattr(adapter, method, None))
-        for method in _REQUIRED_ADAPTER_METHODS
-    ):
+    if adapter is None:
         raise TestDSLExecutionError("adapter does not implement the complete trusted interface")
+    try:
+        methods = [getattr(adapter, method, None) for method in _REQUIRED_ADAPTER_METHODS]
+    except Exception:
+        raise TestDSLExecutionError("adapter interface inspection failed") from None
+    if any(not callable(method) or inspect.iscoroutinefunction(method) for method in methods):
+        raise TestDSLExecutionError("adapter does not implement the complete synchronous interface")
 
 
 def _preflight_case(case: dict[str, Any]) -> None:
