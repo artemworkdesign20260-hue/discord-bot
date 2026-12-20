@@ -67,8 +67,8 @@ class FakeConnection:
     async def fetchrow(self, query, *args):
         if query.lstrip().startswith("INSERT INTO sandbox_broker_jobs"):
             job_id, tenant, idem, nonce, fingerprint, encoded = args
-            idem_key = (tenant, idem)
-            if idem_key in self.rows:
+            if any(row["tenant_id"] == tenant and row["idempotency_key"] == idem
+                   for row in self.rows.values()):
                 return None
             if any(row["request_nonce"] == nonce and row["tenant_id"] == tenant
                    for row in self.rows.values()):
