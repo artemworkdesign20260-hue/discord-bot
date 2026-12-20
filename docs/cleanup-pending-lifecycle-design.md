@@ -161,18 +161,24 @@ boundary:
   has only the SELECT/INSERT table privileges needed for these procedures.
   Their search paths are restricted, object references are schema qualified,
   and public execution is revoked.
-- The worker group receives EXECUTE on these two functions and schema USAGE,
-  but no direct table privileges. The supervisor group has no direct table
-  access and no finalization API yet. The admission function enforces
-  principal-to-tenant binding, idempotency, nonce uniqueness through the
-  database constraint, and the configured global/tenant active-job quotas.
+- The worker group receives EXECUTE only on the tenant-scoped read
+  function. A separate `sandbox_broker_api` NOLOGIN group receives EXECUTE
+  only on the admission function; execution workers cannot submit arbitrary
+  records. Neither group receives direct broker table privileges. The
+  supervisor group has no direct table access and no finalization API yet.
+  The admission function enforces principal-to-tenant binding, idempotency,
+  nonce uniqueness through the database constraint, and the configured
+  global/tenant active-job quotas.
 
-The PostgreSQL integration test provisions two login principals, maps them
-to different tenants, and checks that principal A can read its own job but
-gets no row for principal B's job. It also changes a caller-settable
-`app.tenant_id` value and verifies that the result remains bound to
-`session_user`; it checks that the worker login cannot directly read either
-the jobs table or the principal mapping table and verifies the function owner.
+The PostgreSQL integration tests provision login principals mapped to
+different tenants. They check that a worker principal can read its own job
+but gets no row for another tenant's job, while an admission principal can
+create idempotently only for its mapped tenant. They also change a
+caller-settable `app.tenant_id` value and verify that the read result remains
+bound to `session_user`; verify that worker and admission roles cannot
+directly access broker tables; verify that workers cannot execute the
+admission procedure; and verify the fixed-search-path SECURITY DEFINER
+ownership and grants.
 
 Important limitations:
 - These are still narrow SQL prototypes; they do not yet replace the direct
