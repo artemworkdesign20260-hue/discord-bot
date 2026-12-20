@@ -110,9 +110,11 @@ If zero rows update, ownership is lost. The worker must stop making external sid
 
 ### Save
 Replace the unconditional upsert for already-existing orders with:
-`UPDATE ... WHERE order_id = $id AND lease_token = $token AND revision = $expected_revision RETURNING revision`.
+`UPDATE ... WHERE order_id = $id AND lease_token = $token AND revision = $expected_revision AND lease_expires_at > NOW() RETURNING revision`.
 
-The update writes the new snapshot, increments revision, and updates timestamp. Zero returned rows means stale owner/revision; raise a dedicated `OrderOwnershipLost` error and stop processing. Do not fall back to an unconditional upsert.
+The update writes the new snapshot, increments revision, and updates timestamp. The lease-expiry predicate is mandatory: a worker whose lease has expired must not be allowed to write merely because no replacement worker has claimed the row yet. Zero returned rows means stale owner, expired lease, or revision conflict; raise a dedicated `OrderOwnershipLost` error and stop processing. Do not fall back to an unconditional upsert.
+
+Apply the same unexpired-lease predicate to every owner-authorized mutation, not just the heartbeat. Administrative recovery actions must use a separate explicit transaction path and audit trail.
 
 New order creation remains an INSERT protected by the existing unique Discord message ID. The row must be claimed before any long-running processing starts.
 
@@ -148,7 +150,22 @@ The same transaction pattern should be used for recovered Render completion. It 
 
 This is at-least-once processing with bounded deduplication and an explicit unknown state, not mathematical exactly-once delivery.
 
-## 7. Rollout plan
+## 7.1 Important limit: database fencing cannot fence external APIs
+
+A lease token prevents stale database writes, but Discord, GitHub, and Render do not automatically know the Neon lease token. A worker can lose its lease while an external HTTP request is already in flight; the database cannot retroactively cancel that request.
+
+Therefore:
+- Check ownership immediately before each externally visible side effect.
+- Keep provider request timeouts shorter than the lease safety margin where possible.
+- Renew leases during long operations and stop scheduling new side effects immediately after a failed heartbeat.
+- Use provider-supported idempotency keys or deterministic resource identifiers for create operations wherever available.
+- For operations without provider idempotency, represent ambiguous outcomes and reconcile provider state before retrying.
+- Never assume that cancelling a Python task proves the remote provider did not perform the request.
+- Do not automatically let a new worker repeat a non-idempotent side effect merely because the previous lease expired.
+
+This is a separate acceptance-test family: simulate lease loss while a mocked provider request is in flight, then prove the old worker performs no subsequent side effects and the recovery worker reconciles before retrying.
+
+## 8. Rollout plan
 
 ### Phase A — design and tests (no production writes)
 - Implement pure unit tests for lease eligibility, token fencing, revision conflicts, terminal-state exclusions, and outbox state transitions.
@@ -181,7 +198,7 @@ This is at-least-once processing with bounded deduplication and an explicit unkn
 - Retain the old snapshot payload for compatibility during the observation period.
 - Remove legacy unconditional writes only after all paths have migrated and tests prove no caller bypasses fencing.
 
-## 8. Required acceptance tests
+## 9. Required acceptance tests
 
 1. Two workers claim the same eligible order concurrently: one succeeds.
 2. Worker A loses its lease; worker B claims it; A's heartbeat and save both fail.
@@ -199,7 +216,7 @@ This is at-least-once processing with bounded deduplication and an explicit unkn
 14. No token, authorization header, or secret is stored in the outbox or logs.
 15. Integration tests exercise actual PostgreSQL transaction isolation and `SKIP LOCKED`, not only mocked SQL helpers.
 
-## 9. Rollback and operational safety
+## 10. Rollback and operational safety
 
 - The additive migration is reversible only while no new code depends on the columns/table. Do not drop them automatically during rollback.
 - If activation fails, pause intake and stop new claims; do not reset active leases or delete outbox rows blindly.
@@ -208,7 +225,7 @@ This is at-least-once processing with bounded deduplication and an explicit unkn
 - Never solve a lease incident by deleting orders, changing bot tokens, or disabling Render services.
 - Production migration, feature activation, Discord live-send tests, and service changes require explicit approval.
 
-## 10. Decision gates before implementation
+## 11. Decision gates before implementation
 
 - Confirm lease duration and heartbeat interval using observed maximum external API latency.
 - Decide whether the current Discord process can reliably stop work immediately after losing ownership.
