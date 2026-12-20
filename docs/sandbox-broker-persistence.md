@@ -17,6 +17,9 @@
   oldest queued or expired active job with `FOR UPDATE SKIP LOCKED`, issues a
   random lease token (stores only its SHA-256 hash), tracks attempt count,
   supports heartbeats, and fences stale workers from state transitions.
+  A configurable retry ceiling (default 3, bounded 1–10) closes repeatedly
+  expired jobs as `INFRA_ERROR` before moving on, preventing an oldest
+  poison job from monopolizing the queue.
   Expired active jobs retain their state and are offered for stage-specific
   idempotent recovery; the adapter never silently rewinds them.
 - Cancellation is a durable request. An unclaimed `QUEUED` job is moved
