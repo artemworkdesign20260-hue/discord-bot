@@ -71,6 +71,7 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
 
     lines = source.splitlines()
     top_level_names = set()
+    imported_modules = set()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             top_level_names.add(node.name)
@@ -79,9 +80,14 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             top_level_names.update(
                 target.id for target in targets if isinstance(target, ast.Name)
             )
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        elif isinstance(node, ast.Import):
             for alias in node.names:
-                top_level_names.add(alias.asname or alias.name.split(".")[0])
+                imported_name = alias.asname or alias.name.split(".")[0]
+                top_level_names.add(imported_name)
+                imported_modules.add(imported_name)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                top_level_names.add(alias.asname or alias.name)
 
     entries = []
     for node in tree.body:
@@ -89,11 +95,23 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else node.name
             entries.append(f"рядок {node.lineno}: {header}")
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                calls = sorted({
-                    item.func.id for item in ast.walk(node)
-                    if isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
-                    and item.func.id in top_level_names and item.func.id != node.name
-                })
+                calls = set()
+                for item in ast.walk(node):
+                    if not isinstance(item, ast.Call):
+                        continue
+                    if (
+                        isinstance(item.func, ast.Name)
+                        and item.func.id in top_level_names
+                        and item.func.id != node.name
+                    ):
+                        calls.add(item.func.id)
+                    elif (
+                        isinstance(item.func, ast.Attribute)
+                        and isinstance(item.func.value, ast.Name)
+                        and item.func.value.id in imported_modules
+                    ):
+                        calls.add(f"{item.func.value.id}.{item.func.attr}")
+                calls = sorted(calls)
                 if calls:
                     entries.append(
                         f"  залежності-виклики {node.name} -> {', '.join(calls[:20])}"
