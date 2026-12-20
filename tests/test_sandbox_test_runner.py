@@ -200,6 +200,20 @@ class SandboxTestRunnerTests(unittest.TestCase):
             run_test_dsl(json.dumps(valid_document()),
                          expected_criterion_ids=["AC-01"], adapter=None)
 
+    def test_incomplete_adapter_is_rejected_before_any_side_effect(self):
+        adapter = FakeAdapter()
+        adapter.no_effect = None
+        with self.assertRaises(TestDSLExecutionError):
+            self.run_plan(adapter)
+        self.assertEqual(adapter.calls, [])
+
+    def test_non_callable_adapter_attribute_is_rejected_before_reset(self):
+        adapter = FakeAdapter()
+        adapter.invoke_command = "not-callable"
+        with self.assertRaises(TestDSLExecutionError):
+            self.run_plan(adapter)
+        self.assertEqual(adapter.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
