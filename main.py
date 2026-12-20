@@ -5261,8 +5261,12 @@ def validate_generated_project(
                     if (
                         isinstance(candidate, ast.Attribute)
                         and candidate.attr == "command"
-                        and isinstance(candidate.value, ast.Attribute)
-                        and candidate.value.attr == "tree"
+                        and (
+                            isinstance(candidate.value, ast.Name)
+                            and candidate.value.id == "tree"
+                            or isinstance(candidate.value, ast.Attribute)
+                            and candidate.value.attr == "tree"
+                        )
                     ):
                         is_slash_command = True
                         if isinstance(decorator, ast.Call):
