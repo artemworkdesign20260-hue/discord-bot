@@ -234,15 +234,18 @@ def transition_job(
     if next_state == "PASS":
         if not (verified_report and vm_cleanup_confirmed):
             raise SandboxJobError("PASS requires verified report and confirmed VM cleanup")
-    elif next_state == "CANCELLED":
+    elif next_state in TERMINAL_STATES:
         if verified_report:
-            raise SandboxJobError("cancelled jobs cannot carry PASS report evidence")
-        if state != "QUEUED" and not vm_cleanup_confirmed:
+            raise SandboxJobError("verified PASS report evidence is only valid for PASS")
+        # Every terminal outcome releases the worker lease and active-job quota.
+        # Do not permit that while an isolated VM may still exist. The only
+        # exception is an unclaimed QUEUED job, for which no VM could have started.
+        if not (next_state == "CANCELLED" and state == "QUEUED") and not vm_cleanup_confirmed:
             raise SandboxJobError(
-                "cancellation after worker execution starts requires confirmed VM cleanup"
+                "terminal job outcome requires confirmed VM cleanup"
             )
     elif verified_report or vm_cleanup_confirmed:
-        raise SandboxJobError("PASS evidence is only valid for PASS or cleanup-confirmed CANCELLED")
+        raise SandboxJobError("terminal evidence cannot be attached to a non-terminal transition")
 
     updated = dict(current)
     updated["state"] = next_state
