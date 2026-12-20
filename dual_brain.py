@@ -30,7 +30,10 @@ def parse_review_response(content: str) -> dict:
             result[key] = value
         return result
 
-    data = json.loads(candidate, object_pairs_hook=reject_duplicate_keys)
+    try:
+        data = json.loads(candidate, object_pairs_hook=reject_duplicate_keys)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Groq reviewer повернув некоректний JSON.") from exc
     if not isinstance(data, dict):
         raise ValueError("Groq reviewer повернув JSON не у форматі об'єкта.")
     if set(data) != {"approved", "issues"}:
