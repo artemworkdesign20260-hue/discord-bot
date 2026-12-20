@@ -278,6 +278,23 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(created)
         self.assertEqual(record["job_id"], "job-store-1")
 
+    async def test_global_active_job_quota_is_enforced(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_active_jobs_global=1
+        )
+        request = validated_request()
+        _, created = await limited.accept_request(request)
+        self.assertTrue(created)
+        with self.assertRaises(BrokerQuotaExceeded):
+            await limited.accept_request(validated_request(
+                job_id="global-unit-job", tenant_id="global-unit-tenant",
+                idempotency_key="global-unit-idem",
+                request_nonce="global-unit-nonce",
+            ))
+        replay, replay_created = await limited.accept_request(request)
+        self.assertFalse(replay_created)
+        self.assertEqual(replay["job_id"], "job-1")
+
     async def test_terminal_job_releases_active_quota_slot(self):
         limited = PostgresBrokerStore(
             self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
