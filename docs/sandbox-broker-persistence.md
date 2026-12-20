@@ -19,9 +19,11 @@
   supports heartbeats, and fences stale workers from state transitions.
   Expired active jobs retain their state and are offered for stage-specific
   idempotent recovery; the adapter never silently rewinds them.
-- Cancellation is a durable request flag. Heartbeats expose the flag, and
-  lease-bound transitions refuse further progress until the worker
-  acknowledges cancellation with a legal `CANCELLED` transition.
+- Cancellation is a durable request. An unclaimed `QUEUED` job is moved
+  directly to `CANCELLED` under a row lock because no worker has received it.
+  Once a worker has claimed a job or it has advanced beyond `QUEUED`, the
+  broker only sets the cancellation flag; the current/replacement worker must
+  observe it and acknowledge `CANCELLED` so external work can be stopped.
 - `migrations/20261220_sandbox_broker_jobs.sql` defines the required table,
   uniqueness constraints, and record/column consistency checks.
 
