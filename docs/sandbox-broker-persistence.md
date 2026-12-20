@@ -13,6 +13,15 @@
   acceptance. It requires an authenticated tenant identity from the caller,
   checks that the signing key is registered to that tenant and that the signed
   payload names that same tenant, then persists it.
+- Worker coordination in `sandbox_broker_postgres.py` atomically claims the
+  oldest queued or expired active job with `FOR UPDATE SKIP LOCKED`, issues a
+  random lease token (stores only its SHA-256 hash), tracks attempt count,
+  supports heartbeats, and fences stale workers from state transitions.
+  Expired active jobs retain their state and are offered for stage-specific
+  idempotent recovery; the adapter never silently rewinds them.
+- Cancellation is a durable request flag. Heartbeats expose the flag, and
+  lease-bound transitions refuse further progress until the worker
+  acknowledges cancellation with a legal `CANCELLED` transition.
 - `migrations/20261220_sandbox_broker_jobs.sql` defines the required table,
   uniqueness constraints, and record/column consistency checks.
 
@@ -33,6 +42,12 @@
 7. State transitions lock the row, validate the pure state machine, and update
    only the expected revision. A stale revision raises
    `BrokerRevisionConflict`.
+8. Workers claim jobs using a short-lived lease; heartbeat extends it only
+   while the token is current and unexpired. Every worker transition checks
+   tenant, worker, lease token, expiry, and revision. Reclaimed leases fence
+   stale workers.
+9. Cancellation requests set a durable flag; workers observe it on heartbeat
+   and must acknowledge it with a legal `CANCELLED` transition.
 
 ## Deliberate deployment boundary
 
@@ -67,9 +82,10 @@ persistence.
 - provision a separate broker service and dedicated PostgreSQL database;
 - provision and rotate signing keys through a secret manager;
 - atomically enforce tenant authorization at the authenticated API boundary;
-- add a global bounded queue, cancellation, worker leases, heartbeats, and
-  crash recovery; the current per-tenant active-job cap is admission control,
-  not a complete global queue or worker scheduler;
+- add a global bounded queue, worker scheduling/fairness, lease renewal
+  supervision, cancellation deadlines/escalation, and a crash-recovery policy
+  for jobs whose external side effects may have completed before a worker died;
+  current leases provide fencing and reclaim, not exactly-once execution;
 - apply and verify the migration in a disposable integration environment;
 - implement the disposable microVM boundary and independently verify cleanup;
 - retain nonce/idempotency records for a policy-defined period and prevent
