@@ -1,7 +1,7 @@
 import hashlib
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sandbox_broker_supervisor import (
     BrokerSupervisorError,
@@ -321,9 +321,7 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             {"cleanup_revision": True},
             {"cleanup_revision": 0},
             {"retry_at": datetime(2026, 12, 20, 12, 5)},
-            {"retry_at": datetime(2026, 12, 20, 14, 5, tzinfo=timezone.utc).astimezone(
-                __import__("datetime").timezone(__import__("datetime").timedelta(hours=2))
-            )},
+            {"retry_at": datetime(2026, 12, 20, 14, 5, tzinfo=timezone(timedelta(hours=2)))},
             {"error_code": "provider timeout"},
         ]
         for override in invalid_cases:
