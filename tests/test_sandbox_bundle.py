@@ -126,7 +126,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
             validate_zip_bundle(bundle)
 
     def test_rejects_backslash_and_control_character_paths(self):
-        for name in ("..\\evil.py", "src\\evil.py", "bad\x01name.py"):
+        for name in ("..\\evil.py", "src\\evil.py", "bad\x01name.py", "bad\u0085name.py", "bad\u009fname.py"):
             with self.subTest(name=repr(name)):
                 with self.assertRaises(ValueError):
                     validate_zip_bundle(make_zip([(name, b"x")]))
