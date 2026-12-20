@@ -192,8 +192,9 @@ ALTER ROLE sandbox_broker_api_owner
 ALTER ROLE sandbox_broker_api
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
--- Fail closed: group roles have no direct table access. Application logins
--- must not be granted membership until all required scoped procedures exist.
+-- Fail closed: worker and supervisor roles have no direct table access.
+-- Only the trusted admission service receives the narrowly scoped admission
+-- procedure; execution workers cannot create jobs or choose tenant identity.
 REVOKE ALL PRIVILEGES ON sandbox_broker_jobs
     FROM sandbox_broker_worker, sandbox_broker_supervisor;
 
