@@ -1941,7 +1941,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all("resource_id" not in row for row in rows))
                 next_page = await connection.fetchval(
                     "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
-                    2, rows[-1]["updated_at"], rows[-1]["job_id"],
+                    2, datetime.fromisoformat(rows[-1]["updated_at"]), rows[-1]["job_id"],
                 )
                 if isinstance(next_page, str):
                     next_page = json.loads(next_page)
@@ -1951,7 +1951,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 final_page = await connection.fetchval(
                     "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
-                    2, next_page[-1]["updated_at"], next_page[-1]["job_id"],
+                    2, datetime.fromisoformat(next_page[-1]["updated_at"]), next_page[-1]["job_id"],
                 )
                 if isinstance(final_page, str):
                     final_page = json.loads(final_page)
