@@ -912,6 +912,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
         self.assertTrue(any("GITHUB_TOKEN" in error and "helpers.py" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_internal_provider_keys_in_generated_code(self):
+        for key_name in ("GEMINI_API_KEY", "GROX_BUILDER_GROQ_API_KEY"):
+            with self.subTest(key_name=key_name):
+                files = self.valid_files()
+                files["helpers.py"] = "import os\nkey = os.getenv(" + repr(key_name) + ")\n"
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    key_name in error and "захищену змінну" in error
+                    for error in errors
+                ))
+
+    def test_rejects_internal_provider_key_through_environ_subscript(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import os\nkey = os.environ[\"GEMINI_API_KEY\"]\n"
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "GEMINI_API_KEY" in error and "захищену змінну" in error
+            for error in errors
+        ))
+
+    def test_allows_customer_groq_key_for_generated_project(self):
+        files = self.valid_files()
+        files["helpers.py"] = "import os\nkey = os.getenv(\"GROQ_API_KEY\")\n"
+        self.assertFalse(any(
+            "GROQ_API_KEY" in error and "захищену змінну" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
     def test_rejects_hardcoded_groq_key_pattern(self):
         files = self.valid_files()
         files["helpers.py"] = 'API_KEY = "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"\n'
