@@ -166,5 +166,27 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("pg_indexes", source)
         self.assertIn("grox_discord_token_reservations_bot_id_key", source)
 
+    def test_main_database_startup_does_not_create_schema_objects(self):
+        main_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = main_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        initializer = next(
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "initialize_database"
+        )
+        initializer_source = ast.get_source_segment(source, initializer)
+        self.assertNotIn("CREATE TABLE", initializer_source)
+        self.assertIn("public.grox_orders", initializer_source)
+        self.assertIn("public.grox_discord_token_reservations", initializer_source)
+
+    def test_owner_migration_revokes_excess_runtime_privileges(self):
+        migration_path = Path(__file__).resolve().parents[1] / "migrations" / "001_grox_database.sql"
+        migration = migration_path.read_text(encoding="utf-8")
+        self.assertIn("REVOKE CREATE ON SCHEMA public FROM grox_runtime", migration)
+        self.assertIn("REVOKE DELETE ON TABLE public.grox_orders FROM grox_runtime", migration)
+        self.assertNotIn("GRANT USAGE, CREATE ON SCHEMA public TO grox_runtime", migration)
+        self.assertIn("GRANT SELECT, INSERT, UPDATE", migration)
+
 if __name__ == "__main__":
     unittest.main()

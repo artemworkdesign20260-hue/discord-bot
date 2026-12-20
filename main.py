@@ -441,25 +441,13 @@ async def initialize_database():
     )
 
     async with db_pool.acquire() as connection:
-        await connection.execute("""
-            CREATE TABLE IF NOT EXISTS grox_orders (
-                order_id BIGINT PRIMARY KEY,
-                discord_message_id BIGINT NOT NULL UNIQUE,
-                client_id BIGINT NOT NULL,
-                status TEXT NOT NULL,
-                payload JSONB NOT NULL,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-        """)
-        await connection.execute("""
-            CREATE TABLE IF NOT EXISTS grox_discord_token_reservations (
-                token_fingerprint TEXT PRIMARY KEY,
-                order_id BIGINT NOT NULL,
-                reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-        """)
-        # Verify the owner-run migration has prepared the sequence. The runtime
-        # role is intentionally not granted privileged ALTER permissions.
+        # Tables and indexes are provisioned by owner-run migrations.
+        # The runtime role must not create objects in the shared public schema.
+        # Read both tables first so a missing migration fails fast at startup.
+        await connection.fetchval("SELECT COUNT(*) FROM public.grox_orders")
+        await connection.fetchval(
+            "SELECT COUNT(*) FROM public.grox_discord_token_reservations"
+        )
         await validate_order_id_sequence(connection)
         has_bot_id_column = await connection.fetchval(
             """
