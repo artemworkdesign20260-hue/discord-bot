@@ -280,7 +280,7 @@ BEGIN
     IF NEW.state IS DISTINCT FROM OLD.state
        AND current_user <> 'sandbox_broker_supervisor' THEN
         IF NOT (
-            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CANCELLED'))
+            (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CLEANUP_PENDING', 'CANCELLED'))
             OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
             OR (OLD.state = 'STARTING' AND NEW.state IN ('RUNNING', 'CLEANUP_PENDING'))
             OR (OLD.state = 'RUNNING' AND NEW.state IN ('COLLECTING', 'CLEANUP_PENDING'))
