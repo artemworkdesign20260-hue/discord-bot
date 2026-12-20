@@ -289,19 +289,65 @@ class PostgresBrokerStore:
         }
 
     async def request_cancel(self, *, tenant_id: str, job_id: str) -> bool:
-        """Set a durable cancellation flag; a worker must acknowledge it."""
+        """Request cancellation, completing it immediately only before claim."""
         async with self._pool.acquire() as connection:
-            changed = await connection.fetchval(
-                """
-                UPDATE sandbox_broker_jobs
-                SET cancel_requested = TRUE, updated_at = now()
-                WHERE tenant_id = $1 AND job_id = $2
-                  AND state = ANY($3::text[])
-                RETURNING TRUE
-                """,
-                tenant_id, job_id, list(ACTIVE_JOB_STATES),
-            )
-        return bool(changed)
+            async with connection.transaction():
+                row = await connection.fetchrow(
+                    """
+                    SELECT record, lease_owner, cancel_requested
+                    FROM sandbox_broker_jobs
+                    WHERE tenant_id = $1 AND job_id = $2
+                    FOR UPDATE
+                    """,
+                    tenant_id, job_id,
+                )
+                if row is None:
+                    return False
+                current = _record_from_row(row)
+                if current["state"] not in ACTIVE_JOB_STATES:
+                    return False
+
+                # A queued job with no lease has not been handed to a worker;
+                # it is safe to cancel without waiting for a worker to claim it.
+                # Any job that has entered a later stage must be acknowledged
+                # by its current/replacement worker so external work can stop.
+                if current["state"] == "QUEUED" and row["lease_owner"] is None:
+                    try:
+                        cancelled = transition_job(
+                            current, "CANCELLED",
+                            expected_revision=current["revision"],
+                        )
+                    except SandboxJobError:
+                        raise BrokerPersistenceError(
+                            "queued broker job could not be cancelled safely"
+                        ) from None
+                    status = await connection.execute(
+                        """
+                        UPDATE sandbox_broker_jobs
+                        SET state = $1, revision = $2, record = $3::jsonb,
+                            cancel_requested = TRUE, updated_at = now()
+                        WHERE tenant_id = $4 AND job_id = $5
+                          AND revision = $6 AND lease_owner IS NULL
+                        """,
+                        cancelled["state"], cancelled["revision"],
+                        json.dumps(cancelled, sort_keys=True, separators=(",", ":")),
+                        tenant_id, job_id, current["revision"],
+                    )
+                    if status != "UPDATE 1":
+                        raise BrokerRevisionConflict(
+                            "queued broker job changed during cancellation"
+                        )
+                    return True
+
+                await connection.execute(
+                    """
+                    UPDATE sandbox_broker_jobs
+                    SET cancel_requested = TRUE, updated_at = now()
+                    WHERE tenant_id = $1 AND job_id = $2
+                    """,
+                    tenant_id, job_id,
+                )
+                return True
 
     async def transition_with_lease(
         self, *, tenant_id: str, job_id: str, worker_id: str,
