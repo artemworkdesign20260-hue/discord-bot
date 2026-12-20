@@ -1027,7 +1027,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
                         'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure,
                         'public.sandbox_broker_cancel_own_job(text)'::regprocedure,
-                        'public.sandbox_broker_list_cleanup_pending(integer,timestamp with time zone,text)'::regprocedure
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)'::regprocedure
                     )
                     ORDER BY proname
                 """)
@@ -1062,21 +1062,21 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 supervisor_can_list_cleanup = await connection.fetchval("""
                     SELECT has_function_privilege(
                         'sandbox_broker_supervisor',
-                        'public.sandbox_broker_list_cleanup_pending(integer)',
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)',
                         'EXECUTE'
                     )
                 """)
                 worker_can_list_cleanup = await connection.fetchval("""
                     SELECT has_function_privilege(
                         'sandbox_broker_worker',
-                        'public.sandbox_broker_list_cleanup_pending(integer)',
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)',
                         'EXECUTE'
                     )
                 """)
                 api_can_list_cleanup = await connection.fetchval("""
                     SELECT has_function_privilege(
                         'sandbox_broker_api',
-                        'public.sandbox_broker_list_cleanup_pending(integer)',
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)',
                         'EXECUTE'
                     )
                 """)
@@ -1174,7 +1174,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
                         'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure,
                         'public.sandbox_broker_cancel_own_job(text)'::regprocedure,
-                        'public.sandbox_broker_list_cleanup_pending(integer,timestamp with time zone,text)'::regprocedure
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)'::regprocedure
                     )
                       AND privilege.grantee = 0
                       AND privilege.privilege_type = 'EXECUTE'
