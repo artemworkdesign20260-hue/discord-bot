@@ -209,9 +209,12 @@ BEGIN
     END IF;
 
     UPDATE public.sandbox_broker_jobs
-    SET cleanup_lease_expires_at = LEAST(
-            now() + make_interval(secs => p_lease_seconds),
-            cleanup_lease_deadline_at
+    SET cleanup_lease_expires_at = GREATEST(
+            cleanup_lease_expires_at,
+            LEAST(
+                now() + make_interval(secs => p_lease_seconds),
+                cleanup_lease_deadline_at
+            )
         ),
         updated_at = now()
     WHERE job_id = p_job_id
