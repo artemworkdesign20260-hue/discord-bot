@@ -971,6 +971,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 can_read_table = await connection.fetchval(
                     "SELECT has_table_privilege(session_user, 'public.sandbox_broker_jobs', 'SELECT')"
                 )
+                can_read_principal_map = await connection.fetchval(
+                    "SELECT has_table_privilege(session_user, 'public.sandbox_broker_tenant_principals', 'SELECT')"
+                )
+                function_owner = await connection.fetchval("""
+                    SELECT pg_get_userbyid(proowner)
+                    FROM pg_proc
+                    WHERE oid = 'public.sandbox_broker_get_own_job(text)'::regprocedure
+                """)
                 if isinstance(own, str):
                     own = json.loads(own)
                 if isinstance(after_forged_guc, str):
@@ -979,7 +987,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(other)
                 self.assertEqual(after_forged_guc["tenant_id"], "tenant-a")
                 self.assertFalse(can_read_table)
+                self.assertFalse(can_read_principal_map)
+                self.assertEqual(function_owner, "sandbox_broker_api_owner")
             finally:
+                await connection.execute("RESET app.tenant_id")
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
 
