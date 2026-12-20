@@ -38,7 +38,29 @@ class DualBrainReviewTests(unittest.TestCase):
             parse_review_response('{"approved": false, "issues": [" ", ""]}')
 
 
-class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
+class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):    def test_text_chunks_cover_source_with_exact_overlap(self):
+        from dual_brain import _text_chunks
+
+        source = "".join(str(index % 10) for index in range(137))
+        chunks = _text_chunks(source, chunk_size=40, overlap=7)
+
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(0 < len(chunk) <= 40 for chunk in chunks))
+        rebuilt = chunks[0]
+        for previous, current in zip(chunks, chunks[1:]):
+            self.assertEqual(previous[-7:], current[:7])
+            rebuilt += current[7:]
+        self.assertEqual(rebuilt, source)
+
+    def test_text_chunks_reject_invalid_size_and_overlap(self):
+        from dual_brain import _text_chunks
+
+        for chunk_size, overlap in ((0, 0), (10, -1), (10, 10), (10, 11)):
+            with self.subTest(chunk_size=chunk_size, overlap=overlap):
+                with self.assertRaisesRegex(ValueError, "Некоректні параметри"):
+                    _text_chunks("some source", chunk_size, overlap)
+
+
     async def test_groq_reviewer_receives_the_technical_plan(self):
         prompts = []
 
