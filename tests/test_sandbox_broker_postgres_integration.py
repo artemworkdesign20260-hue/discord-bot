@@ -1038,5 +1038,41 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
 
+    async def test_unmapped_principal_and_direct_writes_are_denied(self):
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_unmapped') THEN
+                        CREATE ROLE sandbox_test_unmapped LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_unmapped;
+            """)
+            await connection.execute("SET SESSION AUTHORIZATION sandbox_test_unmapped")
+            try:
+                with self.assertRaises(Exception) as denied:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_get_own_job($1)",
+                        "does-not-matter",
+                    )
+                self.assertEqual(getattr(denied.exception, "sqlstate", None), "42501")
+                for statement in (
+                    "INSERT INTO public.sandbox_broker_tenant_principals(database_role, tenant_id) VALUES ('sandbox_test_unmapped', 'tenant-forged')",
+                    "UPDATE public.sandbox_broker_tenant_principals SET tenant_id = 'tenant-forged' WHERE database_role = 'sandbox_test_tenant_a'",
+                    "DELETE FROM public.sandbox_broker_tenant_principals WHERE database_role = 'sandbox_test_tenant_a'",
+                    "INSERT INTO public.sandbox_broker_jobs(job_id, tenant_id, idempotency_key, request_nonce, request_fingerprint, state, revision, record) VALUES ('forged', 'tenant-forged', 'forged', 'forged', 'forged', 'QUEUED', 0, '{}'::jsonb)",
+                ):
+                    with self.assertRaises(Exception) as write_denied:
+                        await connection.execute(statement)
+                    self.assertEqual(
+                        getattr(write_denied.exception, "sqlstate", None),
+                        "42501",
+                    )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+
 if __name__ == "__main__":
     unittest.main()
