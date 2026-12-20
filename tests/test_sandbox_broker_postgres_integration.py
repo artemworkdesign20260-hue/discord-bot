@@ -13,6 +13,7 @@ from pathlib import Path
 from sandbox_broker_postgres import (
     BrokerIdempotencyConflict,
     BrokerJobNotFound,
+    BrokerQuotaExceeded,
     BrokerReplayError,
     BrokerRevisionConflict,
     PostgresBrokerStore,
@@ -124,6 +125,31 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ], return_exceptions=True)
         self.assertEqual(sum(1 for item in results if isinstance(item, tuple)), 1)
         self.assertEqual(sum(1 for item in results if isinstance(item, BrokerReplayError)), 1)
+
+    async def test_concurrent_tenant_admission_never_exceeds_quota(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=2
+        )
+        requests = [
+            validated_request(
+                job_id=f"quota-job-{index}",
+                idempotency_key=f"quota-idem-{index}",
+                request_nonce=f"quota-nonce-{index}",
+                tenant_id="quota-tenant",
+            )
+            for index in range(8)
+        ]
+        results = await asyncio.gather(*[
+            limited.accept_request(request) for request in requests
+        ], return_exceptions=True)
+        self.assertEqual(sum(1 for item in results if isinstance(item, tuple)), 2)
+        self.assertEqual(sum(1 for item in results if isinstance(item, BrokerQuotaExceeded)), 6)
+        async with self.pool.acquire() as connection:
+            count = await connection.fetchval(
+                "SELECT count(*) FROM sandbox_broker_jobs WHERE tenant_id = $1",
+                "quota-tenant",
+            )
+        self.assertEqual(count, 2)
 
     async def test_concurrent_revision_transition_has_one_winner(self):
         await self.store.accept_request(validated_request())
