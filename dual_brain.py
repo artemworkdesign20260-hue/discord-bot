@@ -110,7 +110,9 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                 imported_modules.add(imported_name)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                top_level_names.add(alias.asname or alias.name)
+                imported_name = alias.asname or alias.name
+                top_level_names.add(imported_name)
+                imported_modules.add(imported_name)
 
     entries = []
     for node in tree.body:
