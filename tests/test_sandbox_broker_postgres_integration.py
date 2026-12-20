@@ -1197,15 +1197,34 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
             try:
                 direct_table_access = await connection.fetchval("""
-                    SELECT has_table_privilege(
-                        session_user, 'public.sandbox_broker_jobs', 'SELECT'
-                    ) OR has_table_privilege(
-                        session_user, 'public.sandbox_broker_jobs', 'INSERT'
-                    ) OR has_table_privilege(
-                        session_user, 'public.sandbox_broker_jobs', 'UPDATE'
-                    )
+                    SELECT
+                        has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'SELECT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'INSERT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'UPDATE'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_tenant_scheduler', 'SELECT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_tenant_scheduler', 'INSERT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_tenant_principals', 'SELECT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_tenant_principals', 'UPDATE'
+                        )
                 """)
                 self.assertFalse(direct_table_access)
+                with self.assertRaises(Exception) as mapping_write_denied:
+                    await connection.execute(
+                        "UPDATE public.sandbox_broker_tenant_principals "
+                        "SET tenant_id = 'tenant-forged' "
+                        "WHERE database_role = 'sandbox_test_tenant_a'"
+                    )
+                self.assertEqual(
+                    getattr(mapping_write_denied.exception, "sqlstate", None),
+                    "42501",
+                )
                 first = await connection.fetchrow(
                     "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
                     json.dumps(record),
