@@ -227,6 +227,17 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
                 verified_report=True,
             )
 
+    def test_cancellation_after_execution_requires_cleanup_confirmation(self):
+        record = create_job_record(self.validate())
+        record = transition_job(record, "VALIDATING", expected_revision=0)
+        with self.assertRaises(SandboxJobError):
+            transition_job(record, "CANCELLED", expected_revision=1)
+        cancelled = transition_job(
+            record, "CANCELLED", expected_revision=1,
+            vm_cleanup_confirmed=True,
+        )
+        self.assertEqual(cancelled["state"], "CANCELLED")
+
     def test_invalid_evidence_types_are_rejected(self):
         record = create_job_record(self.validate())
         with self.assertRaises(SandboxJobError):
