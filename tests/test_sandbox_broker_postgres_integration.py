@@ -616,7 +616,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BrokerLeaseLost):
             await self.store.transition(
                 tenant_id="integration-tenant", job_id="integration-job-1",
-                next_state="CANCELLED", expected_revision=0,
+                next_state="CANCELLED", expected_revision=validating["revision"],
                 vm_cleanup_confirmed=True,
             )
         async with self.pool.acquire() as connection:
@@ -626,13 +626,18 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
             )
-        self.assertEqual((row["state"], row["revision"]), ("VALIDATING", 1))
+        self.assertEqual((row["state"], row["revision"]), ("QUEUED", 0))
         self.assertEqual(row["lease_owner"], "worker-generic-cancel")
         self.assertIsNotNone(row["lease_token_hash"])
         self.assertIsNotNone(row["lease_expires_at"])
         self.assertIsNotNone(row["lease_deadline_at"])
-        # A current worker can only submit the cancellation outcome; it
-        # cannot assert cleanup or write a terminal state.
+        # A current worker must enter the execution lifecycle before
+        # requesting cleanup; it still cannot assert cleanup or terminalize.
+        validating = await self.store.transition_with_lease(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
+            next_state="VALIDATING", expected_revision=0,
+        )
         with self.assertRaises(BrokerPersistenceError):
             await self.store.transition_with_lease(
                 tenant_id="integration-tenant", job_id="integration-job-1",
