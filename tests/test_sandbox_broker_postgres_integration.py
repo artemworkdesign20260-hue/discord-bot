@@ -456,6 +456,49 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(stored["state"], "CANCELLED")
 
+    async def test_overdue_cancellation_is_reported_without_mutating_job(self):
+        await self.store.accept_request(validated_request())
+        claim = await self.store.claim_next(worker_id="worker-overdue", lease_seconds=60)
+        await self.store.transition_with_lease(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            worker_id="worker-overdue", lease_token=claim["lease_token"],
+            next_state="VALIDATING", expected_revision=0,
+        )
+        self.assertTrue(await self.store.request_cancel(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        ))
+        heartbeat = await self.store.heartbeat(
+            job_id="integration-job-1", worker_id="worker-overdue",
+            lease_token=claim["lease_token"],
+        )
+        self.assertTrue(heartbeat["cancel_requested"])
+        self.assertIsNotNone(heartbeat["cancellation_deadline_at"])
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE sandbox_broker_jobs SET cancellation_deadline_at = now() - interval '1 second' WHERE job_id = $1",
+                "integration-job-1",
+            )
+        overdue = await self.store.list_cancellation_overdue_jobs(
+            tenant_id="integration-tenant"
+        )
+        self.assertEqual(len(overdue), 1)
+        self.assertEqual(overdue[0]["record"]["state"], "VALIDATING")
+        self.assertEqual(overdue[0]["lease_owner"], "worker-overdue")
+        self.assertEqual(await self.store.list_cancellation_overdue_jobs(
+            tenant_id="another-tenant"
+        ), [])
+        stored = await self.store.get_job(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        )
+        self.assertEqual(stored["state"], "VALIDATING")
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT lease_owner, cancel_requested FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertEqual(row["lease_owner"], "worker-overdue")
+        self.assertTrue(row["cancel_requested"])
+
     async def test_cancellation_is_durable_and_worker_must_acknowledge(self):
         await self.store.accept_request(validated_request())
         claim = await self.store.claim_next(worker_id="worker-cancel", lease_seconds=60)
