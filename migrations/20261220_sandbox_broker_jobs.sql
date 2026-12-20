@@ -357,7 +357,7 @@ ON CONFLICT (tenant_id) DO NOTHING;
 -- Tenant-scoped admission API. The broker service must verify the signed
 -- request before calling this procedure; tenant authority comes from
 -- session_user, never from the supplied JSON record.
-GRANT INSERT ON sandbox_broker_tenant_scheduler
+GRANT SELECT, INSERT ON sandbox_broker_tenant_scheduler
     TO sandbox_broker_api_owner;
 
 CREATE OR REPLACE FUNCTION sandbox_broker_accept_own_job(p_record JSONB)
