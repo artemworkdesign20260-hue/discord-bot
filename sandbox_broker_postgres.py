@@ -419,6 +419,44 @@ class PostgresBrokerStore:
                     raise BrokerLeaseLost("worker lease expired or was replaced during transition")
                 return updated
 
+    async def list_exhausted_jobs(
+        self, *, tenant_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """List tenant-owned jobs quarantined after exhausting worker attempts.
+
+        This is an inspection surface for an authenticated operator. It does
+        not release quota, clear leases, or claim that external resources were
+        cleaned up.
+        """
+        if type(tenant_id) is not str or not tenant_id or len(tenant_id) > 128:
+            raise ValueError("tenant_id must be a non-empty bounded string")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        async with self._pool.acquire() as connection:
+            rows = await connection.fetch(
+                """
+                SELECT record, attempt_count, updated_at, lease_expires_at
+                FROM sandbox_broker_jobs
+                WHERE tenant_id = $1
+                  AND state = ANY($2::text[])
+                  AND attempt_count >= $3
+                  AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+                ORDER BY updated_at, job_id
+                LIMIT $4
+                """,
+                tenant_id, list(ACTIVE_JOB_STATES),
+                self._max_worker_attempts, limit,
+            )
+        return [
+            {
+                "record": _record_from_row(row),
+                "attempt_count": row["attempt_count"],
+                "updated_at": row["updated_at"],
+                "lease_expires_at": row["lease_expires_at"],
+            }
+            for row in rows
+        ]
+
     async def get_job(self, *, tenant_id: str, job_id: str) -> dict[str, Any]:
         async with self._pool.acquire() as connection:
             row = await connection.fetchrow(
