@@ -232,6 +232,12 @@ def extract_zip_bundle(bundle: bytes, destination: str | os.PathLike) -> tuple[B
     if leaf_name in {"", ".", ".."}:
         raise ValueError("Extraction destination must name a new directory.")
     parent_fd = _open_directory_path_no_follow(parent_path)
+    parent_mode = os.fstat(parent_fd).st_mode
+    if parent_mode & 0o022 and not parent_mode & stat.S_ISVTX:
+        os.close(parent_fd)
+        raise PermissionError(
+            "Extraction parent must not be writable by other users unless it is sticky."
+        )
     root_fd = None
     created = False
     try:
