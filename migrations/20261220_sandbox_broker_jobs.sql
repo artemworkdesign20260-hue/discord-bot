@@ -215,9 +215,25 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'broker state transition is not permitted for this role';
         END IF;
-        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED'
-           AND (OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL) THEN
-            RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+        IF OLD.state = 'QUEUED' AND NEW.state = 'CANCELLED' THEN
+            IF OLD.lease_owner IS NOT NULL OR NEW.lease_owner IS NOT NULL THEN
+                RAISE EXCEPTION 'only an unclaimed queued job may be cancelled directly';
+            END IF;
+        ELSE
+            IF OLD.lease_owner IS NULL
+               OR OLD.lease_expires_at <= now()
+               OR OLD.lease_deadline_at <= now() THEN
+                RAISE EXCEPTION 'worker state transition requires a live prior lease';
+            END IF;
+            IF NEW.state = 'CLEANUP_PENDING' THEN
+                IF NEW.lease_owner IS NOT NULL OR NEW.lease_token_hash IS NOT NULL
+                   OR NEW.lease_expires_at IS NOT NULL OR NEW.lease_deadline_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'cleanup handoff must release the execution lease';
+                END IF;
+            ELSIF NEW.lease_owner IS DISTINCT FROM OLD.lease_owner
+               OR NEW.lease_token_hash IS DISTINCT FROM OLD.lease_token_hash THEN
+                RAISE EXCEPTION 'worker transition cannot replace its own lease';
+            END IF;
         END IF;
     END IF;
 
