@@ -71,6 +71,12 @@ class SandboxBrokerAuthTests(unittest.TestCase):
         with self.assertRaises(SandboxRequestAuthError):
             self.verify(json.dumps(envelope))
 
+    def test_unsafe_signing_key_id_is_rejected(self):
+        envelope = json.loads(self.envelope())
+        envelope["key_id"] = "key-id\\nforged"
+        with self.assertRaises(SandboxRequestAuthError):
+            self.verify(json.dumps(envelope))
+
     def test_wrong_signature_algorithm_is_rejected(self):
         envelope = json.loads(self.envelope())
         envelope["signature_algorithm"] = "none"
