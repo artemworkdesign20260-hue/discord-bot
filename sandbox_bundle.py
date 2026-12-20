@@ -6,7 +6,9 @@ stage; it is not proof that an archive is safe to execute.
 """
 from dataclasses import dataclass
 import io
+import os
 import re
+import shutil
 import stat
 import unicodedata
 import zipfile
@@ -152,3 +154,123 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
                     raise ValueError("ZIP bundle file path conflicts with a parent directory.")
 
         return tuple(sorted(entries, key=lambda entry: entry.path))
+
+
+def _open_directory_chain(root_fd: int, components: list[str]) -> int:
+    """Open/create child directories relative to an already trusted directory FD."""
+    current_fd = os.dup(root_fd)
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(
+        os, "O_NOFOLLOW", 0
+    )
+    try:
+        for component in components:
+            try:
+                os.mkdir(component, mode=0o700, dir_fd=current_fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(component, directory_flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd
+    except Exception:
+        os.close(current_fd)
+        raise
+
+
+def extract_zip_bundle(bundle: bytes, destination: str | os.PathLike) -> tuple[BundleEntry, ...]:
+    """Extract a validated ZIP into a new private directory without following links.
+
+    The destination's parent must be a trusted directory not writable by
+    untrusted users. Extraction is POSIX-only and fails closed if the platform
+    lacks directory-relative, no-follow filesystem operations. On any failure,
+    the newly created destination is removed.
+    """
+    entries = validate_zip_bundle(bundle)
+    required_flags = ("O_DIRECTORY", "O_NOFOLLOW")
+    if os.name != "posix" or any(not hasattr(os, flag) for flag in required_flags):
+        raise NotImplementedError("Secure ZIP extraction requires POSIX no-follow directory operations.")
+
+    destination_text = os.fspath(destination)
+    if not isinstance(destination_text, str) or not destination_text or "\x00" in destination_text:
+        raise ValueError("Extraction destination must be a valid filesystem path.")
+
+    parent_path, leaf_name = os.path.split(os.path.abspath(destination_text))
+    if leaf_name in {"", ".", ".."}:
+        raise ValueError("Extraction destination must name a new directory.")
+    parent_path = os.path.realpath(parent_path)
+    destination_path = os.path.join(parent_path, leaf_name)
+    parent_fd = os.open(
+        parent_path,
+        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+    )
+    root_fd = None
+    created = False
+    try:
+        os.mkdir(leaf_name, mode=0o700, dir_fd=parent_fd)
+        created = True
+        root_fd = os.open(
+            leaf_name,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=parent_fd,
+        )
+
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            total_written = 0
+            for info in archive.infolist():
+                is_directory = info.is_dir()
+                normalized_path = _normalized_archive_path(info.filename, is_directory)
+                components = normalized_path.split("/")
+                if is_directory:
+                    directory_fd = _open_directory_chain(root_fd, components)
+                    os.close(directory_fd)
+                    continue
+
+                parent_fd_for_file = _open_directory_chain(root_fd, components[:-1])
+                file_fd = None
+                written_for_file = 0
+                try:
+                    file_flags = (
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                        | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+                    )
+                    file_fd = os.open(
+                        components[-1],
+                        file_flags,
+                        0o600,
+                        dir_fd=parent_fd_for_file,
+                    )
+                    with archive.open(info, "r") as source:
+                        while True:
+                            chunk = source.read(64 * 1024)
+                            if not chunk:
+                                break
+                            written_for_file += len(chunk)
+                            total_written += len(chunk)
+                            if written_for_file > MAX_FILE_BYTES or written_for_file > info.file_size:
+                                raise ValueError("ZIP entry expanded beyond its declared or permitted size.")
+                            if total_written > MAX_TOTAL_UNCOMPRESSED_BYTES:
+                                raise ValueError("ZIP bundle expanded beyond the total size limit.")
+                            view = memoryview(chunk)
+                            while view:
+                                count = os.write(file_fd, view)
+                                if count <= 0:
+                                    raise OSError("Short write while extracting ZIP entry.")
+                                view = view[count:]
+                    if written_for_file != info.file_size:
+                        raise ValueError("ZIP entry size did not match its declared size.")
+                finally:
+                    if file_fd is not None:
+                        os.close(file_fd)
+                    os.close(parent_fd_for_file)
+        return entries
+    except Exception:
+        if created:
+            try:
+                shutil.rmtree(destination_path)
+            except FileNotFoundError:
+                pass
+        raise
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
+        os.close(parent_fd)
