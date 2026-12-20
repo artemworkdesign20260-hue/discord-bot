@@ -39,6 +39,32 @@ class DualBrainReviewTests(unittest.TestCase):
 
 
 class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
+    def test_text_chunks_cover_source_with_exact_overlap(self):
+        from dual_brain import _text_chunks
+
+        source = "".join(str(index % 10) for index in range(137))
+        chunks = _text_chunks(source, chunk_size=40, overlap=7)
+
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(0 < len(chunk) <= 40 for chunk in chunks))
+        rebuilt = chunks[0]
+        for previous, current in zip(chunks, chunks[1:]):
+            self.assertEqual(previous[-7:], current[:7])
+            rebuilt += current[7:]
+        self.assertEqual(rebuilt, source)
+
+    def test_text_chunks_reject_invalid_size_and_overlap(self):
+        from dual_brain import _text_chunks
+
+        for chunk_size, overlap in (
+            (0, 0), (10, -1), (10, 10), (10, 11),
+            (True, 0), (10, True), (10.5, 0), (10, 1.5),
+        ):
+            with self.subTest(chunk_size=chunk_size, overlap=overlap):
+                with self.assertRaisesRegex(ValueError, "Некоректні параметри"):
+                    _text_chunks("some source", chunk_size, overlap)
+
+
     async def test_groq_reviewer_receives_the_technical_plan(self):
         prompts = []
 
@@ -115,6 +141,126 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
         self.assertFalse(any("README.md" in prompt for prompt in prompts))
 
+    def test_structure_map_includes_nested_imported_module_call_chain(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "import integrations.discord_api\n"
+            "def publish():\n"
+            "    return integrations.discord_api.send_message()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "publish -> integrations.discord_api.send_message",
+            context,
+        )
+
+    def test_structure_map_includes_module_calls_from_import(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "from discord.ext import commands as discord_commands\n"
+            "def create_client():\n"
+            "    return discord_commands.Bot(command_prefix='!')\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "create_client -> discord_commands.Bot",
+            context,
+        )
+
+    def test_structure_map_includes_calls_through_imported_module_alias(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "import helpers as helper_lib\n"
+            "def build_bot():\n"
+            "    return helper_lib.create_bot()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn("build_bot -> helper_lib.create_bot", context)
+
+    def test_structure_map_does_not_assign_lambda_calls_to_parent(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "def outer():\n"
+            "    callback = lambda: sensitive_helper()\n"
+            "    return True\n"
+            "def sensitive_helper():\n"
+            "    return False\n"
+        )
+        context = _python_structure_context(source)
+        self.assertNotIn("outer -> sensitive_helper", context)
+
+    def test_structure_map_rejects_non_positive_limits(self):
+        from dual_brain import _python_structure_context
+
+        for limit in (0, -1, True, 1.5):
+            with self.subTest(limit=limit):
+                with self.assertRaisesRegex(ValueError, "Ліміт структурної карти"):
+                    _python_structure_context("def helper(): pass", limit=limit)
+
+    def test_structure_map_does_not_assign_nested_function_calls_to_parent(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "def outer():\n"
+            "    def nested():\n"
+            "        return sensitive_helper()\n"
+            "    return True\n"
+            "def sensitive_helper():\n"
+            "    return False\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn("outer", context)
+        self.assertNotIn("outer -> sensitive_helper", context)
+
+    def test_class_method_map_includes_imported_api_calls(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "from discord.ext import commands\n"
+            "class BotFactory:\n"
+            "    def create(self):\n"
+            "        return commands.Bot(command_prefix='!')\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "BotFactory.create -> commands.Bot",
+            context,
+        )
+
+    def test_class_method_map_includes_instance_dependency_calls(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "class DiscordBot:\n"
+            "    def sync(self):\n"
+            "        return self.bot.tree.sync()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "DiscordBot.sync -> self.bot.tree.sync",
+            context,
+        )
+
+    def test_class_method_map_includes_top_level_helper_calls(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "def configure():\n"
+            "    return True\n"
+            "class BotFactory:\n"
+            "    def create(self):\n"
+            "        configure()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "BotFactory.create -> configure",
+            context,
+        )
+
     async def test_structure_map_includes_calls_between_class_methods(self):
         from dual_brain import _python_structure_context
 
@@ -159,6 +305,20 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
                 special_requirements="",
                 groq_request=fake_groq,
             )
+
+
+    def test_truncated_structure_map_preserves_early_and_late_symbols(self):
+        from dual_brain import _python_structure_context
+
+        source = "\n".join(
+            [f"def generated_helper_{index:03d}(): return {index}" for index in range(220)]
+        )
+        context = _python_structure_context(source, limit=1200)
+
+        self.assertLessEqual(len(context), 1200)
+        self.assertIn("generated_helper_000", context)
+        self.assertIn("generated_helper_219", context)
+        self.assertIn("середину структурної карти скорочено", context)
 
 
 if __name__ == "__main__":

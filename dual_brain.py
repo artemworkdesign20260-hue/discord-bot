@@ -45,7 +45,15 @@ def _text_chunks(value: str, chunk_size: int = REVIEW_CHUNK_SIZE,
     """Split text with a bounded overlap so every character is reviewed."""
     if not isinstance(value, str) or not value:
         return []
-    if chunk_size <= 0 or overlap < 0 or overlap >= chunk_size:
+    if (
+        not isinstance(chunk_size, int)
+        or isinstance(chunk_size, bool)
+        or not isinstance(overlap, int)
+        or isinstance(overlap, bool)
+        or chunk_size <= 0
+        or overlap < 0
+        or overlap >= chunk_size
+    ):
         raise ValueError("Некоректні параметри розбиття коду для перевірки.")
     if len(value) <= chunk_size:
         return [value]
@@ -60,8 +68,31 @@ def _text_chunks(value: str, chunk_size: int = REVIEW_CHUNK_SIZE,
     return chunks
 
 
+def _attribute_chain(node):
+    """Return a dotted name for a simple attribute chain, or None."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _iter_scope_nodes(scope):
+    """Walk one function/method scope without attributing nested scopes to it."""
+    yield scope
+    for child in ast.iter_child_nodes(scope):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        yield from _iter_scope_nodes(child)
+
+
 def _python_structure_context(source: str, limit: int = 6000) -> str:
     """Build a bounded symbol and call map for cross-chunk code review."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Ліміт структурної карти має бути додатним цілим числом.")
     if not isinstance(source, str) or not source.strip():
         return ""
     try:
@@ -71,6 +102,7 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
 
     lines = source.splitlines()
     top_level_names = set()
+    imported_modules = set()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             top_level_names.add(node.name)
@@ -79,9 +111,16 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             top_level_names.update(
                 target.id for target in targets if isinstance(target, ast.Name)
             )
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        elif isinstance(node, ast.Import):
             for alias in node.names:
-                top_level_names.add(alias.asname or alias.name.split(".")[0])
+                imported_name = alias.asname or alias.name.split(".")[0]
+                top_level_names.add(imported_name)
+                imported_modules.add(imported_name)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                imported_name = alias.asname or alias.name
+                top_level_names.add(imported_name)
+                imported_modules.add(imported_name)
 
     entries = []
     for node in tree.body:
@@ -89,11 +128,21 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else node.name
             entries.append(f"рядок {node.lineno}: {header}")
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                calls = sorted({
-                    item.func.id for item in ast.walk(node)
-                    if isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
-                    and item.func.id in top_level_names and item.func.id != node.name
-                })
+                calls = set()
+                for item in _iter_scope_nodes(node):
+                    if not isinstance(item, ast.Call):
+                        continue
+                    if (
+                        isinstance(item.func, ast.Name)
+                        and item.func.id in top_level_names
+                        and item.func.id != node.name
+                    ):
+                        calls.add(item.func.id)
+                    elif isinstance(item.func, ast.Attribute):
+                        qualified_call = _attribute_chain(item.func)
+                        if qualified_call and qualified_call.split(".", 1)[0] in imported_modules:
+                            calls.add(qualified_call)
+                calls = sorted(calls)
                 if calls:
                     entries.append(
                         f"  залежності-виклики {node.name} -> {', '.join(calls[:20])}"
@@ -106,21 +155,38 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                 for member in node.body:
                     if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         continue
-                    method_calls = sorted({
-                        item.func.attr for item in ast.walk(member)
-                        if isinstance(item, ast.Call)
-                        and isinstance(item.func, ast.Attribute)
-                        and isinstance(item.func.value, ast.Name)
-                        and item.func.value.id in {"self", "cls"}
-                        and item.func.attr in method_names
-                        and item.func.attr != member.name
-                    })
+                    method_calls = set()
+                    for item in _iter_scope_nodes(member):
+                        if not isinstance(item, ast.Call):
+                            continue
+                        if isinstance(item.func, ast.Name):
+                            if (
+                                item.func.id in top_level_names
+                                and item.func.id != member.name
+                            ):
+                                method_calls.add(item.func.id)
+                            continue
+                        if not isinstance(item.func, ast.Attribute):
+                            continue
+                        qualified_call = _attribute_chain(item.func)
+                        if not qualified_call:
+                            continue
+                        root_name = qualified_call.split(".", 1)[0]
+                        if (
+                            root_name in {"self", "cls"}
+                            and item.func.attr in method_names
+                            and item.func.attr != member.name
+                        ):
+                            method_calls.add(f"{node.name}.{item.func.attr}")
+                        elif root_name in {"self", "cls"}:
+                            method_calls.add(qualified_call)
+                        elif root_name in imported_modules or root_name in top_level_names:
+                            method_calls.add(qualified_call)
+                    method_calls = sorted(method_calls)
                     if method_calls:
                         entries.append(
                             f"  залежності-методи {node.name}.{member.name} -> "
-                            + ", ".join(
-                                f"{node.name}.{called}" for called in method_calls[:20]
-                            )
+                            + ", ".join(method_calls[:20])
                         )
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else ""
@@ -133,7 +199,14 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
 
     context = "\n".join(entries)
     if len(context) > limit:
-        context = context[:limit] + "\n[структурну карту скорочено]"
+        marker = "\n[середину структурної карти скорочено]\n"
+        available = max(0, limit - len(marker))
+        head_size = available // 2
+        tail_size = available - head_size
+        if tail_size:
+            context = context[:head_size] + marker + context[-tail_size:]
+        else:
+            context = context[:limit]
     return context
 
 async def review_generated_project(
