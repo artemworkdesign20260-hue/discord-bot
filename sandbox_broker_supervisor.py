@@ -1,8 +1,8 @@
-"""Read-only supervisor client for broker cleanup reconciliation.
+"""Restricted supervisor client for cleanup queue reads and atomic task claims.
 
 The pool must authenticate as a login that inherits sandbox_broker_supervisor.
-This client only lists bounded CLEANUP_PENDING metadata. It cannot finalize jobs,
-release quota, or claim that a provider resource has been terminated.
+Claims coordinate supervisors only; they do not finalize jobs, release quota,
+or prove that a provider resource has been terminated.
 """
 from __future__ import annotations
 
