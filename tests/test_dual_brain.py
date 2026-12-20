@@ -56,6 +56,33 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["approved"])
         self.assertIn("/ping works", prompts[0])
 
+    async def test_reviewer_must_trace_behavior_not_command_names(self):
+        prompts = []
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return {"content": '{"approved": true, "issues": []}'}
+
+        await review_generated_project(
+            client_task="Create a moderation bot with /ban.",
+            files={"main.py": "import discord\\n"},
+            bot2=False,
+            special_requirements="",
+            technical_plan=(
+                '{"summary":"Moderation bot",'
+                '"commands":["/ban"],'
+                '"acceptance_criteria":["/ban checks permissions and bans the target"]}'
+            ),
+            groq_request=fake_groq,
+        )
+
+        self.assertIn("кожним критерієм приймання", prompts[0])
+        self.assertIn("перевірки дозволів", prompts[0])
+        self.assertIn("фактичну дію", prompts[0])
+        self.assertIn("не вважай саму назву slash-команди", prompts[0])
+        self.assertIn("критерій, символ/команду й причину", prompts[0])
+        self.assertIn("/ban checks permissions and bans the target", prompts[0])
+
 
     async def test_chunk_review_receives_whole_file_structure_map(self):
         prompts = []
