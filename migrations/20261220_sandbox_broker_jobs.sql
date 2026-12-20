@@ -1421,7 +1421,9 @@ ON CONFLICT (tenant_id) DO NOTHING;
     RETURN QUERY SELECT p_record, TRUE;
 END;
 $tenant_accept$;
+GRANT CREATE ON SCHEMA public TO sandbox_broker_api_owner;
 ALTER FUNCTION sandbox_broker_accept_own_job(JSONB) OWNER TO sandbox_broker_api_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_api_owner;
 REVOKE ALL ON FUNCTION sandbox_broker_accept_own_job(JSONB)
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
 GRANT EXECUTE ON FUNCTION sandbox_broker_accept_own_job(JSONB)
