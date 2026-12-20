@@ -166,5 +166,38 @@ class SandboxReportVerificationTests(unittest.TestCase):
             self.verify(self.signed(report))
 
 
+    def test_unhashable_overall_status_is_rejected(self):
+        report = self.valid_report()
+        report["status"] = []
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
+
+    def test_unhashable_criterion_status_is_rejected(self):
+        report = self.valid_report()
+        report["criteria"][0]["status"] = []
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
+
+    def test_unhashable_assertion_status_is_rejected(self):
+        report = self.valid_report()
+        report["criteria"][0]["assertions"][0]["status"] = {}
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
+
+    def test_non_utc_timestamp_offset_is_rejected(self):
+        report = self.valid_report()
+        report["started_at"] = "2026-12-20T11:59:30+00:00"
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
+
+    def test_signed_fail_report_is_reported_as_fail(self):
+        report = self.valid_report()
+        report["status"] = "FAIL"
+        report["criteria"][0]["status"] = "FAIL"
+        report["criteria"][0]["assertions"][0]["status"] = "FAIL"
+        result = self.verify(self.signed(report))
+        self.assertEqual(result["status"], "FAIL")
+
+
 if __name__ == "__main__":
     unittest.main()
