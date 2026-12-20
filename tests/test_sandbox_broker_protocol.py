@@ -227,6 +227,24 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
                 verified_report=True,
             )
 
+    def test_every_terminal_outcome_requires_cleanup_confirmation(self):
+        for terminal_state in ("FAIL", "CANNOT_VERIFY", "INFRA_ERROR", "TIMEOUT"):
+            record = create_job_record(self.validate())
+            for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+                record = transition_job(record, state, expected_revision=record["revision"])
+            with self.subTest(terminal_state=terminal_state):
+                with self.assertRaises(SandboxJobError):
+                    transition_job(
+                        record, terminal_state,
+                        expected_revision=record["revision"],
+                    )
+                finished = transition_job(
+                    record, terminal_state,
+                    expected_revision=record["revision"],
+                    vm_cleanup_confirmed=True,
+                )
+                self.assertEqual(finished["state"], terminal_state)
+
     def test_cancellation_after_execution_requires_cleanup_confirmation(self):
         record = create_job_record(self.validate())
         record = transition_job(record, "VALIDATING", expected_revision=0)
