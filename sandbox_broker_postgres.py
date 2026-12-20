@@ -626,6 +626,13 @@ class PostgresBrokerStore:
                     raise BrokerLeaseLost(
                         "claimed jobs require a current worker lease for transitions"
                     )
+                # The generic path is deliberately limited to cancelling a
+                # never-claimed queued job. Advancing a job requires a worker
+                # lease even when no lease row exists yet.
+                if current["state"] != "QUEUED" or next_state != "CANCELLED":
+                    raise BrokerLeaseLost(
+                        "only an unclaimed queued job may be cancelled without a worker lease"
+                    )
                 try:
                     updated = transition_job(
                         current,
