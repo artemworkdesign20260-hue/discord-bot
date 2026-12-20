@@ -1217,6 +1217,12 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tenant_id="tenant-a", job_id="tenant-a-api-job"
         )
         self.assertEqual(stored, record)
+        async with self.pool.acquire() as connection:
+            scheduler_rows = await connection.fetchval(
+                "SELECT count(*) FROM sandbox_broker_tenant_scheduler WHERE tenant_id = $1",
+                "tenant-a",
+            )
+        self.assertEqual(scheduler_rows, 1)
 
 
 if __name__ == "__main__":
