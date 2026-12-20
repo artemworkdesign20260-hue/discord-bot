@@ -88,7 +88,10 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
         raise ValueError("ZIP bundle is malformed or unreadable.") from error
 
     with archive:
-        infos = archive.infolist()
+        try:
+            infos = archive.infolist()
+        except UnicodeDecodeError as error:
+            raise ValueError("ZIP bundle contains a filename that is not valid UTF-8.") from error
         if not infos:
             raise ValueError("ZIP bundle is empty.")
         if len(infos) > MAX_ENTRIES:
