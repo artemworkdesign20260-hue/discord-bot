@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from project_generation import generate_discord_project, _readme, _requirements
@@ -200,6 +201,13 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ПОВНИЙ КОД main.py", calls[1])
         self.assertIn("\n@bot.event", files["main.py"])
         self.assertNotIn("\\n@bot.event", files["main.py"])
+        acceptance = json.loads(files["ACCEPTANCE_TESTS.json"])
+        self.assertEqual(acceptance["schema_version"], 1)
+        self.assertEqual(acceptance["execution_status"], "NOT_RUN")
+        self.assertEqual(acceptance["acceptance_criteria"], ["/ping responds"])
+        self.assertEqual(len(acceptance["test_cases"]), 1)
+        self.assertEqual(acceptance["test_cases"][0]["criterion_id"], "AC-01")
+        self.assertEqual(acceptance["test_cases"][0]["execution_status"], "NOT_RUN")
         self.assertIn(".env\n", files[".gitignore"])
         self.assertIn("__pycache__/\n", files[".gitignore"])
         self.assertNotIn("\\n", files[".gitignore"])
