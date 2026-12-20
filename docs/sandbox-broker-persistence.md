@@ -107,6 +107,17 @@ defense against an attacker who can rewrite the database; the database remains
 a trusted component and signed request authentication is performed before
 persistence.
 
+**Important cleanup limitation:** the current prototype accepts the worker's
+vm_cleanup_confirmed boolean as sufficient for a claimed job to enter a
+terminal state. Terminal states are excluded from active-job quota counts, so
+this currently releases quota on worker attestation alone. That is not
+independent provider verification. Do not deploy this cancellation/cleanup
+path in production or treat its quota release as safe until a separate
+non-terminal cleanup-pending state and a privileged provider-verification
+transition are implemented and tested. The provider adapter must be the only
+authority that can make cleanup terminal; workers must not be able to do so
+with a boolean assertion.
+
 ## Remaining production requirements
 
 - provision a separate broker service and dedicated PostgreSQL database;
