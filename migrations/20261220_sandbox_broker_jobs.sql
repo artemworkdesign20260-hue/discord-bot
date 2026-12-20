@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_jobs (
     record JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    lease_owner TEXT,
+    lease_token_hash CHAR(64),
+    lease_expires_at TIMESTAMPTZ,
+    heartbeat_at TIMESTAMPTZ,
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
 
     CONSTRAINT sandbox_broker_jobs_tenant_idempotency_key
         UNIQUE (tenant_id, idempotency_key),
@@ -34,14 +40,18 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_jobs (
         AND record->>'request_fingerprint' = request_fingerprint
         AND record->>'state' = state
         AND (record->>'revision')::BIGINT = revision
+    ),
+    CONSTRAINT sandbox_broker_jobs_lease_shape_check CHECK (
+        (lease_owner IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL)
+        OR
+        (lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL
+         AND lease_token_hash ~ '^[0-9a-f]{64}$'
+         AND lease_expires_at IS NOT NULL)
     )
 );
 
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
-    ON sandbox_broker_jobs (tenant_id, state, created_at);
-
--- Worker coordination metadata is intentionally stored in dedicated columns,
--- not duplicated into the immutable request/result record.
+-- Add columns and constraints defensively if the initial table was created by
+-- an earlier draft of this migration.
 ALTER TABLE sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS lease_owner TEXT,
     ADD COLUMN IF NOT EXISTS lease_token_hash CHAR(64),
@@ -63,15 +73,12 @@ ALTER TABLE sandbox_broker_jobs
         (lease_owner IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL)
         OR
         (lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL
-         AND lease_token_hash ~ '^[0-9a-f]{64}
-    );
-
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
-    ON sandbox_broker_jobs (state, created_at, job_id)
-    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
-
+         AND lease_token_hash ~ '^[0-9a-f]{64}$'
          AND lease_expires_at IS NOT NULL)
     );
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
+    ON sandbox_broker_jobs (tenant_id, state, created_at);
 
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
     ON sandbox_broker_jobs (state, created_at, job_id)
