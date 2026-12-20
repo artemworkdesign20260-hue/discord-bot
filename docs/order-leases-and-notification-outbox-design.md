@@ -172,7 +172,7 @@ This is a separate acceptance-test family: simulate lease loss while a mocked pr
 
 A read-only inspection of current `main` (blob SHA `d8c0bac619ff25229691d47c1cb4bc0cd88aa049`) found:
 
-- `save_order(order)` has 25 call sites in `main.py`.
+- `save_order(order)` has 25 call sites in `main.py`: 16 inside `process_order()`, 4 in `discover_requirements()`, 2 in `build_and_deploy_software_bot()`, and one each in `revise_and_test_website()`, `post_delivery_conversation()`, and `generate_test_and_fix_website()`.
 - The calls span initial order creation, thread creation, requirement discovery, customer follow-ups, website revision helpers, and the main processing/finally path.
 - `process_order()` creates the order, then performs Discord thread creation and waits for customer input. The first explicit `save_order()` occurs after `create_order()`; a lease must be claimed before any long-running wait or externally visible thread creation, not merely added to later saves.
 - `process_order()` has a final persistence attempt in `finally`. This path currently catches and logs persistence errors. After fencing is introduced, it must distinguish ordinary database failure from `OrderOwnershipLost`; it must never fall back to an unfenced write when the lease is lost.
@@ -236,6 +236,7 @@ This inventory means lease integration is a cross-cutting refactor, not a safe o
 16. Lease loss during an in-flight provider request prevents the old worker from starting any subsequent side effect; recovery reconciles the provider state before retrying.
 17. Every order mutation keeps the SQL `status` column and `payload.status` synchronized.
 18. A `DEPLOYMENT_RECOVERED` row is claimable by the recovery-verification worker but not by the normal order worker.
+19. Every one of the 25 persistence call sites receives an explicit work context; no helper or finalizer can persist an order through an unfenced fallback.
 
 ## 10. Rollback and operational safety
 
