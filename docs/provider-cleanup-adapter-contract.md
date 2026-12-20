@@ -1,0 +1,60 @@
+# Provider cleanup adapter contract
+
+This is a provider-neutral interface contract, not a deployed cleanup service.
+No provider SDK, credentials, account lookup, resource provisioning, persistent
+resource registry, supervisor, or broker quota-release integration is included.
+
+## Required identity
+
+Every resource reference must carry all of:
+- broker job ID;
+- provider identifier;
+- exact provider account/project scope;
+- exact provider resource ID;
+- deterministic idempotency key derived from the broker job/resource lifecycle.
+
+The provider adapter must never perform an unscoped lookup or terminate a
+resource based only on a user-supplied resource ID.
+
+## Required operation order
+
+1. Request termination using the stable idempotency key. Repeated calls must
+   be safe and target the same resource.
+2. Independently query provider state in the exact account scope.
+3. Accept cleanup only for an exact match of job, provider, account scope, and
+   resource ID.
+4. Accept only a fresh authoritative `TERMINATED` or `ABSENT` observation.
+   The current pure contract limits observation age to 30 seconds by default
+   and rejects timestamps more than five seconds in the future.
+5. Keep cleanup unconfirmed for `STOPPING`, `RUNNING`, `UNKNOWN`, `ERROR`,
+   malformed data, identity mismatch, stale/future observations, provider
+   exceptions, or timeouts. Retry/reconcile later; do not release quota.
+
+A successful terminate API response is not proof of termination. An ABSENT
+result is valid only when the adapter's provider read is authoritative and
+scoped to the expected account. Cached or eventually consistent absence must
+not be represented as authoritative.
+
+## Trust boundary and integration gate
+
+The adapter is trusted infrastructure code. Its credentials must be restricted
+to the dedicated sandbox account and minimum required operations. The
+supervisor, not an untrusted worker, must call the adapter and record its
+verified observation. Workers must not be able to turn a boolean assertion
+into cleanup proof.
+
+The pure `sandbox_provider_cleanup.py` module defines and tests this contract.
+It is not currently connected to `PostgresBrokerStore`; therefore it does not
+change terminal-state transitions or quota accounting. The existing worker
+attestation limitation remains. Do not deploy the broker or claim independent
+cleanup protection until persistent resource identity, supervisor-only
+verification, a cleanup-pending lifecycle, and atomic quota release after
+provider confirmation are implemented and integration-tested.
+
+## Required provider-specific tests
+
+A concrete adapter must test idempotent duplicate termination, wrong-account
+scope, wrong resource ID, provider timeouts/rate limits/auth failures, stale
+status, eventual consistency, resource already absent, ambiguous terminate
+response, supervisor crash/restart, and reconciliation without duplicate
+resource creation.
