@@ -123,6 +123,7 @@ class PostgresBrokerStore:
         max_active_jobs_global: int = 1000,
         max_worker_attempts: int = 3,
         max_job_runtime_seconds: int = 3600,
+        cancellation_grace_seconds: int = 120,
     ):
         if pool is None or not callable(getattr(pool, "acquire", None)):
             raise TypeError("an asyncpg-compatible pool is required")
@@ -136,12 +137,15 @@ class PostgresBrokerStore:
             raise ValueError("max_worker_attempts must be between 1 and 10")
         if type(max_job_runtime_seconds) is not int or not 60 <= max_job_runtime_seconds <= 86400:
             raise ValueError("max_job_runtime_seconds must be between 60 and 86400")
+        if type(cancellation_grace_seconds) is not int or not 30 <= cancellation_grace_seconds <= 3600:
+            raise ValueError("cancellation_grace_seconds must be between 30 and 3600")
         self._pool = pool
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._max_active_jobs_per_tenant = max_active_jobs_per_tenant
         self._max_active_jobs_global = max_active_jobs_global
         self._max_worker_attempts = max_worker_attempts
         self._max_job_runtime_seconds = max_job_runtime_seconds
+        self._cancellation_grace_seconds = cancellation_grace_seconds
 
     async def accept_request(
         self, validated_request: Mapping[str, Any]
@@ -343,7 +347,8 @@ class PostgresBrokerStore:
                 WHERE job_id = $2 AND lease_owner = $3
                   AND lease_token_hash = $4 AND lease_expires_at > now()
                   AND lease_deadline_at > now()
-                RETURNING lease_expires_at, lease_deadline_at, cancel_requested
+                RETURNING lease_expires_at, lease_deadline_at, cancel_requested,
+                          cancellation_deadline_at
                 """,
                 lease_seconds, job_id, worker_id, token_hash,
             )
@@ -353,6 +358,7 @@ class PostgresBrokerStore:
             "lease_expires_at": row["lease_expires_at"],
             "lease_deadline_at": row["lease_deadline_at"],
             "cancel_requested": row["cancel_requested"],
+            "cancellation_deadline_at": row["cancellation_deadline_at"],
         }
 
     async def request_cancel(self, *, tenant_id: str, job_id: str) -> bool:
@@ -392,13 +398,20 @@ class PostgresBrokerStore:
                         """
                         UPDATE sandbox_broker_jobs
                         SET state = $1, revision = $2, record = $3::jsonb,
-                            cancel_requested = TRUE, updated_at = now()
+                            cancel_requested = TRUE,
+                            cancel_requested_at = COALESCE(cancel_requested_at, now()),
+                            cancellation_deadline_at = COALESCE(
+                                cancellation_deadline_at,
+                                now() + ($7 * interval '1 second')
+                            ),
+                            updated_at = now()
                         WHERE tenant_id = $4 AND job_id = $5
                           AND revision = $6 AND lease_owner IS NULL
                         """,
                         cancelled["state"], cancelled["revision"],
                         json.dumps(cancelled, sort_keys=True, separators=(",", ":")),
                         tenant_id, job_id, current["revision"],
+                        self._cancellation_grace_seconds,
                     )
                     if status != "UPDATE 1":
                         raise BrokerRevisionConflict(
@@ -409,10 +422,16 @@ class PostgresBrokerStore:
                 await connection.execute(
                     """
                     UPDATE sandbox_broker_jobs
-                    SET cancel_requested = TRUE, updated_at = now()
+                    SET cancel_requested = TRUE,
+                        cancel_requested_at = COALESCE(cancel_requested_at, now()),
+                        cancellation_deadline_at = COALESCE(
+                            cancellation_deadline_at,
+                            now() + ($3 * interval '1 second')
+                        ),
+                        updated_at = now()
                     WHERE tenant_id = $1 AND job_id = $2
                     """,
-                    tenant_id, job_id,
+                    tenant_id, job_id, self._cancellation_grace_seconds,
                 )
                 return True
 
@@ -521,6 +540,48 @@ class PostgresBrokerStore:
                 "attempt_count": row["attempt_count"],
                 "updated_at": row["updated_at"],
                 "lease_expires_at": row["lease_expires_at"],
+            }
+            for row in rows
+        ]
+
+    async def list_cancellation_overdue_jobs(
+        self, *, tenant_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """List overdue cancellation requests without mutating job or lease state.
+
+        This is a tenant-scoped supervisor/operator inspection surface. It never
+        marks a job terminal, releases quota, or asserts that external resources
+        have been cleaned up.
+        """
+        if type(tenant_id) is not str or not tenant_id or len(tenant_id) > 128:
+            raise ValueError("tenant_id must be a non-empty bounded string")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        async with self._pool.acquire() as connection:
+            rows = await connection.fetch(
+                """
+                SELECT record, attempt_count, lease_owner, lease_expires_at,
+                       lease_deadline_at, cancel_requested_at,
+                       cancellation_deadline_at, updated_at
+                FROM sandbox_broker_jobs
+                WHERE tenant_id = $1 AND state = ANY($2::text[])
+                  AND cancel_requested = TRUE
+                  AND cancellation_deadline_at <= now()
+                ORDER BY cancellation_deadline_at, job_id
+                LIMIT $3
+                """,
+                tenant_id, list(ACTIVE_JOB_STATES), limit,
+            )
+        return [
+            {
+                "record": _record_from_row(row),
+                "attempt_count": row["attempt_count"],
+                "lease_owner": row["lease_owner"],
+                "lease_expires_at": row["lease_expires_at"],
+                "lease_deadline_at": row["lease_deadline_at"],
+                "cancel_requested_at": row["cancel_requested_at"],
+                "cancellation_deadline_at": row["cancellation_deadline_at"],
+                "updated_at": row["updated_at"],
             }
             for row in rows
         ]
