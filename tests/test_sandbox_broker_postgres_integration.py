@@ -263,6 +263,38 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(attempts, 2)
 
+    async def test_exhausted_job_is_closed_and_does_not_starve_next_job(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_worker_attempts=1
+        )
+        await limited.accept_request(validated_request())
+        await limited.accept_request(validated_request(
+            job_id="integration-job-2",
+            idempotency_key="integration-idem-2",
+            request_nonce="integration-nonce-2",
+        ))
+        first = await limited.claim_next(worker_id="worker-first", lease_seconds=60)
+        self.assertEqual(first["record"]["job_id"], "integration-job-1")
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE sandbox_broker_jobs SET lease_expires_at = now() - interval '1 second' WHERE job_id = $1",
+                "integration-job-1",
+            )
+        second = await limited.claim_next(worker_id="worker-second", lease_seconds=60)
+        self.assertEqual(second["record"]["job_id"], "integration-job-2")
+        failed = await limited.get_job(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        )
+        self.assertEqual((failed["state"], failed["revision"]), ("INFRA_ERROR", 1))
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT lease_owner, lease_token_hash, attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertIsNone(row["lease_owner"])
+        self.assertIsNone(row["lease_token_hash"])
+        self.assertEqual(row["attempt_count"], 1)
+
     async def test_unclaimed_queued_job_cancels_immediately_and_releases_quota(self):
         limited = PostgresBrokerStore(
             self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
