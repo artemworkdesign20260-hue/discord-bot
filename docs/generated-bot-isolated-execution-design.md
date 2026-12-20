@@ -163,10 +163,10 @@ Broker повертає JSON зі строгою схемою:
 - status: PASS | FAIL | CANNOT_VERIFY | INFRA_ERROR | TIMEOUT;
 - criteria: масив criterion_id, status та assertions; кожен assertion має стабільний assertion_id, PASS/FAIL, короткий safe summary очікуваного й фактичного результату;
 - resource usage summary та підтвердження cleanup VM;
-- started_at / finished_at у UTC RFC 3339;
-- key_id і broker_signature для канонічного payload звіту.
+- started_at / finished_at / issued_at / expires_at у UTC RFC 3339;
+- key_id, signature_algorithm = Ed25519 та broker_signature для канонічного payload звіту.
 
-Broker підписує канонічне представлення звіту окремим ключем сервісу. Grox перевіряє підпис за заздалегідь довіреним ключем, digest, report/job IDs, версії протоколу, очікуваний набір criterion IDs та стан job через автентифікований broker API. Підпис або статус, наданий guest-кодом, ніколи не є доказом. Невідомий key_id, неправильний підпис, повторно використаний/застарілий report або невідповідність стану job означають CANNOT_VERIFY.
+Broker підписує канонічне представлення звіту за RFC 8785 (JCS) окремим Ed25519 ключем сервісу; підпис охоплює всі поля звіту, крім самого signature. Grox перевіряє підпис за заздалегідь довіреним allowlist публічних ключів, digest, report/job IDs, версії протоколу, часові межі, очікуваний набір criterion IDs та стан job через автентифікований broker API. Ротація ключів виконується через версіонований allowlist із контрольованим періодом перекриття; невідомі/відкликані ключі не приймаються. Підпис або статус, наданий guest-кодом, ніколи не є доказом. Невідомий key_id, неправильний підпис, повторно використаний/застарілий report, прострочений звіт або невідповідність стану job означають CANNOT_VERIFY.
 
 Правила:
 - Невідомий job ID, digest mismatch, missing criterion або malformed JSON => CANNOT_VERIFY.
