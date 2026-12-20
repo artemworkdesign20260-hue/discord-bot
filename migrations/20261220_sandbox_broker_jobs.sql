@@ -160,6 +160,64 @@ ALTER TABLE sandbox_broker_jobs
          AND cancellation_deadline_at >= cancel_requested_at)
     );
 
+-- Dedicated database roles are trust boundaries; grant login/service roles
+-- membership only through the database administration process.
+DO $
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_broker_worker') THEN
+        CREATE ROLE sandbox_broker_worker NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_broker_supervisor') THEN
+        CREATE ROLE sandbox_broker_supervisor NOLOGIN;
+    END IF;
+END
+$;
+GRANT SELECT, INSERT, UPDATE ON sandbox_broker_jobs TO sandbox_broker_worker;
+GRANT SELECT, UPDATE ON sandbox_broker_jobs TO sandbox_broker_supervisor;
+
+CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.state <> 'QUEUED' THEN
+            RAISE EXCEPTION 'new broker jobs must start in QUEUED';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF OLD.state = 'CLEANUP_PENDING'
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NEW.state <> OLD.state
+           OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
+            RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
+        END IF;
+    END IF;
+
+    IF NEW.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        IF NOT (
+            OLD.state = 'QUEUED'
+            AND NEW.state = 'CANCELLED'
+            AND OLD.lease_owner IS NULL
+            AND NEW.lease_owner IS NULL
+        ) THEN
+            RAISE EXCEPTION 'only cleanup supervisor may write terminal broker states';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS sandbox_broker_cleanup_finalization_guard
+    ON sandbox_broker_jobs;
+CREATE TRIGGER sandbox_broker_cleanup_finalization_guard
+    BEFORE INSERT OR UPDATE ON sandbox_broker_jobs
+    FOR EACH ROW EXECUTE FUNCTION sandbox_broker_guard_cleanup_finalization();
+
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
     ON sandbox_broker_jobs (tenant_id, state, created_at);
 DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
