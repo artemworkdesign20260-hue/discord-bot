@@ -240,12 +240,15 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
                 vm_cleanup_confirmed=True,
             )
 
-    def test_cleanup_pending_can_be_entered_from_cancelled_execution_stages(self):
-        for state in ("VALIDATING", "STARTING", "RUNNING"):
+    def test_cleanup_pending_can_be_entered_from_active_execution_stages(self):
+        stage_paths = {
+            "VALIDATING": ("VALIDATING",),
+            "STARTING": ("VALIDATING", "STARTING"),
+            "RUNNING": ("VALIDATING", "STARTING", "RUNNING"),
+        }
+        for state, path in stage_paths.items():
             record = create_job_record(self.validate())
-            for stage in ("VALIDATING", "STARTING", "RUNNING"):
-                if stage == state:
-                    break
+            for stage in path:
                 record = transition_job(record, stage, expected_revision=record["revision"])
             pending = transition_job(
                 record, "CLEANUP_PENDING", expected_revision=record["revision"],
