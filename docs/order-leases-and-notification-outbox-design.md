@@ -79,6 +79,7 @@ Notes:
 - `lease_token` is a fresh random UUID for each successful claim. It is the fencing token.
 - `revision` increments on every successful order mutation.
 - Keep the outbox nonce deterministic and within Discord's documented length limit. A nonce derived from a BIGINT outbox ID with a short prefix/suffix fits.
+- Because `nonce` is `NOT NULL` and depends on `outbox_id`, allocate the ID explicitly inside the same transaction (for example, call `nextval(pg_get_serial_sequence(...))` first, then construct the nonce and insert with that ID), or change the design to use a pre-generated UUID-derived nonce. Do not expect a generated identity value to be available before the INSERT that needs the nonce.
 - Keep the outbox message snapshot so retries do not reconstruct a different message from a subsequently changed order.
 - Before adding constraints/indexes in production, inspect existing rows and index build impact. The SQL above is a proposal, not an instruction to run against production.
 
