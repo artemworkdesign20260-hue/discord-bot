@@ -99,6 +99,27 @@ class SandboxTestRunnerTests(unittest.TestCase):
         self.assertEqual(adapter.calls[0][0], "reset_case")
         self.assertIn(("invoke_command", ("ban",)), adapter.calls)
 
+    def test_adapter_is_reset_before_each_criterion_case(self):
+        document = valid_document()
+        second = json.loads(json.dumps(document["cases"][0]))
+        second["criterion_id"] = "AC-02"
+        for step in second["steps"]:
+            step["criterion_id"] = "AC-02"
+            step["step_id"] = "second-" + step["step_id"]
+        document["cases"].append(second)
+        adapter = FakeAdapter()
+        result = run_test_dsl(
+            json.dumps(document),
+            expected_criterion_ids=["AC-01", "AC-02"],
+            adapter=adapter,
+        )
+        self.assertEqual(result["status"], "PASS")
+        resets = [call for call in adapter.calls if call[0] == "reset_case"]
+        self.assertEqual(resets, [
+            ("reset_case", ("AC-01",)),
+            ("reset_case", ("AC-02",)),
+        ])
+
     def test_assertion_mismatch_is_fail_not_pass(self):
         adapter = FakeAdapter()
         adapter.effects["ban"] = 0
