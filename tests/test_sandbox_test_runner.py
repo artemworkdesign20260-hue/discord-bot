@@ -37,6 +37,7 @@ class FakeAdapter:
         self.response = "member banned"
         self.target = "target-1"
         self.error = None
+        self.expected_error_on_invoke = None
         self.fail_on = None
 
     def _call(self, name, *args):
@@ -58,6 +59,7 @@ class FakeAdapter:
 
     def invoke_command(self, command_name):
         self._call("invoke_command", command_name)
+        self.error = self.expected_error_on_invoke
 
     def response_contains(self, expected):
         self._call("response_contains", expected)
@@ -137,7 +139,7 @@ class SandboxTestRunnerTests(unittest.TestCase):
             "args": {"class_name": "MissingPermissions"},
         }
         steps[5:] = []
-        adapter.error = "MissingPermissions"
+        adapter.expected_error_on_invoke = "MissingPermissions"
         result, _ = self.run_plan(adapter, document)
         self.assertEqual(result["status"], "PASS")
 
