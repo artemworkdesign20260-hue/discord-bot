@@ -259,6 +259,15 @@ class SandboxBundleMetadataTests(unittest.TestCase):
                 0o600,
             )
 
+    def test_extraction_rejects_shared_writable_non_sticky_parent(self):
+        bundle = make_zip([("main.py", b"new")])
+        with tempfile.TemporaryDirectory() as parent:
+            os.chmod(parent, 0o777)
+            destination = os.path.join(parent, "unpacked")
+            with self.assertRaisesRegex(PermissionError, "must not be writable"):
+                extract_zip_bundle(bundle, destination)
+            self.assertFalse(os.path.lexists(destination))
+
     def test_extraction_rejects_symlinked_parent_path(self):
         bundle = make_zip([("main.py", b"new")])
         with tempfile.TemporaryDirectory() as parent:
