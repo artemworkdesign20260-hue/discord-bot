@@ -57,6 +57,7 @@ class BrokerCancellationRequested(BrokerPersistenceError):
 
 
 ACTIVE_JOB_STATES = ("QUEUED", "VALIDATING", "STARTING", "RUNNING", "COLLECTING")
+QUOTA_ACTIVE_JOB_STATES = ACTIVE_JOB_STATES + ("CLEANUP_PENDING",)
 
 
 def _validated_record(
@@ -195,7 +196,7 @@ class PostgresBrokerStore:
                         SELECT count(*) FROM sandbox_broker_jobs
                         WHERE state = ANY($1::text[])
                         """,
-                        list(ACTIVE_JOB_STATES),
+                        list(QUOTA_ACTIVE_JOB_STATES),
                     )
                     if global_active_count >= self._max_active_jobs_global:
                         raise BrokerQuotaExceeded(
@@ -208,7 +209,7 @@ class PostgresBrokerStore:
                         WHERE tenant_id = $1
                           AND state = ANY($2::text[])
                         """,
-                        tenant_id, list(ACTIVE_JOB_STATES),
+                        tenant_id, list(QUOTA_ACTIVE_JOB_STATES),
                     )
                     if active_count >= self._max_active_jobs_per_tenant:
                         raise BrokerQuotaExceeded(
@@ -439,8 +440,9 @@ class PostgresBrokerStore:
         self, *, tenant_id: str, job_id: str, worker_id: str,
         lease_token: str, next_state: str, expected_revision: int,
         verified_report: bool = False, vm_cleanup_confirmed: bool = False,
+        outcome_candidate: str | None = None,
     ) -> dict[str, Any]:
-        """Persist a worker transition only while its lease is current."""
+        """Persist worker progress; terminalization is reserved for cleanup supervisor."""
         if type(lease_token) is not str or not lease_token:
             raise ValueError("lease token is required")
         token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
@@ -461,21 +463,35 @@ class PostgresBrokerStore:
                     or row["lease_token_hash"] != token_hash
                     or row["lease_expires_at"] is None):
                     raise BrokerLeaseLost("worker lease is no longer valid")
-                if row["cancel_requested"] and next_state != "CANCELLED":
-                    raise BrokerCancellationRequested(
-                        "job cancellation must be acknowledged before further work"
-                    )
-                if (next_state == "CANCELLED" and row["lease_owner"] is not None
-                    and not vm_cleanup_confirmed):
+                if next_state in TERMINAL_STATES:
                     raise BrokerPersistenceError(
-                        "a claimed job requires cleanup confirmation before cancellation"
+                        "workers cannot finalize jobs; submit an outcome to CLEANUP_PENDING"
+                    )
+                if next_state == "CLEANUP_PENDING":
+                    if type(outcome_candidate) is not str or outcome_candidate not in TERMINAL_STATES:
+                        raise BrokerPersistenceError("a valid terminal outcome candidate is required")
+                    if (outcome_candidate == "PASS") != verified_report:
+                        raise BrokerPersistenceError(
+                            "PASS candidate requires verified report evidence; other candidates forbid it"
+                        )
+                    if vm_cleanup_confirmed:
+                        raise BrokerPersistenceError(
+                            "worker cleanup assertions are not accepted as provider proof"
+                        )
+                elif outcome_candidate is not None or verified_report or vm_cleanup_confirmed:
+                    raise BrokerPersistenceError(
+                        "cleanup outcome and evidence are only accepted when entering CLEANUP_PENDING"
+                    )
+                if row["cancel_requested"] and not (
+                    next_state == "CLEANUP_PENDING" and outcome_candidate == "CANCELLED"
+                ):
+                    raise BrokerCancellationRequested(
+                        "job cancellation must be acknowledged by entering cleanup pending"
                     )
                 try:
                     updated = transition_job(
                         current, next_state,
                         expected_revision=expected_revision,
-                        verified_report=verified_report,
-                        vm_cleanup_confirmed=vm_cleanup_confirmed,
                     )
                 except SandboxJobError as exc:
                     if "stale job revision" in str(exc):
@@ -483,28 +499,58 @@ class PostgresBrokerStore:
                     raise BrokerPersistenceError(
                         "broker job transition violates protocol"
                     ) from None
-                terminal = updated["state"] in TERMINAL_STATES
+                clear_worker_lease = updated["state"] == "CLEANUP_PENDING"
                 status = await connection.execute(
                     """
                     UPDATE sandbox_broker_jobs
                     SET state = $1, revision = $2, record = $3::jsonb,
-                        lease_owner = CASE WHEN $4 THEN NULL ELSE lease_owner END,
-                        lease_token_hash = CASE WHEN $4 THEN NULL ELSE lease_token_hash END,
-                        lease_expires_at = CASE WHEN $4 THEN NULL ELSE lease_expires_at END,
-                        lease_deadline_at = CASE WHEN $4 THEN NULL ELSE lease_deadline_at END,
+                        outcome_candidate = CASE WHEN $4 THEN $5 ELSE outcome_candidate END,
+                        lease_owner = CASE WHEN $6 THEN NULL ELSE lease_owner END,
+                        lease_token_hash = CASE WHEN $6 THEN NULL ELSE lease_token_hash END,
+                        lease_expires_at = CASE WHEN $6 THEN NULL ELSE lease_expires_at END,
+                        lease_deadline_at = CASE WHEN $6 THEN NULL ELSE lease_deadline_at END,
                         updated_at = now()
-                    WHERE tenant_id = $5 AND job_id = $6 AND revision = $7
-                      AND lease_token_hash = $8
+                    WHERE tenant_id = $7 AND job_id = $8 AND revision = $9
+                      AND lease_token_hash = $10
                       AND lease_expires_at > now()
                       AND lease_deadline_at > now()
                     """,
                     updated["state"], updated["revision"],
                     json.dumps(updated, sort_keys=True, separators=(",", ":")),
-                    terminal, tenant_id, job_id, expected_revision, token_hash,
+                    clear_worker_lease, outcome_candidate, clear_worker_lease,
+                    tenant_id, job_id, expected_revision, token_hash,
                 )
                 if status != "UPDATE 1":
                     raise BrokerLeaseLost("worker lease expired or was replaced during transition")
                 return updated
+
+    async def list_cleanup_pending_jobs(
+        self, *, tenant_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """List jobs awaiting independent provider cleanup; never releases quota."""
+        if type(tenant_id) is not str or not tenant_id or len(tenant_id) > 128:
+            raise ValueError("tenant_id must be a non-empty bounded string")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        async with self._pool.acquire() as connection:
+            rows = await connection.fetch(
+                """
+                SELECT record, outcome_candidate, updated_at
+                FROM sandbox_broker_jobs
+                WHERE tenant_id = $1 AND state = 'CLEANUP_PENDING'
+                ORDER BY updated_at, job_id
+                LIMIT $2
+                """,
+                tenant_id, limit,
+            )
+        return [
+            {
+                "record": _record_from_row(row),
+                "outcome_candidate": row["outcome_candidate"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
 
     async def list_exhausted_jobs(
         self, *, tenant_id: str, limit: int = 50
