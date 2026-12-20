@@ -106,6 +106,11 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
             path = _normalized_archive_path(info.filename, is_directory)
             collision_key = path.casefold()
             if collision_key in seen_paths:
+                if (
+                    (collision_key in directory_paths and not is_directory)
+                    or (collision_key in file_paths and is_directory)
+                ):
+                    raise ValueError("ZIP bundle path is both a file and a directory.")
                 raise ValueError("ZIP bundle contains duplicate or colliding paths.")
             seen_paths.add(collision_key)
 
