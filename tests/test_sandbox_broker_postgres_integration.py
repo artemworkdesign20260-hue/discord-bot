@@ -2535,41 +2535,40 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "WHERE job_id = $1",
                         "integration-heartbeat-job",
                     )
-                    await caller.execute(
-                        "SET application_name = 'sandbox-heartbeat-lock-test'"
-                    )
+                    caller_pid = await caller.fetchval("SELECT pg_backend_pid()")
                     delayed_heartbeat = asyncio.create_task(caller.fetchval(
                         "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
                         "integration-heartbeat-job", supervisor_id, token_hash,
                         claim["cleanup_revision"], 120,
                     ))
-                    # Do not rely on a guessed sleep: prove PostgreSQL has
-                    # started this statement and is waiting on the row lock.
+                    # Do not rely on a guessed sleep: prove this exact backend
+                    # is active and waiting on the row lock before lease expiry.
                     wait_deadline = asyncio.get_running_loop().time() + 5
                     observed_lock_wait = False
                     while asyncio.get_running_loop().time() < wait_deadline:
-                        observed_lock_wait = await locker.fetchval(
-                            "SELECT EXISTS ("
-                            "SELECT 1 FROM pg_stat_activity "
-                            "WHERE application_name = "
-                            "'sandbox-heartbeat-lock-test' "
-                            "AND state = 'active' AND wait_event_type = 'Lock'"
-                            ")"
+                        wait_state = await locker.fetchrow(
+                            "SELECT state, wait_event_type FROM pg_stat_activity "
+                            "WHERE pid = $1",
+                            caller_pid,
+                        )
+                        observed_lock_wait = (
+                            wait_state is not None
+                            and wait_state["state"] == "active"
+                            and wait_state["wait_event_type"] == "Lock"
                         )
                         if observed_lock_wait:
                             break
                         await asyncio.sleep(0.05)
-                    if not observed_lock_wait:
-                        delayed_heartbeat.cancel()
-                        with self.assertRaises(asyncio.CancelledError):
-                            await delayed_heartbeat
-                        self.fail(
-                            "heartbeat statement never appeared waiting on the row lock"
-                        )
-                    # The one-second lease now expires while the statement is
-                    # demonstrably blocked; releasing the lock must not revive it.
-                    await asyncio.sleep(1.25)
+                    # Only wait for expiry after the exact backend is confirmed
+                    # blocked. If not, release the lock and fail below without
+                    # leaving a cancelled query on a pooled connection.
+                    if observed_lock_wait:
+                        await asyncio.sleep(1.25)
                 delayed_result = await delayed_heartbeat
+                self.assertTrue(
+                    observed_lock_wait,
+                    "heartbeat backend never appeared waiting on the row lock",
+                )
                 self.assertFalse(delayed_result)
 
 
