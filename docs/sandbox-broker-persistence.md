@@ -112,12 +112,26 @@ persistence.
 - provision a separate broker service and dedicated PostgreSQL database;
 - provision and rotate signing keys through a secret manager;
 - atomically enforce tenant authorization at the authenticated API boundary;
-- add weighted service classes or explicit tenant priorities only if product policy requires them; current baseline is round-robin by least-recently-served tenant; worker claim transactions are briefly serialized for deterministic fairness, while actual job execution remains parallel after each lease commits.
-  an active supervisor loop that polls overdue cancellations and exhausted jobs,
-  provider-specific VM termination and independently verifiable cleanup
-  attestations, cancellation escalation/alert delivery, and a crash-recovery policy
-  for jobs whose external side effects may have completed before a worker died;
-  current leases provide fencing and reclaim, not exactly-once execution;
+- add an active supervisor loop that polls overdue cancellations and exhausted jobs;
+- implement a provider adapter with an explicit provider/account scope and an
+  idempotent termination operation keyed by the broker job ID;
+- persist resource identity and a cleanup-pending state before releasing a job's
+  active quota. A worker's boolean cleanup attestation is not provider proof;
+- let only the authenticated supervisor/provider adapter record a cleanup
+  observation. Treat provider states such as stopping, unknown, timeout, rate
+  limit, and authentication failure as not-clean and keep the job quarantined;
+- confirm cleanup only after an authoritative provider read reports the exact
+  resource terminated or absent in the expected account scope. A successful
+  terminate request by itself is not sufficient;
+- reconcile resources after worker or supervisor crashes by looking up the
+  deterministic provider idempotency key before creating another resource or
+  retrying termination. Duplicate terminate requests must be safe;
+- add cancellation escalation/alert delivery and a recovery policy for jobs
+  whose external side effects may have completed before a worker died. Current
+  leases provide fencing and reclaim, not exactly-once execution;
+- add weighted service classes or explicit tenant priorities only if product
+  policy requires them; current baseline is round-robin by least-recently-served
+  tenant, with short claim transactions and parallel execution after lease commit;
 - apply and verify the migration in a disposable integration environment;
 - implement the disposable microVM boundary and independently verify cleanup;
 - retain nonce/idempotency records for a policy-defined period and prevent
