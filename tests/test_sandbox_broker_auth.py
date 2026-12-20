@@ -83,6 +83,13 @@ class SandboxBrokerAuthTests(unittest.TestCase):
         with self.assertRaises(SandboxRequestAuthError):
             self.verify(json.dumps(envelope))
 
+    def test_signature_cannot_be_relabelled_with_another_trusted_key_id(self):
+        self.keys["alias-key"] = self.public_key
+        envelope = json.loads(self.envelope())
+        envelope["key_id"] = "alias-key"
+        with self.assertRaises(SandboxRequestAuthError):
+            self.verify(json.dumps(envelope))
+
     def test_wrong_signature_algorithm_is_rejected(self):
         envelope = json.loads(self.envelope())
         envelope["signature_algorithm"] = "none"
