@@ -1153,5 +1153,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("Slash-команда" in error for error in errors))
 
+    def test_ignores_not_implemented_inside_nested_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='ping')\n"
+            "async def ping(interaction):\n"
+            "    def future_extension():\n"
+            "        raise NotImplementedError('not called by this command')\n"
+            "    await interaction.response.send_message('Pong!')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Slash-команда /ping" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
