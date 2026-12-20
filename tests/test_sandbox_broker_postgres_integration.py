@@ -1010,6 +1010,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'INSERT') AS can_insert,
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'UPDATE') AS can_update,
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'DELETE') AS can_delete,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'INSERT') AS can_insert_scheduler,
                         (SELECT NOT rolcanlogin FROM pg_roles WHERE rolname = 'sandbox_broker_api_owner') AS is_no_login
                 """)
                 if isinstance(own, str):
@@ -1026,9 +1027,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     dict(api_owner_privileges),
                     {
                         "can_select": True,
-                        "can_insert": False,
+                        "can_insert": True,
                         "can_update": False,
                         "can_delete": False,
+                        "can_insert_scheduler": True,
                         "is_no_login": True,
                     },
                 )
