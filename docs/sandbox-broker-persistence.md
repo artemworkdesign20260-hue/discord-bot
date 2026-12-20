@@ -67,8 +67,9 @@ persistence.
 - provision a separate broker service and dedicated PostgreSQL database;
 - provision and rotate signing keys through a secret manager;
 - atomically enforce tenant authorization at the authenticated API boundary;
-- add bounded queue admission, quotas, cancellation, worker leases, heartbeats,
-  and crash recovery;
+- add a global bounded queue, cancellation, worker leases, heartbeats, and
+  crash recovery; the current per-tenant active-job cap is admission control,
+  not a complete global queue or worker scheduler;
 - apply and verify the migration in a disposable integration environment;
 - implement the disposable microVM boundary and independently verify cleanup;
 - retain nonce/idempotency records for a policy-defined period and prevent
