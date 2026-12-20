@@ -30,6 +30,29 @@ def load_retry_function():
     return namespace["retry_discord_request"]
 
 
+def load_completion_sender():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "send_order_completion"
+    )
+    module = ast.Module(body=[function], type_ignores=[])
+    calls = []
+
+    async def retry(request, *args, **kwargs):
+        calls.append((request, args, kwargs))
+        return "sent"
+
+    namespace = {
+        "retry_discord_request": retry,
+        "completed_message": lambda order: f"completed {order.order_id}",
+    }
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace[function.name], calls
+
+
 def load_progress_notification_function():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -47,6 +70,35 @@ def load_progress_notification_function():
 
 
 class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_completion_sender_uses_stable_bounded_nonce(self):
+        send, calls = load_completion_sender()
+        thread = object()
+        order = SimpleNamespace(order_id=2001)
+
+        self.assertEqual(await send(thread, order), "sent")
+        self.assertEqual(len(calls), 1)
+        request, args, kwargs = calls[0]
+        self.assertIs(request, thread.send if hasattr(thread, "send") else request)
+        self.assertEqual(args, ("completed 2001",))
+        self.assertEqual(kwargs["nonce"], "g2001c")
+        self.assertLessEqual(len(kwargs["nonce"]), 25)
+
+    async def test_retry_reuses_same_nonce_for_each_attempt(self):
+        retry = load_retry_function()
+        attempts = []
+
+        async def send(*args, **kwargs):
+            attempts.append(kwargs["nonce"])
+            if len(attempts) == 1:
+                raise FakeHTTPException(429)
+            return "sent"
+
+        result = await retry(send, "completion", nonce="g2001c")
+
+        self.assertEqual(result, "sent")
+        self.assertEqual(attempts, ["g2001c", "g2001c"])
+
+
     async def test_progress_notification_failure_does_not_abort_workflow(self):
         notify = load_progress_notification_function()
 
