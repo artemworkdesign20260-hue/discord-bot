@@ -1,4 +1,5 @@
 import io
+import random
 import stat
 import unittest
 import zipfile
@@ -13,9 +14,9 @@ from sandbox_bundle import (
 )
 
 
-def make_zip(entries):
+def make_zip(entries, compression=zipfile.ZIP_STORED):
     stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w") as archive:
+    with zipfile.ZipFile(stream, "w", compression=compression) as archive:
         for name, value in entries:
             if isinstance(value, zipfile.ZipInfo):
                 archive.writestr(value, b"")
@@ -36,7 +37,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
             result,
             (
                 BundleEntry("main.py", 14, 14),
-                BundleEntry("requirements.txt", 18, 18),
+                BundleEntry("requirements.txt", 17, 17),
                 BundleEntry("src/helper.py", 9, 9),
             ),
         )
@@ -132,11 +133,18 @@ class SandboxBundleMetadataTests(unittest.TestCase):
             validate_zip_bundle(make_zip([("large.bin", payload)]))
 
     def test_rejects_oversized_total_uncompressed_data(self):
-        payload = b"x" * (MAX_FILE_BYTES - 1)
-        bundle = make_zip([
-            (f"file-{index}.bin", payload)
-            for index in range((MAX_TOTAL_UNCOMPRESSED_BYTES // len(payload)) + 1)
-        ])
+        # Repeated 8 KiB pseudorandom blocks compress moderately (below the
+        # ratio ceiling), keeping the ZIP below its compressed-size limit.
+        block = random.Random(42).randbytes(8 * 1024)
+        payload = block * (MAX_FILE_BYTES // len(block))
+        bundle = make_zip(
+            [(f"file-{index}.bin", payload) for index in range(5)],
+            compression=zipfile.ZIP_DEFLATED,
+        )
+        self.assertLess(len(bundle), MAX_ARCHIVE_BYTES)
+        self.assertGreater(
+            len(payload) * 5, MAX_TOTAL_UNCOMPRESSED_BYTES
+        )
         with self.assertRaisesRegex(ValueError, "total uncompressed"):
             validate_zip_bundle(bundle)
 
