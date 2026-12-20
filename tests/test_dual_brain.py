@@ -114,6 +114,17 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ВМІСТ ФАЙЛУ nested/worker.py", prompts[2])
         self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
         self.assertFalse(any("README.md" in prompt for prompt in prompts))
+    async def test_structure_map_includes_calls_through_imported_module_alias(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "import helpers as helper_lib\n"
+            "def build_bot():\n"
+            "    return helper_lib.create_bot()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn("build_bot -> helper_lib.create_bot", context)
+
 
     async def test_structure_map_includes_calls_between_class_methods(self):
         from dual_brain import _python_structure_context
