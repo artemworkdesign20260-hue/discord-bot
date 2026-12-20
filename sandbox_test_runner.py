@@ -57,10 +57,29 @@ def _validate_adapter(adapter: Any) -> None:
         raise TestDSLExecutionError("adapter does not implement the complete trusted interface")
     try:
         methods = [getattr(adapter, method, None) for method in _REQUIRED_ADAPTER_METHODS]
+        async_methods = [
+            inspect.iscoroutinefunction(method)
+            or inspect.iscoroutinefunction(getattr(type(method), "__call__", None))
+            for method in methods if callable(method)
+        ]
     except Exception:
         raise TestDSLExecutionError("adapter interface inspection failed") from None
-    if any(not callable(method) or inspect.iscoroutinefunction(method) for method in methods):
+    if (
+        any(not callable(method) for method in methods)
+        or any(async_methods)
+    ):
         raise TestDSLExecutionError("adapter does not implement the complete synchronous interface")
+
+
+def _call_adapter(adapter: FakeDiscordAdapter, method_name: str, *args: Any) -> Any:
+    """Call one trusted adapter method and reject awaitables rather than ignoring them."""
+    result = getattr(adapter, method_name)(*args)
+    if inspect.isawaitable(result):
+        close = getattr(result, "close", None)
+        if callable(close):
+            close()
+        raise RuntimeError("synchronous adapter method returned an awaitable")
+    return result
 
 
 def _preflight_case(case: dict[str, Any]) -> None:
@@ -112,19 +131,19 @@ def _preflight_case(case: dict[str, Any]) -> None:
 
 def _adapter_assertion(adapter: FakeDiscordAdapter, op: str, args: dict[str, Any]) -> bool:
     if op == "assert.response":
-        result = adapter.response_contains(args["contains"])
+        result = _call_adapter(adapter, "response_contains", args["contains"])
         return result if type(result) is bool else False
     if op == "assert.effect_count":
-        result = adapter.effect_count(args["effect"])
+        result = _call_adapter(adapter, "effect_count", args["effect"])
         return type(result) is int and result == args["equals"]
     if op == "assert.effect_target":
-        result = adapter.effect_target(args["effect"])
+        result = _call_adapter(adapter, "effect_target", args["effect"])
         return type(result) is str and result == args["target_id"]
     if op == "assert.no_effect":
-        result = adapter.no_effect(args["effect"])
+        result = _call_adapter(adapter, "no_effect", args["effect"])
         return result if type(result) is bool else False
     if op == "assert.error_class":
-        result = adapter.error_class()
+        result = _call_adapter(adapter, "error_class")
         return type(result) is str and result == args["class_name"]
     raise TestDSLExecutionError("unsupported assertion operation")
 
@@ -157,21 +176,21 @@ def run_test_dsl(
         criterion_status = "PASS"
         active_step_id = "adapter.reset_case"
         try:
-            adapter.reset_case(criterion_id)
+            _call_adapter(adapter, "reset_case", criterion_id)
             for step in case["steps"]:
                 active_step_id = step["step_id"]
                 op, args = step["op"], step["args"]
                 if op == "fixture.create_guild":
-                    adapter.create_guild(args["guild_id"], args["owner_id"])
+                    _call_adapter(adapter, "create_guild", args["guild_id"], args["owner_id"])
                     passed = True
                 elif op == "fixture.create_member":
-                    adapter.create_member(args["guild_id"], args["member_id"], list(args["permissions"]))
+                    _call_adapter(adapter, "create_member", args["guild_id"], args["member_id"], list(args["permissions"]))
                     passed = True
                 elif op == "fixture.create_interaction":
-                    adapter.create_interaction(args["guild_id"], args["user_id"], args["command_name"])
+                    _call_adapter(adapter, "create_interaction", args["guild_id"], args["user_id"], args["command_name"])
                     passed = True
                 elif op == "command.invoke":
-                    adapter.invoke_command(args["command_name"])
+                    _call_adapter(adapter, "invoke_command", args["command_name"])
                     passed = True
                 else:
                     passed = _adapter_assertion(adapter, op, args)
