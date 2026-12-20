@@ -543,6 +543,13 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 next_state="FAIL", expected_revision=revision,
                 vm_cleanup_confirmed=True,
             )
+        with self.assertRaises(BrokerPersistenceError):
+            await limited.transition_with_lease(
+                tenant_id="integration-tenant", job_id="integration-job-1",
+                worker_id="worker-fail", lease_token=claim["lease_token"],
+                next_state="CLEANUP_PENDING", expected_revision=revision,
+                outcome_candidate="PASS", verified_report=True,
+            )
 
         pending = await limited.transition_with_lease(
             tenant_id="integration-tenant", job_id="integration-job-1",
