@@ -162,6 +162,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             deployment_url=None,
             error_type=None,
             error_stage=None,
+            render_creation_uncertain=False,
         )
 
     async def run_build(self, **kwargs):
@@ -243,11 +244,13 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             state, render_error=FakeCreationError("timeout", creation_uncertain=True)
         )
 
+        order = self.make_order()
         with self.assertRaises(FakeCreationError):
-            await function(self.make_order(), FakeThread())
+            await function(order, FakeThread())
 
         names = [event[0] for event in state["events"]]
         self.assertNotIn("release_token", names)
+        self.assertTrue(order.render_creation_uncertain)
 
     async def test_definitive_render_create_failure_releases_token_reservation(self):
         state = {"events": [], "notifications": []}
@@ -255,11 +258,13 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             state, render_error=FakeCreationError("rejected", creation_uncertain=False)
         )
 
+        order = self.make_order()
         with self.assertRaises(FakeCreationError):
-            await function(self.make_order(), object())
+            await function(order, object())
 
         names = [event[0] for event in state["events"]]
         self.assertIn("release_token", names)
+        self.assertFalse(order.render_creation_uncertain)
 
 
 if __name__ == "__main__":
