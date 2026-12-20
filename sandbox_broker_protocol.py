@@ -75,10 +75,36 @@ def _timestamp(value: Any, field: str) -> datetime:
         raise SandboxJobError(f"{field} is not a valid timestamp") from exc
 
 
+MAX_CANONICAL_JSON_DEPTH = 16
+MAX_CANONICAL_JSON_NODES = 4096
+
+
+def _check_canonical_value(value: Any, *, depth: int = 0, budget: list[int]) -> None:
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise SandboxJobError("request JSON contains too many values")
+    if depth > MAX_CANONICAL_JSON_DEPTH:
+        raise SandboxJobError("request JSON nesting is too deep")
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                raise SandboxJobError("request JSON object keys must be strings")
+            _check_canonical_value(item, depth=depth + 1, budget=budget)
+    elif type(value) is list:
+        for item in value:
+            _check_canonical_value(item, depth=depth + 1, budget=budget)
+    elif value is None or type(value) in (str, bool, int, float):
+        return
+    else:
+        raise SandboxJobError("request contains a non-JSON value")
+
+
 def _canonical_json(value: Mapping[str, Any]) -> bytes:
     try:
+        normalized = dict(value)
+        _check_canonical_value(normalized, budget=[MAX_CANONICAL_JSON_NODES])
         return json.dumps(
-            dict(value), sort_keys=True, separators=(",", ":"),
+            normalized, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
         ).encode("utf-8")
     except (TypeError, ValueError, UnicodeEncodeError, RecursionError, OverflowError) as exc:
