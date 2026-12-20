@@ -36,7 +36,7 @@ TERMINAL_STATES = {
 # Terminalization is intentionally absent from this state machine: it requires
 # a separate trusted supervisor path with provider-verified cleanup evidence.
 ALLOWED_TRANSITIONS = {
-    "QUEUED": {"VALIDATING", "CANCELLED"},
+    "QUEUED": {"VALIDATING", "CLEANUP_PENDING", "CANCELLED"},
     "VALIDATING": {"STARTING", "CLEANUP_PENDING"},
     "STARTING": {"RUNNING", "CLEANUP_PENDING"},
     "RUNNING": {"COLLECTING", "CLEANUP_PENDING"},
