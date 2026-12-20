@@ -108,6 +108,23 @@ def _validate_local_extra_fields(bundle: bytes, info: zipfile.ZipInfo) -> None:
     if local_compression != info.compress_type:
         raise ValueError("ZIP local and central directory compression methods do not match.")
 
+    local_crc, local_compressed_size, local_file_size = struct.unpack_from(
+        "<III", bundle, offset + 14
+    )
+    expected_local_values = (
+        (local_crc, info.CRC),
+        (local_compressed_size, info.compress_size),
+        (local_file_size, info.file_size),
+    )
+    # Bit 3 permits CRC/sizes to be deferred to a data descriptor. When it is
+    # clear, the local header must exactly agree with the central directory.
+    # When it is set, accept zero placeholders or matching eager values only.
+    if local_flags & 0x08:
+        if any(actual not in (0, expected) for actual, expected in expected_local_values):
+            raise ValueError("ZIP local and central directory size or CRC metadata do not match.")
+    elif any(actual != expected for actual, expected in expected_local_values):
+        raise ValueError("ZIP local and central directory size or CRC metadata do not match.")
+
     filename_length, extra_length = struct.unpack_from("<HH", bundle, offset + 26)
     filename_start = offset + 30
     filename_end = filename_start + filename_length
