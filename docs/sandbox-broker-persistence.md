@@ -178,9 +178,12 @@ The supervisor role is the only role permitted by the trigger to finalize
 
 The migration grants the worker role table read/insert/update and the
 supervisor role read/update. Deployment administrators must explicitly grant
-the appropriate NOLOGIN role membership to separate service login roles.
-Do not give the worker service membership in the supervisor role. The current
-Python adapter does not yet include a supervisor finalization method or
-provider-resource persistence; this guard deliberately leaves pending jobs
-quarantined. Table owners and database superusers remain trusted administrators
-and can bypass normal role protections.
+the appropriate NOLOGIN role membership to separate service login roles. Service connections must
+explicitly `SET ROLE sandbox_broker_worker` or
+`SET ROLE sandbox_broker_supervisor` after connecting so the trigger sees
+the intended `current_user`; role membership alone does not change
+`current_user`. Do not give the worker service membership in the supervisor
+role. The current Python adapter does not yet include a supervisor finalization
+method or provider-resource persistence; this guard deliberately leaves
+pending jobs quarantined. Table owners and database superusers remain trusted
+administrators and can bypass normal role protections.
