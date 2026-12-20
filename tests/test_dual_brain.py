@@ -161,5 +161,36 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    async def test_review_rejects_project_when_any_later_chunk_has_issue(self):
+        prompts = []
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return {
+                    "content": '{"approved": false, "issues": ["Unsafe behavior in first chunk"]}'
+                }
+            return {"content": '{"approved": true, "issues": []}'}
+
+        source = "import discord\\n" + "# filler\\n" * 800
+        result = await review_generated_project(
+            client_task="Create a Discord bot.",
+            files={"main.py": source},
+            bot2=False,
+            special_requirements="",
+            groq_request=fake_groq,
+        )
+
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("ФРАГМЕНТ 1/2", prompts[0])
+        self.assertIn("ФРАГМЕНТ 2/2", prompts[1])
+        self.assertFalse(result["approved"])
+        self.assertEqual(
+            result["issues"],
+            ["main.py, фрагмент 1/2: Unsafe behavior in first chunk"],
+        )
+
+
+
 if __name__ == "__main__":
     unittest.main()
