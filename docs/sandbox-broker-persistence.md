@@ -189,7 +189,8 @@ migration to add the worker claim and heartbeat procedures, then apply
 `migrations/20261220b_sandbox_broker_worker_transition.sql` to add the
 lease-fenced worker transition API, followed by
 `migrations/20261220c_sandbox_broker_tenant_cancel.sql` for tenant-bound
-cancellation. The worker role can execute the tenant-scoped read, claim,
+cancellation, then `migrations/20261220d_sandbox_broker_worker_read_validation.sql`
+for database-side validation of worker read identifiers. The worker role can execute the tenant-scoped read, claim,
 heartbeat, and transition procedures; only the API role can execute the
 tenant cancellation and admission procedures. Claiming is performed under a fixed database policy of three
 attempts and a one-hour hard runtime ceiling; the worker may request a bounded
@@ -260,3 +261,11 @@ leakage. Unit tests cover the procedure-only call, missing/other-tenant result,
 ID mismatch, and invalid identifiers. PostgreSQL integration tests separately
 exercise the database procedure under tenant-bound session authorization and
 verify that a forged tenant GUC cannot change the principal's scope.
+
+
+The final worker-read validation migration repeats the bounded job-ID check
+inside PostgreSQL, before resolving the authenticated tenant. This is
+intentional defense in depth: the Python client rejects malformed identifiers
+before making a database call, and the SECURITY DEFINER function independently
+rejects empty, overlong, or unsafe identifiers with SQLSTATE `22023`. The
+integration suite exercises these invalid values against the actual procedure.
