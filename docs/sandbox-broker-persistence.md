@@ -201,12 +201,15 @@ connections must use the intended login identity; `SET ROLE` does not change
 
 The supervisor role is allowed by the trigger to finalize
 `CLEANUP_PENDING`, but no supervisor procedure or direct table privileges
-exist yet. The Python adapter still uses direct SQL for claim, heartbeat,
-cancellation, and transitions; the new claim and heartbeat procedures are
-currently migration-level APIs with integration coverage, not yet wired into
-the adapter. Cancellation and state-transition procedures are also still
-missing, so the restricted roles are not yet a deployable end-to-end service
-configuration. The current migration is a security design/test boundary, not a
+exist yet. A separate `PostgresBrokerWorkerClient` in
+`sandbox_broker_worker.py` now calls the claim and heartbeat procedures only;
+it does not issue direct table SQL. Its unit tests verify token hashing,
+one-time token return, malformed responses, and lease-loss handling. The
+older `PostgresBrokerStore` methods still contain direct SQL and have not
+been replaced or wired to the new worker client. Cancellation and worker
+state-transition procedures are still missing, as is supervisor finalization.
+The restricted-role workflow is therefore not yet a deployable end-to-end
+service configuration. The current migration is a security design/test boundary, not a
 deployable end-to-end service configuration. Table owners and database
 superusers remain trusted administrators and can bypass normal role
 protections.
