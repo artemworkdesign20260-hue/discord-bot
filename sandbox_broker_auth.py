@@ -54,9 +54,10 @@ def verify_signed_job_request(
 ) -> dict[str, Any]:
     """Authenticate and validate a signed job request.
 
-    Signature input is the canonical JSON representation of the nested request
-    object, before its derived request_fingerprint is added. Callers must still
-    enforce durable nonce/idempotency replay protection atomically.
+    The signature covers a protocol-specific context, the selected key ID,
+    and canonical JSON for the nested request before its derived fingerprint
+    is added. Callers must still enforce durable nonce/idempotency replay
+    protection atomically.
     """
     if type(raw_envelope) not in (str, bytes):
         raise SandboxRequestAuthError("signed envelope must be UTF-8 text or bytes")
