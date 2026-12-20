@@ -295,9 +295,10 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(replay_created)
         self.assertEqual(replay["job_id"], "job-store-1")
 
-    async def test_terminal_job_releases_active_quota_slot(self):
+    async def test_terminal_job_releases_global_quota_slot(self):
         limited = PostgresBrokerStore(
-            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
+            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=3,
+            max_active_jobs_global=1,
         )
         await limited.accept_request(validated_request())
         await limited.transition(
@@ -307,7 +308,7 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
             expected_revision=0,
         )
         record, created = await limited.accept_request(validated_request(
-            job_id="job-store-2",
+            job_id="job-store-2", tenant_id="tenant-2",
             idempotency_key="idem-store-2",
             request_nonce="nonce-store-2",
         ))
