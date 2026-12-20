@@ -50,6 +50,7 @@ class BrokerServiceTests(unittest.IsolatedAsyncioTestCase):
             format=serialization.PublicFormat.Raw,
         )
         self.keys = {"service-key-1": self.public_key}
+        self.key_tenants = {"service-key-1": "tenant-service"}
         self.store = FakeStore()
 
     def signed_envelope(self, request=None):
@@ -69,6 +70,7 @@ class BrokerServiceTests(unittest.IsolatedAsyncioTestCase):
             self.signed_envelope(),
             authenticated_tenant_id="tenant-service",
             trusted_keys=self.keys,
+            trusted_key_tenants=self.key_tenants,
             store=self.store,
             now=NOW,
         )
@@ -81,6 +83,19 @@ class BrokerServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.signed_envelope(),
                 authenticated_tenant_id="tenant-other",
                 trusted_keys=self.keys,
+                trusted_key_tenants=self.key_tenants,
+                store=self.store,
+                now=NOW,
+            )
+        self.assertEqual(self.store.requests, [])
+
+    async def test_tenant_scoped_key_cannot_be_used_by_another_tenant(self):
+        with self.assertRaises(ValueError):
+            await accept_signed_request(
+                self.signed_envelope(),
+                authenticated_tenant_id="tenant-other",
+                trusted_keys=self.keys,
+                trusted_key_tenants=self.key_tenants,
                 store=self.store,
                 now=NOW,
             )
