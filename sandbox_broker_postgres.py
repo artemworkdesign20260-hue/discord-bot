@@ -42,6 +42,13 @@ class BrokerRevisionConflict(BrokerPersistenceError):
     """A concurrent state update won the revision compare-and-swap."""
 
 
+class BrokerQuotaExceeded(BrokerPersistenceError):
+    """The tenant has reached its configured active-job admission limit."""
+
+
+ACTIVE_JOB_STATES = ("QUEUED", "VALIDATING", "STARTING", "RUNNING", "COLLECTING")
+
+
 def _validated_record(
     validated_request: Mapping[str, Any], *, now: datetime
 ) -> dict[str, Any]:
@@ -97,13 +104,22 @@ def _record_from_row(row: Any) -> dict[str, Any]:
 class PostgresBrokerStore:
     """Small asyncpg-pool adapter; caller owns pool lifecycle and migrations."""
 
-    def __init__(self, pool: Any, *, clock: Callable[[], datetime] | None = None):
+    def __init__(
+        self,
+        pool: Any,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        max_active_jobs_per_tenant: int = 3,
+    ):
         if pool is None or not callable(getattr(pool, "acquire", None)):
             raise TypeError("an asyncpg-compatible pool is required")
         if clock is not None and not callable(clock):
             raise TypeError("clock must be callable")
+        if type(max_active_jobs_per_tenant) is not int or not 1 <= max_active_jobs_per_tenant <= 100:
+            raise ValueError("max_active_jobs_per_tenant must be between 1 and 100")
         self._pool = pool
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._max_active_jobs_per_tenant = max_active_jobs_per_tenant
 
     async def accept_request(
         self, validated_request: Mapping[str, Any]
@@ -121,19 +137,41 @@ class PostgresBrokerStore:
         try:
             async with self._pool.acquire() as connection:
                 async with connection.transaction():
-                    inserted = await connection.fetchrow(
-                        """
-                        INSERT INTO sandbox_broker_jobs (
-                            job_id, tenant_id, idempotency_key, request_nonce,
-                            request_fingerprint, state, revision, record
-                        ) VALUES ($1, $2, $3, $4, $5, 'QUEUED', 0, $6::jsonb)
-                        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
-                        RETURNING record
-                        """,
-                        record["job_id"], tenant_id, idempotency_key,
-                        record["request_nonce"], record["request_fingerprint"],
-                        json.dumps(record, sort_keys=True, separators=(",", ":")),
+                    # Serialize admission per tenant. A hash collision only
+                    # causes harmless extra serialization, never quota bypass.
+                    await connection.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        tenant_id,
                     )
+                    existing = await connection.fetchrow(
+                        """
+                        SELECT record FROM sandbox_broker_jobs
+                        WHERE tenant_id = $1 AND idempotency_key = $2
+                        FOR UPDATE
+                        """,
+                        tenant_id, idempotency_key,
+                    )
+                    if existing is not None:
+                        existing_record = _record_from_row(existing)
+                        if existing_record["request_fingerprint"] != record["request_fingerprint"]:
+                            raise BrokerIdempotencyConflict(
+                                "idempotency key belongs to a different request"
+                            )
+                        return existing_record, False
+
+                    active_count = await connection.fetchval(
+                        """
+                        SELECT count(*) FROM sandbox_broker_jobs
+                        WHERE tenant_id = $1
+                          AND state = ANY($2::text[])
+                        """,
+                        tenant_id, list(ACTIVE_JOB_STATES),
+                    )
+                    if active_count >= self._max_active_jobs_per_tenant:
+                        raise BrokerQuotaExceeded(
+                            "tenant has reached its active broker job limit"
+                        )
+
                     if inserted is not None:
                         return _record_from_row(inserted), True
                     existing = await connection.fetchrow(
