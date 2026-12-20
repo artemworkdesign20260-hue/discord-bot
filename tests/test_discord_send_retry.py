@@ -134,6 +134,50 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "sent")
         self.assertEqual(attempts, ["g2001c", "g2001c"])
 
+    async def test_retries_timeout_with_same_nonce(self):
+        retry = load_retry_function()
+        attempts = []
+
+        async def send(*args, **kwargs):
+            attempts.append(kwargs["nonce"])
+            if len(attempts) == 1:
+                raise asyncio.TimeoutError("response timed out")
+            return "sent"
+
+        result = await retry(send, "completion", nonce="g2001c")
+
+        self.assertEqual(result, "sent")
+        self.assertEqual(attempts, ["g2001c", "g2001c"])
+
+    async def test_does_not_retry_timeout_without_nonce(self):
+        retry = load_retry_function()
+        attempts = 0
+
+        async def send():
+            nonlocal attempts
+            attempts += 1
+            raise asyncio.TimeoutError("response timed out")
+
+        with self.assertRaises(asyncio.TimeoutError):
+            await retry(send)
+
+        self.assertEqual(attempts, 1)
+
+    async def test_preserves_cancellation_during_send_retry(self):
+        retry = load_retry_function()
+        attempts = 0
+
+        async def send(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            raise asyncio.CancelledError()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await retry(send, "completion", nonce="g2001c")
+
+        self.assertEqual(attempts, 1)
+
+
     async def test_retries_server_error_only_for_nonce_protected_send(self):
         retry = load_retry_function()
         attempts = []
