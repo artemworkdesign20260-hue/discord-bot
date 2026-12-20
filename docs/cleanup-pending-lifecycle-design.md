@@ -110,11 +110,13 @@ real provider adapter or supervisor exists yet.
 The current draft migration creates shared `NOLOGIN` worker and supervisor
 group roles, but now revokes all direct table privileges from both roles.
 This is intentionally fail-closed: neither role can currently operate the
-broker directly. It does not enable row-level security or bind a
-database-authenticated principal to a tenant. The Python store still uses
-direct table queries and there is no scoped stored-procedure API, so assigning
-either group role to an application login would make the service unusable.
-Do not restore broad table grants as a workaround.
+broker directly. The migration includes one narrowly scoped SECURITY DEFINER
+read procedure that derives tenant identity from session_user; it is a proof
+of the trust boundary, not a complete broker API. The Python store still uses
+direct table queries and there are no scoped create, list, claim, heartbeat,
+or transition procedures, so assigning the worker group role to an application
+login would still make the service unusable. Do not restore broad table grants
+as a workaround.
 
 Do not describe the current worker role as tenant-isolated and do not grant
 application worker credentials membership in this role in a multi-tenant
@@ -139,8 +141,9 @@ Required verification before enabling multi-tenant worker access:
 - supervisor access is separately authenticated and narrowly scoped;
 - tests run using the actual least-privilege roles, not the migration owner.
 
-This remains an explicit deployment blocker; no speculative RLS policy is
-added until the trusted principal model is selected and implemented.
+This remains an explicit deployment blocker. The principal-bound read
+prototype is not a complete implementation of the trusted principal model;
+no speculative RLS policy is added.
 
 ## Partial tenant-principal API prototype (not production-ready)
 
