@@ -430,6 +430,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 lease_token=claim_result["lease_token"],
                 next_state="CANCELLED",
                 expected_revision=0,
+                vm_cleanup_confirmed=True,
             )
             self.assertEqual(cancelled["state"], "CANCELLED")
         stored = await self.store.get_job(
