@@ -290,6 +290,10 @@ def _parse_technical_plan(content):
             raise ValueError(f"Некоректний пункт технічного плану Groq: {field}.")
         normalized[field] = [item.strip() for item in values]
 
+    acceptance_criteria = normalized["acceptance_criteria"]
+    if len(set(acceptance_criteria)) != len(acceptance_criteria):
+        raise ValueError("Повторюваний критерій приймання у технічному плані Groq.")
+
     has_structured_cases = "acceptance_test_cases" in data
     raw_cases = data.get("acceptance_test_cases", [])
     if not isinstance(raw_cases, list) or len(raw_cases) > 10:
