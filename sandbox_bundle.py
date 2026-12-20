@@ -84,6 +84,8 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
 
     try:
         archive = zipfile.ZipFile(io.BytesIO(bundle))
+    except UnicodeDecodeError as error:
+        raise ValueError("ZIP bundle contains a filename that is not valid UTF-8.") from error
     except (zipfile.BadZipFile, OSError, ValueError) as error:
         raise ValueError("ZIP bundle is malformed or unreadable.") from error
 
