@@ -137,7 +137,7 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
             if file_type and file_type != expected_type:
                 raise ValueError("ZIP bundle contains a link or special filesystem entry.")
             if is_directory:
-                if info.file_size != 0:
+                if info.file_size != 0 or info.compress_size != 0:
                     raise ValueError("ZIP directory entry unexpectedly contains data.")
                 directory_paths.add(collision_key)
                 continue
