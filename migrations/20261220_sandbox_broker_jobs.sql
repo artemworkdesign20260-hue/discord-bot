@@ -343,8 +343,7 @@ BEGIN
     SELECT j.record INTO existing_record
     FROM public.sandbox_broker_jobs AS j
     WHERE j.tenant_id = bound_tenant
-      AND j.idempotency_key = supplied_idempotency_key
-    FOR UPDATE;
+      AND j.idempotency_key = supplied_idempotency_key;
 
     IF existing_record IS NOT NULL THEN
         IF existing_record->>'request_fingerprint' <> supplied_fingerprint THEN
