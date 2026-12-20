@@ -103,10 +103,23 @@ def _validate_local_extra_fields(bundle: bytes, info: zipfile.ZipInfo) -> None:
     if signature != 0x04034B50:
         raise ValueError("ZIP bundle contains an invalid local file header.")
     filename_length, extra_length = struct.unpack_from("<HH", bundle, offset + 26)
-    extra_start = offset + 30 + filename_length
+    filename_start = offset + 30
+    filename_end = filename_start + filename_length
+    extra_start = filename_end
     extra_end = extra_start + extra_length
     if extra_end > len(bundle):
         raise ValueError("ZIP bundle contains a truncated local extra field.")
+
+    # The ZIP specification stores the filename in both headers. Reject a
+    # mismatch so different readers cannot disagree about the extracted path.
+    encoding = "utf-8" if info.flag_bits & 0x800 else "cp437"
+    try:
+        central_filename = info.orig_filename.encode(encoding)
+    except UnicodeEncodeError as error:
+        raise ValueError("ZIP bundle contains an unrepresentable filename.") from error
+    if bundle[filename_start:filename_end] != central_filename:
+        raise ValueError("ZIP local and central directory filenames do not match.")
+
     _validate_extra_fields(bundle[extra_start:extra_end])
 
 
