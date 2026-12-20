@@ -326,11 +326,13 @@ def _parse_technical_plan(content):
         criterion = case["criterion"].strip()
         testability = case["testability"].strip()
         if (
-            len(criterion_id) > 32
+            len(criterion_id) != 5
             or not criterion_id.startswith("AC-")
             or not criterion_id[3:].isdigit()
+            or not 1 <= int(criterion_id[3:]) <= 10
+            or criterion_id != f"AC-{int(criterion_id[3:]):02d}"
         ):
-            raise ValueError("criterion_id має відповідати формату AC-01.")
+            raise ValueError("criterion_id має бути у форматі AC-01 … AC-10.")
         if criterion_id in seen_ids:
             raise ValueError("Повторюваний criterion_id у acceptance_test_cases.")
         if criterion not in criteria:
