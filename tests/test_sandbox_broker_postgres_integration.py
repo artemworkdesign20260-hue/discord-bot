@@ -953,8 +953,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                        ('sandbox_test_tenant_b', 'tenant-b')
                 ON CONFLICT (database_role) DO UPDATE SET tenant_id = EXCLUDED.tenant_id
             """)
-            async with connection.transaction():
-                await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
+            await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
+            try:
                 own = await connection.fetchval(
                     "SELECT public.sandbox_broker_get_own_job($1)",
                     "tenant-a-private-job",
@@ -971,10 +971,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 can_read_table = await connection.fetchval(
                     "SELECT has_table_privilege(session_user, 'public.sandbox_broker_jobs', 'SELECT')"
                 )
+                if isinstance(own, str):
+                    own = json.loads(own)
+                if isinstance(after_forged_guc, str):
+                    after_forged_guc = json.loads(after_forged_guc)
                 self.assertEqual(own["tenant_id"], "tenant-a")
                 self.assertIsNone(other)
                 self.assertEqual(after_forged_guc["tenant_id"], "tenant-a")
                 self.assertFalse(can_read_table)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
 
 
 if __name__ == "__main__":
