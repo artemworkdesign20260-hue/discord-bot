@@ -451,15 +451,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 job_id="integration-job-1",
                 worker_id="worker-race",
                 lease_token=claim_result["lease_token"],
-                next_state="CANCELLED",
+                next_state="CLEANUP_PENDING",
                 expected_revision=0,
-                vm_cleanup_confirmed=True,
+                outcome_candidate="CANCELLED",
             )
-            self.assertEqual(cancelled["state"], "CANCELLED")
+            self.assertEqual(cancelled["state"], "CLEANUP_PENDING")
         stored = await self.store.get_job(
             tenant_id="integration-tenant", job_id="integration-job-1"
         )
-        self.assertEqual(stored["state"], "CANCELLED")
+        self.assertEqual(
+            stored["state"], "CANCELLED" if claim_result is None else "CLEANUP_PENDING"
+        )
 
     async def test_overdue_cancellation_is_reported_without_mutating_job(self):
         await self.store.accept_request(validated_request())
@@ -518,12 +520,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_owner"], "worker-overdue")
         self.assertTrue(row["cancel_requested"])
 
-    async def test_terminal_failure_requires_cleanup_before_releasing_lease(self):
-        await self.store.accept_request(validated_request())
-        claim = await self.store.claim_next(worker_id="worker-fail", lease_seconds=60)
+    async def test_worker_can_only_submit_failure_to_cleanup_pending(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
+        )
+        await limited.accept_request(validated_request())
+        claim = await limited.claim_next(worker_id="worker-fail", lease_seconds=60)
         revision = 0
         for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
-            updated = await self.store.transition_with_lease(
+            updated = await limited.transition_with_lease(
                 tenant_id="integration-tenant", job_id="integration-job-1",
                 worker_id="worker-fail", lease_token=claim["lease_token"],
                 next_state=state, expected_revision=revision,
@@ -531,25 +536,43 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             revision = updated["revision"]
 
         with self.assertRaises(BrokerPersistenceError):
-            await self.store.transition_with_lease(
+            await limited.transition_with_lease(
                 tenant_id="integration-tenant", job_id="integration-job-1",
                 worker_id="worker-fail", lease_token=claim["lease_token"],
                 next_state="FAIL", expected_revision=revision,
+                vm_cleanup_confirmed=True,
             )
 
-        failed = await self.store.transition_with_lease(
+        pending = await limited.transition_with_lease(
             tenant_id="integration-tenant", job_id="integration-job-1",
             worker_id="worker-fail", lease_token=claim["lease_token"],
-            next_state="FAIL", expected_revision=revision,
-            vm_cleanup_confirmed=True,
+            next_state="CLEANUP_PENDING", expected_revision=revision,
+            outcome_candidate="FAIL",
         )
-        self.assertEqual(failed["state"], "FAIL")
+        self.assertEqual(pending["state"], "CLEANUP_PENDING")
         async with self.pool.acquire() as connection:
             row = await connection.fetchrow(
-                "SELECT lease_owner FROM sandbox_broker_jobs WHERE job_id = $1",
+                "SELECT state, outcome_candidate, lease_owner FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
             )
+        self.assertEqual(row["state"], "CLEANUP_PENDING")
+        self.assertEqual(row["outcome_candidate"], "FAIL")
         self.assertIsNone(row["lease_owner"])
+
+        # Pending cleanup still occupies tenant quota and cannot be claimed as
+        # ordinary execution work.
+        with self.assertRaises(BrokerQuotaExceeded):
+            await limited.accept_request(validated_request(
+                job_id="integration-job-2",
+                idempotency_key="integration-idem-2",
+                request_nonce="integration-nonce-2",
+            ))
+        self.assertIsNone(await limited.claim_next(worker_id="worker-next"))
+        listed = await limited.list_cleanup_pending_jobs(
+            tenant_id="integration-tenant"
+        )
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["outcome_candidate"], "FAIL")
 
     async def test_generic_transition_cannot_mutate_any_claimed_job(self):
         await self.store.accept_request(validated_request())
@@ -585,20 +608,29 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(row["lease_token_hash"])
         self.assertIsNotNone(row["lease_expires_at"])
         self.assertIsNotNone(row["lease_deadline_at"])
-        # The legitimate current worker can still acknowledge cleanup.
-        cancelled = await self.store.transition_with_lease(
+        # A current worker can only submit the cancellation outcome; it
+        # cannot assert cleanup or write a terminal state.
+        with self.assertRaises(BrokerPersistenceError):
+            await self.store.transition_with_lease(
+                tenant_id="integration-tenant", job_id="integration-job-1",
+                worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
+                next_state="CANCELLED", expected_revision=0,
+                vm_cleanup_confirmed=True,
+            )
+        pending = await self.store.transition_with_lease(
             tenant_id="integration-tenant", job_id="integration-job-1",
             worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
-            next_state="CANCELLED", expected_revision=0,
-            vm_cleanup_confirmed=True,
+            next_state="CLEANUP_PENDING", expected_revision=0,
+            outcome_candidate="CANCELLED",
         )
-        self.assertEqual(cancelled["state"], "CANCELLED")
+        self.assertEqual(pending["state"], "CLEANUP_PENDING")
         async with self.pool.acquire() as connection:
             row = await connection.fetchrow(
-                "SELECT lease_owner, lease_token_hash, lease_expires_at, lease_deadline_at "
+                "SELECT lease_owner, lease_token_hash, lease_expires_at, lease_deadline_at, outcome_candidate "
                 "FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
             )
+        self.assertEqual(row["outcome_candidate"], "CANCELLED")
         self.assertIsNone(row["lease_owner"])
         self.assertIsNone(row["lease_token_hash"])
         self.assertIsNone(row["lease_expires_at"])
@@ -638,24 +670,26 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 lease_token=claim["lease_token"],
                 next_state="CANCELLED",
                 expected_revision=validating["revision"],
+                vm_cleanup_confirmed=True,
             )
-        cancelled = await self.store.transition_with_lease(
+        pending = await self.store.transition_with_lease(
             tenant_id="integration-tenant",
             job_id="integration-job-1",
             worker_id="worker-cancel",
             lease_token=claim["lease_token"],
-            next_state="CANCELLED",
+            next_state="CLEANUP_PENDING",
             expected_revision=validating["revision"],
-            vm_cleanup_confirmed=True,
+            outcome_candidate="CANCELLED",
         )
-        self.assertEqual(cancelled["state"], "CANCELLED")
+        self.assertEqual(pending["state"], "CLEANUP_PENDING")
         async with self.pool.acquire() as connection:
             row = await connection.fetchrow(
-                "SELECT lease_owner, cancel_requested FROM sandbox_broker_jobs WHERE job_id = $1",
+                "SELECT lease_owner, cancel_requested, outcome_candidate FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
             )
         self.assertIsNone(row["lease_owner"])
         self.assertTrue(row["cancel_requested"])
+        self.assertEqual(row["outcome_candidate"], "CANCELLED")
 
     async def test_tenant_scoping_and_database_record_constraint(self):
         await self.store.accept_request(validated_request())
