@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -198,3 +198,53 @@ class PostgresBrokerSupervisorClient:
         claim["lease_token"] = lease_token
         return claim
 
+
+    async def schedule_cleanup_retry(
+        self,
+        *,
+        job_id: str,
+        supervisor_id: str,
+        lease_token: str,
+        cleanup_revision: int,
+        retry_at: datetime,
+        error_code: str,
+    ) -> bool:
+        """Release only this supervisor's live lease and schedule a bounded retry."""
+        if type(job_id) is not str or not _SAFE_ID.fullmatch(job_id):
+            raise ValueError("job_id must be a safe bounded identifier")
+        if type(supervisor_id) is not str or not _SAFE_ID.fullmatch(supervisor_id):
+            raise ValueError("supervisor_id must be a safe bounded identifier")
+        if type(lease_token) is not str or not 32 <= len(lease_token) <= 128:
+            raise ValueError("lease_token must be a bounded one-time token")
+        if type(cleanup_revision) is not int or cleanup_revision < 1:
+            raise ValueError("cleanup_revision must be a positive integer")
+        if not isinstance(retry_at, datetime) or retry_at.tzinfo is None:
+            raise ValueError("retry_at must be a timezone-aware datetime")
+        if retry_at.utcoffset() != timezone.utc.utcoffset(retry_at):
+            raise ValueError("retry_at must be expressed in UTC")
+        if type(error_code) is not str or not re.fullmatch(
+            r"[A-Z][A-Z0-9_]{0,63}", error_code
+        ):
+            raise ValueError("error_code must be a bounded uppercase code")
+
+        token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        try:
+            async with self._pool.acquire() as connection:
+                raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_schedule_cleanup_retry($1, $2, $3, $4, $5, $6)",
+                    job_id,
+                    supervisor_id,
+                    token_hash,
+                    cleanup_revision,
+                    retry_at.astimezone(timezone.utc),
+                    error_code,
+                )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "42501":
+                raise BrokerSupervisorError(
+                    "database principal is not authorized to schedule cleanup retries"
+                ) from None
+            raise
+        if type(raw) is not bool:
+            raise BrokerSupervisorError("cleanup retry response must be boolean")
+        return raw
