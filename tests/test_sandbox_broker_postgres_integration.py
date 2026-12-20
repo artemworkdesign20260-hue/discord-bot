@@ -1205,6 +1205,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(claimed["cancel_requested"])
                 self.assertNotIn("lease_token", claimed)
                 self.assertNotIn("lease_token_hash", claimed)
+                with self.assertRaises(Exception) as null_claim_lease:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_claim_next($1, $2, $3)",
+                        "worker-claim-1", "d" * 64, None,
+                    )
+                self.assertEqual(
+                    getattr(null_claim_lease.exception, "sqlstate", None), "22023"
+                )
                 self.assertIsNotNone(claimed["lease_expires_at"])
                 self.assertIsNotNone(claimed["lease_deadline_at"])
                 for attempt in (2, 3):
@@ -1290,6 +1298,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     heartbeat = json.loads(heartbeat)
                 self.assertIsNotNone(heartbeat)
                 self.assertFalse(heartbeat["cancel_requested"])
+                with self.assertRaises(Exception) as null_heartbeat_lease:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_heartbeat($1, $2, $3, $4)",
+                        "heartbeat-api-job", "worker-heartbeat-1", "f" * 64, None,
+                    )
+                self.assertEqual(
+                    getattr(null_heartbeat_lease.exception, "sqlstate", None), "22023"
+                )
                 wrong_worker = await connection.fetchval(
                     "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
                     "heartbeat-api-job", "worker-impostor", "f" * 64,
