@@ -84,6 +84,7 @@ class FakeConnection:
                 "revision": 0, "record": record,
                 "lease_owner": None, "lease_token_hash": None,
                 "lease_expires_at": None, "lease_deadline_at": None,
+                "outcome_candidate": None,
             }
             return {"record": record}
         if "WHERE tenant_id = $1 AND idempotency_key = $2" in query:
@@ -118,12 +119,21 @@ class FakeConnection:
             return "SELECT 1"
         if "sandbox_broker_tenant_scheduler" in query:
             return "INSERT 0 1"
-        state, revision, encoded, tenant, job_id, expected_revision, clear_lease = args
+        if "outcome_candidate = CASE" in query:
+            (state, revision, encoded, set_candidate, candidate, clear_lease,
+             tenant, job_id, expected_revision, token_hash) = args
+        else:
+            (state, revision, encoded, tenant, job_id, expected_revision, clear_lease) = args
+            set_candidate, candidate, token_hash = False, None, None
         row = self.rows.get(job_id)
         if not row or row["tenant_id"] != tenant or row["revision"] != expected_revision:
             return "UPDATE 0"
+        if token_hash is not None and row["lease_token_hash"] != token_hash:
+            return "UPDATE 0"
         record = json.loads(encoded)
         row.update(state=state, revision=revision, record=record)
+        if set_candidate:
+            row["outcome_candidate"] = candidate
         if clear_lease:
             row.update(
                 lease_owner=None, lease_token_hash=None,
