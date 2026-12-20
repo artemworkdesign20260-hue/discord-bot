@@ -985,6 +985,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     FROM pg_proc
                     WHERE oid = 'public.sandbox_broker_get_own_job(text)'::regprocedure
                 """)
+                secured_functions = await connection.fetch("""
+                    SELECT proname, pg_get_userbyid(proowner) AS owner,
+                           prosecdef, proconfig
+                    FROM pg_proc
+                    WHERE oid IN (
+                        'public.sandbox_broker_get_own_job(text)'::regprocedure,
+                        'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure
+                    )
+                    ORDER BY proname
+                """)
                 api_owner_privileges = await connection.fetchrow("""
                     SELECT
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'SELECT') AS can_select,
@@ -1011,6 +1021,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(can_read_table)
                 self.assertFalse(can_read_principal_map)
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
+                self.assertEqual(len(secured_functions), 2)
+                for secured_function in secured_functions:
+                    self.assertEqual(secured_function["owner"], "sandbox_broker_api_owner")
+                    self.assertTrue(secured_function["prosecdef"])
+                    self.assertIn("search_path=pg_catalog", secured_function["proconfig"])
                 self.assertEqual(
                     dict(api_owner_privileges),
                     {
