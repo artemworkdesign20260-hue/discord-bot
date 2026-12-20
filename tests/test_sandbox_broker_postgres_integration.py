@@ -2249,6 +2249,50 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after_retry["cleanup_attempt_count"], 3)
         self.assertEqual(after_retry["cleanup_revision"], 4)
 
+        # The final permitted attempt is quarantined after its failed retry.
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_attempt_limit = 3 WHERE job_id = $1",
+                "integration-job-1",
+            )
+            quarantined = await connection.fetchval(
+                "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
+                "integration-job-1",
+                "supervisor-after-retry",
+                after_retry_hash,
+                after_retry["cleanup_revision"],
+                "PROVIDER_TIMEOUT",
+            )
+            self.assertTrue(quarantined)
+            review_state = await connection.fetchrow(
+                "SELECT state, cleanup_manual_review_required, "
+                "cleanup_attempt_count, cleanup_attempt_limit "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+            self.assertEqual(review_state["state"], "CLEANUP_PENDING")
+            self.assertTrue(review_state["cleanup_manual_review_required"])
+            self.assertEqual(review_state["cleanup_attempt_count"], 3)
+            self.assertEqual(review_state["cleanup_attempt_limit"], 3)
+            active_count = await connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_jobs "
+                "WHERE tenant_id = $1 AND state IN "
+                "('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', "
+                "'COLLECTING', 'CLEANUP_PENDING')",
+                "integration-tenant",
+            )
+            self.assertEqual(active_count, 1)
+
+        # Exhausted work is not automatically retried and remains quarantined.
+        self.assertIsNone(
+            await claim(
+                "supervisor-after-exhaustion",
+                hashlib.sha256(b"supervisor-claim-exhausted").hexdigest(),
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
