@@ -82,14 +82,6 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
-    def test_accepts_guild_join_handler_with_different_parameter_name(self):
-        files = self.valid_files()
-        files["main.py"] = files["main.py"].replace(
-            "async def on_guild_join(guild):\n    await sync_guild_commands(guild)",
-            "async def on_guild_join(joined_server):\n    await sync_guild_commands(joined_server)",
-        )
-        self.assertEqual(validate_generated_project(files, require_discord=True), [])
-
 if __name__ == "__main__":
     asyncio.run(main())
 '''
@@ -1153,6 +1145,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files["helpers.py"] = source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("імпортованої функції запуску процесів" in e or "імпортованої функції виконання коду" in e for e in errors))
+
+    def test_accepts_guild_join_handler_with_different_parameter_name(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def on_guild_join(guild):\n    await sync_guild_commands(guild)",
+            "async def on_guild_join(joined_server):\n    await sync_guild_commands(joined_server)",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
 if __name__ == "__main__":
     unittest.main()
