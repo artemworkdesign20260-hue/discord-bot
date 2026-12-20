@@ -1941,6 +1941,13 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pending["state"], "CLEANUP_PENDING")
 
         async with self.pool.acquire() as connection:
+            cleanup_index = await connection.fetchval(
+                "SELECT to_regclass('public.sandbox_broker_jobs_cleanup_pending_global_idx')"
+            )
+            self.assertEqual(
+                cleanup_index,
+                "sandbox_broker_jobs_cleanup_pending_global_idx",
+            )
             await connection.execute("""
                 DO $roles$
                 BEGIN
