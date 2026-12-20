@@ -276,6 +276,19 @@ class SandboxBundleMetadataTests(unittest.TestCase):
             with open(os.path.join(destination, "main.py"), "rb") as source:
                 self.assertEqual(source.read(), b"safe")
 
+    def test_extraction_rejects_writable_ancestor_even_if_parent_is_private(self):
+        bundle = make_zip([("main.py", b"new")])
+        with tempfile.TemporaryDirectory() as root:
+            unsafe_ancestor = os.path.join(root, "unsafe")
+            parent = os.path.join(unsafe_ancestor, "private")
+            os.mkdir(unsafe_ancestor)
+            os.mkdir(parent, 0o700)
+            os.chmod(unsafe_ancestor, 0o777)
+            destination = os.path.join(parent, "unpacked")
+            with self.assertRaisesRegex(PermissionError, "directory writable by other users"):
+                extract_zip_bundle(bundle, destination)
+            self.assertFalse(os.path.lexists(destination))
+
     def test_extraction_rejects_shared_writable_non_sticky_parent(self):
         bundle = make_zip([("main.py", b"new")])
         with tempfile.TemporaryDirectory() as parent:
