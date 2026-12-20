@@ -190,7 +190,8 @@ migration to add the worker claim and heartbeat procedures, then apply
 lease-fenced worker transition API, followed by
 `migrations/20261220c_sandbox_broker_tenant_cancel.sql` for tenant-bound
 cancellation, then `migrations/20261220d_sandbox_broker_worker_read_validation.sql`
-for database-side validation of worker read identifiers. The worker role can execute the tenant-scoped read, claim,
+for database-side validation of worker read identifiers. The worker role can
+execute the tenant-scoped read, claim,
 heartbeat, and transition procedures; only the API role can execute the
 tenant cancellation and admission procedures. Claiming is performed under a fixed database policy of three
 attempts and a one-hour hard runtime ceiling; the worker may request a bounded
