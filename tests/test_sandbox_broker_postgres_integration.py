@@ -1080,6 +1080,27 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'EXECUTE'
                     )
                 """)
+                supervisor_can_admit = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_accept_own_job(jsonb)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_transition = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_cancel = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_cancel_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
                 api_can_admit = await connection.fetchval("""
                     SELECT has_function_privilege(
                         'sandbox_broker_api',
@@ -1220,6 +1241,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(supervisor_can_list_cleanup)
                 self.assertFalse(worker_can_list_cleanup)
                 self.assertFalse(api_can_list_cleanup)
+                self.assertFalse(supervisor_can_admit)
+                self.assertFalse(supervisor_can_transition)
+                self.assertFalse(supervisor_can_cancel)
                 self.assertTrue(worker_can_claim)
                 self.assertFalse(api_can_claim)
                 self.assertTrue(worker_can_transition)
@@ -1308,7 +1332,18 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         session_user, 'public.sandbox_broker_jobs', 'SELECT'
                     )
                 """)
+                can_write_jobs = await connection.fetchval("""
+                    SELECT
+                        has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'INSERT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'UPDATE'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'DELETE'
+                        )
+                """)
                 self.assertFalse(can_read_jobs)
+                self.assertFalse(can_write_jobs)
                 claimed = await connection.fetchval(
                     "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
                     "worker-claim-1", "d" * 64,
