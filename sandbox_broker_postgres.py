@@ -10,7 +10,6 @@ import json
 from typing import Any, Mapping
 
 from sandbox_broker_protocol import (
-    REQUEST_FIELDS,
     SandboxJobError,
     create_job_record,
     transition_job,
