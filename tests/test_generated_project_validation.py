@@ -907,6 +907,92 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("не нижче 2.7.1" in error for error in errors))
         self.assertTrue(any("aiohttp не нижче 3.14.5" in error for error in errors))
 
+    def test_rejects_composed_protected_environment_variable_names(self):
+        protected_lookups = (
+            'key = os.getenv("GITHUB_" + "TOKEN")\n',
+            'key = os.environ.get("RENDER_" + "API_KEY")\n',
+            'key = os.environ["GROX_DATABASE_" + "URL"]\n',
+            'from os import getenv as read_env\nkey = read_env("VERCEL_" + "TOKEN")\n',
+            'key = os.getenv("GEMINI_API_KEY")\n',
+            'key = os.getenv("GROQ_API_KEY")\n',
+            'key = os.getenv("GROX_BUILDER_GROQ_API_KEY")\n',
+            'key = os.getenv("TELEGRAM_API_HASH")\n',
+            'key = os.getenv("TELEGRAM_BOT_TOKEN")\n',
+        )
+        for index, lookup in enumerate(protected_lookups):
+            with self.subTest(lookup=lookup):
+                files = self.valid_files()
+                files[f"helper_{index}.py"] = "import os\n" + lookup
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(
+                    any(
+                        "захищену змінну" in error
+                        and f"helper_{index}.py" in error
+                        for error in errors
+                    ),
+                    errors,
+                )
+
+    def test_rejects_protected_environment_reads_through_import_aliases(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "import os as operating_system\n"
+            "from os import environ as env_map\n"
+            "mapping = operating_system.environ\n"
+            'first = mapping["GEMINI_API_KEY"]\n'
+            'second = env_map.get("GROQ_API_KEY")\n'
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(
+            any("GEMINI_API_KEY" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("GROQ_API_KEY" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+
+    def test_rejects_protected_environment_reads_through_getter_aliases(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "import os\n"
+            "read_env = os.getenv\n"
+            "read_env_alias = read_env\n"
+            'first = read_env_alias("GITHUB_" + "TOKEN")\n'
+            "env = os.environ\n"
+            "read_mapping = env.get\n"
+            "read_mapping_alias = read_mapping\n"
+            'second = read_mapping_alias("RENDER_" + "API_KEY")\n'
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(
+            any("GITHUB_TOKEN" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("RENDER_API_KEY" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+
+    def test_rejects_protected_environment_access_through_local_aliases(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "import os\n"
+            "env = os.environ\n"
+            "env_alias = env\n"
+            'first = env.get("GITHUB_TOKEN")\n'
+            'second = env_alias["RENDER_API_KEY"]\n'
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(
+            any("GITHUB_TOKEN" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("RENDER_API_KEY" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+
     def test_rejects_secret_access_through_environ_get_in_helper(self):
         files = self.valid_files()
         files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
