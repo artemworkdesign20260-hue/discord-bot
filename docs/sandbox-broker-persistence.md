@@ -65,8 +65,9 @@
    tenant, worker, lease token, expiry, and revision. Reclaimed leases fence
    stale workers. The generic persistence transition API refuses to mutate any
    claimed job, including non-terminal transitions and calls carrying a
-   caller-supplied cleanup boolean; claimed jobs must use the lease-verified
-   worker transition path.
+   caller-supplied cleanup boolean. It can only cancel a never-claimed queued
+   job; every forward transition, and every transition on a claimed job, must
+   use the lease-verified worker transition path.
 10. Cancellation requests set a durable flag; workers observe it on heartbeat
    and must acknowledge it with a legal `CANCELLED` transition. Every terminal
    outcome (`PASS`, `FAIL`, `CANNOT_VERIFY`, `INFRA_ERROR`, `TIMEOUT`, or a
