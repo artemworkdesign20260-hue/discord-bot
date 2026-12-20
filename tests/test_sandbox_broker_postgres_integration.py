@@ -2464,6 +2464,23 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 row["cleanup_lease_expires_at"], row["cleanup_lease_deadline_at"]
             )
 
+            # A shorter heartbeat request must never shorten an existing lease.
+            expiry_before_short_heartbeat = row["cleanup_lease_expires_at"]
+            shorter_heartbeat = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 10,
+            )
+            self.assertTrue(shorter_heartbeat)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertGreaterEqual(
+                row["cleanup_lease_expires_at"], expiry_before_short_heartbeat
+            )
+
             # Even a valid owner cannot extend beyond the fixed 10-minute cap.
             await connection.execute(
                 "UPDATE public.sandbox_broker_jobs "
