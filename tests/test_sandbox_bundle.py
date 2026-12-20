@@ -255,6 +255,18 @@ class SandboxBundleMetadataTests(unittest.TestCase):
                 0o600,
             )
 
+    def test_extraction_rejects_symlinked_parent_path(self):
+        bundle = make_zip([("main.py", b"new")])
+        with tempfile.TemporaryDirectory() as parent:
+            real_parent = os.path.join(parent, "real")
+            os.mkdir(real_parent)
+            linked_parent = os.path.join(parent, "linked")
+            os.symlink(real_parent, linked_parent)
+            destination = os.path.join(linked_parent, "unpacked")
+            with self.assertRaises(OSError):
+                extract_zip_bundle(bundle, destination)
+            self.assertFalse(os.path.lexists(os.path.join(real_parent, "unpacked")))
+
     def test_extraction_refuses_existing_destination_without_modifying_it(self):
         bundle = make_zip([("main.py", b"new")])
         with tempfile.TemporaryDirectory() as parent:
