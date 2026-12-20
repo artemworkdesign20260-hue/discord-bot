@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from sandbox_broker_protocol import (
     SandboxJobError,
+    _canonical_json,
     create_job_record,
     transition_job,
     validate_job_request,
@@ -38,6 +39,13 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
             json.dumps(request() if value is None else value),
             now=NOW,
         )
+
+    def test_canonical_json_rejects_excessive_nesting_safely(self):
+        nested = []
+        for _ in range(1500):
+            nested = [nested]
+        with self.assertRaises(SandboxJobError):
+            _canonical_json({"nested": nested})
 
     def test_valid_request_is_normalized_and_fingerprinted(self):
         result = self.validate()
