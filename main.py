@@ -5270,17 +5270,25 @@ def validate_generated_project(
                             if isinstance(target, ast.Name):
                                 not_implemented_names.add(target.id)
 
-            def is_not_implemented_expression(expression):
+            def is_not_implemented_expression(
+                expression,
+                exception_names=None,
+                module_names=None,
+            ):
+                exception_names = exception_names or not_implemented_names
+                module_names = module_names or builtins_module_names
                 if isinstance(expression, ast.Call):
-                    return is_not_implemented_expression(expression.func)
+                    return is_not_implemented_expression(
+                        expression.func, exception_names, module_names
+                    )
                 if isinstance(expression, ast.Name):
-                    return expression.id in not_implemented_names
+                    return expression.id in exception_names
                 if (
                     isinstance(expression, ast.Attribute)
                     and expression.attr == "NotImplementedError"
                     and isinstance(expression.value, ast.Name)
                 ):
-                    return expression.value.id in builtins_module_names
+                    return expression.value.id in module_names
                 return False
 
             for handler in command_tree.body:
@@ -5349,9 +5357,38 @@ def validate_generated_project(
                         ):
                             continue
                         handler_scope_nodes.append(child)
+                handler_exception_names = set(not_implemented_names)
+                handler_module_names = set(builtins_module_names)
+                for scoped_node in handler_scope:
+                    if isinstance(scoped_node, ast.Import):
+                        for alias in scoped_node.names:
+                            if alias.name == "builtins":
+                                handler_module_names.add(alias.asname or "builtins")
+                    elif isinstance(scoped_node, ast.ImportFrom) and scoped_node.module == "builtins":
+                        for alias in scoped_node.names:
+                            if alias.name == "NotImplementedError":
+                                handler_exception_names.add(alias.asname or alias.name)
+
+                changed_alias = True
+                while changed_alias:
+                    changed_alias = False
+                    for scoped_node in handler_scope:
+                        if not isinstance(scoped_node, (ast.Assign, ast.AnnAssign)):
+                            continue
+                        value = scoped_node.value
+                        if not isinstance(value, ast.Name) or value.id not in handler_exception_names:
+                            continue
+                        targets = scoped_node.targets if isinstance(scoped_node, ast.Assign) else [scoped_node.target]
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in handler_exception_names:
+                                handler_exception_names.add(target.id)
+                                changed_alias = True
+
                 raises_not_implemented = any(
                     isinstance(node, ast.Raise)
-                    and is_not_implemented_expression(node.exc)
+                    and is_not_implemented_expression(
+                        node.exc, handler_exception_names, handler_module_names
+                    )
                     for node in handler_scope
                 )
                 if is_empty_placeholder or raises_not_implemented:
