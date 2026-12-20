@@ -174,13 +174,15 @@ The migration creates NOLOGIN roles for `sandbox_broker_worker`,
 `sandbox_broker_supervisor`, `sandbox_broker_api`, and the separate
 `sandbox_broker_api_owner` SECURITY DEFINER owner. Worker and supervisor
 group roles have no direct privileges on broker tables. The worker role can
-execute the tenant-scoped read procedure and the new
-`sandbox_broker_claim_next` procedure; it cannot execute the admission
+execute the tenant-scoped read, `sandbox_broker_claim_next`, and
+`sandbox_broker_heartbeat` procedures; it cannot execute the admission
 procedure. Claiming is performed under a fixed database policy of three
 attempts and a one-hour hard runtime ceiling; the worker may request a bounded
 lease duration but cannot raise those ceilings through procedure arguments.
 The claim procedure stores only the supplied lease-token hash, updates fair
-tenant scheduling, and returns no plaintext token. Only
+tenant scheduling, and returns no plaintext token. Heartbeats require the
+matching worker ID, lease-token hash, and an unexpired lease and cannot extend
+past the fixed attempt deadline. Only
 `sandbox_broker_api` can execute `sandbox_broker_accept_own_job`, which
 derives the tenant from `session_user`, validates the record shape and policy
 fields, applies idempotency and quota checks, and inserts the job.
@@ -198,8 +200,11 @@ connections must use the intended login identity; `SET ROLE` does not change
 The supervisor role is allowed by the trigger to finalize
 `CLEANUP_PENDING`, but no supervisor procedure or direct table privileges
 exist yet. The Python adapter still uses direct SQL for claim, heartbeat,
-cancellation, and transitions, so it is not compatible with these restricted
-roles. The current migration is a security design/test boundary, not a
+cancellation, and transitions; the new claim and heartbeat procedures are
+currently migration-level APIs with integration coverage, not yet wired into
+the adapter. Cancellation and state-transition procedures are also still
+missing, so the restricted roles are not yet a deployable end-to-end service
+configuration. The current migration is a security design/test boundary, not a
 deployable end-to-end service configuration. Table owners and database
 superusers remain trusted administrators and can bypass normal role
 protections.
