@@ -256,5 +256,46 @@ class PostgresBrokerWorkerClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connection.calls, [])
 
 
+    async def test_get_own_job_uses_tenant_bound_procedure(self):
+        record = job_record()
+        connection = FakeConnection(json.dumps(record))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-read"
+        )
+
+        result = await client.get_own_job(job_id=record["job_id"])
+
+        self.assertEqual(result, record)
+        query, args = connection.calls[0]
+        self.assertIn("sandbox_broker_get_own_job", query)
+        self.assertEqual(args, (record["job_id"],))
+        self.assertNotIn("FROM sandbox_broker_jobs", query.upper())
+
+    async def test_get_own_job_returns_none_for_another_tenant_or_missing_job(self):
+        connection = FakeConnection(None)
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-read-missing"
+        )
+        self.assertIsNone(await client.get_own_job(job_id="missing-job"))
+
+    async def test_get_own_job_rejects_mismatched_returned_job(self):
+        record = job_record()
+        connection = FakeConnection(json.dumps({**record, "job_id": "other-job"}))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-read-mismatch"
+        )
+        with self.assertRaises(BrokerPersistenceError):
+            await client.get_own_job(job_id=record["job_id"])
+
+    async def test_get_own_job_rejects_unsafe_identifier_before_database_call(self):
+        connection = FakeConnection(None)
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-read-invalid"
+        )
+        with self.assertRaises(ValueError):
+            await client.get_own_job(job_id="../other-tenant")
+        self.assertEqual(connection.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
