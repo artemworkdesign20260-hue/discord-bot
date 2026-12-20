@@ -227,77 +227,43 @@ class PostgresBrokerStore:
         token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
         async with self._pool.acquire() as connection:
             async with connection.transaction():
-                while True:
-                    row = await connection.fetchrow(
-                        """
-                        SELECT job_id, tenant_id, record, cancel_requested, attempt_count
-                        FROM sandbox_broker_jobs
-                        WHERE state = ANY($1::text[])
-                          AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-                        ORDER BY created_at, job_id
-                        FOR UPDATE SKIP LOCKED
-                        LIMIT 1
-                        """,
-                        list(ACTIVE_JOB_STATES),
-                    )
-                    if row is None:
-                        return None
-
-                    current = _record_from_row(row)
-                    if row["attempt_count"] >= self._max_worker_attempts:
-                        # A repeatedly failing job must not monopolize the
-                        # oldest-first queue forever. Close it as an
-                        # infrastructure failure before considering later work.
-                        try:
-                            exhausted = transition_job(
-                                current, "INFRA_ERROR",
-                                expected_revision=current["revision"],
-                            )
-                        except SandboxJobError:
-                            raise BrokerPersistenceError(
-                                "exhausted broker job could not be closed safely"
-                            ) from None
-                        status = await connection.execute(
-                            """
-                            UPDATE sandbox_broker_jobs
-                            SET state = $1, revision = $2, record = $3::jsonb,
-                                lease_owner = NULL, lease_token_hash = NULL,
-                                lease_expires_at = NULL, updated_at = now()
-                            WHERE job_id = $4 AND tenant_id = $5
-                              AND revision = $6
-                            """,
-                            exhausted["state"], exhausted["revision"],
-                            json.dumps(exhausted, sort_keys=True, separators=(",", ":")),
-                            row["job_id"], row["tenant_id"], current["revision"],
-                        )
-                        if status != "UPDATE 1":
-                            raise BrokerRevisionConflict(
-                                "exhausted broker job changed while closing"
-                            )
-                        continue
-
-                    status = await connection.execute(
-                        """
-                        UPDATE sandbox_broker_jobs
-                        SET lease_owner = $1, lease_token_hash = $2,
-                            lease_expires_at = now() + ($3 * interval '1 second'),
-                            heartbeat_at = now(), attempt_count = attempt_count + 1,
-                            updated_at = now()
-                        WHERE job_id = $4 AND tenant_id = $5
-                        """,
-                        worker_id, token_hash, lease_seconds,
-                        row["job_id"], row["tenant_id"],
-                    )
-                    if status != "UPDATE 1":
-                        raise BrokerLeaseLost("job lease changed while claiming")
-                    return {
-                        "record": current,
-                        "worker_id": worker_id,
-                        "lease_token": token,
-                        "lease_seconds": lease_seconds,
-                        "cancel_requested": row["cancel_requested"],
-                        "attempt_count": row["attempt_count"] + 1,
-                    }
+                row = await connection.fetchrow(
+                    """
+                    SELECT job_id, tenant_id, record, cancel_requested, attempt_count
+                    FROM sandbox_broker_jobs
+                    WHERE state = ANY($1::text[])
+                      AND attempt_count < $2
+                      AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+                    ORDER BY created_at, job_id
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                    """,
+                    list(ACTIVE_JOB_STATES), self._max_worker_attempts,
+                )
+                if row is None:
+                    return None
+                status = await connection.execute(
+                    """
+                    UPDATE sandbox_broker_jobs
+                    SET lease_owner = $1, lease_token_hash = $2,
+                        lease_expires_at = now() + ($3 * interval '1 second'),
+                        heartbeat_at = now(), attempt_count = attempt_count + 1,
+                        updated_at = now()
+                    WHERE job_id = $4 AND tenant_id = $5
+                    """,
+                    worker_id, token_hash, lease_seconds,
+                    row["job_id"], row["tenant_id"],
+                )
+                if status != "UPDATE 1":
+                    raise BrokerLeaseLost("job lease changed while claiming")
+                return {
+                    "record": _record_from_row(row),
+                    "worker_id": worker_id,
+                    "lease_token": token,
+                    "lease_seconds": lease_seconds,
+                    "cancel_requested": row["cancel_requested"],
+                    "attempt_count": row["attempt_count"] + 1,
+                }
 
     async def heartbeat(
         self, *, job_id: str, worker_id: str, lease_token: str,
