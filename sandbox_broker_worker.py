@@ -212,3 +212,26 @@ class PostgresBrokerWorkerClient:
         ):
             raise BrokerPersistenceError("worker heartbeat response values are invalid")
         return payload
+
+
+    async def get_own_job(self, *, job_id: str) -> dict[str, Any] | None:
+        """Read only the job bound to this database login's tenant.
+
+        Tenant identity is derived inside sandbox_broker_get_own_job from
+        session_user; the caller cannot supply or override a tenant ID.
+        """
+        if type(job_id) is not str or not _SAFE_ID.fullmatch(job_id):
+            raise ValueError("job_id must be a safe bounded identifier")
+        async with self._pool.acquire() as connection:
+            raw = await connection.fetchval(
+                "SELECT public.sandbox_broker_get_own_job($1)",
+                job_id,
+            )
+        if raw is None:
+            return None
+        record = _record_from_row({"record": raw})
+        if record["job_id"] != job_id:
+            raise BrokerPersistenceError(
+                "tenant-scoped read returned a different broker job"
+            )
+        return record
