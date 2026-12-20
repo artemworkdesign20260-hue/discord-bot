@@ -30,23 +30,24 @@
 1. Authenticate the transport principal and derive its tenant ID outside the
    request body (for example, from a verified mTLS client identity).
 2. Call `accept_signed_request(..., authenticated_tenant_id=...)`.
-3. The service verifies the Ed25519 envelope, binds its tenant to the
-   authenticated principal, then calls `accept_request(validated_request)`.
-3. A new request returns `(record, True)`.
-4. A retry with the same tenant, idempotency key, and fingerprint returns the
+3. The service verifies the Ed25519 envelope, checks the key-to-tenant
+   registry, binds the payload tenant to the authenticated principal, then
+   calls `accept_request(validated_request)`.
+4. A new request returns `(record, True)`.
+5. A retry with the same tenant, idempotency key, and fingerprint returns the
    original record with `created=False`; it does not enqueue a second job.
-5. Reusing an idempotency key with a different fingerprint raises
+6. Reusing an idempotency key with a different fingerprint raises
    `BrokerIdempotencyConflict`.
-6. Reusing a tenant-scoped nonce for another job, or colliding with an existing
+7. Reusing a tenant-scoped nonce for another job, or colliding with an existing
    job ID, raises `BrokerReplayError`.
-7. State transitions lock the row, validate the pure state machine, and update
+8. State transitions lock the row, validate the pure state machine, and update
    only the expected revision. A stale revision raises
    `BrokerRevisionConflict`.
-8. Workers claim jobs using a short-lived lease; heartbeat extends it only
+9. Workers claim jobs using a short-lived lease; heartbeat extends it only
    while the token is current and unexpired. Every worker transition checks
    tenant, worker, lease token, expiry, and revision. Reclaimed leases fence
    stale workers.
-9. Cancellation requests set a durable flag; workers observe it on heartbeat
+10. Cancellation requests set a durable flag; workers observe it on heartbeat
    and must acknowledge it with a legal `CANCELLED` transition.
 
 ## Deliberate deployment boundary
