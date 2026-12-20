@@ -174,11 +174,16 @@ The migration creates NOLOGIN roles for `sandbox_broker_worker`,
 `sandbox_broker_supervisor`, `sandbox_broker_api`, and the separate
 `sandbox_broker_api_owner` SECURITY DEFINER owner. Worker and supervisor
 group roles have no direct privileges on broker tables. The worker role can
-execute the tenant-scoped read procedure; it cannot execute the admission
-procedure. Only `sandbox_broker_api` can execute
-`sandbox_broker_accept_own_job`, which derives the tenant from
-`session_user`, validates the record shape and policy fields, applies
-idempotency and quota checks, and inserts the job.
+execute the tenant-scoped read procedure and the new
+`sandbox_broker_claim_next` procedure; it cannot execute the admission
+procedure. Claiming is performed under a fixed database policy of three
+attempts and a one-hour hard runtime ceiling; the worker may request a bounded
+lease duration but cannot raise those ceilings through procedure arguments.
+The claim procedure stores only the supplied lease-token hash, updates fair
+tenant scheduling, and returns no plaintext token. Only
+`sandbox_broker_api` can execute `sandbox_broker_accept_own_job`, which
+derives the tenant from `session_user`, validates the record shape and policy
+fields, applies idempotency and quota checks, and inserts the job.
 
 The admission procedure assumes the trusted API service has already verified
 the signed request envelope before calling it. This SQL boundary does not
