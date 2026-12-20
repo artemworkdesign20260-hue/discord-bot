@@ -317,6 +317,14 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(created)
         self.assertEqual(record["state"], "QUEUED")
 
+    def test_cancellation_grace_configuration_is_bounded(self):
+        for invalid in (29, 3601, True, 1.5, "120"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    PostgresBrokerStore(self.pool, cancellation_grace_seconds=invalid)
+        store = PostgresBrokerStore(self.pool, cancellation_grace_seconds=30)
+        self.assertEqual(store._cancellation_grace_seconds, 30)
+
     def test_maximum_job_runtime_configuration_is_bounded(self):
         for invalid in (59, 86401, True, 1.5, "3600"):
             with self.subTest(invalid=invalid):
