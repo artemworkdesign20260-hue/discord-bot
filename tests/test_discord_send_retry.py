@@ -20,12 +20,17 @@ class FakeAsyncio:
     CancelledError = asyncio.CancelledError
     TimeoutError = asyncio.TimeoutError
 
+    clock = None
+
     @staticmethod
-    async def sleep(_delay):
-        return None
+    async def sleep(delay):
+        if FakeAsyncio.clock is not None:
+            FakeAsyncio.clock.now += delay
 
 
-def load_retry_function():
+def load_retry_function(clock=None):
+    clock = clock or SimpleNamespace(now=0.0)
+    FakeAsyncio.clock = clock
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -44,6 +49,7 @@ def load_retry_function():
         "aiohttp": SimpleNamespace(ClientError=FakeClientError),
         "discord": SimpleNamespace(HTTPException=FakeHTTPException),
         "discord_retry_delay": retry_delay,
+        "time": SimpleNamespace(monotonic=lambda: clock.now),
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["retry_discord_request"]
@@ -148,6 +154,26 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, "sent")
         self.assertEqual(attempts, ["g2001c", "g2001c"])
+
+    async def test_request_latency_counts_toward_nonce_retry_window(self):
+        clock = SimpleNamespace(now=0.0)
+        retry = load_retry_function(clock)
+        attempts = 0
+
+        async def send(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                # The request itself consumes almost the entire safe window.
+                clock.now += 59
+                raise FakeClientError("response lost after server accepted")
+            return "sent"
+
+        with self.assertRaises(FakeClientError):
+            await retry(send, "completion", nonce="g2001c")
+
+        self.assertEqual(attempts, 1)
+        self.assertEqual(clock.now, 59)
 
     async def test_does_not_retry_timeout_without_nonce(self):
         retry = load_retry_function()
