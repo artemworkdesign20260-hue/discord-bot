@@ -65,7 +65,12 @@
    tenant, worker, lease token, expiry, and revision. Reclaimed leases fence
    stale workers.
 10. Cancellation requests set a durable flag; workers observe it on heartbeat
-   and must acknowledge it with a legal `CANCELLED` transition.
+   and must acknowledge it with a legal `CANCELLED` transition. Every terminal
+   outcome (`PASS`, `FAIL`, `CANNOT_VERIFY`, `INFRA_ERROR`, `TIMEOUT`, or a
+   post-claim `CANCELLED`) requires cleanup confirmation before the lease is
+   cleared and active-job quota is released. Only an unclaimed `QUEUED` job
+   can be cancelled immediately without cleanup evidence. This confirmation
+   is currently a worker attestation, not independent provider-side proof.
 
 ## Deliberate deployment boundary
 
