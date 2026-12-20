@@ -45,7 +45,15 @@ def _text_chunks(value: str, chunk_size: int = REVIEW_CHUNK_SIZE,
     """Split text with a bounded overlap so every character is reviewed."""
     if not isinstance(value, str) or not value:
         return []
-    if chunk_size <= 0 or overlap < 0 or overlap >= chunk_size:
+    if (
+        not isinstance(chunk_size, int)
+        or isinstance(chunk_size, bool)
+        or not isinstance(overlap, int)
+        or isinstance(overlap, bool)
+        or chunk_size <= 0
+        or overlap < 0
+        or overlap >= chunk_size
+    ):
         raise ValueError("Некоректні параметри розбиття коду для перевірки.")
     if len(value) <= chunk_size:
         return [value]
