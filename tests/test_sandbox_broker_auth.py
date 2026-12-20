@@ -44,6 +44,7 @@ class SandboxBrokerAuthTests(unittest.TestCase):
             format=serialization.PublicFormat.Raw,
         )
         self.keys = {"broker-client-key-1": self.public_key}
+        self.key_tenants = {"broker-client-key-1": "tenant-1"}
 
     def envelope(self, request=None):
         payload = valid_request() if request is None else request
@@ -61,6 +62,7 @@ class SandboxBrokerAuthTests(unittest.TestCase):
         return verify_signed_job_request(
             raw,
             trusted_keys=self.keys,
+            trusted_key_tenants=self.key_tenants,
             expected_tenant_id="tenant-1",
             now=NOW,
         )
@@ -69,6 +71,27 @@ class SandboxBrokerAuthTests(unittest.TestCase):
         result = self.verify(self.envelope())
         self.assertEqual(result["job_id"], "job-auth-1")
         self.assertEqual(len(result["request_fingerprint"]), 64)
+
+    def test_signing_key_cannot_be_used_for_another_authenticated_tenant(self):
+        raw = self.envelope()
+        with self.assertRaises(SandboxRequestAuthError):
+            verify_signed_job_request(
+                raw,
+                trusted_keys=self.keys,
+                trusted_key_tenants={"broker-client-key-1": "tenant-2"},
+                expected_tenant_id="tenant-1",
+                now=NOW,
+            )
+
+    def test_unregistered_key_tenant_is_rejected(self):
+        with self.assertRaises(SandboxRequestAuthError):
+            verify_signed_job_request(
+                self.envelope(),
+                trusted_keys=self.keys,
+                trusted_key_tenants={},
+                expected_tenant_id="tenant-1",
+                now=NOW,
+            )
 
     def test_signed_request_cannot_claim_another_tenant(self):
         request = valid_request()
@@ -84,6 +107,7 @@ class SandboxBrokerAuthTests(unittest.TestCase):
             verify_signed_job_request(
                 raw,
                 trusted_keys=self.keys,
+                trusted_key_tenants=self.key_tenants,
                 expected_tenant_id="bad tenant",
                 now=NOW,
             )
@@ -108,6 +132,7 @@ class SandboxBrokerAuthTests(unittest.TestCase):
 
     def test_signature_cannot_be_relabelled_with_another_trusted_key_id(self):
         self.keys["alias-key"] = self.public_key
+        self.key_tenants["alias-key"] = "tenant-1"
         envelope = json.loads(self.envelope())
         envelope["key_id"] = "alias-key"
         with self.assertRaises(SandboxRequestAuthError):
