@@ -101,3 +101,39 @@ releases quota on that basis. This design must be implemented with DB-level
 authorization and PostgreSQL integration tests before that path is considered
 safe. The provider-neutral contract in `sandbox_provider_cleanup.py` is only
 a starting interface; no real provider adapter or supervisor exists yet.
+
+## Current implementation security gap: tenant isolation is not yet enforced
+
+The current draft migration creates shared `NOLOGIN` roles and grants
+`SELECT, INSERT, UPDATE` on the entire broker jobs table to the worker role.
+It does not enable row-level security or bind a database-authenticated
+principal to a tenant. The Python methods include `tenant_id` in query
+predicates, but a worker with direct table access can issue its own SQL and
+read rows belonging to other tenants. The trigger protects selected writes;
+it does not provide row-level read isolation or authenticate the tenant
+parameter.
+
+Do not describe the current worker role as tenant-isolated and do not grant
+application worker credentials membership in this role in a multi-tenant
+deployment.
+
+A safe implementation requires a trusted identity-to-tenant binding at the
+database boundary. Acceptable approaches include distinct database login
+principals mapped to immutable tenant IDs, or a narrowly scoped connection
+broker that authenticates the principal and establishes a non-forgeable
+tenant context. A freely settable custom PostgreSQL GUC is not sufficient:
+a role with arbitrary SQL access can set it to another tenant. RLS policies
+must derive tenant identity from a trusted principal, and direct table
+privileges should be revoked in favor of narrowly scoped procedures where
+possible.
+
+Required verification before enabling multi-tenant worker access:
+- worker principal A cannot SELECT, INSERT, UPDATE, or DELETE tenant B rows;
+- changing query parameters or session settings cannot change the bound
+  tenant;
+- connection-pool reuse cannot leak a prior tenant context;
+- supervisor access is separately authenticated and narrowly scoped;
+- tests run using the actual least-privilege roles, not the migration owner.
+
+This remains an explicit deployment blocker; no speculative RLS policy is
+added until the trusted principal model is selected and implemented.
