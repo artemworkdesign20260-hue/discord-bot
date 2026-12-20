@@ -980,6 +980,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     FROM pg_proc
                     WHERE oid = 'public.sandbox_broker_get_own_job(text)'::regprocedure
                 """)
+                api_owner_privileges = await connection.fetchrow("""
+                    SELECT
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'SELECT') AS can_select,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'INSERT') AS can_insert,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'UPDATE') AS can_update,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'DELETE') AS can_delete,
+                        (SELECT NOT rolcanlogin FROM pg_roles WHERE rolname = 'sandbox_broker_api_owner') AS is_no_login
+                """)
                 if isinstance(own, str):
                     own = json.loads(own)
                 if isinstance(after_forged_guc, str):
@@ -990,6 +998,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(can_read_table)
                 self.assertFalse(can_read_principal_map)
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
+                self.assertEqual(
+                    dict(api_owner_privileges),
+                    {
+                        "can_select": True,
+                        "can_insert": False,
+                        "can_update": False,
+                        "can_delete": False,
+                        "is_no_login": True,
+                    },
+                )
 
                 await connection.execute("RESET app.tenant_id")
                 await connection.execute("RESET SESSION AUTHORIZATION")
