@@ -113,7 +113,16 @@ def _record_from_row(row: Any) -> dict[str, Any]:
 
 
 class PostgresBrokerStore:
-    """Small asyncpg-pool adapter; caller owns pool lifecycle and migrations."""
+    """Legacy privileged SQL adapter retained for integration tests.
+
+    This class issues direct table SQL and is not a restricted runtime client.
+    Never connect it with the API, worker, or supervisor service roles. Runtime
+    code must use the role-specific procedure clients instead:
+    PostgresBrokerAdmissionClient, PostgresBrokerWorkerClient, and
+    PostgresBrokerTenantClient. The direct-SQL implementation remains here
+    only while its behavior is covered by the PostgreSQL integration suite and
+    the supervisor procedure/evidence path is not yet complete.
+    """
 
     def __init__(
         self,
