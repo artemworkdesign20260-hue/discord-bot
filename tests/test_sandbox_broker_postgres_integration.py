@@ -2249,6 +2249,126 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after_retry["cleanup_attempt_count"], 3)
         self.assertEqual(after_retry["cleanup_revision"], 4)
 
+        # The final permitted attempt is quarantined after its failed retry.
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_attempt_limit = 3 WHERE job_id = $1",
+                "integration-job-1",
+            )
+            quarantined = await connection.fetchval(
+                "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
+                "integration-job-1",
+                "supervisor-after-retry",
+                after_retry_hash,
+                after_retry["cleanup_revision"],
+                "PROVIDER_TIMEOUT",
+            )
+            self.assertTrue(quarantined)
+            review_state = await connection.fetchrow(
+                "SELECT state, cleanup_manual_review_required, "
+                "cleanup_attempt_count, cleanup_attempt_limit "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+            self.assertEqual(review_state["state"], "CLEANUP_PENDING")
+            self.assertTrue(review_state["cleanup_manual_review_required"])
+            self.assertEqual(review_state["cleanup_attempt_count"], 3)
+            self.assertEqual(review_state["cleanup_attempt_limit"], 3)
+            active_count = await connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_jobs "
+                "WHERE tenant_id = $1 AND state IN "
+                "('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', "
+                "'COLLECTING', 'CLEANUP_PENDING')",
+                "integration-tenant",
+            )
+            self.assertEqual(active_count, 1)
+
+        # Exhausted work is not automatically retried and remains quarantined.
+        self.assertIsNone(
+            await claim(
+                "supervisor-after-exhaustion",
+                hashlib.sha256(b"supervisor-claim-exhausted").hexdigest(),
+            )
+        )
+
+
+    async def test_crashed_final_cleanup_attempt_is_quarantined_after_lease_expiry(self):
+        await self.store.accept_request(validated_request(
+            job_id="integration-crash-job",
+            tenant_id="integration-crash-tenant",
+            idempotency_key="integration-crash-idem",
+            request_nonce="integration-crash-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="cleanup-crash-worker", lease_seconds=60,
+        )
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            await self.store.transition_with_lease(
+                tenant_id="integration-crash-tenant",
+                job_id="integration-crash-job",
+                worker_id="cleanup-crash-worker",
+                lease_token=worker_claim["lease_token"],
+                next_state=state,
+                expected_revision=revision,
+            )
+            revision += 1
+        await self.store.transition_with_lease(
+            tenant_id="integration-crash-tenant",
+            job_id="integration-crash-job",
+            worker_id="cleanup-crash-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=revision,
+            outcome_candidate="FAIL",
+        )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_attempt_limit = 1 WHERE job_id = $1",
+                "integration-crash-job",
+            )
+            final_claim_raw = await connection.fetchval(
+                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                "supervisor-crash-test",
+                hashlib.sha256(b"final-attempt-crash-token").hexdigest(),
+                60,
+            )
+        final_claim = (
+            json.loads(final_claim_raw)
+            if isinstance(final_claim_raw, str) else final_claim_raw
+        )
+        self.assertEqual(final_claim["cleanup_attempt_count"], 1)
+
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-crash-job",
+            )
+            # The next claim call performs the expired-final-attempt quarantine.
+            next_claim = await connection.fetchval(
+                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                "supervisor-after-crash",
+                hashlib.sha256(b"post-crash-token").hexdigest(),
+                60,
+            )
+            self.assertIsNone(next_claim)
+            state = await connection.fetchrow(
+                "SELECT state, cleanup_manual_review_required, "
+                "cleanup_last_error_code, cleanup_lease_owner "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-crash-job",
+            )
+        self.assertEqual(state["state"], "CLEANUP_PENDING")
+        self.assertTrue(state["cleanup_manual_review_required"])
+        self.assertEqual(state["cleanup_last_error_code"], "ATTEMPTS_EXHAUSTED")
+        self.assertIsNone(state["cleanup_lease_owner"])
+
 
 if __name__ == "__main__":
     unittest.main()
