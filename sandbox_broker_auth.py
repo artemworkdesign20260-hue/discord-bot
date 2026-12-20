@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sandbox_broker_protocol import (
     MAX_REQUEST_BYTES,
     SandboxJobError,
+    SAFE_ID,
     _canonical_json,
     validate_job_request,
 )
@@ -70,7 +71,7 @@ def verify_signed_job_request(
         raise SandboxRequestAuthError("signed envelope fields do not match the protocol")
 
     key_id = envelope["key_id"]
-    if type(key_id) is not str or not key_id or len(key_id) > 128:
+    if type(key_id) is not str or not SAFE_ID.fullmatch(key_id):
         raise SandboxRequestAuthError("signing key ID is invalid")
     if envelope["signature_algorithm"] != "Ed25519":
         raise SandboxRequestAuthError("unsupported request signature algorithm")
