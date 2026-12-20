@@ -5167,8 +5167,10 @@ def validate_generated_project(
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Name)
             and node.value.func.id == "sync_guild_commands"
+            and bool(handler.args.args)
             and any(
-                isinstance(argument, ast.Name) and argument.id == "guild"
+                isinstance(argument, ast.Name)
+                and argument.id == handler.args.args[0].arg
                 for argument in node.value.args
             )
             for handler in guild_join_handlers
