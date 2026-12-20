@@ -1,7 +1,7 @@
 import unittest
 
 from dual_brain import review_generated_project
-from project_generation import generate_discord_project
+from project_generation import generate_discord_project, _parse_technical_plan
 
 
 PLAN = {
@@ -128,6 +128,96 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("missing required Discord startup handler", gemini_prompts[1])
         self.assertEqual(len(review_calls), 1)
         self.assertEqual(files["main.py"], "import discord")
+
+
+
+class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.plan = {
+            "summary": "A Discord bot with a ping command.",
+            "features": ["Respond to ping"],
+            "commands": ["/ping"],
+            "data_and_state": [],
+            "integrations": [],
+            "constraints": ["No external network calls in tests"],
+            "implementation_steps": ["Register the command"],
+            "acceptance_criteria": ["/ping responds with pong"],
+        }
+
+    def case(self, **overrides):
+        value = {
+            "criterion_id": "AC-01",
+            "criterion": "/ping responds with pong",
+            "testability": "AUTOMATED",
+            "setup": "Create a fake interaction.",
+            "action": "Invoke the /ping callback.",
+            "expected_effect": "No external side effect occurs.",
+            "expected_response": "The interaction receives pong.",
+            "negative_case": "A missing interaction context is rejected safely.",
+        }
+        value.update(overrides)
+        return value
+
+    def parse(self):
+        import json
+        return json.loads(_parse_technical_plan(json.dumps(self.plan, ensure_ascii=False)))
+
+    def test_legacy_plan_without_structured_cases_remains_compatible(self):
+        parsed = self.parse()
+        self.assertEqual(parsed["acceptance_test_cases"], [])
+
+    def test_valid_structured_case_is_normalized(self):
+        self.plan["acceptance_test_cases"] = [self.case()]
+        parsed = self.parse()
+        self.assertEqual(len(parsed["acceptance_test_cases"]), 1)
+        self.assertEqual(parsed["acceptance_test_cases"][0]["criterion_id"], "AC-01")
+        self.assertEqual(parsed["acceptance_test_cases"][0]["testability"], "AUTOMATED")
+
+    def test_manual_required_and_not_testable_are_explicit_statuses(self):
+        for status in ("MANUAL_REQUIRED", "NOT_TESTABLE"):
+            self.plan["acceptance_test_cases"] = [self.case(testability=status)]
+            self.assertEqual(self.parse()["acceptance_test_cases"][0]["testability"], status)
+
+    def test_duplicate_criterion_ids_are_rejected(self):
+        self.plan["acceptance_test_cases"] = [self.case(), self.case(criterion=" /ping responds with pong ")]
+        with self.assertRaisesRegex(ValueError, "Повторюваний criterion_id"):
+            self.parse()
+
+    def test_unknown_acceptance_criterion_is_rejected(self):
+        self.plan["acceptance_test_cases"] = [self.case(criterion="An undeclared criterion")]
+        with self.assertRaisesRegex(ValueError, "невідомий критерій"):
+            self.parse()
+
+    def test_unknown_testability_status_is_rejected(self):
+        self.plan["acceptance_test_cases"] = [self.case(testability="PASSED")]
+        with self.assertRaisesRegex(ValueError, "Невідомий статус"):
+            self.parse()
+
+    def test_missing_or_extra_case_fields_are_rejected(self):
+        missing = self.case()
+        del missing["negative_case"]
+        self.plan["acceptance_test_cases"] = [missing]
+        with self.assertRaisesRegex(ValueError, "структура"):
+            self.parse()
+        self.plan["acceptance_test_cases"] = [self.case(unreviewed="extra")]
+        with self.assertRaisesRegex(ValueError, "структура"):
+            self.parse()
+
+    def test_empty_and_oversized_case_fields_are_rejected(self):
+        self.plan["acceptance_test_cases"] = [self.case(action="  ")]
+        with self.assertRaisesRegex(ValueError, "поле acceptance_test_cases"):
+            self.parse()
+        self.plan["acceptance_test_cases"] = [self.case(action="x" * 401)]
+        with self.assertRaisesRegex(ValueError, "поле acceptance_test_cases"):
+            self.parse()
+
+    def test_more_than_ten_test_cases_are_rejected(self):
+        self.plan["acceptance_test_cases"] = [
+            self.case(criterion_id=f"AC-{index:02d}")
+            for index in range(11)
+        ]
+        with self.assertRaisesRegex(ValueError, "acceptance_test_cases"):
+            self.parse()
 
 
 if __name__ == "__main__":
