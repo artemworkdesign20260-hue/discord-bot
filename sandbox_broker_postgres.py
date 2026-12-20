@@ -308,7 +308,8 @@ class PostgresBrokerStore:
                 await connection.execute(
                     """
                     UPDATE sandbox_broker_tenant_scheduler
-                    SET last_claimed_at = now(), total_claims = total_claims + 1
+                    SET last_claimed_at = clock_timestamp(),
+                        total_claims = total_claims + 1
                     WHERE tenant_id = $1
                     """,
                     row["tenant_id"],
