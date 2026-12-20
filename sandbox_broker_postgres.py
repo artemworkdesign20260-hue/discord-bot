@@ -219,6 +219,13 @@ class PostgresBrokerStore:
                         record["request_nonce"], record["request_fingerprint"],
                         json.dumps(record, sort_keys=True, separators=(",", ":")),
                     )
+                    await connection.execute(
+                        """
+                        INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
+                        VALUES ($1) ON CONFLICT (tenant_id) DO NOTHING
+                        """,
+                        tenant_id,
+                    )
                     return _record_from_row(inserted), True
         except BrokerPersistenceError:
             raise
@@ -253,19 +260,30 @@ class PostgresBrokerStore:
             async with connection.transaction():
                 row = await connection.fetchrow(
                     """
-                    SELECT job_id, tenant_id, record, cancel_requested, attempt_count
-                    FROM sandbox_broker_jobs
-                    WHERE state = ANY($1::text[])
-                      AND attempt_count < $2
-                      AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-                    ORDER BY created_at, job_id
-                    FOR UPDATE SKIP LOCKED
+                    SELECT j.job_id, j.tenant_id, j.record,
+                           j.cancel_requested, j.attempt_count
+                    FROM sandbox_broker_tenant_scheduler AS s
+                    JOIN sandbox_broker_jobs AS j ON j.tenant_id = s.tenant_id
+                    WHERE j.state = ANY($1::text[])
+                      AND j.attempt_count < $2
+                      AND (j.lease_expires_at IS NULL OR j.lease_expires_at <= now())
+                    ORDER BY s.last_claimed_at ASC NULLS FIRST,
+                             s.tenant_id, j.created_at, j.job_id
+                    FOR UPDATE OF s, j SKIP LOCKED
                     LIMIT 1
                     """,
                     list(ACTIVE_JOB_STATES), self._max_worker_attempts,
                 )
                 if row is None:
                     return None
+                await connection.execute(
+                    """
+                    UPDATE sandbox_broker_tenant_scheduler
+                    SET last_claimed_at = now(), total_claims = total_claims + 1
+                    WHERE tenant_id = $1
+                    """,
+                    row["tenant_id"],
+                )
                 status = await connection.execute(
                     """
                     UPDATE sandbox_broker_jobs
