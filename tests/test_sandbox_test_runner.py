@@ -260,6 +260,28 @@ class SandboxTestRunnerTests(unittest.TestCase):
             self.run_plan(adapter)
         self.assertEqual(adapter.calls, [])
 
+    def test_async_callable_adapter_object_is_rejected_before_side_effects(self):
+        class AsyncCallable:
+            async def __call__(self, *args):
+                return None
+
+        adapter = FakeAdapter()
+        adapter.create_guild = AsyncCallable()
+        with self.assertRaises(TestDSLExecutionError):
+            self.run_plan(adapter)
+        self.assertEqual(adapter.calls, [])
+
+    def test_sync_adapter_method_returning_coroutine_is_cannot_verify(self):
+        adapter = FakeAdapter()
+
+        async def async_response(expected):
+            return True
+
+        adapter.response_contains = lambda expected: async_response(expected)
+        result, _ = self.run_plan(adapter)
+        self.assertEqual(result["status"], "CANNOT_VERIFY")
+        self.assertEqual(result["criteria"][0]["steps"][-1]["status"], "CANNOT_VERIFY")
+
     def test_async_adapter_method_is_rejected_before_any_side_effect(self):
         adapter = FakeAdapter()
 
