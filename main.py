@@ -5255,6 +5255,7 @@ def validate_generated_project(
                 if not isinstance(handler, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
                 is_slash_command = False
+                command_label = handler.name
                 for decorator in handler.decorator_list:
                     candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
                     if (
@@ -5264,6 +5265,19 @@ def validate_generated_project(
                         and candidate.value.attr == "tree"
                     ):
                         is_slash_command = True
+                        if isinstance(decorator, ast.Call):
+                            declared_name = next(
+                                (
+                                    keyword.value.value
+                                    for keyword in decorator.keywords
+                                    if keyword.arg == "name"
+                                    and isinstance(keyword.value, ast.Constant)
+                                    and isinstance(keyword.value.value, str)
+                                ),
+                                None,
+                            )
+                            if declared_name:
+                                command_label = declared_name
                         break
                 if not is_slash_command:
                     continue
@@ -5312,7 +5326,7 @@ def validate_generated_project(
                 )
                 if is_empty_placeholder or raises_not_implemented:
                     errors.append(
-                        f"Slash-команда /{handler.name} оголошена, але її обробник є порожньою заглушкою "
+                        f"Slash-команда /{command_label} оголошена, але її обробник є порожньою заглушкою "
                         "(pass, ... або NotImplementedError). Реалізуй дію або не оголошуй команду."
                     )
 
