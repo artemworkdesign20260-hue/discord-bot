@@ -68,11 +68,14 @@ def _preflight_case(case: dict[str, Any]) -> None:
     guilds: set[str] = set()
     members: set[tuple[str, str]] = set()
     active_interaction: tuple[str, str, str] | None = None
+    interaction_phase_started = False
     invoked = False
     active_assertion_count = 0
 
     for step in case["steps"]:
         op, args = step["op"], step["args"]
+        if op in {"fixture.create_guild", "fixture.create_member"} and interaction_phase_started:
+            raise TestDSLExecutionError("all guild/member fixtures must precede interactions")
         if op == "fixture.create_guild":
             if args["guild_id"] in guilds:
                 raise TestDSLExecutionError("duplicate guild fixture")
@@ -83,6 +86,7 @@ def _preflight_case(case: dict[str, Any]) -> None:
                 raise TestDSLExecutionError("member fixture references unknown or duplicate guild/member")
             members.add(key)
         elif op == "fixture.create_interaction":
+            interaction_phase_started = True
             key = (args["guild_id"], args["user_id"])
             if args["guild_id"] not in guilds or key not in members:
                 raise TestDSLExecutionError("interaction references an unknown guild or member")
