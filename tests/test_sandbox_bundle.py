@@ -167,7 +167,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
 
     def test_rejects_local_central_directory_filename_mismatch(self):
         bundle = bytearray(make_zip([("safe.py", b"payload")]))
-        local_header = bundle.find(b"PK\\x03\\x04")
+        local_header = bundle.find(b"PK\x03\x04")
         self.assertNotEqual(local_header, -1)
         local_name_start = local_header + 30
         # Keep the byte length unchanged while making the local name disagree
