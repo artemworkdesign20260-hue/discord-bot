@@ -5245,6 +5245,173 @@ def validate_generated_project(
                     "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
                 )
 
+    # A slash-command decorator is not evidence that the command works.
+    # Reject only unmistakable placeholders; do not infer behavior from arbitrary
+    # return values or require every callback to use a particular API call.
+    if require_discord and main_code:
+        command_tree = python_trees.get("main.py")
+        if command_tree is not None:
+            not_implemented_names = {"NotImplementedError"}
+            builtins_module_names = {"builtins"}
+            for statement in command_tree.body:
+                if isinstance(statement, ast.Import):
+                    for alias in statement.names:
+                        if alias.name == "builtins":
+                            builtins_module_names.add(alias.asname or "builtins")
+                elif isinstance(statement, ast.ImportFrom) and statement.module == "builtins":
+                    for alias in statement.names:
+                        if alias.name == "NotImplementedError":
+                            not_implemented_names.add(alias.asname or alias.name)
+                elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                    value = statement.value
+                    if isinstance(value, ast.Name) and value.id in not_implemented_names:
+                        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+                        for target in targets:
+                            if isinstance(target, ast.Name):
+                                not_implemented_names.add(target.id)
+
+            def is_not_implemented_expression(
+                expression,
+                exception_names=None,
+                module_names=None,
+            ):
+                exception_names = exception_names or not_implemented_names
+                module_names = module_names or builtins_module_names
+                if isinstance(expression, ast.Call):
+                    return is_not_implemented_expression(
+                        expression.func, exception_names, module_names
+                    )
+                if isinstance(expression, ast.Name):
+                    return expression.id in exception_names
+                if (
+                    isinstance(expression, ast.Attribute)
+                    and expression.attr == "NotImplementedError"
+                    and isinstance(expression.value, ast.Name)
+                ):
+                    return expression.value.id in module_names
+                return False
+
+            changed_exception_alias = True
+            while changed_exception_alias:
+                changed_exception_alias = False
+                for statement in command_tree.body:
+                    if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    if not is_not_implemented_expression(statement.value):
+                        continue
+                    targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id not in not_implemented_names:
+                            not_implemented_names.add(target.id)
+                            changed_exception_alias = True
+
+            for handler in command_tree.body:
+                if not isinstance(handler, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                is_slash_command = False
+                command_label = handler.name
+                for decorator in handler.decorator_list:
+                    candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if (
+                        isinstance(candidate, ast.Attribute)
+                        and candidate.attr == "command"
+                        and (
+                            isinstance(candidate.value, ast.Name)
+                            and candidate.value.id == "tree"
+                            or isinstance(candidate.value, ast.Attribute)
+                            and candidate.value.attr == "tree"
+                        )
+                    ):
+                        is_slash_command = True
+                        if isinstance(decorator, ast.Call):
+                            declared_name = next(
+                                (
+                                    keyword.value.value
+                                    for keyword in decorator.keywords
+                                    if keyword.arg == "name"
+                                    and isinstance(keyword.value, ast.Constant)
+                                    and isinstance(keyword.value.value, str)
+                                ),
+                                None,
+                            )
+                            if declared_name:
+                                command_label = declared_name
+                        break
+                if not is_slash_command:
+                    continue
+                executable_body = list(handler.body)
+                if (
+                    executable_body
+                    and isinstance(executable_body[0], ast.Expr)
+                    and isinstance(executable_body[0].value, ast.Constant)
+                    and isinstance(executable_body[0].value.value, str)
+                ):
+                    executable_body = executable_body[1:]
+                is_empty_placeholder = (
+                    not executable_body
+                    or all(
+                        isinstance(statement, ast.Pass)
+                        or (
+                            isinstance(statement, ast.Expr)
+                            and isinstance(statement.value, ast.Constant)
+                            and statement.value.value is Ellipsis
+                        )
+                        for statement in executable_body
+                    )
+                )
+                handler_scope_nodes = [handler]
+                handler_scope = []
+                while handler_scope_nodes:
+                    scoped_node = handler_scope_nodes.pop()
+                    handler_scope.append(scoped_node)
+                    for child in ast.iter_child_nodes(scoped_node):
+                        if child is not handler and isinstance(
+                            child,
+                            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                        ):
+                            continue
+                        handler_scope_nodes.append(child)
+                handler_exception_names = set(not_implemented_names)
+                handler_module_names = set(builtins_module_names)
+                for scoped_node in handler_scope:
+                    if isinstance(scoped_node, ast.Import):
+                        for alias in scoped_node.names:
+                            if alias.name == "builtins":
+                                handler_module_names.add(alias.asname or "builtins")
+                    elif isinstance(scoped_node, ast.ImportFrom) and scoped_node.module == "builtins":
+                        for alias in scoped_node.names:
+                            if alias.name == "NotImplementedError":
+                                handler_exception_names.add(alias.asname or alias.name)
+
+                changed_alias = True
+                while changed_alias:
+                    changed_alias = False
+                    for scoped_node in handler_scope:
+                        if not isinstance(scoped_node, (ast.Assign, ast.AnnAssign)):
+                            continue
+                        if not is_not_implemented_expression(
+                            scoped_node.value, handler_exception_names, handler_module_names
+                        ):
+                            continue
+                        targets = scoped_node.targets if isinstance(scoped_node, ast.Assign) else [scoped_node.target]
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in handler_exception_names:
+                                handler_exception_names.add(target.id)
+                                changed_alias = True
+
+                raises_not_implemented = any(
+                    isinstance(node, ast.Raise)
+                    and is_not_implemented_expression(
+                        node.exc, handler_exception_names, handler_module_names
+                    )
+                    for node in handler_scope
+                )
+                if is_empty_placeholder or raises_not_implemented:
+                    errors.append(
+                        f"Slash-команда /{command_label} оголошена, але її обробник є порожньою заглушкою "
+                        "(pass, ... або NotImplementedError). Реалізуй дію або не оголошуй команду."
+                    )
+
     if not bot2 or not main_code:
         return errors
 
