@@ -93,9 +93,9 @@ class BrokerServiceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await accept_signed_request(
                 self.signed_envelope(),
-                authenticated_tenant_id="tenant-other",
+                authenticated_tenant_id="tenant-service",
                 trusted_keys=self.keys,
-                trusted_key_tenants=self.key_tenants,
+                trusted_key_tenants={"service-key-1": "tenant-other"},
                 store=self.store,
                 now=NOW,
             )
@@ -109,6 +109,7 @@ class BrokerServiceTests(unittest.IsolatedAsyncioTestCase):
                 json.dumps(envelope),
                 authenticated_tenant_id="tenant-service",
                 trusted_keys=self.keys,
+                trusted_key_tenants=self.key_tenants,
                 store=self.store,
                 now=NOW,
             )
