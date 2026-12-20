@@ -3353,6 +3353,21 @@ def validate_generated_project(
             continue
         python_trees[filename] = tree
 
+        # Catch credential literals split across adjacent string concatenations.
+        # The raw text scan above cannot match a value assembled from fragments.
+        for candidate in ast.walk(tree):
+            if not isinstance(candidate, ast.BinOp) or not isinstance(candidate.op, ast.Add):
+                continue
+            resolved_literal = static_string_value(candidate)
+            if resolved_literal and any(
+                pattern.search(resolved_literal) for pattern in secret_literal_patterns
+            ):
+                errors.append(
+                    f"У {filename} знайдено конкатенацію рядків, схожу на секрет. "
+                    "Використовуй Environment Variables."
+                )
+                break
+
         os_aliases = {"os"}
         getenv_aliases = set()
         environ_aliases = set()
