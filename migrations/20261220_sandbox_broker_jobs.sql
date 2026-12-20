@@ -253,6 +253,8 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
     last_claimed_at TIMESTAMPTZ,
     total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
 );
+GRANT SELECT, INSERT, UPDATE ON sandbox_broker_tenant_scheduler
+    TO sandbox_broker_worker;
 
 INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
 SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
