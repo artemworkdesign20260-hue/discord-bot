@@ -1023,6 +1023,24 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 api_role_schema_usage = await connection.fetchval("""
                     SELECT has_schema_privilege('sandbox_broker_api', 'public', 'USAGE')
                 """)
+                privileged_broker_roles = await connection.fetchval("""
+                    SELECT count(*)
+                    FROM pg_roles
+                    WHERE rolname = ANY(ARRAY[
+                        'sandbox_broker_worker', 'sandbox_broker_supervisor',
+                        'sandbox_broker_api', 'sandbox_broker_api_owner'
+                    ])
+                      AND (
+                        rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole
+                        OR rolreplication OR rolbypassrls
+                      )
+                """)
+                api_owner_memberships = await connection.fetchval("""
+                    SELECT count(*)
+                    FROM pg_auth_members
+                    WHERE roleid = 'sandbox_broker_api_owner'::regrole
+                       OR member = 'sandbox_broker_api_owner'::regrole
+                """)
                 public_execute_grants = await connection.fetchval("""
                     SELECT count(*)
                     FROM pg_proc AS p
@@ -1068,6 +1086,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(api_can_admit)
                 self.assertFalse(api_role_direct_table_access)
                 self.assertTrue(api_role_schema_usage)
+                self.assertEqual(privileged_broker_roles, 0)
+                self.assertEqual(api_owner_memberships, 0)
                 for secured_function in secured_functions:
                     self.assertEqual(secured_function["owner"], "sandbox_broker_api_owner")
                     self.assertTrue(secured_function["prosecdef"])
