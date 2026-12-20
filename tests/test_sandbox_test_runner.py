@@ -165,6 +165,19 @@ class SandboxTestRunnerTests(unittest.TestCase):
                          expected_criterion_ids=["AC-02"], adapter=adapter)
         self.assertEqual(adapter.calls, [])
 
+    def test_every_invocation_requires_its_own_assertion(self):
+        adapter = FakeAdapter()
+        document = valid_document()
+        document["cases"][0]["steps"].extend([
+            {"step_id": "s8", "criterion_id": "AC-01", "op": "fixture.create_interaction",
+             "args": {"guild_id": "guild-1", "user_id": "member-1", "command_name": "ban"}},
+            {"step_id": "s9", "criterion_id": "AC-01", "op": "command.invoke",
+             "args": {"command_name": "ban"}},
+        ])
+        with self.assertRaises(TestDSLExecutionError):
+            self.run_plan(adapter, document)
+        self.assertEqual(adapter.calls, [])
+
     def test_no_adapter_is_rejected(self):
         with self.assertRaises(TestDSLExecutionError):
             run_test_dsl(json.dumps(valid_document()),
