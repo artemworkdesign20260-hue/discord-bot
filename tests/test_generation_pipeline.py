@@ -134,6 +134,40 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(events, ["groq_plan"])
 
+    async def test_truncated_groq_plan_blocks_gemini_code_generation(self):
+        import json
+        events = []
+
+        async def groq_plan(prompt, max_output_tokens, return_metadata):
+            events.append("groq_plan")
+            return {
+                "content": json.dumps(PLAN, ensure_ascii=False),
+                "finish_reason": "length",
+            }
+
+        async def gemini_request(prompt, max_output_tokens, return_metadata):
+            events.append("gemini_code")
+            return {"content": "import discord\\n", "finish_reason": "STOP"}
+
+        async def reviewer(**kwargs):
+            events.append("groq_review")
+            return {"approved": True, "issues": []}
+
+        with self.assertRaisesRegex(RuntimeError, "обрізав технічний план"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота з командою /ping.",
+                groq_request=groq_plan,
+                planning_request=groq_plan,
+                validate_project=lambda files, bot2, require_discord: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=5000,
+                code_request=gemini_request,
+                review_request=reviewer,
+            )
+
+        self.assertEqual(events, ["groq_plan"])
+
     async def test_validator_rejection_blocks_groq_review_until_gemini_fixes_code(self):
         validation_calls = []
         gemini_prompts = []
