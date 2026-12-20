@@ -463,6 +463,8 @@ class PostgresBrokerStore:
                     or row["lease_token_hash"] != token_hash
                     or row["lease_expires_at"] is None):
                     raise BrokerLeaseLost("worker lease is no longer valid")
+                if type(verified_report) is not bool or type(vm_cleanup_confirmed) is not bool:
+                    raise BrokerPersistenceError("worker evidence flags must be booleans")
                 if next_state in TERMINAL_STATES:
                     raise BrokerPersistenceError(
                         "workers cannot finalize jobs; submit an outcome to CLEANUP_PENDING"
@@ -470,9 +472,13 @@ class PostgresBrokerStore:
                 if next_state == "CLEANUP_PENDING":
                     if type(outcome_candidate) is not str or outcome_candidate not in TERMINAL_STATES:
                         raise BrokerPersistenceError("a valid terminal outcome candidate is required")
-                    if (outcome_candidate == "PASS") != verified_report:
+                    if outcome_candidate == "PASS":
                         raise BrokerPersistenceError(
-                            "PASS candidate requires verified report evidence; other candidates forbid it"
+                            "PASS requires independently verified report evidence; that verifier is not integrated"
+                        )
+                    if verified_report:
+                        raise BrokerPersistenceError(
+                            "workers cannot attest report verification"
                         )
                     if vm_cleanup_confirmed:
                         raise BrokerPersistenceError(
