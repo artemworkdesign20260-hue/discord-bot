@@ -172,6 +172,14 @@ class SandboxBundleMetadataTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "path-length"):
                     validate_zip_bundle(make_zip([(name, b"x")]))
 
+    def test_rejects_directory_entry_with_compressed_payload_metadata(self):
+        bundle = bytearray(make_zip([("empty/", b"")]))
+        central_header = bundle.find(b"PK\\x01\\x02")
+        self.assertNotEqual(central_header, -1)
+        bundle[central_header + 20:central_header + 24] = (1).to_bytes(4, "little")
+        with self.assertRaisesRegex(ValueError, "directory entry unexpectedly contains data"):
+            validate_zip_bundle(bytes(bundle))
+
     def test_rejects_directory_only_archives(self):
         with self.assertRaisesRegex(ValueError, "no regular files"):
             validate_zip_bundle(make_zip([("empty/", b"")]))
