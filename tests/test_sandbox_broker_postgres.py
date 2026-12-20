@@ -293,7 +293,7 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
             ))
         replay, replay_created = await limited.accept_request(request)
         self.assertFalse(replay_created)
-        self.assertEqual(replay["job_id"], "job-1")
+        self.assertEqual(replay["job_id"], "job-store-1")
 
     async def test_terminal_job_releases_active_quota_slot(self):
         limited = PostgresBrokerStore(
