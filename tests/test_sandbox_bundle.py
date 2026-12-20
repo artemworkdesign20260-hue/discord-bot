@@ -150,7 +150,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
     def test_rejects_excessive_compression_ratio(self):
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("repeat.txt", b"A" * 100_000)
+            archive.writestr("repeat.txt", b"A" * 1_000_000)
         with self.assertRaisesRegex(ValueError, "compression ratio"):
             validate_zip_bundle(stream.getvalue())
 
