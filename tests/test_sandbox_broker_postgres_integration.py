@@ -153,6 +153,49 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(count, 2)
 
+    async def test_global_admission_never_exceeds_limit_across_tenants(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW,
+            max_active_jobs_per_tenant=10, max_active_jobs_global=2,
+        )
+        requests = [
+            validated_request(
+                job_id=f"global-job-{index}",
+                idempotency_key=f"global-idem-{index}",
+                request_nonce=f"global-nonce-{index}",
+                tenant_id=f"global-tenant-{index}",
+            )
+            for index in range(8)
+        ]
+        results = await asyncio.gather(*[
+            limited.accept_request(request) for request in requests
+        ], return_exceptions=True)
+        self.assertEqual(sum(isinstance(item, tuple) for item in results), 2)
+        self.assertEqual(sum(isinstance(item, BrokerQuotaExceeded) for item in results), 6)
+        async with self.pool.acquire() as connection:
+            count = await connection.fetchval(
+                "SELECT count(*) FROM sandbox_broker_jobs WHERE state = ANY($1::text[])",
+                ["QUEUED", "VALIDATING", "STARTING", "RUNNING", "COLLECTING"],
+            )
+        self.assertEqual(count, 2)
+
+    async def test_global_quota_allows_idempotent_retry_when_full(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW,
+            max_active_jobs_per_tenant=10, max_active_jobs_global=1,
+        )
+        request = validated_request()
+        original, created = await limited.accept_request(request)
+        self.assertTrue(created)
+        replay, replay_created = await limited.accept_request(request)
+        self.assertFalse(replay_created)
+        self.assertEqual(replay, original)
+        with self.assertRaises(BrokerQuotaExceeded):
+            await limited.accept_request(validated_request(
+                job_id="global-full-job", idempotency_key="global-full-idem",
+                request_nonce="global-full-nonce", tenant_id="another-tenant",
+            ))
+
     async def test_concurrent_revision_transition_has_one_winner(self):
         await self.store.accept_request(validated_request())
         results = await asyncio.gather(*[
