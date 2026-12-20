@@ -3414,6 +3414,32 @@ def validate_generated_project(
                     if alias.name in dangerous_process_call_names:
                         dangerous_process_aliases.add(alias.asname or alias.name)
 
+        # Track aliases of os.environ so protected names cannot be hidden
+        # behind a local mapping variable (including simple alias chains).
+        changed = True
+        while changed:
+            changed = False
+            for candidate in ast.walk(tree):
+                if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = candidate.value
+                is_environ_alias = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "environ"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in os_aliases
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in environ_aliases
+                )
+                if not is_environ_alias:
+                    continue
+                targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id not in environ_aliases:
+                        environ_aliases.add(target.id)
+                        changed = True
+
         # Track direct and chained aliases of dangerous callables. Without this,
         # assigning os.system or builtins.exec to another name bypasses Call checks.
         changed = True
