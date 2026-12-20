@@ -226,7 +226,11 @@ BEGIN
     RETURN job_record;
 END;
 $tenant_read$;
+-- PostgreSQL requires the new function owner to have CREATE on the
+-- containing schema during ownership transfer; remove that privilege at once.
+GRANT CREATE ON SCHEMA public TO sandbox_broker_api_owner;
 ALTER FUNCTION sandbox_broker_get_own_job(TEXT) OWNER TO sandbox_broker_api_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_api_owner;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_worker;
 REVOKE ALL ON FUNCTION sandbox_broker_get_own_job(TEXT)
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
