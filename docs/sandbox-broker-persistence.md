@@ -9,13 +9,19 @@
 - `sandbox_broker_postgres.py` is an asyncpg-pool persistence adapter.
   It creates the job row, consumes its tenant-scoped nonce, and reserves the
   tenant-scoped idempotency key in one PostgreSQL transaction.
+- `sandbox_broker_service.py` composes signature verification and durable
+  acceptance. It requires an authenticated tenant identity from the caller,
+  checks that the signed payload names that same tenant, then persists it.
 - `migrations/20261220_sandbox_broker_jobs.sql` defines the required table,
   uniqueness constraints, and record/column consistency checks.
 
 ## Acceptance semantics
 
-1. Authenticate the signed envelope before calling the store.
-2. Call `accept_request(validated_request)`.
+1. Authenticate the transport principal and derive its tenant ID outside the
+   request body (for example, from a verified mTLS client identity).
+2. Call `accept_signed_request(..., authenticated_tenant_id=...)`.
+3. The service verifies the Ed25519 envelope, binds its tenant to the
+   authenticated principal, then calls `accept_request(validated_request)`.
 3. A new request returns `(record, True)`.
 4. A retry with the same tenant, idempotency key, and fingerprint returns the
    original record with `created=False`; it does not enqueue a second job.
@@ -31,7 +37,9 @@
 
 This code is not connected to the live Grox request path. It does not create a
 connection pool, select credentials, run migrations, or modify any Neon
-database. The SQL file must be reviewed and applied manually to a dedicated
+database. The service helper is not an HTTP server or authentication provider;
+a future API must authenticate the caller before passing the tenant identity
+to it. The caller must not derive this identity from an untrusted JSON field. The SQL file must be reviewed and applied manually to a dedicated
 broker database only after explicit approval. Do not apply it to Grox's
 production database as part of this PR.
 
