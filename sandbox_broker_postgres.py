@@ -612,7 +612,7 @@ class PostgresBrokerStore:
             async with connection.transaction():
                 row = await connection.fetchrow(
                     """
-                    SELECT record FROM sandbox_broker_jobs
+                    SELECT record, lease_owner FROM sandbox_broker_jobs
                     WHERE tenant_id = $1 AND job_id = $2
                     FOR UPDATE
                     """,
@@ -635,16 +635,25 @@ class PostgresBrokerStore:
                     raise BrokerPersistenceError(
                         "broker job transition violates protocol"
                     ) from None
+                terminal = updated["state"] in TERMINAL_STATES
+                if terminal and row["lease_owner"] is not None and not vm_cleanup_confirmed:
+                    raise BrokerPersistenceError(
+                        "a claimed job requires cleanup confirmation before terminal transition"
+                    )
                 status = await connection.execute(
                     """
                     UPDATE sandbox_broker_jobs
                     SET state = $1, revision = $2, record = $3::jsonb,
+                        lease_owner = CASE WHEN $7 THEN NULL ELSE lease_owner END,
+                        lease_token_hash = CASE WHEN $7 THEN NULL ELSE lease_token_hash END,
+                        lease_expires_at = CASE WHEN $7 THEN NULL ELSE lease_expires_at END,
+                        lease_deadline_at = CASE WHEN $7 THEN NULL ELSE lease_deadline_at END,
                         updated_at = now()
                     WHERE tenant_id = $4 AND job_id = $5 AND revision = $6
                     """,
                     updated["state"], updated["revision"],
                     json.dumps(updated, sort_keys=True, separators=(",", ":")),
-                    tenant_id, job_id, expected_revision,
+                    tenant_id, job_id, expected_revision, terminal,
                 )
                 if status != "UPDATE 1":
                     raise BrokerRevisionConflict(
