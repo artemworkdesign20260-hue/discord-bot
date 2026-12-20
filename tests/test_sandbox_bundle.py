@@ -165,6 +165,57 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unicode Path extra fields"):
             validate_zip_bundle(bundle)
 
+    def test_rejects_local_central_directory_filename_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(b"PK\x03\x04")
+        self.assertNotEqual(local_header, -1)
+        local_name_start = local_header + 30
+        # Keep the byte length unchanged while making the local name disagree
+        # with the central-directory name.
+        bundle[local_name_start] = ord("x")
+        with self.assertRaisesRegex(ValueError, "filenames do not match"):
+            validate_zip_bundle(bytes(bundle))
+
+    def test_rejects_local_central_directory_flag_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        bundle[local_header + 6] ^= 0x08
+        with self.assertRaisesRegex(ValueError, "flags do not match"):
+            validate_zip_bundle(bytes(bundle))
+
+    def test_rejects_local_central_directory_compression_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        bundle[local_header + 8:local_header + 10] = (zipfile.ZIP_BZIP2).to_bytes(2, "little")
+        with self.assertRaisesRegex(ValueError, "compression methods do not match"):
+            validate_zip_bundle(bytes(bundle))
+
+    def test_rejects_local_central_directory_crc_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        struct.pack_into("<I", bundle, local_header + 14, 0x12345678)
+        with self.assertRaisesRegex(ValueError, "size or CRC metadata do not match"):
+            validate_zip_bundle(bytes(bundle))
+
+    def test_rejects_local_central_directory_compressed_size_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        struct.pack_into("<I", bundle, local_header + 18, 99)
+        with self.assertRaisesRegex(ValueError, "size or CRC metadata do not match"):
+            validate_zip_bundle(bytes(bundle))
+
+    def test_rejects_local_central_directory_file_size_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        struct.pack_into("<I", bundle, local_header + 22, 99)
+        with self.assertRaisesRegex(ValueError, "size or CRC metadata do not match"):
+            validate_zip_bundle(bytes(bundle))
+
     def test_rejects_backslash_and_control_character_paths(self):
         for name in ("..\\evil.py", "src\\evil.py", "bad\x01name.py", "bad\u0085name.py", "bad\u009fname.py"):
             with self.subTest(name=repr(name)):
@@ -242,7 +293,10 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         bundle = bytearray(make_zip([("empty/", b"")]))
         central_header = bundle.find(b"PK\x01\x02")
         self.assertNotEqual(central_header, -1)
+        local_header = bundle.find(b"PK\x03\x04")
+        self.assertNotEqual(local_header, -1)
         bundle[central_header + 20:central_header + 24] = (1).to_bytes(4, "little")
+        bundle[local_header + 18:local_header + 22] = (1).to_bytes(4, "little")
         with self.assertRaisesRegex(ValueError, "directory entry unexpectedly contains data"):
             validate_zip_bundle(bytes(bundle))
 
@@ -393,7 +447,10 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         bundle = bytearray(make_zip([("src/main.py", b"original payload")]))
         central_header = bundle.find(b"PK\x01\x02")
         self.assertNotEqual(central_header, -1)
+        local_header = bundle.find(b"PK\x03\x04")
+        self.assertNotEqual(local_header, -1)
         bundle[central_header + 16] ^= 0xFF
+        bundle[local_header + 14] ^= 0xFF
         with tempfile.TemporaryDirectory() as parent:
             destination = os.path.join(parent, "failed")
             with self.assertRaises(zipfile.BadZipFile):
@@ -405,7 +462,10 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         central_header = bundle.find(b"PK\x01\x02")
         self.assertNotEqual(central_header, -1)
         declared_size = int.from_bytes(bundle[central_header + 24:central_header + 28], "little")
+        local_header = bundle.find(b"PK\x03\x04")
+        self.assertNotEqual(local_header, -1)
         bundle[central_header + 24:central_header + 28] = (declared_size + 1).to_bytes(4, "little")
+        bundle[local_header + 22:local_header + 26] = (declared_size + 1).to_bytes(4, "little")
         with tempfile.TemporaryDirectory() as parent:
             destination = os.path.join(parent, "size-mismatch")
             with self.assertRaisesRegex(ValueError, "did not match"):

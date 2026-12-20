@@ -102,11 +102,47 @@ def _validate_local_extra_fields(bundle: bytes, info: zipfile.ZipInfo) -> None:
     signature = struct.unpack_from("<I", bundle, offset)[0]
     if signature != 0x04034B50:
         raise ValueError("ZIP bundle contains an invalid local file header.")
+    local_flags, local_compression = struct.unpack_from("<HH", bundle, offset + 6)
+    if local_flags != info.flag_bits:
+        raise ValueError("ZIP local and central directory flags do not match.")
+    if local_compression != info.compress_type:
+        raise ValueError("ZIP local and central directory compression methods do not match.")
+
+    local_crc, local_compressed_size, local_file_size = struct.unpack_from(
+        "<III", bundle, offset + 14
+    )
+    expected_local_values = (
+        (local_crc, info.CRC),
+        (local_compressed_size, info.compress_size),
+        (local_file_size, info.file_size),
+    )
+    # Bit 3 permits CRC/sizes to be deferred to a data descriptor. When it is
+    # clear, the local header must exactly agree with the central directory.
+    # When it is set, accept zero placeholders or matching eager values only.
+    if local_flags & 0x08:
+        if any(actual not in (0, expected) for actual, expected in expected_local_values):
+            raise ValueError("ZIP local and central directory size or CRC metadata do not match.")
+    elif any(actual != expected for actual, expected in expected_local_values):
+        raise ValueError("ZIP local and central directory size or CRC metadata do not match.")
+
     filename_length, extra_length = struct.unpack_from("<HH", bundle, offset + 26)
-    extra_start = offset + 30 + filename_length
+    filename_start = offset + 30
+    filename_end = filename_start + filename_length
+    extra_start = filename_end
     extra_end = extra_start + extra_length
     if extra_end > len(bundle):
         raise ValueError("ZIP bundle contains a truncated local extra field.")
+
+    # The ZIP specification stores the filename in both headers. Reject a
+    # mismatch so different readers cannot disagree about the extracted path.
+    encoding = "utf-8" if info.flag_bits & 0x800 else "cp437"
+    try:
+        central_filename = info.orig_filename.encode(encoding)
+    except UnicodeEncodeError as error:
+        raise ValueError("ZIP bundle contains an unrepresentable filename.") from error
+    if bundle[filename_start:filename_end] != central_filename:
+        raise ValueError("ZIP local and central directory filenames do not match.")
+
     _validate_extra_fields(bundle[extra_start:extra_end])
 
 
