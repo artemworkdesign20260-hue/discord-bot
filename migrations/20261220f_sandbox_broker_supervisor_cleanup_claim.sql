@@ -96,8 +96,8 @@ BEGIN
           OR cleanup_lease_expires_at <= now()
       )
     ORDER BY cleanup_next_attempt_at ASC, job_id ASC
-    FOR UPDATE SKIP LOCKED
-    LIMIT 1;
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED;
 
     IF NOT FOUND THEN
         RETURN NULL;
