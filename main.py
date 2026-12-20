@@ -1059,6 +1059,7 @@ async def retry_discord_request(request, *args, **kwargs):
     """Retry safe Discord sends; nonce-protected sends also cover ambiguous transient failures."""
     max_attempts = 4
     nonce_protected = kwargs.get("nonce") is not None
+    nonce_retry_elapsed = 0
     for attempt in range(1, max_attempts + 1):
         try:
             return await request(*args, **kwargs)
@@ -1074,10 +1075,12 @@ async def retry_discord_request(request, *args, **kwargs):
             if not retryable or attempt >= max_attempts:
                 raise
             delay, reason = discord_retry_delay(error, attempt)
-            # Discord only keeps nonce uniqueness for a short window. Never
-            # sleep beyond a conservative 60-second bound and then reuse it.
-            if nonce_protected and delay > 60:
+            # Discord only keeps nonce uniqueness for a short window. Keep
+            # the total retry sleep under a conservative 60-second budget.
+            if nonce_protected and nonce_retry_elapsed + delay > 60:
                 raise
+            if nonce_protected:
+                nonce_retry_elapsed += delay
             print(
                 f"[DISCORD SEND RETRY] {reason}; "
                 f"retrying in {delay}s (attempt {attempt}/{max_attempts - 1})."
