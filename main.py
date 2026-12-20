@@ -5287,6 +5287,18 @@ def validate_generated_project(
                         for statement in executable_body
                     )
                 )
+                handler_scope_nodes = [handler]
+                handler_scope = []
+                while handler_scope_nodes:
+                    scoped_node = handler_scope_nodes.pop()
+                    handler_scope.append(scoped_node)
+                    for child in ast.iter_child_nodes(scoped_node):
+                        if child is not handler and isinstance(
+                            child,
+                            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                        ):
+                            continue
+                        handler_scope_nodes.append(child)
                 raises_not_implemented = any(
                     isinstance(node, ast.Raise)
                     and (
@@ -5296,7 +5308,7 @@ def validate_generated_project(
                         and isinstance(node.exc.func, ast.Name)
                         and node.exc.func.id == "NotImplementedError"
                     )
-                    for node in ast.walk(handler)
+                    for node in handler_scope
                 )
                 if is_empty_placeholder or raises_not_implemented:
                     errors.append(
