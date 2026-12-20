@@ -5133,6 +5133,46 @@ def validate_generated_project(
                         + "; ".join(missing_runtime_checks)
                     )
 
+    # Guild-scoped slash commands must also be registered when Discord adds
+    # the bot to a new server after startup. Otherwise the process can be healthy
+    # while the newly joined server has no application commands until a restart.
+    if require_discord and main_code:
+        guild_join_handlers = []
+        for candidate in ast.walk(discord_tree):
+            if not isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if candidate.name != "on_guild_join":
+                continue
+            has_bot_event_decorator = any(
+                isinstance(decorator, ast.Call)
+                and isinstance(decorator.func, ast.Attribute)
+                and decorator.func.attr == "event"
+                and isinstance(decorator.func.value, ast.Name)
+                and decorator.func.value.id in bot_variable_names
+                for decorator in candidate.decorator_list
+            )
+            if has_bot_event_decorator:
+                guild_join_handlers.append(candidate)
+
+        registers_joined_guild = any(
+            isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "sync_guild_commands"
+            and any(
+                isinstance(argument, ast.Name) and argument.id == "guild"
+                for argument in node.value.args
+            )
+            for handler in guild_join_handlers
+            for node in ast.walk(handler)
+        )
+        if not registers_joined_guild:
+            errors.append(
+                "Discord-проєкт має реєструвати slash-команди для нових серверів: "
+                "додай @bot.event async def on_guild_join(guild) з "
+                "await sync_guild_commands(guild)."
+            )
+
     # AI chat history is mutable shared state. Require a bounded async lock
     # around generation whenever a bot keeps per-conversation chat history.
     if "CHAT_HISTORY" in main_code and "generate_chat_reply" in main_code:
