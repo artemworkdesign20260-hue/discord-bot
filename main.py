@@ -5136,7 +5136,7 @@ def validate_generated_project(
     # Guild-scoped slash commands must also be registered when Discord adds
     # the bot to a new server after startup. Otherwise the process can be healthy
     # while the newly joined server has no application commands until a restart.
-    if require_discord and main_code:
+    if require_discord and main_code and discord_tree is not None:
         guild_join_handlers = []
         for candidate in ast.walk(discord_tree):
             if not isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
