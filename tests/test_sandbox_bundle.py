@@ -129,7 +129,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         info = zipfile.ZipInfo("safe.py")
         # Info-ZIP Unicode Path (0x7075) can make other extractors interpret
         # a different filename than Python's zipfile implementation.
-        info.extra = struct.pack("<HH", 0x7075, 5) + b"\\x01\\x00\\x00\\x00\\x00"
+        info.extra = struct.pack("<HH", 0x7075, 5) + b"\x01\x00\x00\x00\x00"
         bundle = make_zip([("ignored", info)])
         with self.assertRaisesRegex(ValueError, "Unicode Path extra fields"):
             validate_zip_bundle(bundle)
