@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from sandbox_broker_auth import verify_signed_job_request
-from sandbox_broker_postgres import PostgresBrokerStore
+from sandbox_broker_api import PostgresBrokerAdmissionClient
 
 
 async def accept_signed_request(
@@ -20,7 +20,7 @@ async def accept_signed_request(
     authenticated_tenant_id: str,
     trusted_keys: Mapping[str, bytes],
     trusted_key_tenants: Mapping[str, str],
-    store: PostgresBrokerStore,
+    store: PostgresBrokerAdmissionClient,
     now: datetime | None = None,
     max_bundle_bytes: int = 20 * 1024 * 1024,
 ) -> tuple[dict[str, Any], bool]:
