@@ -137,6 +137,20 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ВМІСТ ФАЙЛУ nested/worker.py", prompts[2])
         self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
         self.assertFalse(any("README.md" in prompt for prompt in prompts))
+    def test_structure_map_includes_nested_imported_module_call_chain(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "import integrations.discord_api\n"
+            "def publish():\n"
+            "    return integrations.discord_api.send_message()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "publish -> integrations.discord_api.send_message",
+            context,
+        )
+
     async def test_structure_map_includes_calls_through_imported_module_alias(self):
         from dual_brain import _python_structure_context
 
