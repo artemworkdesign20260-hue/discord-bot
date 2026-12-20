@@ -215,7 +215,7 @@ class SandboxBundleMetadataTests(unittest.TestCase):
 
     def test_extraction_removes_partial_output_after_crc_failure(self):
         bundle = bytearray(make_zip([("src/main.py", b"original payload")]))
-        central_header = bundle.find(b"PK\\x01\\x02")
+        central_header = bundle.find(b"PK\x01\x02")
         self.assertNotEqual(central_header, -1)
         bundle[central_header + 16] ^= 0xFF
         with tempfile.TemporaryDirectory() as parent:
