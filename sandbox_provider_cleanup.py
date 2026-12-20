@@ -18,6 +18,53 @@ from typing import Protocol
 _SAFE_REFERENCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$")
 
 
+def cleanup_retry_delay_seconds(
+    attempt: int,
+    *,
+    base_delay_seconds: float = 5,
+    max_delay_seconds: float = 900,
+    jitter_ratio: float = 0.2,
+    jitter_sample: float = 0.5,
+) -> float:
+    """Return bounded exponential retry delay with caller-supplied jitter.
+
+    Attempt numbering is one-based. The caller supplies jitter_sample from a
+    trusted random source in [0, 1], making this policy deterministic and easy
+    to test without coupling this module to a scheduler or global RNG.
+    """
+    if type(attempt) is not int or attempt < 1:
+        raise ValueError("attempt must be a positive integer")
+    if (
+        type(base_delay_seconds) not in (int, float)
+        or isinstance(base_delay_seconds, bool)
+        or not 0 < base_delay_seconds <= 3600
+    ):
+        raise ValueError("base_delay_seconds must be greater than 0 and at most 3600")
+    if (
+        type(max_delay_seconds) not in (int, float)
+        or isinstance(max_delay_seconds, bool)
+        or not base_delay_seconds <= max_delay_seconds <= 86400
+    ):
+        raise ValueError("max_delay_seconds must be at least the base and at most 86400")
+    if (
+        type(jitter_ratio) not in (int, float)
+        or isinstance(jitter_ratio, bool)
+        or not 0 <= jitter_ratio <= 0.5
+    ):
+        raise ValueError("jitter_ratio must be between 0 and 0.5")
+    if (
+        type(jitter_sample) not in (int, float)
+        or isinstance(jitter_sample, bool)
+        or not 0 <= jitter_sample <= 1
+    ):
+        raise ValueError("jitter_sample must be between 0 and 1")
+
+    exponent = min(attempt - 1, 32)
+    exponential = min(float(max_delay_seconds), float(base_delay_seconds) * (2 ** exponent))
+    multiplier = 1 - float(jitter_ratio) + 2 * float(jitter_ratio) * float(jitter_sample)
+    return min(float(max_delay_seconds), exponential * multiplier)
+
+
 class CleanupStatus(str, Enum):
     TERMINATED = "TERMINATED"
     ABSENT = "ABSENT"
