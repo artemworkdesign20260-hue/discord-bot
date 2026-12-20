@@ -6,7 +6,9 @@ Nonce consumption and job creation share one database transaction.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
@@ -44,6 +46,14 @@ class BrokerRevisionConflict(BrokerPersistenceError):
 
 class BrokerQuotaExceeded(BrokerPersistenceError):
     """The tenant has reached its configured active-job admission limit."""
+
+
+class BrokerLeaseLost(BrokerPersistenceError):
+    """A worker lease is absent, expired, or owned by another worker."""
+
+
+class BrokerCancellationRequested(BrokerPersistenceError):
+    """The broker job has a pending cancellation request."""
 
 
 ACTIVE_JOB_STATES = ("QUEUED", "VALIDATING", "STARTING", "RUNNING", "COLLECTING")
@@ -193,6 +203,164 @@ class PostgresBrokerStore:
                     "job ID or request nonce has already been consumed"
                 ) from None
             raise
+
+
+    async def claim_next(
+        self, *, worker_id: str, lease_seconds: int = 60
+    ) -> dict[str, Any] | None:
+        """Atomically lease the oldest queued or expired active job.
+
+        Expired active jobs are returned in their persisted state. Workers must
+        resume that stage idempotently; this method never rewinds job state.
+        The plaintext lease token is returned once and only its SHA-256 hash
+        is stored in PostgreSQL.
+        """
+        if type(worker_id) is not str or not worker_id or len(worker_id) > 128:
+            raise ValueError("worker_id must be a non-empty bounded string")
+        if type(lease_seconds) is not int or not 10 <= lease_seconds <= 900:
+            raise ValueError("lease_seconds must be between 10 and 900")
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+        async with self._pool.acquire() as connection:
+            async with connection.transaction():
+                row = await connection.fetchrow(
+                    """
+                    SELECT job_id, tenant_id, record
+                    FROM sandbox_broker_jobs
+                    WHERE state = ANY($1::text[])
+                      AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+                    ORDER BY created_at, job_id
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                    """,
+                    list(ACTIVE_JOB_STATES),
+                )
+                if row is None:
+                    return None
+                status = await connection.execute(
+                    """
+                    UPDATE sandbox_broker_jobs
+                    SET lease_owner = $1, lease_token_hash = $2,
+                        lease_expires_at = now() + ($3 * interval '1 second'),
+                        heartbeat_at = now(), attempt_count = attempt_count + 1,
+                        updated_at = now()
+                    WHERE job_id = $4 AND tenant_id = $5
+                    """,
+                    worker_id, token_hash, lease_seconds,
+                    row["job_id"], row["tenant_id"],
+                )
+                if status != "UPDATE 1":
+                    raise BrokerLeaseLost("job lease changed while claiming")
+                return {
+                    "record": _record_from_row(row),
+                    "worker_id": worker_id,
+                    "lease_token": token,
+                    "lease_seconds": lease_seconds,
+                }
+
+    async def heartbeat(
+        self, *, job_id: str, worker_id: str, lease_token: str,
+        lease_seconds: int = 60,
+    ) -> datetime:
+        if type(lease_seconds) is not int or not 10 <= lease_seconds <= 900:
+            raise ValueError("lease_seconds must be between 10 and 900")
+        if type(lease_token) is not str or not lease_token:
+            raise ValueError("lease token is required")
+        token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        async with self._pool.acquire() as connection:
+            expiry = await connection.fetchval(
+                """
+                UPDATE sandbox_broker_jobs
+                SET lease_expires_at = now() + ($1 * interval '1 second'),
+                    heartbeat_at = now(), updated_at = now()
+                WHERE job_id = $2 AND lease_owner = $3
+                  AND lease_token_hash = $4 AND lease_expires_at > now()
+                RETURNING lease_expires_at
+                """,
+                lease_seconds, job_id, worker_id, token_hash,
+            )
+        if expiry is None:
+            raise BrokerLeaseLost("worker lease is no longer valid")
+        return expiry
+
+    async def request_cancel(self, *, tenant_id: str, job_id: str) -> bool:
+        """Set a durable cancellation flag; a worker must acknowledge it."""
+        async with self._pool.acquire() as connection:
+            changed = await connection.fetchval(
+                """
+                UPDATE sandbox_broker_jobs
+                SET cancel_requested = TRUE, updated_at = now()
+                WHERE tenant_id = $1 AND job_id = $2
+                  AND state = ANY($3::text[])
+                RETURNING TRUE
+                """,
+                tenant_id, job_id, list(ACTIVE_JOB_STATES),
+            )
+        return bool(changed)
+
+    async def transition_with_lease(
+        self, *, tenant_id: str, job_id: str, worker_id: str,
+        lease_token: str, next_state: str, expected_revision: int,
+        verified_report: bool = False, vm_cleanup_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """Persist a worker transition only while its lease is current."""
+        if type(lease_token) is not str or not lease_token:
+            raise ValueError("lease token is required")
+        token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        async with self._pool.acquire() as connection:
+            async with connection.transaction():
+                row = await connection.fetchrow(
+                    """
+                    SELECT record, cancel_requested, lease_token_hash,
+                           lease_owner, lease_expires_at
+                    FROM sandbox_broker_jobs
+                    WHERE tenant_id = $1 AND job_id = $2
+                    FOR UPDATE
+                    """,
+                    tenant_id, job_id,
+                )
+                current = _record_from_row(row)
+                if (row["lease_owner"] != worker_id
+                    or row["lease_token_hash"] != token_hash
+                    or row["lease_expires_at"] is None
+                    or row["lease_expires_at"] <= datetime.now(timezone.utc)):
+                    raise BrokerLeaseLost("worker lease is no longer valid")
+                if row["cancel_requested"] and next_state != "CANCELLED":
+                    raise BrokerCancellationRequested(
+                        "job cancellation must be acknowledged before further work"
+                    )
+                try:
+                    updated = transition_job(
+                        current, next_state,
+                        expected_revision=expected_revision,
+                        verified_report=verified_report,
+                        vm_cleanup_confirmed=vm_cleanup_confirmed,
+                    )
+                except SandboxJobError as exc:
+                    if "stale job revision" in str(exc):
+                        raise BrokerRevisionConflict("broker job revision is stale") from None
+                    raise BrokerPersistenceError(
+                        "broker job transition violates protocol"
+                    ) from None
+                terminal = updated["state"] in TERMINAL_STATES
+                status = await connection.execute(
+                    """
+                    UPDATE sandbox_broker_jobs
+                    SET state = $1, revision = $2, record = $3::jsonb,
+                        lease_owner = CASE WHEN $4 THEN NULL ELSE lease_owner END,
+                        lease_token_hash = CASE WHEN $4 THEN NULL ELSE lease_token_hash END,
+                        lease_expires_at = CASE WHEN $4 THEN NULL ELSE lease_expires_at END,
+                        updated_at = now()
+                    WHERE tenant_id = $5 AND job_id = $6 AND revision = $7
+                      AND lease_token_hash = $8
+                    """,
+                    updated["state"], updated["revision"],
+                    json.dumps(updated, sort_keys=True, separators=(",", ":")),
+                    terminal, tenant_id, job_id, expected_revision, token_hash,
+                )
+                if status != "UPDATE 1":
+                    raise BrokerRevisionConflict("broker job changed during worker transition")
+                return updated
 
     async def get_job(self, *, tenant_id: str, job_id: str) -> dict[str, Any]:
         async with self._pool.acquire() as connection:
