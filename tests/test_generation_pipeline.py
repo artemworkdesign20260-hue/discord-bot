@@ -163,6 +163,37 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         import json
         return json.loads(_parse_technical_plan(json.dumps(self.plan, ensure_ascii=False)))
 
+    def test_duplicate_top_level_json_keys_are_rejected(self):
+        raw = (
+            '{"summary":"first","summary":"second",'
+            '"features":[],"commands":[],"data_and_state":[],"integrations":[],'
+            '"constraints":[],"implementation_steps":[],"acceptance_criteria":[]}'
+        )
+        with self.assertRaisesRegex(ValueError, "Повторюваний ключ JSON"):
+            _parse_technical_plan(raw)
+
+    def test_unknown_top_level_fields_are_rejected(self):
+        self.plan["unreviewed_metadata"] = "must not be silently ignored"
+        with self.assertRaisesRegex(ValueError, "Невідомі поля"):
+            self.parse()
+
+    def test_prose_wrapped_json_is_rejected(self):
+        import json
+        raw = "Here is the plan:\n" + json.dumps(self.plan) + "\nDone."
+        with self.assertRaisesRegex(ValueError, "чистим JSON"):
+            _parse_technical_plan(raw)
+
+    def test_malformed_json_fence_is_rejected(self):
+        import json
+        raw = "\`\`\`json\n" + json.dumps(self.plan)  # missing closing fence
+        with self.assertRaisesRegex(ValueError, "огорожа JSON"):
+            _parse_technical_plan(raw)
+
+    def test_valid_json_fence_is_accepted(self):
+        import json
+        raw = "\`\`\`json\n" + json.dumps(self.plan) + "\n\`\`\`"
+        self.assertEqual(json.loads(_parse_technical_plan(raw))["summary"], self.plan["summary"])
+
     def test_legacy_plan_without_structured_cases_remains_compatible(self):
         parsed = self.parse()
         self.assertEqual(parsed["acceptance_test_cases"], [])
