@@ -259,6 +259,15 @@ class SandboxBundleMetadataTests(unittest.TestCase):
                 0o600,
             )
 
+    def test_extraction_allows_sticky_shared_parent(self):
+        bundle = make_zip([("main.py", b"safe")])
+        with tempfile.TemporaryDirectory() as parent:
+            os.chmod(parent, 0o1777)
+            destination = os.path.join(parent, "unpacked")
+            extract_zip_bundle(bundle, destination)
+            with open(os.path.join(destination, "main.py"), "rb") as source:
+                self.assertEqual(source.read(), b"safe")
+
     def test_extraction_rejects_shared_writable_non_sticky_parent(self):
         bundle = make_zip([("main.py", b"new")])
         with tempfile.TemporaryDirectory() as parent:
