@@ -992,7 +992,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     WHERE oid IN (
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
                         'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
-                        'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure
+                        'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure,
+                        'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure
                     )
                     ORDER BY proname
                 """)
@@ -1065,7 +1066,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     WHERE p.oid IN (
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
                         'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
-                        'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure
+                        'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure,
+                        'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure
                     )
                       AND privilege.grantee = 0
                       AND privilege.privilege_type = 'EXECUTE'
@@ -1096,7 +1098,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(can_read_table)
                 self.assertFalse(can_read_principal_map)
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
-                self.assertEqual(len(secured_functions), 3)
+                self.assertEqual(len(secured_functions), 4)
                 self.assertEqual(public_execute_grants, 0)
                 self.assertFalse(worker_can_admit)
                 self.assertTrue(api_can_admit)
@@ -1245,6 +1247,71 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_token_hash"], "d" * 64)
         self.assertEqual(row["attempt_count"], 3)
         self.assertEqual(scheduler["total_claims"], 3)
+
+    async def test_worker_heartbeat_requires_live_matching_lease(self):
+        await self.store.accept_request(validated_request(
+            job_id="heartbeat-api-job", tenant_id="heartbeat-api-tenant",
+            idempotency_key="heartbeat-api-idem", request_nonce="heartbeat-api-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_worker_heartbeat'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_heartbeat LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_heartbeat;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_heartbeat"
+            )
+            try:
+                claimed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-heartbeat-1", "f" * 64,
+                )
+                if isinstance(claimed, str):
+                    claimed = json.loads(claimed)
+                heartbeat = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
+                    "heartbeat-api-job", "worker-heartbeat-1", "f" * 64,
+                )
+                if isinstance(heartbeat, str):
+                    heartbeat = json.loads(heartbeat)
+                self.assertIsNotNone(heartbeat)
+                self.assertFalse(heartbeat["cancel_requested"])
+                wrong_worker = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
+                    "heartbeat-api-job", "worker-impostor", "f" * 64,
+                )
+                wrong_token = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
+                    "heartbeat-api-job", "worker-heartbeat-1", "0" * 64,
+                )
+                self.assertIsNone(wrong_worker)
+                self.assertIsNone(wrong_token)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            await connection.execute("""
+                UPDATE sandbox_broker_jobs
+                SET lease_expires_at = now() - interval '1 second'
+                WHERE job_id = 'heartbeat-api-job'
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_heartbeat"
+            )
+            try:
+                expired = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
+                    "heartbeat-api-job", "worker-heartbeat-1", "f" * 64,
+                )
+                self.assertIsNone(expired)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
 
     async def test_unmapped_principal_and_direct_writes_are_denied(self):
         async with self.pool.acquire() as connection:
