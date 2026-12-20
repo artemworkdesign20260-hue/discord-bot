@@ -1165,5 +1165,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("Slash-команда /ping" in error for error in errors))
 
+    def test_placeholder_error_uses_declared_slash_command_name(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='health')\n"
+            "async def health_handler(interaction):\n"
+            "    pass\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /health" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
