@@ -130,5 +130,57 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(files["main.py"], "import discord")
 
 
+    async def test_real_validator_rejection_returns_feedback_to_gemini(self):
+        from test_generated_project_validation import (
+            VALID_DISCORD_MAIN,
+            validate_generated_project,
+        )
+
+        generated_versions = [
+            VALID_DISCORD_MAIN.replace(
+                "    await start_health_server()",
+                "    pass",
+                1,
+            ),
+            VALID_DISCORD_MAIN,
+        ]
+        gemini_prompts = []
+        review_calls = []
+        version_index = 0
+
+        async def groq_plan(prompt, max_output_tokens, return_metadata):
+            import json
+            return {"content": json.dumps(PLAN, ensure_ascii=False)}
+
+        async def gemini_request(prompt, max_output_tokens, return_metadata):
+            nonlocal version_index
+            gemini_prompts.append(prompt)
+            source = generated_versions[version_index]
+            version_index += 1
+            return {"content": source, "finish_reason": "STOP"}
+
+        async def reviewer(**kwargs):
+            review_calls.append(kwargs)
+            return {"approved": True, "issues": []}
+
+        files = await generate_discord_project(
+            client_task="Створи Discord-бота з командою /ping.",
+            groq_request=groq_plan,
+            planning_request=groq_plan,
+            validate_project=validate_generated_project,
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+            code_request=gemini_request,
+            review_request=reviewer,
+        )
+
+        self.assertEqual(version_index, 2)
+        self.assertEqual(len(gemini_prompts), 2)
+        self.assertIn("start_health_server", gemini_prompts[1])
+        self.assertEqual(len(review_calls), 1)
+        self.assertEqual(files["main.py"], VALID_DISCORD_MAIN)
+
+
 if __name__ == "__main__":
     unittest.main()
