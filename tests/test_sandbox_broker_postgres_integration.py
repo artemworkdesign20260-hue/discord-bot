@@ -1295,11 +1295,6 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tenant_cancel_is_scoped_and_claimed_job_requires_worker_ack(self):
         await self.store.accept_request(validated_request(
-            job_id="tenant-cancel-queued", tenant_id="tenant-cancel-a",
-            idempotency_key="tenant-cancel-queued-idem",
-            request_nonce="tenant-cancel-queued-nonce",
-        ))
-        await self.store.accept_request(validated_request(
             job_id="tenant-cancel-claimed", tenant_id="tenant-cancel-a",
             idempotency_key="tenant-cancel-claimed-idem",
             request_nonce="tenant-cancel-claimed-nonce",
@@ -1308,6 +1303,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             worker_id="worker-cancel-ack", lease_seconds=60
         )
         self.assertIsNotNone(claimed)
+        await self.store.accept_request(validated_request(
+            job_id="tenant-cancel-queued", tenant_id="tenant-cancel-a",
+            idempotency_key="tenant-cancel-queued-idem",
+            request_nonce="tenant-cancel-queued-nonce",
+        ))
 
         async with self.pool.acquire() as connection:
             await connection.execute("""
