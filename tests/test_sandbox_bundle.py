@@ -35,8 +35,8 @@ def make_zip_with_invalid_utf8_filename():
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr("safe.py", b"payload")
     bundle = bytearray(stream.getvalue())
-    local_header = bundle.find(b"PK\\x03\\x04")
-    central_header = bundle.find(b"PK\\x01\\x02")
+    local_header = bundle.find(b"PK\x03\x04")
+    central_header = bundle.find(b"PK\x01\x02")
     local_name_length = struct.unpack_from("<H", bundle, local_header + 26)[0]
     central_name_length = struct.unpack_from("<H", bundle, central_header + 28)[0]
     if local_name_length != 7 or central_name_length != 7:
