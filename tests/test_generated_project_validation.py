@@ -1188,11 +1188,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_aliased_not_implemented_exception(self):
         files = self.valid_files()
         files["main.py"] = (
-            "from builtins import NotImplementedError as NotReady\\n"
+            "from builtins import NotImplementedError as NotReady\n"
             + files["main.py"]
-            + "\\n@bot.tree.command(name='todo')\\n"
-            + "async def todo(interaction):\\n"
-            + "    raise NotReady('unfinished')\\n"
+            + "\n@bot.tree.command(name='todo')\n"
+            + "async def todo(interaction):\n"
+            + "    raise NotReady('unfinished')\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Slash-команда /todo" in error for error in errors))
@@ -1200,11 +1200,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_qualified_not_implemented_exception(self):
         files = self.valid_files()
         files["main.py"] = (
-            "import builtins as core\\n"
+            "import builtins as core\n"
             + files["main.py"]
-            + "\\n@bot.tree.command(name='todo')\\n"
-            + "async def todo(interaction):\\n"
-            + "    raise core.NotImplementedError('unfinished')\\n"
+            + "\n@bot.tree.command(name='todo')\n"
+            + "async def todo(interaction):\n"
+            + "    raise core.NotImplementedError('unfinished')\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Slash-команда /todo" in error for error in errors))
