@@ -896,5 +896,33 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["tenant_id"], "integration-tenant")
 
 
+    async def test_service_roles_have_no_direct_broker_table_privileges(self):
+        async with self.pool.acquire() as connection:
+            for role in ("sandbox_broker_worker", "sandbox_broker_supervisor"):
+                async with connection.transaction():
+                    await connection.execute(f"SET LOCAL ROLE {role}")
+                    privileges = await connection.fetchrow(
+                        """
+                        SELECT
+                            has_table_privilege(current_user, 'sandbox_broker_jobs', 'SELECT') AS can_select,
+                            has_table_privilege(current_user, 'sandbox_broker_jobs', 'INSERT') AS can_insert,
+                            has_table_privilege(current_user, 'sandbox_broker_jobs', 'UPDATE') AS can_update,
+                            has_table_privilege(current_user, 'sandbox_broker_jobs', 'DELETE') AS can_delete,
+                            has_table_privilege(current_user, 'sandbox_broker_tenant_scheduler', 'SELECT') AS can_read_scheduler
+                        """
+                    )
+                    self.assertEqual(
+                        dict(privileges),
+                        {
+                            "can_select": False,
+                            "can_insert": False,
+                            "can_update": False,
+                            "can_delete": False,
+                            "can_read_scheduler": False,
+                        },
+                        msg=f"{role} must not have direct table access",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
