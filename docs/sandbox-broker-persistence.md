@@ -85,9 +85,10 @@ A separate GitHub Actions workflow also runs
 `tests/test_sandbox_broker_postgres_integration.py` against an ephemeral
 PostgreSQL 16 service container. It covers concurrent idempotency submissions,
 nonce races, row-locked revision transitions, tenant scoping, worker claim
-races, lease expiry/fencing, cancellation acknowledgement, and database
-record constraints. The integration suite also checks that repeated heartbeat
-requests cannot extend a lease beyond its fixed per-attempt deadline. Its results must be green on both supported Python versions
+races, lease expiry/fencing, cancellation acknowledgement, overdue-cancellation
+supervisor visibility, and database record constraints. The integration suite
+also checks that repeated heartbeat requests cannot extend a lease beyond its
+fixed per-attempt deadline. Its results must be green on both supported Python versions
 before this adapter is considered verified. These tests still do not prove
 production deployment safety, crash recovery across a broker fleet, or
 operational failover.
@@ -103,7 +104,9 @@ persistence.
 - provision and rotate signing keys through a secret manager;
 - atomically enforce tenant authorization at the authenticated API boundary;
 - add weighted service classes or explicit tenant priorities only if product policy requires them; current baseline is round-robin by least-recently-served tenant; worker claim transactions are briefly serialized for deterministic fairness, while actual job execution remains parallel after each lease commits.
-  supervision, cancellation deadlines/escalation, and a crash-recovery policy
+  an active supervisor loop that polls overdue cancellations and exhausted jobs,
+  provider-specific VM termination and independently verifiable cleanup
+  attestations, cancellation escalation/alert delivery, and a crash-recovery policy
   for jobs whose external side effects may have completed before a worker died;
   current leases provide fencing and reclaim, not exactly-once execution;
 - apply and verify the migration in a disposable integration environment;
