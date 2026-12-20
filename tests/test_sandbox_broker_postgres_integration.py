@@ -71,9 +71,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261221_sandbox_broker_worker_procedures.sql"
         ).read_text(encoding="utf-8")
+        transition_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261222_sandbox_broker_worker_transition.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
+            await connection.execute(transition_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_jobs, sandbox_broker_tenant_scheduler"
             )
@@ -1261,6 +1267,103 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_token_hash"], "d" * 64)
         self.assertEqual(row["attempt_count"], 3)
         self.assertEqual(scheduler["total_claims"], 3)
+
+    async def test_worker_transition_is_lease_fenced_and_hands_off_cleanup(self):
+        await self.store.accept_request(validated_request(
+            job_id="transition-api-job", tenant_id="transition-api-tenant",
+            idempotency_key="transition-api-idem", request_nonce="transition-api-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_worker_transition'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_transition LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_transition;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_transition"
+            )
+            try:
+                claimed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-transition-1", "a" * 64,
+                )
+                if isinstance(claimed, str):
+                    claimed = json.loads(claimed)
+                self.assertEqual(claimed["attempt_count"], 1)
+
+                progressed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                    "transition-api-job", "worker-transition-1", "a" * 64,
+                    0, "VALIDATING", None,
+                )
+                if isinstance(progressed, str):
+                    progressed = json.loads(progressed)
+                self.assertEqual(progressed["state"], "VALIDATING")
+                self.assertEqual(progressed["revision"], 1)
+
+                with self.assertRaises(Exception) as stale_revision:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                        "transition-api-job", "worker-transition-1", "a" * 64,
+                        0, "STARTING", None,
+                    )
+                self.assertEqual(
+                    getattr(stale_revision.exception, "sqlstate", None), "40001"
+                )
+
+                with self.assertRaises(Exception) as forged_pass:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                        "transition-api-job", "worker-transition-1", "a" * 64,
+                        1, "CLEANUP_PENDING", "PASS",
+                    )
+                self.assertEqual(
+                    getattr(forged_pass.exception, "sqlstate", None), "22023"
+                )
+
+                for revision, state in (
+                    (1, "STARTING"), (2, "RUNNING"), (3, "COLLECTING")
+                ):
+                    progressed = await connection.fetchval(
+                        "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                        "transition-api-job", "worker-transition-1", "a" * 64,
+                        revision, state, None,
+                    )
+                    if isinstance(progressed, str):
+                        progressed = json.loads(progressed)
+                    self.assertEqual(progressed["revision"], revision + 1)
+
+                handed_off = await connection.fetchval(
+                    "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                    "transition-api-job", "worker-transition-1", "a" * 64,
+                    4, "CLEANUP_PENDING", "FAIL",
+                )
+                if isinstance(handed_off, str):
+                    handed_off = json.loads(handed_off)
+                self.assertEqual(handed_off["state"], "CLEANUP_PENDING")
+                self.assertEqual(handed_off["revision"], 5)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            stored = await connection.fetchrow("""
+                SELECT state, revision, outcome_candidate, lease_owner,
+                       lease_token_hash, lease_expires_at, lease_deadline_at
+                FROM sandbox_broker_jobs WHERE job_id = 'transition-api-job'
+            """)
+            self.assertEqual(stored["state"], "CLEANUP_PENDING")
+            self.assertEqual(stored["revision"], 5)
+            self.assertEqual(stored["outcome_candidate"], "FAIL")
+            self.assertIsNone(stored["lease_owner"])
+            self.assertIsNone(stored["lease_token_hash"])
+            self.assertIsNone(stored["lease_expires_at"])
+            self.assertIsNone(stored["lease_deadline_at"])
 
     async def test_worker_heartbeat_requires_live_matching_lease(self):
         await self.store.accept_request(validated_request(
