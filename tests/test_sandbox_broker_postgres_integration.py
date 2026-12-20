@@ -21,7 +21,7 @@ from sandbox_broker_postgres import (
     BrokerRevisionConflict,
     PostgresBrokerStore,
 )
-from sandbox_broker_protocol import validate_job_request
+from sandbox_broker_protocol import create_job_record, validate_job_request
 
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -1096,6 +1096,81 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
+
+
+    async def test_tenant_bound_admission_api_creates_idempotently_and_rejects_spoofing(self):
+        record = create_job_record(validated_request(
+            job_id="tenant-a-api-job",
+            tenant_id="tenant-a",
+            idempotency_key="tenant-a-api-idem",
+            request_nonce="tenant-a-api-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_tenant_a') THEN
+                        CREATE ROLE sandbox_test_tenant_a LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_tenant_a;
+            """)
+            await connection.execute("""
+                INSERT INTO sandbox_broker_tenant_principals(database_role, tenant_id)
+                VALUES ('sandbox_test_tenant_a', 'tenant-a')
+                ON CONFLICT (database_role) DO UPDATE SET tenant_id = EXCLUDED.tenant_id
+            """)
+            await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
+            try:
+                first = await connection.fetchrow(
+                    "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                    json.dumps(record),
+                )
+                second = await connection.fetchrow(
+                    "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                    json.dumps(record),
+                )
+                first_record = json.loads(first["job_record"]) if isinstance(first["job_record"], str) else first["job_record"]
+                second_record = json.loads(second["job_record"]) if isinstance(second["job_record"], str) else second["job_record"]
+                self.assertTrue(first["created"])
+                self.assertFalse(second["created"])
+                self.assertEqual(first_record, record)
+                self.assertEqual(second_record, record)
+
+                changed = create_job_record(validated_request(
+                    job_id="tenant-a-api-job-changed",
+                    tenant_id="tenant-a",
+                    idempotency_key="tenant-a-api-idem",
+                    request_nonce="tenant-a-api-nonce-changed",
+                    project_digest="d" * 64,
+                ))
+                with self.assertRaises(Exception) as conflict:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(changed),
+                    )
+                self.assertEqual(getattr(conflict.exception, "sqlstate", None), "23505")
+
+                forged = create_job_record(validated_request(
+                    job_id="tenant-b-forged-job",
+                    tenant_id="tenant-b",
+                    idempotency_key="tenant-b-forged-idem",
+                    request_nonce="tenant-b-forged-nonce",
+                ))
+                with self.assertRaises(Exception) as denied:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(forged),
+                    )
+                self.assertEqual(getattr(denied.exception, "sqlstate", None), "42501")
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+        stored = await self.store.get_job(
+            tenant_id="tenant-a", job_id="tenant-a-api-job"
+        )
+        self.assertEqual(stored, record)
 
 
 if __name__ == "__main__":
