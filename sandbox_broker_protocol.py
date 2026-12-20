@@ -41,6 +41,15 @@ ALLOWED_TRANSITIONS = {
 }
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise SandboxJobError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
 class SandboxJobError(ValueError):
     """Raised when a broker job request or state transition is unsafe."""
 
@@ -98,7 +107,7 @@ def validate_job_request(
     if not raw or len(raw) > MAX_REQUEST_BYTES:
         raise SandboxJobError("request is empty or exceeds size limit")
     try:
-        request = json.loads(raw.decode("utf-8"))
+        request = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SandboxJobError("request is not valid JSON") from exc
     if type(request) is not dict or set(request) != REQUEST_FIELDS:
@@ -110,9 +119,9 @@ def validate_job_request(
         _text(request[field], field)
     for field in ("project_digest", "criteria_digest", "harness_digest"):
         _digest(request[field], field)
-    if request["resource_profile_version"] not in RESOURCE_PROFILES:
+    if type(request["resource_profile_version"]) is not str or request["resource_profile_version"] not in RESOURCE_PROFILES:
         raise SandboxJobError("unsupported resource profile")
-    if request["dsl_version"] not in DSL_VERSIONS:
+    if type(request["dsl_version"]) is not str or request["dsl_version"] not in DSL_VERSIONS:
         raise SandboxJobError("unsupported declarative test DSL version")
     size = request["bundle_size_bytes"]
     if type(size) is not int or size <= 0 or size > max_bundle_bytes:
@@ -145,6 +154,8 @@ def create_job_record(validated_request: Mapping[str, Any]) -> dict[str, Any]:
         key: validated_request[key]
         for key in sorted(REQUEST_FIELDS)
     }
+    if hashlib.sha256(_canonical_json(immutable)).hexdigest() != fingerprint:
+        raise SandboxJobError("validated request fingerprint does not match its fields")
     return {
         **immutable,
         "request_fingerprint": fingerprint,
