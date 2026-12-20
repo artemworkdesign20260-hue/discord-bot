@@ -1018,7 +1018,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """)
                 secured_functions = await connection.fetch("""
                     SELECT proname, pg_get_userbyid(proowner) AS owner,
-                           prosecdef, proconfig
+                           prosecdef, provolatile, proconfig
                     FROM pg_proc
                     WHERE oid IN (
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
@@ -1207,6 +1207,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
                 self.assertEqual(len(secured_functions), 7)
                 self.assertEqual(public_execute_grants, 0)
+                cleanup_queue_function = next(
+                    item for item in secured_functions
+                    if item["proname"] == "sandbox_broker_list_cleanup_pending"
+                )
+                self.assertEqual(cleanup_queue_function["provolatile"], "s")
                 self.assertFalse(worker_can_admit)
                 self.assertTrue(api_can_admit)
                 self.assertTrue(worker_can_read_own_job)
