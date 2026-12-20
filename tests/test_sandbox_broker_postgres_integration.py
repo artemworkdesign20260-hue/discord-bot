@@ -67,7 +67,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
-            await connection.execute("TRUNCATE TABLE sandbox_broker_jobs")
+            await connection.execute(
+                "TRUNCATE TABLE sandbox_broker_jobs, sandbox_broker_tenant_scheduler"
+            )
         self.store = PostgresBrokerStore(self.pool, clock=lambda: NOW)
 
     async def asyncTearDown(self):
@@ -244,6 +246,23 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_owner"], "worker-a")
         self.assertNotEqual(row["lease_token_hash"], claim["lease_token"])
         self.assertEqual(row["attempt_count"], 1)
+
+    async def test_claims_rotate_to_tenant_waiting_longest(self):
+        for index in range(3):
+            await self.store.accept_request(validated_request(
+                job_id=f"fair-a-{index}", tenant_id="tenant-a",
+                idempotency_key=f"fair-a-idem-{index}",
+                request_nonce=f"fair-a-nonce-{index}",
+            ))
+        await self.store.accept_request(validated_request(
+            job_id="fair-b-0", tenant_id="tenant-b",
+            idempotency_key="fair-b-idem-0", request_nonce="fair-b-nonce-0",
+        ))
+
+        first = await self.store.claim_next(worker_id="fair-worker-1")
+        second = await self.store.claim_next(worker_id="fair-worker-2")
+        self.assertEqual(first["record"]["tenant_id"], "tenant-a")
+        self.assertEqual(second["record"]["tenant_id"], "tenant-b")
 
     async def test_concurrent_workers_claim_distinct_jobs(self):
         await self.store.accept_request(validated_request())
