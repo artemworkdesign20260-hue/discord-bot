@@ -1175,5 +1175,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Slash-команда /health" in error for error in errors))
 
+    def test_rejects_placeholder_registered_through_tree_name(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@tree.command(name='status')\n"
+            "async def status_handler(interaction):\n"
+            "    pass\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /status" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
