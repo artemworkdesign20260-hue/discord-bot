@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import unicodedata
 import zipfile
 
@@ -75,6 +76,24 @@ def _normalized_archive_path(raw_path: str, is_directory: bool) -> str:
     return unicodedata.normalize("NFC", "/".join(parts))
 
 
+def _validate_extra_fields(extra: bytes) -> None:
+    """Reject malformed or cross-tool-ambiguous ZIP extra fields."""
+    offset = 0
+    while offset < len(extra):
+        if offset + 4 > len(extra):
+            raise ValueError("ZIP bundle contains a truncated extra-field header.")
+        field_id, field_size = struct.unpack_from("<HH", extra, offset)
+        offset += 4
+        if offset + field_size > len(extra):
+            raise ValueError("ZIP bundle contains a truncated extra field.")
+        if field_id == 0x7075:
+            raise ValueError(
+                "ZIP Unicode Path extra fields are not supported because "
+                "they can make filename interpretation differ between extractors."
+            )
+        offset += field_size
+
+
 def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
     """Validate ZIP metadata with strict limits; never extract or execute files."""
     if not isinstance(bundle, bytes) or not bundle:
@@ -107,6 +126,7 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
         total_size = 0
 
         for info in infos:
+            _validate_extra_fields(info.extra)
             if info.flag_bits & 0x1:
                 raise ValueError("Encrypted ZIP entries are not supported.")
             if info.compress_type not in _ALLOWED_COMPRESSION:
