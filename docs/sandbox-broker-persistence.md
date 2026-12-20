@@ -107,16 +107,18 @@ defense against an attacker who can rewrite the database; the database remains
 a trusted component and signed request authentication is performed before
 persistence.
 
-**Important cleanup limitation:** the current prototype accepts the worker's
-vm_cleanup_confirmed boolean as sufficient for a claimed job to enter a
-terminal state. Terminal states are excluded from active-job quota counts, so
-this currently releases quota on worker attestation alone. That is not
-independent provider verification. Do not deploy this cancellation/cleanup
-path in production or treat its quota release as safe until a separate
-non-terminal cleanup-pending state and a privileged provider-verification
-transition are implemented and tested. The provider adapter must be the only
-authority that can make cleanup terminal; workers must not be able to do so
-with a boolean assertion.
+**Cleanup status and deployment boundary:** claimed workers can no longer
+write terminal states through `transition_with_lease` or use
+`vm_cleanup_confirmed` as cleanup proof. They must submit a terminal outcome
+candidate into `CLEANUP_PENDING`. This state is included in tenant/global
+active quota counts and excluded from execution-worker claims. Its outcome
+candidate is stored separately from the immutable request record. Pending jobs
+can be inspected through a tenant-scoped listing. The supervisor/provider
+finalization path is not yet implemented; therefore pending jobs deliberately
+remain quarantined and quota is not released. This is safer than accepting a
+worker assertion, but it can consume quota indefinitely until a trusted
+supervisor/reconciliation workflow exists. Do not deploy this broker as a
+complete sandbox lifecycle yet.
 
 ## Remaining production requirements
 
@@ -151,3 +153,14 @@ with a boolean assertion.
   approval.
 
 No generated customer code is run by this adapter or by the current CI suite.
+
+
+## Cleanup-pending implementation status
+
+Claimed jobs now enter `CLEANUP_PENDING` with a stored terminal outcome
+candidate. The worker lease is cleared at that point, but the job remains
+active for quota purposes and cannot be claimed by an execution worker. A
+never-claimed `QUEUED` job can still be cancelled immediately. No supervisor
+finalization method or provider-backed resource identity store exists yet;
+therefore there is currently no automated path that releases quota from
+`CLEANUP_PENDING`. This is intentionally fail-closed.
