@@ -3317,10 +3317,12 @@ def validate_generated_project(
     elif len(acceptance_raw) > 32000:
         errors.append("ACCEPTANCE_TESTS.json перевищує ліміт 32000 символів.")
     else:
+        acceptance_parse_failed = False
         try:
             acceptance = json.loads(acceptance_raw)
         except (TypeError, ValueError):
             acceptance = None
+            acceptance_parse_failed = True
             errors.append("ACCEPTANCE_TESTS.json містить некоректний JSON.")
         if isinstance(acceptance, dict):
             if type(acceptance.get("schema_version")) is not int or acceptance.get("schema_version") != 1:
@@ -3386,7 +3388,7 @@ def validate_generated_project(
                         seen_criteria.append(criterion)
                 if isinstance(criteria, list) and seen_criteria != criteria:
                     errors.append("test_cases мають зберігати порядок і точний текст acceptance_criteria.")
-        elif acceptance is not None:
+        elif not acceptance_parse_failed:
             errors.append("Кореневе значення ACCEPTANCE_TESTS.json має бути JSON-об'єктом.")
 
     main_code = files.get("main.py", "")
