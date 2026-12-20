@@ -43,173 +43,19 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_jobs (
         AND (record->>'revision')::BIGINT = revision
     ),
     CONSTRAINT sandbox_broker_jobs_lease_shape_check CHECK (
-        (lease_owner IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL
-         AND lease_deadline_at IS NULL)
-        OR
-        (lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL
-         AND lease_token_hash ~ '^[0-9a-f]{64}
-    )
-);
-
--- Add columns and constraints defensively if the initial table was created by
--- an earlier draft of this migration.
-ALTER TABLE sandbox_broker_jobs
-    ADD COLUMN IF NOT EXISTS lease_owner TEXT,
-    ADD COLUMN IF NOT EXISTS lease_token_hash CHAR(64),
-    ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS lease_deadline_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
-
--- Preserve compatibility with an earlier draft schema: existing leases get
--- no more than their already-promised expiry as their absolute deadline.
-UPDATE sandbox_broker_jobs
-SET lease_deadline_at = lease_expires_at
-WHERE lease_owner IS NOT NULL AND lease_deadline_at IS NULL;
-
-ALTER TABLE sandbox_broker_jobs
-    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_attempt_count_check;
-ALTER TABLE sandbox_broker_jobs
-    ADD CONSTRAINT sandbox_broker_jobs_attempt_count_check
-    CHECK (attempt_count >= 0);
-
-ALTER TABLE sandbox_broker_jobs
-    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_lease_shape_check;
-ALTER TABLE sandbox_broker_jobs
-    ADD CONSTRAINT sandbox_broker_jobs_lease_shape_check CHECK (
-        (lease_owner IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL
-         AND lease_deadline_at IS NULL)
-        OR
-        (lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL
-         AND lease_token_hash ~ '^[0-9a-f]{64}
-    );
-
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
-    ON sandbox_broker_jobs (tenant_id, state, created_at);
-
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
-    ON sandbox_broker_jobs (state, created_at, job_id)
-    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
-
--- Supports bounded global admission checks over active jobs.
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_global_state_idx
-    ON sandbox_broker_jobs (state, created_at)
-    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
-
-
--- Round-robin tenant dispatch state. A tenant is selected by least-recently
--- served timestamp; scheduler rows are locked with SKIP LOCKED by claimers.
-CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
-    tenant_id TEXT PRIMARY KEY,
-    last_claimed_at TIMESTAMPTZ,
-    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
-);
-
-INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
-SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
-ON CONFLICT (tenant_id) DO NOTHING;
-
-         AND lease_expires_at IS NOT NULL AND lease_deadline_at IS NOT NULL
-         AND lease_deadline_at >= lease_expires_at)
-    )
-);
-
--- Add columns and constraints defensively if the initial table was created by
--- an earlier draft of this migration.
-ALTER TABLE sandbox_broker_jobs
-    ADD COLUMN IF NOT EXISTS lease_owner TEXT,
-    ADD COLUMN IF NOT EXISTS lease_token_hash CHAR(64),
-    ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS lease_deadline_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
-
--- Preserve compatibility with an earlier draft schema: existing leases get
--- no more than their already-promised expiry as their absolute deadline.
-UPDATE sandbox_broker_jobs
-SET lease_deadline_at = lease_expires_at
-WHERE lease_owner IS NOT NULL AND lease_deadline_at IS NULL;
-
-ALTER TABLE sandbox_broker_jobs
-    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_attempt_count_check;
-ALTER TABLE sandbox_broker_jobs
-    ADD CONSTRAINT sandbox_broker_jobs_attempt_count_check
-    CHECK (attempt_count >= 0);
-
-ALTER TABLE sandbox_broker_jobs
-    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_lease_shape_check;
-ALTER TABLE sandbox_broker_jobs
-    ADD CONSTRAINT sandbox_broker_jobs_lease_shape_check CHECK (
-        (lease_owner IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL)
+        (lease_owner IS NULL AND lease_token_hash IS NULL
+         AND lease_expires_at IS NULL AND lease_deadline_at IS NULL)
         OR
         (lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL
          AND lease_token_hash ~ '^[0-9a-f]{64}$'
-         AND lease_expires_at IS NOT NULL)
-    );
-
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
-    ON sandbox_broker_jobs (tenant_id, state, created_at);
-
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
-    ON sandbox_broker_jobs (state, created_at, job_id)
-    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
-
--- Supports bounded global admission checks over active jobs.
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_global_state_idx
-    ON sandbox_broker_jobs (state, created_at)
-    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
-
-
--- Round-robin tenant dispatch state. A tenant is selected by least-recently
--- served timestamp; scheduler rows are locked with SKIP LOCKED by claimers.
-CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
-    tenant_id TEXT PRIMARY KEY,
-    last_claimed_at TIMESTAMPTZ,
-    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
-);
-
-INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
-SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
-ON CONFLICT (tenant_id) DO NOTHING;
-
-         AND lease_expires_at IS NOT NULL AND lease_deadline_at IS NOT NULL
-         AND lease_deadline_at >= lease_expires_at)
-    );
-
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
-    ON sandbox_broker_jobs (tenant_id, state, created_at);
-
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
-    ON sandbox_broker_jobs (state, created_at, job_id)
-    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
-
--- Supports bounded global admission checks over active jobs.
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_global_state_idx
-    ON sandbox_broker_jobs (state, created_at)
-    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
-
-
--- Round-robin tenant dispatch state. A tenant is selected by least-recently
--- served timestamp; scheduler rows are locked with SKIP LOCKED by claimers.
-CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
-    tenant_id TEXT PRIMARY KEY,
-    last_claimed_at TIMESTAMPTZ,
-    total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
-);
-
-INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
-SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
-ON CONFLICT (tenant_id) DO NOTHING;
-
          AND lease_expires_at IS NOT NULL AND lease_deadline_at IS NOT NULL
          AND lease_deadline_at >= lease_expires_at)
     )
 );
 
--- Add columns and constraints defensively if the initial table was created by
--- an earlier draft of this migration.
+-- Defensive additions for databases created from an earlier draft of this
+-- migration. Existing leases receive no more than their current expiry as the
+-- absolute deadline, so this upgrade never silently extends a worker's lease.
 ALTER TABLE sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS lease_owner TEXT,
     ADD COLUMN IF NOT EXISTS lease_token_hash CHAR(64),
@@ -219,8 +65,6 @@ ALTER TABLE sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
 
--- Preserve compatibility with an earlier draft schema: existing leases get
--- no more than their already-promised expiry as their absolute deadline.
 UPDATE sandbox_broker_jobs
 SET lease_deadline_at = lease_expires_at
 WHERE lease_owner IS NOT NULL AND lease_deadline_at IS NULL;
@@ -235,11 +79,13 @@ ALTER TABLE sandbox_broker_jobs
     DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_lease_shape_check;
 ALTER TABLE sandbox_broker_jobs
     ADD CONSTRAINT sandbox_broker_jobs_lease_shape_check CHECK (
-        (lease_owner IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL)
+        (lease_owner IS NULL AND lease_token_hash IS NULL
+         AND lease_expires_at IS NULL AND lease_deadline_at IS NULL)
         OR
         (lease_owner IS NOT NULL AND lease_token_hash IS NOT NULL
          AND lease_token_hash ~ '^[0-9a-f]{64}$'
-         AND lease_expires_at IS NOT NULL)
+         AND lease_expires_at IS NOT NULL AND lease_deadline_at IS NOT NULL
+         AND lease_deadline_at >= lease_expires_at)
     );
 
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
@@ -249,14 +95,11 @@ CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
     ON sandbox_broker_jobs (state, created_at, job_id)
     WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
 
--- Supports bounded global admission checks over active jobs.
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_global_state_idx
     ON sandbox_broker_jobs (state, created_at)
     WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
 
-
--- Round-robin tenant dispatch state. A tenant is selected by least-recently
--- served timestamp; scheduler rows are locked with SKIP LOCKED by claimers.
+-- Fair tenant dispatch state: least-recently-served tenant is selected first.
 CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
     tenant_id TEXT PRIMARY KEY,
     last_claimed_at TIMESTAMPTZ,
