@@ -178,10 +178,16 @@ BEGIN
     END IF;
 END;
 $roles$;
--- Fail closed: these group roles are intentionally not usable for direct
--- table access. No trusted tenant-principal mapping or narrowly scoped
--- SECURITY DEFINER API exists yet. Do not grant membership to application
--- logins until that boundary and its tests are implemented.
+-- Normalize even pre-existing roles: none may be a login or privileged role.
+ALTER ROLE sandbox_broker_worker
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE sandbox_broker_supervisor
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE sandbox_broker_api_owner
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+-- Fail closed: worker/supervisor group roles have no direct table access.
+-- Only the narrow session_user-bound read procedure is currently exposed;
+-- do not grant application logins membership until the full API exists.
 REVOKE ALL PRIVILEGES ON sandbox_broker_jobs
     FROM sandbox_broker_worker, sandbox_broker_supervisor;
  
