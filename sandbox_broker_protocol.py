@@ -181,9 +181,24 @@ def transition_job(
         raise SandboxJobError("job record must be an object")
     if type(expected_revision) is not int or expected_revision < 0:
         raise SandboxJobError("expected_revision must be a non-negative integer")
-    if type(current.get("revision")) is not int or current["revision"] != expected_revision:
+    record_fields = REQUEST_FIELDS | {"request_fingerprint", "state", "revision"}
+    if set(current) != record_fields:
+        raise SandboxJobError("job record fields do not match the protocol schema")
+    if type(current.get("revision")) is not int or current["revision"] < 0:
+        raise SandboxJobError("job record revision is invalid")
+    if current["revision"] != expected_revision:
         raise SandboxJobError("stale job revision")
+    fingerprint = current.get("request_fingerprint")
+    if type(fingerprint) is not str or not HEX_256.fullmatch(fingerprint):
+        raise SandboxJobError("job record fingerprint is invalid")
+    immutable = {key: current[key] for key in sorted(REQUEST_FIELDS)}
+    if hashlib.sha256(_canonical_json(immutable)).hexdigest() != fingerprint:
+        raise SandboxJobError("job record fingerprint does not match its fields")
     state = current.get("state")
+    if type(state) is not str:
+        raise SandboxJobError("job record state is invalid")
+    if type(next_state) is not str:
+        raise SandboxJobError("next job state is invalid")
     if state in TERMINAL_STATES:
         raise SandboxJobError("terminal job state is immutable")
     if state not in ALLOWED_TRANSITIONS or next_state not in ALLOWED_TRANSITIONS[state]:
