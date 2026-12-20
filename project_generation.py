@@ -294,8 +294,11 @@ def _parse_technical_plan(content):
     if len(set(acceptance_criteria)) != len(acceptance_criteria):
         raise ValueError("Повторюваний критерій приймання у технічному плані Groq.")
 
-    has_structured_cases = "acceptance_test_cases" in data
-    raw_cases = data.get("acceptance_test_cases", [])
+    if "acceptance_test_cases" not in data:
+        raise ValueError(
+            "Технічний план Groq не містить обов'язкових acceptance_test_cases."
+        )
+    raw_cases = data["acceptance_test_cases"]
     if not isinstance(raw_cases, list) or len(raw_cases) > 10:
         raise ValueError("Некоректний розділ технічного плану Groq: acceptance_test_cases.")
     test_cases = []
@@ -346,7 +349,7 @@ def _parse_technical_plan(content):
             "expected_response": case["expected_response"].strip(),
             "negative_case": case["negative_case"].strip(),
         })
-    if has_structured_cases and seen_criteria != criteria:
+    if seen_criteria != criteria:
         raise ValueError("Не кожен критерій приймання має структурований тестовий сценарій.")
     normalized["acceptance_test_cases"] = test_cases
     serialized = json.dumps(normalized, ensure_ascii=False, indent=2)
