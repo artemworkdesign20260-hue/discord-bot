@@ -297,6 +297,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # Exhausted work remains active for explicit cleanup/reconciliation;
         # it is not falsely marked terminal while an orphan worker may exist.
         self.assertIsNone(await limited.claim_next(worker_id="worker-third"))
+        exhausted = await limited.list_exhausted_jobs(tenant_id="integration-tenant")
+        self.assertEqual(len(exhausted), 1)
+        self.assertEqual(exhausted[0]["record"]["job_id"], "integration-job-1")
+        self.assertEqual(exhausted[0]["attempt_count"], 1)
+        self.assertNotIn("lease_token", exhausted[0])
 
     async def test_unclaimed_queued_job_cancels_immediately_and_releases_quota(self):
         limited = PostgresBrokerStore(
