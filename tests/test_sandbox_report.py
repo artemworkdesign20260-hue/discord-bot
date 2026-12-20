@@ -36,6 +36,7 @@ class SandboxReportVerificationTests(unittest.TestCase):
             "project_digest": PROJECT_DIGEST,
             "criteria_digest": CRITERIA_DIGEST,
             "harness_version": "harness-1",
+            "harness_digest": "d" * 64,
             "broker_version": "broker-1",
             "resource_profile_version": "discord-small-v1",
             "status": "PASS",
@@ -50,6 +51,7 @@ class SandboxReportVerificationTests(unittest.TestCase):
             }],
             "resource_usage": {
                 "cpu_seconds": 2,
+                "process_count": 8,
                 "peak_memory_bytes": 64 * 1024 * 1024,
                 "disk_bytes": 1024 * 1024,
                 "stdout_stderr_bytes": 4096,
@@ -79,6 +81,9 @@ class SandboxReportVerificationTests(unittest.TestCase):
             expected_job_id=JOB_ID,
             expected_project_digest=PROJECT_DIGEST,
             expected_criteria_digest=CRITERIA_DIGEST,
+            expected_harness_version="harness-1",
+            expected_harness_digest="d" * 64,
+            expected_resource_profile_version="discord-small-v1",
             expected_criterion_ids=["AC-01"],
             now=NOW,
         )
@@ -197,6 +202,34 @@ class SandboxReportVerificationTests(unittest.TestCase):
         report["criteria"][0]["assertions"][0]["status"] = "FAIL"
         result = self.verify(self.signed(report))
         self.assertEqual(result["status"], "FAIL")
+
+
+
+    def test_harness_digest_mismatch_is_rejected(self):
+        report = self.valid_report()
+        report["harness_digest"] = "e" * 64
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
+
+    def test_process_limit_exceeded_is_rejected(self):
+        report = self.valid_report()
+        report["resource_usage"]["process_count"] = 65
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
+
+    def test_wall_clock_deadline_exceeded_is_rejected(self):
+        report = self.valid_report()
+        report["finished_at"] = "2026-12-20T12:01:00Z"
+        report["issued_at"] = "2026-12-20T12:01:05Z"
+        report["expires_at"] = "2026-12-20T12:05:00Z"
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
+
+    def test_resource_profile_version_mismatch_is_rejected(self):
+        report = self.valid_report()
+        report["resource_profile_version"] = "unknown-profile"
+        with self.assertRaises(SandboxReportError):
+            self.verify(self.signed(report))
 
 
 if __name__ == "__main__":
