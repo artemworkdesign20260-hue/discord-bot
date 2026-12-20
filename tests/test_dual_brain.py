@@ -216,5 +216,27 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    async def test_malformed_later_chunk_cannot_follow_earlier_approval(self):
+        calls = 0
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"content": '{"approved": true, "issues": []}'}
+            return {"content": "Approved, no issues found."}
+
+        source = "value = 1\\n" * 900
+        with self.assertRaisesRegex(ValueError, "текст поза"):
+            await review_generated_project(
+                client_task="Create a Discord bot.",
+                files={"main.py": source},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+        self.assertGreaterEqual(calls, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
