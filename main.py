@@ -3314,6 +3314,10 @@ def validate_generated_project(
     forbidden_secrets = {
         "GITHUB_TOKEN", "RENDER_API_KEY",
         "VERCEL_TOKEN", "GROX_DATABASE_URL",
+        # Provider credentials owned by the Grox control plane must never be
+        # referenced by generated projects. GROQ_API_KEY remains allowed for
+        # a separately supplied customer key.
+        "GEMINI_API_KEY", "GROX_BUILDER_GROQ_API_KEY",
     }
     secret_literal_patterns = (
         re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
