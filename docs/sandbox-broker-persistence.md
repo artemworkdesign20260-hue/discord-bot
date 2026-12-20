@@ -170,25 +170,34 @@ therefore there is currently no automated path that releases quota from
 
 ## PostgreSQL terminal-state guard
 
-The migration creates two NOLOGIN roles: `sandbox_broker_worker` and
-`sandbox_broker_supervisor`. Worker-role inserts are restricted to initial
-`QUEUED` jobs, and a database trigger rejects worker-role attempts to move a
-claimed job into any terminal state or alter an already pending cleanup
-outcome. The only terminal exception is cancelling a never-claimed queued job.
-The supervisor role is the only role permitted by the trigger to finalize
-`CLEANUP_PENDING`.
+The migration creates NOLOGIN roles for `sandbox_broker_worker`,
+`sandbox_broker_supervisor`, `sandbox_broker_api`, and the separate
+`sandbox_broker_api_owner` SECURITY DEFINER owner. Worker and supervisor
+group roles have no direct privileges on broker tables. The worker role can
+execute the tenant-scoped read procedure; it cannot execute the admission
+procedure. Only `sandbox_broker_api` can execute
+`sandbox_broker_accept_own_job`, which derives the tenant from
+`session_user`, validates the record shape and policy fields, applies
+idempotency and quota checks, and inserts the job.
 
-The migration grants the worker role table read/insert/update and the
-supervisor role read/update. Deployment administrators must explicitly grant
-the appropriate NOLOGIN role membership to separate service login roles. Service connections must
-explicitly `SET ROLE sandbox_broker_worker` or
-`SET ROLE sandbox_broker_supervisor` after connecting so the trigger sees
-the intended `current_user`; role membership alone does not change
-`current_user`. Do not give the worker service membership in the supervisor
-role. The current Python adapter does not yet include a supervisor finalization
-method or provider-resource persistence; this guard deliberately leaves
-pending jobs quarantined. Table owners and database superusers remain trusted
-administrators and can bypass normal role protections.
+The admission procedure assumes the trusted API service has already verified
+the signed request envelope before calling it. This SQL boundary does not
+itself verify Ed25519 signatures. Keep API login credentials exclusively in
+that trusted admission service; do not grant `sandbox_broker_api` to execution
+workers. Deployment must map each distinct database login principal to one
+immutable tenant ID through the protected principal table. Do not use a shared
+login for multiple tenants or a caller-controlled tenant GUC. Service
+connections must use the intended login identity; `SET ROLE` does not change
+`session_user`.
+
+The supervisor role is allowed by the trigger to finalize
+`CLEANUP_PENDING`, but no supervisor procedure or direct table privileges
+exist yet. The Python adapter still uses direct SQL for claim, heartbeat,
+cancellation, and transitions, so it is not compatible with these restricted
+roles. The current migration is a security design/test boundary, not a
+deployable end-to-end service configuration. Table owners and database
+superusers remain trusted administrators and can bypass normal role
+protections.
 
 
 The worker transition API also rejects a `PASS` candidate for now. The
