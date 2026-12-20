@@ -161,5 +161,20 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    def test_truncated_structure_map_preserves_early_and_late_symbols(self):
+        from dual_brain import _python_structure_context
+
+        source = "\n".join(
+            [f"def generated_helper_{index:03d}(): return {index}" for index in range(220)]
+        )
+        context = _python_structure_context(source, limit=1200)
+
+        self.assertLessEqual(len(context), 1200)
+        self.assertIn("generated_helper_000", context)
+        self.assertIn("generated_helper_219", context)
+        self.assertIn("середину структурної карти скорочено", context)
+
+
+
 if __name__ == "__main__":
     unittest.main()
