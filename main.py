@@ -5144,11 +5144,19 @@ def validate_generated_project(
             if candidate.name != "on_guild_join":
                 continue
             has_bot_event_decorator = any(
-                isinstance(decorator, ast.Call)
-                and isinstance(decorator.func, ast.Attribute)
-                and decorator.func.attr == "event"
-                and isinstance(decorator.func.value, ast.Name)
-                and decorator.func.value.id in bot_variable_names
+                (
+                    isinstance(decorator, ast.Attribute)
+                    and decorator.attr == "event"
+                    and isinstance(decorator.value, ast.Name)
+                    and decorator.value.id in bot_variable_names
+                )
+                or (
+                    isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Attribute)
+                    and decorator.func.attr == "event"
+                    and isinstance(decorator.func.value, ast.Name)
+                    and decorator.func.value.id in bot_variable_names
+                )
                 for decorator in candidate.decorator_list
             )
             if has_bot_event_decorator:
