@@ -800,7 +800,7 @@ async def verify_recovered_render_orders():
 
                 if result.endswith(" 1"):
                     order.status = "COMPLETED"
-                    await notify_order_progress(thread, completed_message(order))
+                    await send_order_completion(thread, order)
                     print(
                         f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
                         "after Render and Discord identity verification."
