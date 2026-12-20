@@ -30,6 +30,12 @@ resource based only on a user-supplied resource ID.
    malformed data, identity mismatch, stale/future observations, provider
    exceptions, or timeouts. Retry/reconcile later; do not release quota.
 
+Retry scheduling should use bounded exponential backoff with jitter. The pure
+`cleanup_retry_delay_seconds` helper supplies a deterministic delay calculation
+when the caller provides a jitter sample; it does not schedule work, persist
+attempt counts, or replace a durable supervisor lease. The scheduler must
+persist attempt state and use a trusted random source.
+
 A successful terminate API response is not proof of termination. An ABSENT
 result is valid only when the adapter's provider read is authoritative and
 scoped to the expected account. Cached or eventually consistent absence must
