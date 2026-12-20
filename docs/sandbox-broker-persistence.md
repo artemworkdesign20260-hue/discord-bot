@@ -8,7 +8,10 @@
   fingerprints, and legal state transitions.
 - `sandbox_broker_postgres.py` is an asyncpg-pool persistence adapter.
   It creates the job row, consumes its tenant-scoped nonce, and reserves the
-  tenant-scoped idempotency key in one PostgreSQL transaction.
+  tenant-scoped idempotency key in one PostgreSQL transaction. It enforces
+  a per-tenant active cap (default 3) and a global active cap (default 1000)
+  under a fixed-order global-then-tenant advisory lock. Identical retries are
+  resolved before quota checks and do not consume additional slots.
 - `sandbox_broker_service.py` composes signature verification and durable
   acceptance. It requires an authenticated tenant identity from the caller,
   checks that the signing key is registered to that tenant and that the signed
@@ -92,7 +95,7 @@ persistence.
 - provision a separate broker service and dedicated PostgreSQL database;
 - provision and rotate signing keys through a secret manager;
 - atomically enforce tenant authorization at the authenticated API boundary;
-- add a global bounded queue, worker scheduling/fairness, lease renewal
+- add fair tenant scheduling/weighted worker selection, lease renewal
   supervision, cancellation deadlines/escalation, and a crash-recovery policy
   for jobs whose external side effects may have completed before a worker died;
   current leases provide fencing and reclaim, not exactly-once execution;
