@@ -1,5 +1,4 @@
 import copy
-import hashlib
 import json
 import unittest
 from datetime import datetime, timezone
@@ -12,7 +11,7 @@ from sandbox_broker_postgres import (
     BrokerRevisionConflict,
     PostgresBrokerStore,
 )
-from sandbox_broker_protocol import _canonical_json, validate_job_request
+from sandbox_broker_protocol import validate_job_request
 
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
