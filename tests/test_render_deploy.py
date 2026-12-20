@@ -79,6 +79,52 @@ class RenderPayloadTests(unittest.TestCase):
         database_env = next(item for item in payload["envVars"] if item["key"] == "DATABASE_URL")
         self.assertEqual(database_env["value"], "postgresql://user:password@example/db")
 
+    def test_accepts_valid_generated_git_branch_names(self):
+        from render_deploy import is_valid_git_branch
+        for branch in (
+            "main",
+            "generated-projects/order_1036_5f93a8",
+            "feature/add-health-check",
+            "audit/strict-git-branch-validation",
+        ):
+            with self.subTest(branch=branch):
+                self.assertTrue(is_valid_git_branch(branch))
+
+    def test_rejects_malformed_git_branch_names(self):
+        from render_deploy import is_valid_git_branch
+        for branch in (
+            "",
+            "@",
+            "-option",
+            "/leading-slash",
+            "trailing-slash/",
+            "trailing-dot.",
+            "double//slash",
+            "double..dot",
+            "reflog@{1}",
+            "space in name",
+            "tab\\tname",
+            "line\\nname",
+            "wild*card",
+            "question?mark",
+            "colon:name",
+            "back\\\\slash",
+            ".hidden",
+            "nested/.hidden",
+            "name.lock",
+            "nested/name.LOCK",
+        ):
+            with self.subTest(branch=branch):
+                self.assertFalse(is_valid_git_branch(branch))
+
+    def test_render_payload_rejects_malformed_git_branch(self):
+        for branch in ("bad branch", "refs/heads/../main", "release.lock"):
+            with self.subTest(branch=branch):
+                args = self.valid_args()
+                args["branch"] = branch
+                with self.assertRaises(ValueError):
+                    build_render_service_payload(**args)
+
     def test_builds_expected_python_web_service_payload(self):
         payload = build_render_service_payload(**self.valid_args())
         self.assertEqual(payload["type"], "web_service")
