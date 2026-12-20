@@ -157,13 +157,16 @@ Broker приймає тільки:
 
 Broker повертає JSON зі строгою схемою:
 - schema_version;
-- job_id;
-- project_digest;
-- harness_version;
+- report_id та job_id;
+- project_digest, criteria_digest і harness_version;
+- broker_version та resource_profile_version;
 - status: PASS | FAIL | CANNOT_VERIFY | INFRA_ERROR | TIMEOUT;
-- criteria: масив criterion_id, status, assertion IDs, короткий safe summary;
-- resource usage summary;
-- started_at / finished_at.
+- criteria: масив criterion_id, status та assertions; кожен assertion має стабільний assertion_id, PASS/FAIL, короткий safe summary очікуваного й фактичного результату;
+- resource usage summary та підтвердження cleanup VM;
+- started_at / finished_at у UTC RFC 3339;
+- key_id і broker_signature для канонічного payload звіту.
+
+Broker підписує канонічне представлення звіту окремим ключем сервісу. Grox перевіряє підпис за заздалегідь довіреним ключем, digest, report/job IDs, версії протоколу, очікуваний набір criterion IDs та стан job через автентифікований broker API. Підпис або статус, наданий guest-кодом, ніколи не є доказом. Невідомий key_id, неправильний підпис, повторно використаний/застарілий report або невідповідність стану job означають CANNOT_VERIFY.
 
 Правила:
 - Невідомий job ID, digest mismatch, missing criterion або malformed JSON => CANNOT_VERIFY.
@@ -353,6 +356,9 @@ Fake Discord adapter має надавати тільки необхідні т�
 34. Неможливість підтвердити VM cleanup виключає PASS.
 35. MANUAL_REQUIRED залишає проєкт у PENDING_MANUAL, а не PASS.
 36. Ручне підтвердження створюється окремим авторизованим актором і не може бути підроблене guest/broker runtime report.
+37. Неправильний або невідомий broker signing key/signature не може дати PASS.
+38. Повторно використаний або застарілий report не може бути прийнятий для іншого job чи іншого project digest.
+39. Відсутність підтвердженого VM cleanup виключає PASS, навіть якщо всі assertions успішні.
 
 
 ### Уточнення до перевірки шляху розпакування
