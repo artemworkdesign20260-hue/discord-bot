@@ -2436,7 +2436,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             # Even a valid owner cannot extend beyond the fixed 10-minute cap.
             await connection.execute(
                 "UPDATE public.sandbox_broker_jobs "
-                "SET cleanup_lease_deadline_at = now() + interval '5 seconds' "
+                "SET cleanup_lease_expires_at = now() + interval '4 seconds', "
+                "cleanup_lease_deadline_at = now() + interval '5 seconds' "
                 "WHERE job_id = $1",
                 "integration-heartbeat-job",
             )
