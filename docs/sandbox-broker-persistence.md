@@ -19,9 +19,10 @@
   supports heartbeats, and fences stale workers from state transitions.
   A configurable retry ceiling (default 3, bounded 1–10) prevents exhausted
   jobs from being claimed again, allowing later jobs to progress. Exhausted
-  jobs remain active and visible for explicit cleanup/reconciliation; the
-  broker does not falsely mark them terminal while an orphan worker or VM may
-  still exist. Their tenant quota remains occupied until reconciled.
+  jobs remain active and visible through a tenant-scoped operator listing for
+  explicit cleanup/reconciliation; the broker does not falsely mark them
+  terminal while an orphan worker or VM may still exist. Their tenant quota
+  remains occupied until reconciled.
   Expired active jobs retain their state and are offered for stage-specific
   idempotent recovery; the adapter never silently rewinds them.
 - Cancellation is a durable request. An unclaimed `QUEUED` job is moved
