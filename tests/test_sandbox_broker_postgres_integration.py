@@ -12,6 +12,7 @@ from pathlib import Path
 
 from sandbox_broker_postgres import (
     BrokerIdempotencyConflict,
+    BrokerJobNotFound,
     BrokerReplayError,
     BrokerRevisionConflict,
     PostgresBrokerStore,
@@ -144,12 +145,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tenant_scoping_and_database_record_constraint(self):
         await self.store.accept_request(validated_request())
-        with self.assertRaises(Exception):
+        with self.assertRaises(BrokerJobNotFound):
             await self.store.get_job(
                 tenant_id="different-tenant", job_id="integration-job-1"
             )
+        import asyncpg
+
         async with self.pool.acquire() as connection:
-            with self.assertRaises(Exception):
+            with self.assertRaises(asyncpg.CheckViolationError):
                 await connection.execute(
                     """
                     UPDATE sandbox_broker_jobs
