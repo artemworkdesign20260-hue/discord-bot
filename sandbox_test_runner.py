@@ -36,6 +36,29 @@ class TestDSLExecutionError(ValueError):
     """Raised for a structurally valid DSL with an impossible execution flow."""
 
 
+_REQUIRED_ADAPTER_METHODS = (
+    "reset_case",
+    "create_guild",
+    "create_member",
+    "create_interaction",
+    "invoke_command",
+    "response_contains",
+    "effect_count",
+    "effect_target",
+    "no_effect",
+    "error_class",
+)
+
+
+def _validate_adapter(adapter: Any) -> None:
+    """Reject incomplete adapters before parsing can lead to any side effects."""
+    if adapter is None or any(
+        not callable(getattr(adapter, method, None))
+        for method in _REQUIRED_ADAPTER_METHODS
+    ):
+        raise TestDSLExecutionError("adapter does not implement the complete trusted interface")
+
+
 def _preflight_case(case: dict[str, Any]) -> None:
     """Check all references and ordering before allowing adapter side effects."""
     guilds: set[str] = set()
@@ -110,8 +133,7 @@ def run_test_dsl(
     FAIL. The adapter must be hosted inside the disposable sandbox VM; this
     function is not itself a security boundary or VM launcher.
     """
-    if adapter is None:
-        raise TestDSLExecutionError("a sandbox fake-Discord adapter is required")
+    _validate_adapter(adapter)
     plan = validate_test_dsl(raw, expected_criterion_ids=expected_criterion_ids)
     for case in plan["cases"]:
         _preflight_case(case)
