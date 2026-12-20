@@ -1209,5 +1209,40 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("Slash-команда /todo" in error for error in errors))
 
+    def test_rejects_locally_imported_not_implemented_exception(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='local')\n"
+            "async def local(interaction):\n"
+            "    from builtins import NotImplementedError as NotReady\n"
+            "    raise NotReady('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /local" in error for error in errors))
+
+    def test_rejects_locally_aliased_not_implemented_exception(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='local')\n"
+            "async def local(interaction):\n"
+            "    NotReady = NotImplementedError\n"
+            "    raise NotReady('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /local" in error for error in errors))
+
+    def test_ignores_nested_helper_local_not_implemented_import(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='safe')\n"
+            "async def safe(interaction):\n"
+            "    def helper():\n"
+            "        from builtins import NotImplementedError as NotReady\n"
+            "        raise NotReady('not called')\n"
+            "    await interaction.response.send_message('ok')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Slash-команда /safe" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
