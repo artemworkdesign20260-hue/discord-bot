@@ -1164,6 +1164,50 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         json.dumps(forged),
                     )
                 self.assertEqual(getattr(denied.exception, "sqlstate", None), "42501")
+
+                missing_field = dict(record)
+                missing_field.pop("harness_version")
+                with self.assertRaises(Exception) as malformed:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(missing_field),
+                    )
+                self.assertEqual(getattr(malformed.exception, "sqlstate", None), "22023")
+
+                wrong_type = dict(record)
+                wrong_type["bundle_size_bytes"] = "1024"
+                with self.assertRaises(Exception) as wrong_typed:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(wrong_type),
+                    )
+                self.assertEqual(getattr(wrong_typed.exception, "sqlstate", None), "22023")
+
+                for index in (2, 3):
+                    extra = create_job_record(validated_request(
+                        job_id=f"tenant-a-api-job-{index}",
+                        tenant_id="tenant-a",
+                        idempotency_key=f"tenant-a-api-idem-{index}",
+                        request_nonce=f"tenant-a-api-nonce-{index}",
+                    ))
+                    accepted = await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(extra),
+                    )
+                    self.assertTrue(accepted["created"])
+
+                over_quota = create_job_record(validated_request(
+                    job_id="tenant-a-api-job-over",
+                    tenant_id="tenant-a",
+                    idempotency_key="tenant-a-api-idem-over",
+                    request_nonce="tenant-a-api-nonce-over",
+                ))
+                with self.assertRaises(Exception) as quota:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(over_quota),
+                    )
+                self.assertEqual(getattr(quota.exception, "sqlstate", None), "54000")
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
