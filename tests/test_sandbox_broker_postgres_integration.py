@@ -1210,6 +1210,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         json.dumps(over_quota),
                     )
                 self.assertEqual(getattr(quota.exception, "sqlstate", None), "54000")
+                retry_when_full = await connection.fetchrow(
+                    "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                    json.dumps(record),
+                )
+                self.assertFalse(retry_when_full["created"])
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
