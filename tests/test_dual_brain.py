@@ -79,7 +79,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("кожним критерієм приймання", prompts[0])
         self.assertIn("перевірки дозволів", prompts[0])
         self.assertIn("фактичну дію", prompts[0])
-        self.assertIn("не вважай саму назву slash-команди", prompts[0])
+        self.assertIn("Не вважай саму назву slash-команди", prompts[0])
         self.assertIn("критерій, символ/команду й причину", prompts[0])
         self.assertIn("/ban checks permissions and bans the target", prompts[0])
 
