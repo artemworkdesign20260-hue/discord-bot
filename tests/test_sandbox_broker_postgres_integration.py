@@ -1011,6 +1011,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'UPDATE') AS can_update,
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'DELETE') AS can_delete,
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'INSERT') AS can_insert_scheduler,
+                        has_schema_privilege('sandbox_broker_api_owner', 'public', 'CREATE') AS can_create_in_public,
                         (SELECT NOT rolcanlogin FROM pg_roles WHERE rolname = 'sandbox_broker_api_owner') AS is_no_login
                 """)
                 if isinstance(own, str):
@@ -1031,6 +1032,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "can_update": False,
                         "can_delete": False,
                         "can_insert_scheduler": True,
+                        "can_create_in_public": False,
                         "is_no_login": True,
                     },
                 )
