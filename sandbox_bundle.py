@@ -94,6 +94,22 @@ def _validate_extra_fields(extra: bytes) -> None:
         offset += field_size
 
 
+def _validate_local_extra_fields(bundle: bytes, info: zipfile.ZipInfo) -> None:
+    """Inspect local-header extras as well as central-directory extras."""
+    offset = info.header_offset
+    if offset < 0 or offset + 30 > len(bundle):
+        raise ValueError("ZIP bundle contains an invalid local file header.")
+    signature = struct.unpack_from("<I", bundle, offset)[0]
+    if signature != 0x04034B50:
+        raise ValueError("ZIP bundle contains an invalid local file header.")
+    filename_length, extra_length = struct.unpack_from("<HH", bundle, offset + 26)
+    extra_start = offset + 30 + filename_length
+    extra_end = extra_start + extra_length
+    if extra_end > len(bundle):
+        raise ValueError("ZIP bundle contains a truncated local extra field.")
+    _validate_extra_fields(bundle[extra_start:extra_end])
+
+
 def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
     """Validate ZIP metadata with strict limits; never extract or execute files."""
     if not isinstance(bundle, bytes) or not bundle:
@@ -127,6 +143,7 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
 
         for info in infos:
             _validate_extra_fields(info.extra)
+            _validate_local_extra_fields(bundle, info)
             if info.flag_bits & 0x1:
                 raise ValueError("Encrypted ZIP entries are not supported.")
             if info.compress_type not in _ALLOWED_COMPRESSION:
