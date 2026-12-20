@@ -125,6 +125,15 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NUL"):
             validate_zip_bundle(bundle)
 
+    def test_rejects_ambiguous_unicode_path_extra_field(self):
+        info = zipfile.ZipInfo("safe.py")
+        # Info-ZIP Unicode Path (0x7075) can make other extractors interpret
+        # a different filename than Python's zipfile implementation.
+        info.extra = struct.pack("<HH", 0x7075, 5) + b"\\x01\\x00\\x00\\x00\\x00"
+        bundle = make_zip([("ignored", info)])
+        with self.assertRaisesRegex(ValueError, "Unicode Path extra fields"):
+            validate_zip_bundle(bundle)
+
     def test_rejects_backslash_and_control_character_paths(self):
         for name in ("..\\evil.py", "src\\evil.py", "bad\x01name.py", "bad\u0085name.py", "bad\u009fname.py"):
             with self.subTest(name=repr(name)):
