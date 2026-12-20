@@ -151,7 +151,8 @@ class SandboxBundleMetadataTests(unittest.TestCase):
     def test_rejects_reserved_and_nonportable_names(self):
         for name in (
             "CON.txt", "folder/NUL", "trailing./file.py",
-            "name:stream", "folder/CON .txt",
+            "name:stream", "folder/CON .txt", "COM¹.txt", "COM²",
+            "COM³.log", "LPT¹", "LPT².txt", "LPT³",
         ):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError):
