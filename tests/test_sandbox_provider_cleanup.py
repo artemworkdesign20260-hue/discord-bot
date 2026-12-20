@@ -6,6 +6,7 @@ from sandbox_provider_cleanup import (
     CleanupStatus,
     ProviderObservation,
     ProviderResource,
+    cleanup_retry_delay_seconds,
     request_and_verify_cleanup,
 )
 
@@ -51,6 +52,55 @@ def observation(status, **overrides):
     }
     fields.update(overrides)
     return ProviderObservation(**fields)
+
+
+
+class CleanupRetryPolicyTests(unittest.TestCase):
+    def test_exponential_backoff_grows_until_cap(self):
+        delays = [
+            cleanup_retry_delay_seconds(attempt, jitter_ratio=0)
+            for attempt in range(1, 10)
+        ]
+        self.assertEqual(delays[:5], [5, 10, 20, 40, 80])
+        self.assertEqual(delays[-1], 900)
+
+    def test_jitter_bounds_are_deterministic(self):
+        low = cleanup_retry_delay_seconds(
+            3, base_delay_seconds=10, max_delay_seconds=100,
+            jitter_ratio=0.2, jitter_sample=0,
+        )
+        high = cleanup_retry_delay_seconds(
+            3, base_delay_seconds=10, max_delay_seconds=100,
+            jitter_ratio=0.2, jitter_sample=1,
+        )
+        self.assertEqual(low, 32)
+        self.assertEqual(high, 48)
+
+    def test_jitter_never_exceeds_maximum_delay(self):
+        delay = cleanup_retry_delay_seconds(
+            20, max_delay_seconds=60, jitter_ratio=0.5, jitter_sample=1,
+        )
+        self.assertEqual(delay, 60)
+
+    def test_invalid_retry_policy_values_are_rejected(self):
+        invalid = [
+            (0, {}),
+            (True, {}),
+            (1, {"base_delay_seconds": 0}),
+            (1, {"base_delay_seconds": True}),
+            (1, {"max_delay_seconds": 4}),
+            (1, {"max_delay_seconds": 86401}),
+            (1, {"jitter_ratio": -0.1}),
+            (1, {"jitter_ratio": 0.6}),
+            (1, {"jitter_ratio": True}),
+            (1, {"jitter_sample": -0.1}),
+            (1, {"jitter_sample": 1.1}),
+            (1, {"jitter_sample": False}),
+        ]
+        for attempt, options in invalid:
+            with self.subTest(attempt=attempt, options=options):
+                with self.assertRaises(ValueError):
+                    cleanup_retry_delay_seconds(attempt, **options)
 
 
 class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
