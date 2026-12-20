@@ -992,7 +992,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     WHERE oid IN (
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
                         'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
-                        'public.sandbox_broker_claim_next(text,text,integer,integer,integer)'::regprocedure
+                        'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure
                     )
                     ORDER BY proname
                 """)
@@ -1013,14 +1013,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 worker_can_claim = await connection.fetchval("""
                     SELECT has_function_privilege(
                         'sandbox_broker_worker',
-                        'public.sandbox_broker_claim_next(text,text,integer,integer,integer)',
+                        'public.sandbox_broker_claim_next(text,text,integer)',
                         'EXECUTE'
                     )
                 """)
                 api_can_claim = await connection.fetchval("""
                     SELECT has_function_privilege(
                         'sandbox_broker_api',
-                        'public.sandbox_broker_claim_next(text,text,integer,integer,integer)',
+                        'public.sandbox_broker_claim_next(text,text,integer)',
                         'EXECUTE'
                     )
                 """)
@@ -1065,7 +1065,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     WHERE p.oid IN (
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
                         'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
-                        'public.sandbox_broker_claim_next(text,text,integer,integer,integer)'::regprocedure
+                        'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure
                     )
                       AND privilege.grantee = 0
                       AND privilege.privilege_type = 'EXECUTE'
@@ -1186,7 +1186,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """)
                 self.assertFalse(can_read_jobs)
                 claimed = await connection.fetchval(
-                    "SELECT public.sandbox_broker_claim_next($1, $2, 60, 3, 3600)",
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
                     "worker-claim-1", "d" * 64,
                 )
                 if isinstance(claimed, str):
@@ -1199,6 +1199,37 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("lease_token_hash", claimed)
                 self.assertIsNotNone(claimed["lease_expires_at"])
                 self.assertIsNotNone(claimed["lease_deadline_at"])
+                for attempt in (2, 3):
+                    await connection.execute("RESET SESSION AUTHORIZATION")
+                    await connection.execute("""
+                        UPDATE sandbox_broker_jobs
+                        SET lease_expires_at = now() - interval '1 second'
+                        WHERE job_id = 'claim-api-job'
+                    """)
+                    await connection.execute(
+                        "SET SESSION AUTHORIZATION sandbox_test_worker_claim"
+                    )
+                    claimed = await connection.fetchval(
+                        "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                        "worker-claim-1", "d" * 64,
+                    )
+                    if isinstance(claimed, str):
+                        claimed = json.loads(claimed)
+                    self.assertEqual(claimed["attempt_count"], attempt)
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE sandbox_broker_jobs
+                    SET lease_expires_at = now() - interval '1 second'
+                    WHERE job_id = 'claim-api-job'
+                """)
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_worker_claim"
+                )
+                exhausted = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-claim-1", "e" * 64,
+                )
+                self.assertIsNone(exhausted)
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
             self.assertEqual(await connection.fetchval("SELECT session_user"), original_session_user)
