@@ -45,8 +45,8 @@ def make_zip_with_invalid_utf8_filename():
     central_name_start = central_header + 46
     bundle[local_name_start] = 0xFF
     bundle[central_name_start] = 0xFF
-    bundle[local_header + 6] |= 0x08
-    bundle[central_header + 8] |= 0x08
+    bundle[local_header + 6] |= 0x800
+    bundle[central_header + 8] |= 0x800
     return bytes(bundle)
 
 
