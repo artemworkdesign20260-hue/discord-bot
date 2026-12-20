@@ -1005,7 +1005,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
                         'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
                         'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure,
-                        'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure
+                        'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure
                     )
                     ORDER BY proname
                 """)
@@ -1034,6 +1035,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     SELECT has_function_privilege(
                         'sandbox_broker_api',
                         'public.sandbox_broker_claim_next(text,text,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                worker_can_transition = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_transition = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)',
                         'EXECUTE'
                     )
                 """)
@@ -1079,7 +1094,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
                         'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
                         'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure,
-                        'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure
+                        'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure
                     )
                       AND privilege.grantee = 0
                       AND privilege.privilege_type = 'EXECUTE'
@@ -1110,12 +1126,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(can_read_table)
                 self.assertFalse(can_read_principal_map)
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
-                self.assertEqual(len(secured_functions), 4)
+                self.assertEqual(len(secured_functions), 5)
                 self.assertEqual(public_execute_grants, 0)
                 self.assertFalse(worker_can_admit)
                 self.assertTrue(api_can_admit)
                 self.assertTrue(worker_can_claim)
                 self.assertFalse(api_can_claim)
+                self.assertTrue(worker_can_transition)
+                self.assertFalse(api_can_transition)
                 self.assertFalse(api_role_direct_table_access)
                 self.assertTrue(api_role_schema_usage)
                 self.assertEqual(privileged_broker_roles, 0)
