@@ -204,8 +204,6 @@ GRANT SELECT, INSERT ON sandbox_broker_jobs
     TO sandbox_broker_api_owner;
 GRANT SELECT ON sandbox_broker_tenant_principals
     TO sandbox_broker_api_owner;
-GRANT INSERT ON sandbox_broker_tenant_scheduler
-    TO sandbox_broker_api_owner;
 
 -- Minimal tenant-scoped read API. session_user is the authenticated login
 -- principal; unlike a caller-provided tenant_id or custom GUC, an ordinary
@@ -510,6 +508,8 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
     last_claimed_at TIMESTAMPTZ,
     total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
 );
+GRANT INSERT ON sandbox_broker_tenant_scheduler
+    TO sandbox_broker_api_owner;
 REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
     FROM sandbox_broker_worker, sandbox_broker_supervisor;
 
