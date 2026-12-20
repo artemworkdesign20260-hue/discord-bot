@@ -83,14 +83,39 @@ class PostgresBrokerSupervisorClient:
             raise TypeError("an asyncpg-compatible pool is required")
         self._pool = pool
 
-    async def list_cleanup_pending(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    async def list_cleanup_pending(
+        self,
+        *,
+        limit: int = 50,
+        after_updated_at: str | None = None,
+        after_job_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be an integer between 1 and 100")
+        if (after_updated_at is None) != (after_job_id is None):
+            raise ValueError("both cursor fields must be supplied together")
+        cursor_timestamp = None
+        if after_updated_at is not None:
+            if type(after_updated_at) is not str:
+                raise ValueError("after_updated_at must be a timezone-aware ISO timestamp")
+            if type(after_job_id) is not str or not _SAFE_ID.fullmatch(after_job_id):
+                raise ValueError("after_job_id must be a safe bounded identifier")
+            try:
+                cursor_timestamp = datetime.fromisoformat(
+                    after_updated_at[:-1] + "+00:00"
+                    if after_updated_at.endswith("Z") else after_updated_at
+                )
+            except ValueError:
+                raise ValueError("after_updated_at must be a timezone-aware ISO timestamp") from None
+            if cursor_timestamp.tzinfo is None or cursor_timestamp.utcoffset() is None:
+                raise ValueError("after_updated_at must include a timezone")
         try:
             async with self._pool.acquire() as connection:
                 raw = await connection.fetchval(
-                    "SELECT public.sandbox_broker_list_cleanup_pending($1)",
+                    "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
                     limit,
+                    cursor_timestamp,
+                    after_job_id,
                 )
         except Exception as exc:
             if getattr(exc, "sqlstate", None) == "42501":
