@@ -174,6 +174,7 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             "cleanup_attempt_count": 1,
             "cleanup_revision": 1,
             "cleanup_lease_expires_at": "2026-12-20T12:01:00+00:00",
+            "cleanup_lease_deadline_at": "2026-12-20T12:10:00+00:00",
         }
         connection = FakeConnection(response)
         client = PostgresBrokerSupervisorClient(FakePool(connection))
@@ -260,6 +261,75 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
                 )
                 with self.assertRaises(BrokerSupervisorError):
                     await client.claim_next_cleanup(supervisor_id="supervisor-a")
+
+
+    async def test_heartbeat_sends_only_token_hash_and_returns_boolean(self):
+        connection = FakeConnection(True)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        result = await client.heartbeat_cleanup(
+            job_id="cleanup-job-1",
+            supervisor_id="supervisor-a",
+            lease_token="one-time-supervisor-token-value-123456",
+            cleanup_revision=4,
+            lease_seconds=120,
+        )
+        self.assertTrue(result)
+        query, args = connection.calls[0]
+        self.assertEqual(
+            query,
+            "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+        )
+        self.assertEqual(args[0], "cleanup-job-1")
+        self.assertEqual(args[1], "supervisor-a")
+        self.assertEqual(
+            args[2],
+            hashlib.sha256(b"one-time-supervisor-token-value-123456").hexdigest(),
+        )
+        self.assertNotEqual(args[2], "one-time-supervisor-token-value-123456")
+        self.assertEqual(args[3:], (4, 120))
+
+    async def test_heartbeat_rejects_stale_lease_and_non_boolean_response(self):
+        client = PostgresBrokerSupervisorClient(FakePool(FakeConnection(False)))
+        self.assertFalse(await client.heartbeat_cleanup(
+            job_id="cleanup-job-1", supervisor_id="supervisor-a",
+            lease_token="one-time-supervisor-token-value-123456",
+            cleanup_revision=4,
+        ))
+        bad = PostgresBrokerSupervisorClient(FakePool(FakeConnection("true")))
+        with self.assertRaises(BrokerSupervisorError):
+            await bad.heartbeat_cleanup(
+                job_id="cleanup-job-1", supervisor_id="supervisor-a",
+                lease_token="one-time-supervisor-token-value-123456",
+                cleanup_revision=4,
+            )
+
+    async def test_heartbeat_rejects_invalid_arguments_before_database_call(self):
+        connection = FakeConnection(True)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        valid = {
+            "job_id": "cleanup-job-1",
+            "supervisor_id": "supervisor-a",
+            "lease_token": "one-time-supervisor-token-value-123456",
+            "cleanup_revision": 4,
+            "lease_seconds": 60,
+        }
+        for override in (
+            {"job_id": "../other"},
+            {"supervisor_id": "bad supervisor"},
+            {"lease_token": "short"},
+            {"cleanup_revision": True},
+            {"cleanup_revision": 0},
+            {"lease_seconds": 9},
+            {"lease_seconds": 301},
+            {"lease_seconds": True},
+        ):
+            args = dict(valid)
+            args.update(override)
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    await client.heartbeat_cleanup(**args)
+        self.assertEqual(connection.calls, [])
+
 
 
     async def test_schedule_retry_sends_only_token_hash_and_returns_database_result(self):
