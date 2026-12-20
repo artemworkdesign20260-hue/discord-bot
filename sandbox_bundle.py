@@ -102,6 +102,12 @@ def _validate_local_extra_fields(bundle: bytes, info: zipfile.ZipInfo) -> None:
     signature = struct.unpack_from("<I", bundle, offset)[0]
     if signature != 0x04034B50:
         raise ValueError("ZIP bundle contains an invalid local file header.")
+    local_flags, local_compression = struct.unpack_from("<HH", bundle, offset + 6)
+    if local_flags != info.flag_bits:
+        raise ValueError("ZIP local and central directory flags do not match.")
+    if local_compression != info.compress_type:
+        raise ValueError("ZIP local and central directory compression methods do not match.")
+
     filename_length, extra_length = struct.unpack_from("<HH", bundle, offset + 26)
     filename_start = offset + 30
     filename_end = filename_start + filename_length
