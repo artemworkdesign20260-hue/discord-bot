@@ -331,7 +331,7 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         "criterion_id — унікальний стабільний ID; criterion має дослівно відповідати "
         "одному acceptance_criteria; testability — AUTOMATED, MANUAL_REQUIRED або "
         "NOT_TESTABLE. Не заявляй, що тест виконано: це лише специфікація майбутньої "
-        "перевірки. Без Markdown і без коду.\\n\\n"
+        "перевірки. Без Markdown і без коду.\n\n"
         f"BOT2: {bool(bot2)}\nТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
         f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}"
     )
