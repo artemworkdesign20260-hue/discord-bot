@@ -872,5 +872,29 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((stored["state"], stored["revision"]), ("QUEUED", 0))
 
 
+    async def test_database_rejects_worker_mutating_tenant_identity(self):
+        await self.store.accept_request(validated_request())
+        import asyncpg
+
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute("SET LOCAL ROLE sandbox_broker_worker")
+                with self.assertRaises(asyncpg.PostgresError):
+                    async with connection.transaction():
+                        await connection.execute(
+                            """
+                            UPDATE sandbox_broker_jobs
+                            SET tenant_id = 'attacker-tenant',
+                                record = jsonb_set(record, '{tenant_id}', '"attacker-tenant"')
+                            WHERE job_id = $1
+                            """,
+                            "integration-job-1",
+                        )
+        stored = await self.store.get_job(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        )
+        self.assertEqual(stored["tenant_id"], "integration-tenant")
+
+
 if __name__ == "__main__":
     unittest.main()
