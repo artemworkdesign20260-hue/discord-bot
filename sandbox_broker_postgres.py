@@ -1,0 +1,187 @@
+"""PostgreSQL persistence adapter for sandbox broker jobs.
+
+The adapter requires the migration in migrations/ to be applied explicitly.
+It is not wired into the live Grox request path and does not apply migrations.
+Nonce consumption and job creation share one database transaction.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Mapping
+
+from sandbox_broker_protocol import (
+    REQUEST_FIELDS,
+    SandboxJobError,
+    create_job_record,
+    transition_job,
+)
+
+
+class BrokerPersistenceError(RuntimeError):
+    """Base error for durable broker persistence."""
+
+
+class BrokerIdempotencyConflict(BrokerPersistenceError):
+    """An idempotency key was reused for a different request."""
+
+
+class BrokerReplayError(BrokerPersistenceError):
+    """A request nonce or job identity was already consumed."""
+
+
+class BrokerJobNotFound(BrokerPersistenceError):
+    """No job belonging to the requested tenant exists."""
+
+
+class BrokerRevisionConflict(BrokerPersistenceError):
+    """A concurrent state update won the revision compare-and-swap."""
+
+
+def _validated_record(validated_request: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        return create_job_record(dict(validated_request))
+    except (SandboxJobError, TypeError, ValueError) as exc:
+        raise BrokerPersistenceError("validated broker request is malformed") from exc
+
+
+def _record_from_row(row: Any) -> dict[str, Any]:
+    if row is None:
+        raise BrokerJobNotFound("broker job does not exist")
+    record = row["record"]
+    if isinstance(record, str):
+        try:
+            record = json.loads(record)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise BrokerPersistenceError("persisted broker record is malformed") from exc
+    if type(record) is not dict:
+        raise BrokerPersistenceError("persisted broker record is malformed")
+    return record
+
+
+class PostgresBrokerStore:
+    """Small asyncpg-pool adapter; caller owns pool lifecycle and migrations."""
+
+    def __init__(self, pool: Any):
+        if pool is None or not callable(getattr(pool, "acquire", None)):
+            raise TypeError("an asyncpg-compatible pool is required")
+        self._pool = pool
+
+    async def accept_request(
+        self, validated_request: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        """Atomically consume nonce and create job; same idempotent request replays safely.
+
+        Returns (record, created). A retry with the same tenant/idempotency key
+        and identical fingerprint returns the original job. Reuse with a
+        different fingerprint is rejected. A nonce used by another job is
+        rejected by the database's unique constraint.
+        """
+        record = _validated_record(validated_request)
+        tenant_id = record["tenant_id"]
+        idempotency_key = record["idempotency_key"]
+        try:
+            async with self._pool.acquire() as connection:
+                async with connection.transaction():
+                    inserted = await connection.fetchrow(
+                        """
+                        INSERT INTO sandbox_broker_jobs (
+                            job_id, tenant_id, idempotency_key, request_nonce,
+                            request_fingerprint, state, revision, record
+                        ) VALUES ($1, $2, $3, $4, $5, 'QUEUED', 0, $6::jsonb)
+                        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+                        RETURNING record
+                        """,
+                        record["job_id"], tenant_id, idempotency_key,
+                        record["request_nonce"], record["request_fingerprint"],
+                        json.dumps(record, sort_keys=True, separators=(",", ":")),
+                    )
+                    if inserted is not None:
+                        return _record_from_row(inserted), True
+                    existing = await connection.fetchrow(
+                        """
+                        SELECT record FROM sandbox_broker_jobs
+                        WHERE tenant_id = $1 AND idempotency_key = $2
+                        FOR UPDATE
+                        """,
+                        tenant_id, idempotency_key,
+                    )
+                    existing_record = _record_from_row(existing)
+                    if existing_record.get("request_fingerprint") != record["request_fingerprint"]:
+                        raise BrokerIdempotencyConflict(
+                            "idempotency key belongs to a different request"
+                        )
+                    return existing_record, False
+        except BrokerPersistenceError:
+            raise
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "23505":
+                raise BrokerReplayError(
+                    "job ID or request nonce has already been consumed"
+                ) from None
+            raise
+
+    async def get_job(self, *, tenant_id: str, job_id: str) -> dict[str, Any]:
+        async with self._pool.acquire() as connection:
+            row = await connection.fetchrow(
+                """
+                SELECT record FROM sandbox_broker_jobs
+                WHERE tenant_id = $1 AND job_id = $2
+                """,
+                tenant_id, job_id,
+            )
+        return _record_from_row(row)
+
+    async def transition(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        next_state: str,
+        expected_revision: int,
+        verified_report: bool = False,
+        vm_cleanup_confirmed: bool = False,
+    ) -> dict[str, Any]:
+        """Lock, validate, and persist a state transition in one transaction."""
+        async with self._pool.acquire() as connection:
+            async with connection.transaction():
+                row = await connection.fetchrow(
+                    """
+                    SELECT record FROM sandbox_broker_jobs
+                    WHERE tenant_id = $1 AND job_id = $2
+                    FOR UPDATE
+                    """,
+                    tenant_id, job_id,
+                )
+                current = _record_from_row(row)
+                try:
+                    updated = transition_job(
+                        current,
+                        next_state,
+                        expected_revision=expected_revision,
+                        verified_report=verified_report,
+                        vm_cleanup_confirmed=vm_cleanup_confirmed,
+                    )
+                except SandboxJobError as exc:
+                    if "stale job revision" in str(exc):
+                        raise BrokerRevisionConflict(
+                            "broker job revision is stale"
+                        ) from None
+                    raise BrokerPersistenceError(
+                        "broker job transition violates protocol"
+                    ) from None
+                status = await connection.execute(
+                    """
+                    UPDATE sandbox_broker_jobs
+                    SET state = $1, revision = $2, record = $3::jsonb,
+                        updated_at = now()
+                    WHERE tenant_id = $4 AND job_id = $5 AND revision = $6
+                    """,
+                    updated["state"], updated["revision"],
+                    json.dumps(updated, sort_keys=True, separators=(",", ":")),
+                    tenant_id, job_id, expected_revision,
+                )
+                if status != "UPDATE 1":
+                    raise BrokerRevisionConflict(
+                        "broker job changed during state transition"
+                    )
+                return updated
