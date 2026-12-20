@@ -190,6 +190,12 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
+       AND NEW.state IS DISTINCT FROM OLD.state
+       AND current_user <> 'sandbox_broker_supervisor' THEN
+        RAISE EXCEPTION 'terminal broker states are immutable';
+    END IF;
+
     IF OLD.state = 'CLEANUP_PENDING'
        AND current_user <> 'sandbox_broker_supervisor' THEN
         IF NEW.state <> OLD.state
