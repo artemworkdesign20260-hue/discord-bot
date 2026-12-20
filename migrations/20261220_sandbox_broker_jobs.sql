@@ -173,6 +173,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_broker_supervisor') THEN
         CREATE ROLE sandbox_broker_supervisor NOLOGIN;
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_broker_api_owner') THEN
+        CREATE ROLE sandbox_broker_api_owner NOLOGIN;
+    END IF;
 END;
 $roles$;
 -- Fail closed: these group roles are intentionally not usable for direct
@@ -190,6 +193,9 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_principals (
 );
 REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_principals
     FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
+GRANT USAGE ON SCHEMA public TO sandbox_broker_api_owner;
+GRANT SELECT ON sandbox_broker_tenant_principals, sandbox_broker_jobs
+    TO sandbox_broker_api_owner;
 
 -- Minimal tenant-scoped read API. session_user is the authenticated login
 -- principal; unlike a caller-provided tenant_id or custom GUC, an ordinary
@@ -198,7 +204,7 @@ CREATE OR REPLACE FUNCTION sandbox_broker_get_own_job(p_job_id TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog
 AS $tenant_read$
 DECLARE
     bound_tenant TEXT;
@@ -220,7 +226,9 @@ BEGIN
     RETURN job_record;
 END;
 $tenant_read$;
-REVOKE ALL ON FUNCTION sandbox_broker_get_own_job(TEXT) FROM PUBLIC;
+ALTER FUNCTION sandbox_broker_get_own_job(TEXT) OWNER TO sandbox_broker_api_owner;
+REVOKE ALL ON FUNCTION sandbox_broker_get_own_job(TEXT)
+    FROM PUBLIC, sandbox_broker_worker, sandbox_broker_supervisor;
 GRANT EXECUTE ON FUNCTION sandbox_broker_get_own_job(TEXT)
     TO sandbox_broker_worker;
 
