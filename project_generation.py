@@ -240,6 +240,8 @@ def _parse_technical_plan(content):
     if not isinstance(content, str) or not content.strip():
         raise ValueError("Groq не повернув технічний план.")
     candidate = content.strip()
+    if len(candidate) > 20000:
+        raise ValueError("Технічний план Groq перевищує ліміт вхідного розміру (20000 символів).")
     if candidate.startswith("```"):
         lines = candidate.splitlines()
         if len(lines) < 3 or lines[-1].strip() != "```":
