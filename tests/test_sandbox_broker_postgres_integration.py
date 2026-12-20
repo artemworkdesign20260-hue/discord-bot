@@ -2181,6 +2181,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         winners = [item for item in (first, second) if item is not None]
         self.assertEqual(len(winners), 1)
         winner = winners[0]
+        if isinstance(winner, str):
+            winner = json.loads(winner)
         self.assertEqual(winner["cleanup_attempt_count"], 1)
         self.assertEqual(winner["cleanup_revision"], 1)
 
@@ -2196,6 +2198,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             hashlib.sha256(b"supervisor-claim-reclaimed").hexdigest(),
         )
         self.assertIsNotNone(reclaimed)
+        if isinstance(reclaimed, str):
+            reclaimed = json.loads(reclaimed)
         self.assertEqual(reclaimed["cleanup_attempt_count"], 2)
         self.assertEqual(reclaimed["cleanup_revision"], 2)
 
