@@ -44,7 +44,7 @@ class DualBrainReviewTests(unittest.TestCase):
     def test_rejects_malformed_fenced_json_block(self):
         with self.assertRaisesRegex(ValueError, "некоректний JSON-блок"):
             parse_review_response(
-                '```json\\n{"approved": true, "issues": []}\\nextra\\n```'
+                '```json\n{"approved": true, "issues": []}\nextra\n```'
             )
 
     def test_rejects_missing_approval_flag(self):
