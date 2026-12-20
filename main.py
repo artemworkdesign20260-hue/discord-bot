@@ -5245,6 +5245,65 @@ def validate_generated_project(
                     "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
                 )
 
+    # A slash-command decorator is not evidence that the command works.
+    # Reject only unmistakable placeholders; do not infer behavior from arbitrary
+    # return values or require every callback to use a particular API call.
+    if require_discord and main_code:
+        command_tree = python_trees.get("main.py")
+        if command_tree is not None:
+            for handler in command_tree.body:
+                if not isinstance(handler, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                is_slash_command = False
+                for decorator in handler.decorator_list:
+                    candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if (
+                        isinstance(candidate, ast.Attribute)
+                        and candidate.attr == "command"
+                        and isinstance(candidate.value, ast.Attribute)
+                        and candidate.value.attr == "tree"
+                    ):
+                        is_slash_command = True
+                        break
+                if not is_slash_command:
+                    continue
+                executable_body = list(handler.body)
+                if (
+                    executable_body
+                    and isinstance(executable_body[0], ast.Expr)
+                    and isinstance(executable_body[0].value, ast.Constant)
+                    and isinstance(executable_body[0].value.value, str)
+                ):
+                    executable_body = executable_body[1:]
+                is_empty_placeholder = (
+                    not executable_body
+                    or all(
+                        isinstance(statement, ast.Pass)
+                        or (
+                            isinstance(statement, ast.Expr)
+                            and isinstance(statement.value, ast.Constant)
+                            and statement.value.value is Ellipsis
+                        )
+                        for statement in executable_body
+                    )
+                )
+                raises_not_implemented = any(
+                    isinstance(node, ast.Raise)
+                    and (
+                        isinstance(node.exc, ast.Name)
+                        and node.exc.id == "NotImplementedError"
+                        or isinstance(node.exc, ast.Call)
+                        and isinstance(node.exc.func, ast.Name)
+                        and node.exc.func.id == "NotImplementedError"
+                    )
+                    for node in ast.walk(handler)
+                )
+                if is_empty_placeholder or raises_not_implemented:
+                    errors.append(
+                        f"Slash-команда /{handler.name} оголошена, але її обробник є порожньою заглушкою "
+                        "(pass, ... або NotImplementedError). Реалізуй дію або не оголошуй команду."
+                    )
+
     if not bot2 or not main_code:
         return errors
 
