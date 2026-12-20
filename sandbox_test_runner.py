@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from sandbox_test_dsl import TestDSLValidationError, validate_test_dsl
+from sandbox_test_dsl import validate_test_dsl
 
 
 class FakeDiscordAdapter(Protocol):
