@@ -261,27 +261,30 @@ class PostgresBrokerStore:
     async def heartbeat(
         self, *, job_id: str, worker_id: str, lease_token: str,
         lease_seconds: int = 60,
-    ) -> datetime:
+    ) -> dict[str, Any]:
         if type(lease_seconds) is not int or not 10 <= lease_seconds <= 900:
             raise ValueError("lease_seconds must be between 10 and 900")
         if type(lease_token) is not str or not lease_token:
             raise ValueError("lease token is required")
         token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
         async with self._pool.acquire() as connection:
-            expiry = await connection.fetchval(
+            row = await connection.fetchrow(
                 """
                 UPDATE sandbox_broker_jobs
                 SET lease_expires_at = now() + ($1 * interval '1 second'),
                     heartbeat_at = now(), updated_at = now()
                 WHERE job_id = $2 AND lease_owner = $3
                   AND lease_token_hash = $4 AND lease_expires_at > now()
-                RETURNING lease_expires_at
+                RETURNING lease_expires_at, cancel_requested
                 """,
                 lease_seconds, job_id, worker_id, token_hash,
             )
-        if expiry is None:
+        if row is None:
             raise BrokerLeaseLost("worker lease is no longer valid")
-        return expiry
+        return {
+            "lease_expires_at": row["lease_expires_at"],
+            "cancel_requested": row["cancel_requested"],
+        }
 
     async def request_cancel(self, *, tenant_id: str, job_id: str) -> bool:
         """Set a durable cancellation flag; a worker must acknowledge it."""
