@@ -5251,6 +5251,38 @@ def validate_generated_project(
     if require_discord and main_code:
         command_tree = python_trees.get("main.py")
         if command_tree is not None:
+            not_implemented_names = {"NotImplementedError"}
+            builtins_module_names = {"builtins"}
+            for statement in command_tree.body:
+                if isinstance(statement, ast.Import):
+                    for alias in statement.names:
+                        if alias.name == "builtins":
+                            builtins_module_names.add(alias.asname or "builtins")
+                elif isinstance(statement, ast.ImportFrom) and statement.module == "builtins":
+                    for alias in statement.names:
+                        if alias.name == "NotImplementedError":
+                            not_implemented_names.add(alias.asname or alias.name)
+                elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                    value = statement.value
+                    if isinstance(value, ast.Name) and value.id in not_implemented_names:
+                        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+                        for target in targets:
+                            if isinstance(target, ast.Name):
+                                not_implemented_names.add(target.id)
+
+            def is_not_implemented_expression(expression):
+                if isinstance(expression, ast.Call):
+                    return is_not_implemented_expression(expression.func)
+                if isinstance(expression, ast.Name):
+                    return expression.id in not_implemented_names
+                if (
+                    isinstance(expression, ast.Attribute)
+                    and expression.attr == "NotImplementedError"
+                    and isinstance(expression.value, ast.Name)
+                ):
+                    return expression.value.id in builtins_module_names
+                return False
+
             for handler in command_tree.body:
                 if not isinstance(handler, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
@@ -5319,13 +5351,7 @@ def validate_generated_project(
                         handler_scope_nodes.append(child)
                 raises_not_implemented = any(
                     isinstance(node, ast.Raise)
-                    and (
-                        isinstance(node.exc, ast.Name)
-                        and node.exc.id == "NotImplementedError"
-                        or isinstance(node.exc, ast.Call)
-                        and isinstance(node.exc.func, ast.Name)
-                        and node.exc.func.id == "NotImplementedError"
-                    )
+                    and is_not_implemented_expression(node.exc)
                     for node in handler_scope
                 )
                 if is_empty_placeholder or raises_not_implemented:
