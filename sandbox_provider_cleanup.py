@@ -1,0 +1,126 @@
+"""Provider-neutral, fail-closed contract for sandbox resource cleanup.
+
+This module defines an adapter boundary only. It does not call a cloud API,
+authenticate a provider account, persist resource identity, or release broker
+quota. Production use requires a concrete provider adapter whose status lookup
+is authoritative and scoped to the expected account.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum
+import re
+from typing import Protocol
+
+
+_SAFE_REFERENCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$")
+
+
+class CleanupStatus(str, Enum):
+    TERMINATED = "TERMINATED"
+    ABSENT = "ABSENT"
+    STOPPING = "STOPPING"
+    RUNNING = "RUNNING"
+    UNKNOWN = "UNKNOWN"
+    ERROR = "ERROR"
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderResource:
+    """Exact provider resource identity; account scope is mandatory."""
+
+    job_id: str
+    provider: str
+    account_scope: str
+    resource_id: str
+    idempotency_key: str
+
+    def __post_init__(self) -> None:
+        for name in ("job_id", "provider", "account_scope", "resource_id", "idempotency_key"):
+            value = getattr(self, name)
+            if type(value) is not str or not _SAFE_REFERENCE.fullmatch(value):
+                raise ValueError(f"{name} must be a bounded safe reference")
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderObservation:
+    """A provider's status observation for one exact resource identity."""
+
+    job_id: str
+    provider: str
+    account_scope: str
+    resource_id: str
+    status: CleanupStatus
+    observed_at: datetime
+
+    def __post_init__(self) -> None:
+        for name in ("job_id", "provider", "account_scope", "resource_id"):
+            value = getattr(self, name)
+            if type(value) is not str or not _SAFE_REFERENCE.fullmatch(value):
+                raise ValueError(f"{name} must be a bounded safe reference")
+        if type(self.status) is not CleanupStatus:
+            raise ValueError("status must be a CleanupStatus")
+        if (
+            not isinstance(self.observed_at, datetime)
+            or self.observed_at.tzinfo is None
+            or self.observed_at.utcoffset() != timezone.utc.utcoffset(self.observed_at)
+        ):
+            raise ValueError("observed_at must be timezone-aware UTC")
+
+
+class ProviderCleanupAdapter(Protocol):
+    """Trusted adapter for one provider/account integration.
+
+    terminate() must be idempotent for the supplied resource identity and
+    idempotency key. get_status() must perform an authoritative lookup in the
+    same account_scope; cached or unscoped absence is not sufficient.
+    """
+
+    async def terminate(self, resource: ProviderResource) -> None:
+        ...
+
+    async def get_status(self, resource: ProviderResource) -> ProviderObservation:
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class CleanupVerification:
+    confirmed: bool
+    reason: str
+    observation: ProviderObservation | None = None
+
+
+def _matches(resource: ProviderResource, observation: ProviderObservation) -> bool:
+    return (
+        observation.job_id == resource.job_id
+        and observation.provider == resource.provider
+        and observation.account_scope == resource.account_scope
+        and observation.resource_id == resource.resource_id
+    )
+
+
+async def request_and_verify_cleanup(
+    adapter: ProviderCleanupAdapter,
+    resource: ProviderResource,
+) -> CleanupVerification:
+    """Request idempotent termination, then independently read provider state.
+
+    Only an exact-identity TERMINATED or authoritative ABSENT observation
+    confirms cleanup. A successful terminate request, exceptions, unknown
+    status, mismatched scope, or eventual-consistency states never confirm it.
+    The caller must retain the job's quota/resource record unless confirmed.
+    """
+    try:
+        await adapter.terminate(resource)
+        observation = await adapter.get_status(resource)
+    except Exception:
+        return CleanupVerification(False, "provider_error")
+
+    if not isinstance(observation, ProviderObservation):
+        return CleanupVerification(False, "invalid_observation")
+    if not _matches(resource, observation):
+        return CleanupVerification(False, "resource_identity_mismatch", observation)
+    if observation.status in (CleanupStatus.TERMINATED, CleanupStatus.ABSENT):
+        return CleanupVerification(True, "provider_confirmed", observation)
+    return CleanupVerification(False, observation.status.value.lower(), observation)
