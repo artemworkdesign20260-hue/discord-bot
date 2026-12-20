@@ -163,6 +163,21 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(attempts, 1)
 
+    async def test_total_nonce_retry_sleep_stays_within_one_minute(self):
+        retry = load_retry_function()
+        attempts = 0
+
+        async def send(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            raise FakeHTTPException(429, retry_after="40")
+
+        with self.assertRaises(FakeHTTPException):
+            await retry(send, "completion", nonce="g2001c")
+
+        self.assertEqual(attempts, 2)
+
+
     async def test_does_not_retry_ambiguous_network_failure_without_nonce(self):
         retry = load_retry_function()
         attempts = 0
