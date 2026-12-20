@@ -50,6 +50,30 @@ def make_zip_with_invalid_utf8_filename():
     return bytes(bundle)
 
 
+def make_zip_with_local_unicode_path_extra_field():
+    """Build a ZIP with Unicode Path metadata only in the local header."""
+    extra = struct.pack("<HH", 0x7075, 5) + b"\\x01\\x00\\x00\\x00\\x00"
+    info = zipfile.ZipInfo("safe.py")
+    info.extra = extra
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(info, b"payload")
+    bundle = bytearray(stream.getvalue())
+
+    central_header = bundle.find(b"PK\\x01\\x02")
+    central_name_length = struct.unpack_from("<H", bundle, central_header + 28)[0]
+    central_extra_length = struct.unpack_from("<H", bundle, central_header + 30)[0]
+    central_extra_start = central_header + 46 + central_name_length
+    central_extra_end = central_extra_start + central_extra_length
+    del bundle[central_extra_start:central_extra_end]
+    struct.pack_into("<H", bundle, central_header + 30, 0)
+
+    eocd = bundle.find(b"PK\\x05\\x06")
+    central_size = struct.unpack_from("<I", bundle, eocd + 12)[0]
+    struct.pack_into("<I", bundle, eocd + 12, central_size - central_extra_length)
+    return bytes(bundle)
+
+
 def make_zip_with_nul_filename():
     """Build a valid ZIP whose raw filename contains a NUL byte."""
     stream = io.BytesIO()
@@ -131,6 +155,13 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         # a different filename than Python's zipfile implementation.
         info.extra = struct.pack("<HH", 0x7075, 5) + b"\x01\x00\x00\x00\x00"
         bundle = make_zip([("ignored", info)])
+        with self.assertRaisesRegex(ValueError, "Unicode Path extra fields"):
+            validate_zip_bundle(bundle)
+
+    def test_rejects_unicode_path_extra_field_in_local_header(self):
+        bundle = make_zip_with_local_unicode_path_extra_field()
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            self.assertEqual(archive.infolist()[0].extra, b"")
         with self.assertRaisesRegex(ValueError, "Unicode Path extra fields"):
             validate_zip_bundle(bundle)
 
