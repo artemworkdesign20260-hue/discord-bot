@@ -177,7 +177,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(version_index, 2)
         self.assertEqual(len(gemini_prompts), 2)
-        self.assertIn("start_health_server", gemini_prompts[1])
+        self.assertIn("async main() має запускати health server", gemini_prompts[1])
         self.assertEqual(len(review_calls), 1)
         self.assertEqual(files["main.py"].strip(), VALID_DISCORD_MAIN.strip())
 
