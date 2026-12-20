@@ -225,7 +225,7 @@ class PostgresBrokerStore:
             async with connection.transaction():
                 row = await connection.fetchrow(
                     """
-                    SELECT job_id, tenant_id, record
+                    SELECT job_id, tenant_id, record, cancel_requested, attempt_count
                     FROM sandbox_broker_jobs
                     WHERE state = ANY($1::text[])
                       AND (lease_expires_at IS NULL OR lease_expires_at <= now())
@@ -256,6 +256,8 @@ class PostgresBrokerStore:
                     "worker_id": worker_id,
                     "lease_token": token,
                     "lease_seconds": lease_seconds,
+                    "cancel_requested": row["cancel_requested"],
+                    "attempt_count": row["attempt_count"] + 1,
                 }
 
     async def heartbeat(
