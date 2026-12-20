@@ -7,6 +7,7 @@ from sandbox_broker_postgres import (
     BrokerIdempotencyConflict,
     BrokerJobNotFound,
     BrokerPersistenceError,
+    BrokerQuotaExceeded,
     BrokerReplayError,
     BrokerRevisionConflict,
     PostgresBrokerStore,
@@ -97,7 +98,16 @@ class FakeConnection:
             return None
         raise AssertionError("unexpected fetchrow query")
 
+    async def fetchval(self, query, *args):
+        tenant, states = args
+        return sum(
+            1 for row in self.rows.values()
+            if row["tenant_id"] == tenant and row["state"] in states
+        )
+
     async def execute(self, query, *args):
+        if "pg_advisory_xact_lock" in query:
+            return "SELECT 1"
         state, revision, encoded, tenant, job_id, expected_revision = args
         row = self.rows.get(job_id)
         if not row or row["tenant_id"] != tenant or row["revision"] != expected_revision:
@@ -236,6 +246,53 @@ class PostgresBrokerStoreTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BrokerPersistenceError):
             await self.store.accept_request(stale)
         self.assertEqual(self.pool.connection.rows, {})
+
+    async def test_tenant_active_job_quota_is_enforced(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=2
+        )
+        await limited.accept_request(validated_request())
+        await limited.accept_request(validated_request(
+            job_id="job-store-2",
+            idempotency_key="idem-store-2",
+            request_nonce="nonce-store-2",
+        ))
+        with self.assertRaises(BrokerQuotaExceeded):
+            await limited.accept_request(validated_request(
+                job_id="job-store-3",
+                idempotency_key="idem-store-3",
+                request_nonce="nonce-store-3",
+            ))
+        self.assertEqual(len(self.pool.connection.rows), 2)
+
+    async def test_idempotent_retry_is_allowed_when_quota_is_full(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
+        )
+        request = validated_request()
+        await limited.accept_request(request)
+        record, created = await limited.accept_request(request)
+        self.assertFalse(created)
+        self.assertEqual(record["job_id"], "job-store-1")
+
+    async def test_terminal_job_releases_active_quota_slot(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
+        )
+        await limited.accept_request(validated_request())
+        await limited.transition(
+            tenant_id="tenant-1",
+            job_id="job-store-1",
+            next_state="CANCELLED",
+            expected_revision=0,
+        )
+        record, created = await limited.accept_request(validated_request(
+            job_id="job-store-2",
+            idempotency_key="idem-store-2",
+            request_nonce="nonce-store-2",
+        ))
+        self.assertTrue(created)
+        self.assertEqual(record["state"], "QUEUED")
 
     async def test_invalid_request_is_rejected_before_database_access(self):
         malformed = validated_request()
