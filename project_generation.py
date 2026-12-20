@@ -661,6 +661,22 @@ os.getenv("DISCORD_TOKEN").
             continue
         files = {"main.py": source, "requirements.txt": requirements}
         files["README.md"] = _readme(files["requirements.txt"], bot2=bot2, source=source)
+        # Preserve the planner's acceptance contract with the generated project.
+        # This is a specification only: no behavioral test has run at this stage.
+        plan_data = json.loads(technical_plan)
+        files["ACCEPTANCE_TESTS.json"] = json.dumps(
+            {
+                "schema_version": 1,
+                "execution_status": "NOT_RUN",
+                "acceptance_criteria": plan_data["acceptance_criteria"],
+                "test_cases": [
+                    {**case, "execution_status": "NOT_RUN"}
+                    for case in plan_data["acceptance_test_cases"]
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        ) + "\\n"
         # Generated repositories are public by default; keep local credentials
         # and development artifacts out of accidental commits.
         files[".gitignore"] = (
