@@ -173,8 +173,10 @@ therefore there is currently no automated path that releases quota from
 The migration creates NOLOGIN roles for `sandbox_broker_worker`,
 `sandbox_broker_supervisor`, `sandbox_broker_api`, and the separate
 `sandbox_broker_api_owner` SECURITY DEFINER owner. Worker and supervisor
-group roles have no direct privileges on broker tables. The worker role can
-execute the tenant-scoped read, `sandbox_broker_claim_next`, and
+group roles have no direct privileges on broker tables. Apply
+`migrations/20261221_sandbox_broker_worker_procedures.sql` after the base
+migration to add the worker claim and heartbeat procedures. The worker role
+can execute the tenant-scoped read, `sandbox_broker_claim_next`, and
 `sandbox_broker_heartbeat` procedures; it cannot execute the admission
 procedure. Claiming is performed under a fixed database policy of three
 attempts and a one-hour hard runtime ceiling; the worker may request a bounded
