@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -63,8 +63,11 @@ def _parse_queue(raw: Any) -> list[dict[str, Any]]:
             )
         except ValueError:
             raise BrokerSupervisorError("cleanup queue timestamp is malformed") from None
-        if parsed_timestamp.tzinfo is None or parsed_timestamp.utcoffset() is None:
-            raise BrokerSupervisorError("cleanup queue timestamp must include a timezone")
+        if (
+            parsed_timestamp.tzinfo is None
+            or parsed_timestamp.utcoffset() != timezone.utc.utcoffset(parsed_timestamp)
+        ):
+            raise BrokerSupervisorError("cleanup queue timestamp must be UTC")
         parsed.append({
             "job_id": job_id,
             "tenant_id": tenant_id,
@@ -107,8 +110,11 @@ class PostgresBrokerSupervisorClient:
                 )
             except ValueError:
                 raise ValueError("after_updated_at must be a timezone-aware ISO timestamp") from None
-            if cursor_timestamp.tzinfo is None or cursor_timestamp.utcoffset() is None:
-                raise ValueError("after_updated_at must include a timezone")
+            if (
+                cursor_timestamp.tzinfo is None
+                or cursor_timestamp.utcoffset() != timezone.utc.utcoffset(cursor_timestamp)
+            ):
+                raise ValueError("after_updated_at must be UTC")
         try:
             async with self._pool.acquire() as connection:
                 raw = await connection.fetchval(
