@@ -263,6 +263,15 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Невідомий статус"):
             self.parse()
 
+    def test_criterion_id_requires_at_least_two_ascii_digits(self):
+        for invalid_id in ("AC-1", "AC-٠١"):
+            with self.subTest(criterion_id=invalid_id):
+                self.plan["acceptance_test_cases"] = [
+                    self.case(criterion_id=invalid_id)
+                ]
+                with self.assertRaisesRegex(ValueError, "формату AC-01"):
+                    self.parse()
+
     def test_missing_or_extra_case_fields_are_rejected(self):
         missing = self.case()
         del missing["negative_case"]
