@@ -187,13 +187,23 @@ def verify_sandbox_report(
     job_id = _require_text(report["job_id"], "job_id")
     if not SAFE_ID.fullmatch(report_id) or job_id != expected_job_id:
         raise SandboxReportError("report or job identity mismatch")
+    if not isinstance(expected_project_digest, str) or not HEX_256.fullmatch(expected_project_digest):
+        raise SandboxReportError("expected project digest is invalid")
+    if not isinstance(expected_criteria_digest, str) or not HEX_256.fullmatch(expected_criteria_digest):
+        raise SandboxReportError("expected criteria digest is invalid")
+    if not isinstance(expected_job_id, str) or not expected_job_id:
+        raise SandboxReportError("expected job ID is invalid")
+    if type(report["project_digest"]) is not str or not HEX_256.fullmatch(report["project_digest"]):
+        raise SandboxReportError("project digest is malformed")
+    if type(report["criteria_digest"]) is not str or not HEX_256.fullmatch(report["criteria_digest"]):
+        raise SandboxReportError("criteria digest is malformed")
     if report["project_digest"] != expected_project_digest:
         raise SandboxReportError("project digest mismatch")
     if report["criteria_digest"] != expected_criteria_digest:
         raise SandboxReportError("criteria digest mismatch")
     for field in ("harness_version", "broker_version", "resource_profile_version"):
         _require_text(report[field], field)
-    if report["status"] not in STATUSES:
+    if type(report["status"]) is not str or report["status"] not in STATUSES:
         raise SandboxReportError("unknown overall report status")
 
     started = _timestamp(report["started_at"], "started_at")
@@ -212,6 +222,8 @@ def verify_sandbox_report(
         raise SandboxReportError("report is not currently valid")
 
     ids = list(expected_criterion_ids)
+    if any(type(item) is not str for item in ids):
+        raise SandboxReportError("expected criterion IDs must be strings")
     if not ids or len(ids) > 10 or len(ids) != len(set(ids)):
         raise SandboxReportError("expected criterion IDs are invalid")
     if any(type(item) is not str or not re.fullmatch(r"AC-(0[1-9]|10)", item) for item in ids):
@@ -224,8 +236,10 @@ def verify_sandbox_report(
         if type(item) is not dict or set(item) != CRITERION_FIELDS:
             raise SandboxReportError("criterion entry has an invalid shape")
         criterion_id = item["criterion_id"]
+        if type(criterion_id) is not str:
+            raise SandboxReportError("criterion ID must be a string")
         actual_ids.append(criterion_id)
-        if item["status"] not in CRITERION_STATUSES:
+        if type(item["status"]) is not str or item["status"] not in CRITERION_STATUSES:
             raise SandboxReportError("unknown criterion status")
         assertions = item["assertions"]
         if type(assertions) is not list or not assertions:
@@ -238,7 +252,7 @@ def verify_sandbox_report(
             if not SAFE_ID.fullmatch(assertion_id) or assertion_id in assertion_ids:
                 raise SandboxReportError("assertion IDs are invalid or duplicated")
             assertion_ids.add(assertion_id)
-            if assertion["status"] not in ASSERTION_STATUSES:
+            if type(assertion["status"]) is not str or assertion["status"] not in ASSERTION_STATUSES:
                 raise SandboxReportError("unknown assertion status")
             _require_text(assertion["summary"], "assertion summary", MAX_SUMMARY_CHARS)
     if actual_ids != ids:
