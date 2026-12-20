@@ -522,7 +522,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_worker_can_only_submit_failure_to_cleanup_pending(self):
         limited = PostgresBrokerStore(
-            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
+            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1,
+            max_active_jobs_global=1,
         )
         await limited.accept_request(validated_request())
         claim = await limited.claim_next(worker_id="worker-fail", lease_seconds=60)
@@ -566,6 +567,13 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 job_id="integration-job-2",
                 idempotency_key="integration-idem-2",
                 request_nonce="integration-nonce-2",
+            ))
+        with self.assertRaises(BrokerQuotaExceeded):
+            await limited.accept_request(validated_request(
+                job_id="integration-job-global",
+                tenant_id="other-integration-tenant",
+                idempotency_key="integration-idem-global",
+                request_nonce="integration-nonce-global",
             ))
         self.assertIsNone(await limited.claim_next(worker_id="worker-next"))
         listed = await limited.list_cleanup_pending_jobs(
