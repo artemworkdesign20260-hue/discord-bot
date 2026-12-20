@@ -8,25 +8,38 @@ REVIEW_CHUNK_OVERLAP = 300
 
 
 def parse_review_response(content: str) -> dict:
-    """Parse a strict, fail-closed JSON review response."""
+    """Parse the exact, fail-closed JSON contract returned by the reviewer."""
     if not isinstance(content, str) or not content.strip():
         raise ValueError("Groq reviewer повернув порожню відповідь.")
     candidate = content.strip()
     if candidate.startswith("```"):
         lines = candidate.splitlines()
-        lines = lines[1:] if lines else []
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        candidate = "\n".join(lines).strip()
+        if len(lines) < 3 or not lines[0].strip().startswith("```") or lines[-1].strip() != "```":
+            raise ValueError("Groq reviewer повернув некоректний JSON-блок.")
+        if lines[0].strip().lower() not in {"```", "```json"}:
+            raise ValueError("Groq reviewer повернув невідомий формат JSON-блоку.")
+        candidate = "\n".join(lines[1:-1]).strip()
     if not candidate.startswith("{"):
-        start, end = candidate.find("{"), candidate.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError("Groq reviewer повернув відповідь не у форматі JSON.")
-        candidate = candidate[start:end + 1]
-    data = json.loads(candidate)
-    if not isinstance(data, dict) or not isinstance(data.get("approved"), bool):
+        raise ValueError("Groq reviewer повернув текст поза очікуваним JSON.")
+
+    def reject_duplicate_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Groq reviewer повторив JSON-поле: {key}.")
+            result[key] = value
+        return result
+
+    data = json.loads(candidate, object_pairs_hook=reject_duplicate_keys)
+    if not isinstance(data, dict):
+        raise ValueError("Groq reviewer повернув JSON не у форматі об'єкта.")
+    if set(data) != {"approved", "issues"}:
+        raise ValueError(
+            "Groq reviewer повинен повернути рівно поля approved та issues."
+        )
+    if not isinstance(data["approved"], bool):
         raise ValueError("Groq reviewer не повернув булеве поле approved.")
-    issues = data.get("issues", [])
+    issues = data["issues"]
     if not isinstance(issues, list) or any(not isinstance(item, str) for item in issues):
         raise ValueError("Groq reviewer повернув некоректний список issues.")
     clean_issues = [item.strip()[:500] for item in issues if item.strip()][:20]
