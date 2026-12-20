@@ -913,6 +913,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'key = os.environ.get("RENDER_" + "API_KEY")\n',
             'key = os.environ["GROX_DATABASE_" + "URL"]\n',
             'from os import getenv as read_env\nkey = read_env("VERCEL_" + "TOKEN")\n',
+            'key = os.getenv("GEMINI_API_KEY")\n',
+            'key = os.getenv("GROQ_API_KEY")\n',
+            'key = os.getenv("GROX_BUILDER_GROQ_API_KEY")\n',
+            'key = os.getenv("TELEGRAM_API_HASH")\n',
+            'key = os.getenv("TELEGRAM_BOT_TOKEN")\n',
         )
         for index, lookup in enumerate(protected_lookups):
             with self.subTest(lookup=lookup):
