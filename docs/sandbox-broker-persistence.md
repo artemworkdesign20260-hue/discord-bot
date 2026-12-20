@@ -187,3 +187,11 @@ role. The current Python adapter does not yet include a supervisor finalization
 method or provider-resource persistence; this guard deliberately leaves
 pending jobs quarantined. Table owners and database superusers remain trusted
 administrators and can bypass normal role protections.
+
+
+The worker transition API also rejects a `PASS` candidate for now. The
+current broker path does not yet integrate the signed-report verifier into
+the worker-to-broker transition, so a worker-provided `verified_report=True`
+flag is not accepted as proof. Successful terminalization remains unavailable
+until the supervisor can validate and persist independently verified report
+evidence alongside provider cleanup evidence.
