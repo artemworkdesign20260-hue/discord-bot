@@ -201,10 +201,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_concurrent_revision_transition_has_one_winner(self):
         await self.store.accept_request(validated_request())
+        claim = await self.store.claim_next(
+            worker_id="worker-concurrent-transition", lease_seconds=60,
+        )
         results = await asyncio.gather(*[
-            self.store.transition(
+            self.store.transition_with_lease(
                 tenant_id="integration-tenant",
                 job_id="integration-job-1",
+                worker_id="worker-concurrent-transition",
+                lease_token=claim["lease_token"],
                 next_state="VALIDATING",
                 expected_revision=0,
             )
