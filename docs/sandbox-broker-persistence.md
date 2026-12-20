@@ -169,13 +169,18 @@ No generated customer code is run by this adapter or by the current CI suite.
 
 ## Cleanup-pending implementation status
 
-Claimed jobs now enter `CLEANUP_PENDING` with a stored terminal outcome
-candidate. The worker lease is cleared at that point, but the job remains
-active for quota purposes and cannot be claimed by an execution worker. A
-never-claimed `QUEUED` job can still be cancelled immediately. No supervisor
-finalization method or provider-backed resource identity store exists yet;
-therefore there is currently no automated path that releases quota from
-`CLEANUP_PENDING`. This is intentionally fail-closed.
+Claimed jobs enter `CLEANUP_PENDING` with a stored terminal outcome candidate.
+The worker lease is cleared, but the job remains active for quota purposes and
+cannot be claimed by an execution worker. A never-claimed `QUEUED` job can be
+cancelled immediately because no worker could have started a provider resource.
+
+A restricted, read-only supervisor queue now lists bounded metadata for
+`CLEANUP_PENDING` jobs. It does not claim work, persist provider resource
+identity, call a provider, verify termination, finalize a job, or release quota.
+There is still no automated path that releases quota from `CLEANUP_PENDING`;
+this is intentionally fail-closed until independently verifiable provider
+cleanup evidence and a lease/revision-fenced supervisor finalization procedure
+are implemented.
 
 
 ## PostgreSQL terminal-state guard
@@ -192,8 +197,8 @@ lease-fenced worker transition API, followed by
 cancellation, then `migrations/20261220d_sandbox_broker_worker_read_validation.sql`
 for database-side validation of worker read identifiers, then
 `migrations/20261220e_sandbox_broker_supervisor_cleanup_queue.sql` for the
-supervisor-only bounded cleanup queue. The worker role can execute the tenant-scoped read, claim, heartbeat, and
-transition procedures; the API role can execute tenant cancellation and
+supervisor-only bounded cleanup queue. The worker role can execute the
+tenant-scoped read, claim, heartbeat, and transition procedures; the API role can execute tenant cancellation and
 admission procedures but cannot execute the worker read API. The supervisor
 role cannot execute the worker read API either. Claiming is performed under a fixed database policy of three
 attempts and a one-hour hard runtime ceiling; the worker may request a bounded
