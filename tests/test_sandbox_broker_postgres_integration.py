@@ -2193,15 +2193,61 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "WHERE job_id = $1",
                 "integration-job-1",
             )
-        reclaimed = await claim(
-            "supervisor-reclaimed",
-            hashlib.sha256(b"supervisor-claim-reclaimed").hexdigest(),
-        )
+        reclaimed_hash = hashlib.sha256(
+            b"supervisor-claim-reclaimed"
+        ).hexdigest()
+        reclaimed = await claim("supervisor-reclaimed", reclaimed_hash)
         self.assertIsNotNone(reclaimed)
         if isinstance(reclaimed, str):
             reclaimed = json.loads(reclaimed)
         self.assertEqual(reclaimed["cleanup_attempt_count"], 2)
         self.assertEqual(reclaimed["cleanup_revision"], 2)
+
+        async with self.pool.acquire() as connection:
+            scheduled = await connection.fetchval(
+                "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
+                "integration-job-1",
+                "supervisor-reclaimed",
+                reclaimed_hash,
+                reclaimed["cleanup_revision"],
+                "PROVIDER_TIMEOUT",
+            )
+            self.assertTrue(scheduled)
+
+            # A replay with the consumed lease/revision must not mutate state.
+            replayed = await connection.fetchval(
+                "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
+                "integration-job-1",
+                "supervisor-reclaimed",
+                reclaimed_hash,
+                reclaimed["cleanup_revision"],
+                "PROVIDER_TIMEOUT",
+            )
+            self.assertFalse(replayed)
+
+        # The scheduled retry is not eligible before its persisted due time.
+        self.assertIsNone(
+            await claim(
+                "supervisor-too-early",
+                hashlib.sha256(b"supervisor-claim-early").hexdigest(),
+            )
+        )
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_next_attempt_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-job-1",
+            )
+        after_retry_hash = hashlib.sha256(b"supervisor-claim-after-retry").hexdigest()
+        after_retry = await claim("supervisor-after-retry", after_retry_hash)
+        self.assertIsNotNone(after_retry)
+        if isinstance(after_retry, str):
+            after_retry = json.loads(after_retry)
+        self.assertEqual(after_retry["cleanup_attempt_count"], 3)
+        self.assertEqual(after_retry["cleanup_revision"], 4)
 
 
 if __name__ == "__main__":

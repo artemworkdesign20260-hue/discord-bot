@@ -1,7 +1,7 @@
 import hashlib
 import json
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sandbox_broker_supervisor import (
     BrokerSupervisorError,
@@ -260,6 +260,89 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
                 )
                 with self.assertRaises(BrokerSupervisorError):
                     await client.claim_next_cleanup(supervisor_id="supervisor-a")
+
+
+    async def test_schedule_retry_sends_only_token_hash_and_returns_database_result(self):
+        connection = FakeConnection(True)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        result = await client.schedule_cleanup_retry(
+            job_id="cleanup-job-1",
+            supervisor_id="supervisor-a",
+            lease_token="one-time-supervisor-token-value-123456",
+            cleanup_revision=4,
+            retry_at=datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc),
+            error_code="PROVIDER_TIMEOUT",
+        )
+        self.assertTrue(result)
+        query, args = connection.calls[0]
+        self.assertEqual(
+            query,
+            "SELECT public.sandbox_broker_schedule_cleanup_retry($1, $2, $3, $4, $5, $6)",
+        )
+        self.assertEqual(args[0:2], ("cleanup-job-1", "supervisor-a"))
+        self.assertEqual(
+            args[2],
+            hashlib.sha256(
+                b"one-time-supervisor-token-value-123456"
+            ).hexdigest(),
+        )
+        self.assertNotEqual(args[2], "one-time-supervisor-token-value-123456")
+        self.assertEqual(args[3], 4)
+        self.assertEqual(args[5], "PROVIDER_TIMEOUT")
+
+    async def test_schedule_retry_returns_false_for_stale_or_lost_lease(self):
+        client = PostgresBrokerSupervisorClient(FakePool(FakeConnection(False)))
+        self.assertFalse(
+            await client.schedule_cleanup_retry(
+                job_id="cleanup-job-1",
+                supervisor_id="supervisor-a",
+                lease_token="one-time-supervisor-token-value-123456",
+                cleanup_revision=4,
+                retry_at=datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc),
+                error_code="PROVIDER_TIMEOUT",
+            )
+        )
+
+    async def test_schedule_retry_rejects_invalid_arguments_before_database_call(self):
+        connection = FakeConnection(True)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        valid = {
+            "job_id": "cleanup-job-1",
+            "supervisor_id": "supervisor-a",
+            "lease_token": "one-time-supervisor-token-value-123456",
+            "cleanup_revision": 4,
+            "retry_at": datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc),
+            "error_code": "PROVIDER_TIMEOUT",
+        }
+        invalid_cases = [
+            {"job_id": "../other"},
+            {"supervisor_id": "bad supervisor"},
+            {"lease_token": "short"},
+            {"cleanup_revision": True},
+            {"cleanup_revision": 0},
+            {"retry_at": datetime(2026, 12, 20, 12, 5)},
+            {"retry_at": datetime(2026, 12, 20, 14, 5, tzinfo=timezone(timedelta(hours=2)))},
+            {"error_code": "provider timeout"},
+        ]
+        for override in invalid_cases:
+            args = dict(valid)
+            args.update(override)
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    await client.schedule_cleanup_retry(**args)
+        self.assertEqual(connection.calls, [])
+
+    async def test_schedule_retry_rejects_non_boolean_database_response(self):
+        client = PostgresBrokerSupervisorClient(FakePool(FakeConnection("true")))
+        with self.assertRaises(BrokerSupervisorError):
+            await client.schedule_cleanup_retry(
+                job_id="cleanup-job-1",
+                supervisor_id="supervisor-a",
+                lease_token="one-time-supervisor-token-value-123456",
+                cleanup_revision=4,
+                retry_at=datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc),
+                error_code="PROVIDER_TIMEOUT",
+            )
 
 
 if __name__ == "__main__":
