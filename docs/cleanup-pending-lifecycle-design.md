@@ -1,21 +1,24 @@
-# Cleanup-pending lifecycle design (not yet implemented)
+# Cleanup-pending lifecycle design and implementation status
 
 ## Purpose
 
-The broker currently treats a worker-supplied `vm_cleanup_confirmed=True`
-flag as sufficient evidence for a claimed job to enter a terminal state. Since
-terminal states are excluded from active-job quota counts, that worker
-attestation currently releases quota. This is not independent proof that the
-provider-side VM/resource is gone.
+The broker previously accepted a worker-supplied
+`vm_cleanup_confirmed=True` flag as sufficient evidence for terminalization.
+That unsafe path has been closed: workers can no longer write terminal states
+or claim that provider cleanup has been independently verified.
 
-This document specifies the required next lifecycle. It is a design boundary,
-not an implementation or deployment claim.
+The current implementation moves claimed jobs into nonterminal
+`CLEANUP_PENDING`, retains their quota, and records an outcome candidate.
+This is only a partial safety boundary. There is still no production provider
+adapter, durable provider-resource evidence path, or supervisor finalization
+procedure, so this document is both a design and an implementation-status
+record—not a deployment claim.
 
 ## State model
 
-Add a nonterminal `CLEANUP_PENDING` state. It must count as active for both
-tenant and global admission quotas and must never be claimable by ordinary
-execution workers.
+The nonterminal `CLEANUP_PENDING` state is implemented in the broker protocol
+and draft migration. It counts as active for tenant and global admission
+quotas and is not claimable by ordinary execution workers.
 
 The worker submits an immutable outcome candidate when execution ends:
 - `PASS` candidate only after the signed report has passed verification;
