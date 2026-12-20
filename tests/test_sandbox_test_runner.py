@@ -165,6 +165,31 @@ class SandboxTestRunnerTests(unittest.TestCase):
             self.run_plan(adapter, document)
         self.assertEqual(adapter.calls, [])
 
+    def test_fixtures_must_be_created_before_interactions(self):
+        adapter = FakeAdapter()
+        document = valid_document()
+        document["cases"][0]["steps"].insert(3, {
+            "step_id": "s-extra", "criterion_id": "AC-01",
+            "op": "fixture.create_member",
+            "args": {"guild_id": "guild-1", "member_id": "late-member",
+                     "permissions": []},
+        })
+        with self.assertRaises(TestDSLExecutionError):
+            self.run_plan(adapter, document)
+        self.assertEqual(adapter.calls, [])
+
+    def test_duplicate_guild_fixture_is_rejected_before_side_effects(self):
+        adapter = FakeAdapter()
+        document = valid_document()
+        document["cases"][0]["steps"].insert(1, {
+            "step_id": "s-extra", "criterion_id": "AC-01",
+            "op": "fixture.create_guild",
+            "args": {"guild_id": "guild-1", "owner_id": "owner-1"},
+        })
+        with self.assertRaises(TestDSLExecutionError):
+            self.run_plan(adapter, document)
+        self.assertEqual(adapter.calls, [])
+
     def test_assertions_must_follow_invocation(self):
         adapter = FakeAdapter()
         document = valid_document()
