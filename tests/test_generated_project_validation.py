@@ -932,6 +932,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_internal_provider_key_built_from_string_literals(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'import os\nkey = os.getenv("GEMINI" + "_API_KEY")\n'
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("GEMINI_API_KEY" in error for error in errors))
+
+    def test_rejects_internal_provider_key_built_in_environ_subscript(self):
+        files = self.valid_files()
+        files["helpers.py"] = 'import os\nkey = os.environ["GEMINI" + "_API_KEY"]\n'
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("GEMINI_API_KEY" in error for error in errors))
     def test_allows_customer_groq_key_for_generated_project(self):
         files = self.valid_files()
         files["helpers.py"] = "import os\nkey = os.getenv(\"GROQ_API_KEY\")\n"
