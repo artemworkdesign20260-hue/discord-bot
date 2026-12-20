@@ -67,6 +67,8 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["groq_plan", "gemini_code", "groq_review", "groq_review"])
         self.assertEqual(len(prompts), 1)
         self.assertIn("ПЛАН РЕАЛІЗАЦІЇ", prompts[0])
+        self.assertIn("GEMINI_API_KEY", prompts[0])
+        self.assertIn("GROX_BUILDER_GROQ_API_KEY", prompts[0])
         self.assertEqual(files["main.py"], "import discord")
         self.assertIn("discord.py==2.7.1", files["requirements.txt"])
         self.assertIn("README.md", files)
