@@ -15,6 +15,7 @@ from sandbox_broker_postgres import (
     BrokerCancellationRequested,
     BrokerJobNotFound,
     BrokerLeaseLost,
+    BrokerPersistenceError,
     BrokerQuotaExceeded,
     BrokerReplayError,
     BrokerRevisionConflict,
