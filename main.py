@@ -1093,6 +1093,9 @@ async def retry_discord_request(request, *args, **kwargs):
             if not nonce_protected or attempt >= max_attempts:
                 raise
             delay = min(2 ** attempt, 8)
+            if nonce_retry_elapsed + delay > 60:
+                raise
+            nonce_retry_elapsed += delay
             print(
                 f"[DISCORD SEND RETRY] Ambiguous {type(error).__name__}; "
                 f"retrying in {delay}s with the same nonce "
