@@ -68,6 +68,7 @@ def _normalized_archive_path(raw_path: str, is_directory: bool) -> str:
             "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
             *(f"COM{index}" for index in range(1, 10)),
             *(f"LPT{index}" for index in range(1, 10)),
+            "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
         }:
             raise ValueError("ZIP bundle contains a reserved device filename.")
 
