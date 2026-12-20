@@ -212,7 +212,7 @@ BEGIN
     SET cleanup_lease_expires_at = GREATEST(
             cleanup_lease_expires_at,
             LEAST(
-                now() + make_interval(secs => p_lease_seconds),
+                clock_timestamp() + make_interval(secs => p_lease_seconds),
                 cleanup_lease_deadline_at
             )
         ),
@@ -222,8 +222,8 @@ BEGIN
       AND cleanup_lease_owner = p_supervisor_id
       AND cleanup_lease_token_hash = p_lease_token_hash
       AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > now()
-      AND cleanup_lease_deadline_at > now();
+      AND cleanup_lease_expires_at > clock_timestamp()
+      AND cleanup_lease_deadline_at > clock_timestamp();
 
     RETURN FOUND;
 END;
@@ -289,7 +289,7 @@ BEGIN
       AND cleanup_lease_owner = p_supervisor_id
       AND cleanup_lease_token_hash = p_lease_token_hash
       AND cleanup_revision = p_expected_cleanup_revision
-      AND cleanup_lease_expires_at > now();
+      AND cleanup_lease_expires_at > clock_timestamp();
 
     RETURN FOUND;
 END;
