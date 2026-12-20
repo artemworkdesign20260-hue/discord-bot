@@ -196,6 +196,12 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Повторюваний ключ JSON"):
             _parse_technical_plan(raw)
 
+    def test_empty_acceptance_criteria_are_rejected(self):
+        self.plan["acceptance_criteria"] = []
+        self.plan["acceptance_test_cases"] = []
+        with self.assertRaisesRegex(ValueError, "хоча б один критерій приймання"):
+            self.parse()
+
     def test_duplicate_acceptance_criteria_are_rejected(self):
         self.plan["acceptance_criteria"].append(self.plan["acceptance_criteria"][0])
         with self.assertRaisesRegex(ValueError, "Повторюваний критерій"):
