@@ -995,6 +995,19 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     ORDER BY proname
                 """)
+                public_execute_grants = await connection.fetchval("""
+                    SELECT count(*)
+                    FROM pg_proc AS p
+                    CROSS JOIN LATERAL aclexplode(
+                        COALESCE(p.proacl, acldefault('f', p.proowner))
+                    ) AS privilege
+                    WHERE p.oid IN (
+                        'public.sandbox_broker_get_own_job(text)'::regprocedure,
+                        'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure
+                    )
+                      AND privilege.grantee = 0
+                      AND privilege.privilege_type = 'EXECUTE'
+                """)
                 api_owner_privileges = await connection.fetchrow("""
                     SELECT
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'SELECT') AS can_select,
@@ -1022,6 +1035,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(can_read_principal_map)
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
                 self.assertEqual(len(secured_functions), 2)
+                self.assertEqual(public_execute_grants, 0)
                 for secured_function in secured_functions:
                     self.assertEqual(secured_function["owner"], "sandbox_broker_api_owner")
                     self.assertTrue(secured_function["prosecdef"])
