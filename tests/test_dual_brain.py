@@ -19,6 +19,34 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_review_response("Looks good to me.")
 
+    def test_rejects_missing_issues_field(self):
+        with self.assertRaisesRegex(ValueError, "рівно поля"):
+            parse_review_response('{"approved": true}')
+
+    def test_rejects_unexpected_review_fields(self):
+        with self.assertRaisesRegex(ValueError, "рівно поля"):
+            parse_review_response(
+                '{"approved": true, "issues": [], "confidence": 1.0}'
+            )
+
+    def test_rejects_duplicate_approval_field(self):
+        with self.assertRaisesRegex(ValueError, "повторив JSON-поле"):
+            parse_review_response(
+                '{"approved": false, "approved": true, "issues": []}'
+            )
+
+    def test_rejects_json_embedded_in_unrequested_prose(self):
+        with self.assertRaisesRegex(ValueError, "текст поза"):
+            parse_review_response(
+                'Review result: {"approved": true, "issues": []}'
+            )
+
+    def test_rejects_malformed_fenced_json_block(self):
+        with self.assertRaisesRegex(ValueError, "некоректний JSON-блок"):
+            parse_review_response(
+                '```json\\n{"approved": true, "issues": []}\\nextra\\n```'
+            )
+
     def test_rejects_missing_approval_flag(self):
         with self.assertRaises(ValueError):
             parse_review_response('{"issues": []}')
