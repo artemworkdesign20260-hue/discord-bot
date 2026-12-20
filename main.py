@@ -4700,16 +4700,17 @@ def validate_generated_project(
                     for handler in ready_handlers_for_sync
                     for node in ast.walk(handler)
                 )
+                # Discord event handlers must be registered at module scope
+                # on the actual bot/client object, not nested or decorated on
+                # an unrelated object that merely has an .event attribute.
                 guild_join_handlers = [
-                    node for node in ast.walk(discord_tree)
+                    node for node in discord_tree.body
                     if isinstance(node, ast.AsyncFunctionDef)
                     and node.name == "on_guild_join"
                 ]
                 guild_join_registered = any(
-                    isinstance(decorator, ast.Attribute)
-                    and decorator.attr == "event"
+                    is_registered_discord_event(handler)
                     for handler in guild_join_handlers
-                    for decorator in handler.decorator_list
                 )
                 guild_join_syncs = any(
                     isinstance(node, ast.Await)
