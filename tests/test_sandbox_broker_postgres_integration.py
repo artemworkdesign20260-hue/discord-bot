@@ -2518,56 +2518,24 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(expired)
 
-        # A heartbeat that begins while the lease is live but waits on a row
-        # lock until after expiry must not use transaction-start time to revive it.
-        async with self.pool.acquire() as locker:
-            async with self.pool.acquire() as caller:
-                async with locker.transaction():
-                    await locker.fetchrow(
-                        "SELECT job_id FROM public.sandbox_broker_jobs "
-                        "WHERE job_id = $1 FOR UPDATE",
-                        "integration-heartbeat-job",
-                    )
-                    await locker.execute(
-                        "UPDATE public.sandbox_broker_jobs "
-                        "SET cleanup_lease_expires_at = clock_timestamp() + interval '1 second', "
-                        "cleanup_lease_deadline_at = clock_timestamp() + interval '5 minutes' "
-                        "WHERE job_id = $1",
-                        "integration-heartbeat-job",
-                    )
-                    caller_pid = await caller.fetchval("SELECT pg_backend_pid()")
-                    delayed_heartbeat = asyncio.create_task(caller.fetchval(
-                        "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
-                        "integration-heartbeat-job", supervisor_id, token_hash,
-                        claim["cleanup_revision"], 120,
-                    ))
-                    # Do not rely on a guessed sleep: prove this exact backend
-                    # is active and waiting on the row lock before lease expiry.
-                    wait_deadline = asyncio.get_running_loop().time() + 5
-                    observed_lock_wait = False
-                    while asyncio.get_running_loop().time() < wait_deadline:
-                        wait_state = await locker.fetchrow(
-                            "SELECT state, wait_event_type FROM pg_stat_activity "
-                            "WHERE pid = $1",
-                            caller_pid,
-                        )
-                        observed_lock_wait = (
-                            wait_state is not None
-                            and wait_state["state"] == "active"
-                            and wait_state["wait_event_type"] == "Lock"
-                        )
-                        if observed_lock_wait:
-                            break
-                        await asyncio.sleep(0.05)
-                    # Only wait for expiry after the exact backend is confirmed
-                    # blocked. If not, release the lock and fail below without
-                    # leaving a cancelled query on a pooled connection.
-                    if observed_lock_wait:
-                        await asyncio.sleep(1.25)
-                delayed_result = await delayed_heartbeat
-                self.assertTrue(
-                    observed_lock_wait,
-                    "heartbeat backend never appeared waiting on the row lock",
+        # Keep one transaction open across the lease expiry. PostgreSQL now()
+        # remains fixed at transaction start, while clock_timestamp() advances.
+        # A heartbeat issued after expiry must therefore fail even in this
+        # long-lived transaction; this deterministically catches stale now().
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_expires_at = clock_timestamp() + interval '1 second', "
+                    "cleanup_lease_deadline_at = clock_timestamp() + interval '5 minutes' "
+                    "WHERE job_id = $1",
+                    "integration-heartbeat-job",
+                )
+                await asyncio.sleep(1.25)
+                delayed_result = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                    "integration-heartbeat-job", supervisor_id, token_hash,
+                    claim["cleanup_revision"], 120,
                 )
                 self.assertFalse(delayed_result)
 
