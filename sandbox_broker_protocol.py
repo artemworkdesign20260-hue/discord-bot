@@ -231,10 +231,18 @@ def transition_job(
         raise SandboxJobError("job state transition is not allowed")
     if type(verified_report) is not bool or type(vm_cleanup_confirmed) is not bool:
         raise SandboxJobError("transition evidence flags must be booleans")
-    if next_state == "PASS" and not (verified_report and vm_cleanup_confirmed):
-        raise SandboxJobError("PASS requires verified report and confirmed VM cleanup")
-    if next_state != "PASS" and (verified_report or vm_cleanup_confirmed):
-        raise SandboxJobError("PASS evidence is only valid for a PASS transition")
+    if next_state == "PASS":
+        if not (verified_report and vm_cleanup_confirmed):
+            raise SandboxJobError("PASS requires verified report and confirmed VM cleanup")
+    elif next_state == "CANCELLED":
+        if verified_report:
+            raise SandboxJobError("cancelled jobs cannot carry PASS report evidence")
+        if state != "QUEUED" and not vm_cleanup_confirmed:
+            raise SandboxJobError(
+                "cancellation after worker execution starts requires confirmed VM cleanup"
+            )
+    elif verified_report or vm_cleanup_confirmed:
+        raise SandboxJobError("PASS evidence is only valid for PASS or cleanup-confirmed CANCELLED")
 
     updated = dict(current)
     updated["state"] = next_state
