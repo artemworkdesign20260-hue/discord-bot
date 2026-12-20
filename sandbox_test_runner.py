@@ -36,7 +36,7 @@ def _preflight_case(case: dict[str, Any]) -> None:
     members: set[tuple[str, str]] = set()
     active_interaction: tuple[str, str, str] | None = None
     invoked = False
-    assertion_count = 0
+    active_assertion_count = 0
 
     for step in case["steps"]:
         op, args = step["op"], step["args"]
@@ -66,7 +66,7 @@ def _preflight_case(case: dict[str, Any]) -> None:
         else:
             if not invoked:
                 raise TestDSLExecutionError("assertion must follow command invocation")
-            assertion_count += 1
+            active_assertion_count += 1
 
     if not invoked or assertion_count == 0:
         raise TestDSLExecutionError("case must invoke a command and assert its outcome")
