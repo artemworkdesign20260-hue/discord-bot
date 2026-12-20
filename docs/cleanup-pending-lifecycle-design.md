@@ -141,3 +141,40 @@ Required verification before enabling multi-tenant worker access:
 
 This remains an explicit deployment blocker; no speculative RLS policy is
 added until the trusted principal model is selected and implemented.
+
+## Partial tenant-principal API prototype (not production-ready)
+
+The migration now includes a first, deliberately narrow proof of the trust
+boundary:
+
+- `sandbox_broker_tenant_principals` maps an authenticated PostgreSQL login
+  role name to one immutable tenant ID. Only the database administrator may
+  provision this mapping.
+- `sandbox_broker_get_own_job(job_id)` accepts no tenant ID. It derives the
+  tenant from PostgreSQL `session_user`, then returns only a matching row.
+- The function is `SECURITY DEFINER`, owned by a dedicated `NOLOGIN`
+  `sandbox_broker_api_owner` role with SELECT-only access to the two required
+  tables. Its search path is restricted, object references are schema
+  qualified, and public execution is revoked.
+- The worker group receives EXECUTE on this one function and schema USAGE,
+  but no direct table privileges. The supervisor group has no direct table
+  access and no finalization API yet.
+
+The PostgreSQL integration test provisions two login principals, maps them
+to different tenants, and checks that principal A can read its own job but
+gets no row for principal B's job. It also changes a caller-settable
+`app.tenant_id` value and verifies that the result remains bound to
+`session_user`; it checks that the worker login cannot directly read either
+the jobs table or the principal mapping table and verifies the function owner.
+
+Important limitations:
+- This is only a tenant-scoped single-job read primitive. It does not yet
+  replace the direct SQL statements in `PostgresBrokerStore`; the store is
+  not compatible with these restricted application permissions yet.
+- There is no tenant-scoped insert, list, claim, heartbeat, or transition
+  procedure. Cross-tenant dispatch needs a separate tightly constrained
+  dispatcher identity and API.
+- Provisioning and rotation of per-tenant PostgreSQL login credentials,
+  pool isolation, and connection lifecycle are not implemented.
+- The test and migration must pass CI before this primitive is considered
+  verified. Even after CI passes, it is not sufficient for production use.
