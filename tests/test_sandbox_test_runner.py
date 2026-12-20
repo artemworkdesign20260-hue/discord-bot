@@ -214,6 +214,17 @@ class SandboxTestRunnerTests(unittest.TestCase):
             self.run_plan(adapter)
         self.assertEqual(adapter.calls, [])
 
+    def test_async_adapter_method_is_rejected_before_any_side_effect(self):
+        adapter = FakeAdapter()
+
+        async def async_create_guild(guild_id, owner_id):
+            return None
+
+        adapter.create_guild = async_create_guild
+        with self.assertRaises(TestDSLExecutionError):
+            self.run_plan(adapter)
+        self.assertEqual(adapter.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()
