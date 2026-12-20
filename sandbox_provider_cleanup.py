@@ -7,6 +7,7 @@ is authoritative and scoped to the expected account.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -106,6 +107,7 @@ async def request_and_verify_cleanup(
     *,
     now: datetime | None = None,
     max_observation_age_seconds: int = 30,
+    provider_call_timeout_seconds: float = 30,
 ) -> CleanupVerification:
     """Request idempotent termination, then independently read provider state.
 
@@ -123,10 +125,20 @@ async def request_and_verify_cleanup(
         raise ValueError("now must be timezone-aware UTC")
     if type(max_observation_age_seconds) is not int or not 1 <= max_observation_age_seconds <= 300:
         raise ValueError("max_observation_age_seconds must be between 1 and 300")
+    if (
+        type(provider_call_timeout_seconds) not in (int, float)
+        or isinstance(provider_call_timeout_seconds, bool)
+        or not 0 < provider_call_timeout_seconds <= 300
+    ):
+        raise ValueError("provider_call_timeout_seconds must be greater than 0 and at most 300")
 
     try:
-        await adapter.terminate(resource)
-        observation = await adapter.get_status(resource)
+        await asyncio.wait_for(
+            adapter.terminate(resource), timeout=provider_call_timeout_seconds
+        )
+        observation = await asyncio.wait_for(
+            adapter.get_status(resource), timeout=provider_call_timeout_seconds
+        )
     except Exception:
         return CleanupVerification(False, "provider_error")
 
