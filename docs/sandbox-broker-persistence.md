@@ -59,6 +59,8 @@
    per-attempt `lease_deadline_at` (default maximum runtime 3,600 seconds,
    configurable from 60 to 86,400). A replacement claim receives a new bounded
    deadline; an individual worker cannot keep one attempt alive indefinitely.
+   The initial lease expiry is clamped to this deadline even when a caller asks
+   for a longer heartbeat interval.
    Every worker transition checks
    tenant, worker, lease token, expiry, and revision. Reclaimed leases fence
    stale workers.
