@@ -47,6 +47,14 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
         with self.assertRaises(SandboxJobError):
             _canonical_json({"nested": nested})
 
+    def test_canonical_json_rejects_excessive_value_count(self):
+        with self.assertRaises(SandboxJobError):
+            _canonical_json({"items": list(range(5000))})
+
+    def test_canonical_json_rejects_non_string_object_keys(self):
+        with self.assertRaises(SandboxJobError):
+            _canonical_json({"nested": {1: "not a JSON object key"}})
+
     def test_valid_request_is_normalized_and_fingerprinted(self):
         result = self.validate()
         self.assertEqual(result["job_id"], "job-123")
