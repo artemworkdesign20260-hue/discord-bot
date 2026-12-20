@@ -99,6 +99,9 @@ class FakeConnection:
         raise AssertionError("unexpected fetchrow query")
 
     async def fetchval(self, query, *args):
+        if "WHERE state = ANY($1::text[])" in query:
+            (states,) = args
+            return sum(1 for row in self.rows.values() if row["state"] in states)
         tenant, states = args
         return sum(
             1 for row in self.rows.values()
