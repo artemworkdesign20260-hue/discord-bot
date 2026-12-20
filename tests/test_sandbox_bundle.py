@@ -192,6 +192,30 @@ class SandboxBundleMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "compression methods do not match"):
             validate_zip_bundle(bytes(bundle))
 
+    def test_rejects_local_central_directory_crc_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        struct.pack_into("<I", bundle, local_header + 14, 0x12345678)
+        with self.assertRaisesRegex(ValueError, "size or CRC metadata do not match"):
+            validate_zip_bundle(bytes(bundle))
+
+    def test_rejects_local_central_directory_compressed_size_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        struct.pack_into("<I", bundle, local_header + 18, 99)
+        with self.assertRaisesRegex(ValueError, "size or CRC metadata do not match"):
+            validate_zip_bundle(bytes(bundle))
+
+    def test_rejects_local_central_directory_file_size_mismatch(self):
+        bundle = bytearray(make_zip([("safe.py", b"payload")]))
+        local_header = bundle.find(bytes((0x50, 0x4b, 0x03, 0x04)))
+        self.assertNotEqual(local_header, -1)
+        struct.pack_into("<I", bundle, local_header + 22, 99)
+        with self.assertRaisesRegex(ValueError, "size or CRC metadata do not match"):
+            validate_zip_bundle(bytes(bundle))
+
     def test_rejects_backslash_and_control_character_paths(self):
         for name in ("..\\evil.py", "src\\evil.py", "bad\x01name.py", "bad\u0085name.py", "bad\u009fname.py"):
             with self.subTest(name=repr(name)):
