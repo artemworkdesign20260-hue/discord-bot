@@ -1,4 +1,5 @@
 import ast
+import json
 import re
 import unittest
 from pathlib import Path
@@ -14,7 +15,7 @@ def load_validator():
     )
     isolated = ast.Module(body=[function], type_ignores=[])
     import sys
-    namespace = {"ast": ast, "re": re, "sys": sys}
+    namespace = {"ast": ast, "json": json, "re": re, "sys": sys}
     exec(compile(isolated, "main.py", "exec"), namespace)
     return namespace["validate_generated_project"]
 
@@ -93,6 +94,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "main.py": VALID_DISCORD_MAIN,
             "requirements.txt": "discord.py==2.7.1\naiohttp==3.14.5\n",
             "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n",
+            "ACCEPTANCE_TESTS.json": json.dumps({
+                "schema_version": 1,
+                "execution_status": "NOT_RUN",
+                "acceptance_criteria": ["/ping responds"],
+                "test_cases": [{
+                    "criterion_id": "AC-01",
+                    "criterion": "/ping responds",
+                    "testability": "AUTOMATED",
+                    "setup": "Create a fake interaction.",
+                    "action": "Invoke /ping.",
+                    "expected_effect": "No external side effect occurs.",
+                    "expected_response": "The interaction receives pong.",
+                    "negative_case": "Missing interaction context is rejected safely.",
+                    "execution_status": "NOT_RUN",
+                }],
+            }),
         }
 
     def bot2_files(self, database_driver):
@@ -177,6 +194,47 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
+
+    def test_rejects_missing_acceptance_contract(self):
+        files = self.valid_files()
+        del files["ACCEPTANCE_TESTS.json"]
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("ACCEPTANCE_TESTS.json" in error for error in errors))
+
+    def test_rejects_acceptance_contract_claiming_tests_passed(self):
+        files = self.valid_files()
+        contract = json.loads(files["ACCEPTANCE_TESTS.json"])
+        contract["execution_status"] = "PASSED"
+        files["ACCEPTANCE_TESTS.json"] = json.dumps(contract)
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("NOT_RUN" in error for error in errors))
+
+    def test_rejects_acceptance_case_criterion_mismatch(self):
+        files = self.valid_files()
+        contract = json.loads(files["ACCEPTANCE_TESTS.json"])
+        contract["test_cases"][0]["criterion"] = "Different requirement"
+        files["ACCEPTANCE_TESTS.json"] = json.dumps(contract)
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("точний текст" in error for error in errors))
+
+    def test_rejects_duplicate_acceptance_case_ids(self):
+        files = self.valid_files()
+        contract = json.loads(files["ACCEPTANCE_TESTS.json"])
+        contract["acceptance_criteria"].append("A second criterion")
+        second = dict(contract["test_cases"][0])
+        second["criterion"] = "A second criterion"
+        contract["test_cases"].append(second)
+        files["ACCEPTANCE_TESTS.json"] = json.dumps(contract)
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("criterion_id" in error for error in errors))
+
+    def test_rejects_acceptance_case_marked_passed(self):
+        files = self.valid_files()
+        contract = json.loads(files["ACCEPTANCE_TESTS.json"])
+        contract["test_cases"][0]["execution_status"] = "PASSED"
+        files["ACCEPTANCE_TESTS.json"] = json.dumps(contract)
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("NOT_RUN" in error for error in errors))
 
     def test_rejects_blocking_bot_run_instead_of_async_start(self):
         files = self.valid_files()
