@@ -133,7 +133,14 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
 
     context = "\n".join(entries)
     if len(context) > limit:
-        context = context[:limit] + "\n[структурну карту скорочено]"
+        marker = "\n[середину структурної карти скорочено]\n"
+        available = max(0, limit - len(marker))
+        head_size = available // 2
+        tail_size = available - head_size
+        if tail_size:
+            context = context[:head_size] + marker + context[-tail_size:]
+        else:
+            context = context[:limit]
     return context
 
 async def review_generated_project(
