@@ -23,13 +23,21 @@ ALTER TABLE public.sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS cleanup_lease_expires_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS cleanup_revision BIGINT NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS cleanup_last_attempt_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS cleanup_last_error_code TEXT;
+    ADD COLUMN IF NOT EXISTS cleanup_last_error_code TEXT,
+    ADD COLUMN IF NOT EXISTS cleanup_attempt_limit INTEGER NOT NULL DEFAULT 10,
+    ADD COLUMN IF NOT EXISTS cleanup_manual_review_required BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE public.sandbox_broker_jobs
     DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_attempt_count_check;
 ALTER TABLE public.sandbox_broker_jobs
     ADD CONSTRAINT sandbox_broker_jobs_cleanup_attempt_count_check
     CHECK (cleanup_attempt_count >= 0);
+
+ALTER TABLE public.sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_attempt_limit_check;
+ALTER TABLE public.sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_cleanup_attempt_limit_check
+    CHECK (cleanup_attempt_limit BETWEEN 1 AND 50);
 
 ALTER TABLE public.sandbox_broker_jobs
     DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_revision_check;
@@ -91,6 +99,8 @@ BEGIN
     FROM public.sandbox_broker_jobs
     WHERE state = 'CLEANUP_PENDING'
       AND cleanup_next_attempt_at <= now()
+      AND cleanup_manual_review_required = FALSE
+      AND cleanup_attempt_count < cleanup_attempt_limit
       AND (
           cleanup_lease_expires_at IS NULL
           OR cleanup_lease_expires_at <= now()
@@ -171,6 +181,8 @@ BEGIN
 
     UPDATE public.sandbox_broker_jobs
     SET cleanup_next_attempt_at = p_retry_at,
+        cleanup_manual_review_required =
+            (cleanup_attempt_count >= cleanup_attempt_limit),
         cleanup_lease_owner = NULL,
         cleanup_lease_token_hash = NULL,
         cleanup_lease_expires_at = NULL,
