@@ -1,5 +1,5 @@
 -- Lease-fenced worker progress and cleanup handoff.
--- Apply after 20261221_sandbox_broker_worker_procedures.sql.
+-- Apply after 20261220a_sandbox_broker_worker_procedures.sql.
 -- This intentionally does not finalize terminal outcomes.
 
 CREATE OR REPLACE FUNCTION sandbox_broker_worker_transition(
