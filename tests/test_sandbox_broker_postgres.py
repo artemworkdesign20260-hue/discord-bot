@@ -82,6 +82,8 @@ class FakeConnection:
                 "idempotency_key": idem, "request_nonce": nonce,
                 "request_fingerprint": fingerprint, "state": "QUEUED",
                 "revision": 0, "record": record,
+                "lease_owner": None, "lease_token_hash": None,
+                "lease_expires_at": None, "lease_deadline_at": None,
             }
             return {"record": record}
         if "WHERE tenant_id = $1 AND idempotency_key = $2" in query:
@@ -94,7 +96,10 @@ class FakeConnection:
             tenant, job_id = args
             row = self.rows.get(job_id)
             if row and row["tenant_id"] == tenant:
-                return {"record": row["record"]}
+                result = {"record": row["record"]}
+                if "lease_owner" in query:
+                    result["lease_owner"] = row["lease_owner"]
+                return result
             return None
         raise AssertionError("unexpected fetchrow query")
 
@@ -113,12 +118,17 @@ class FakeConnection:
             return "SELECT 1"
         if "sandbox_broker_tenant_scheduler" in query:
             return "INSERT 0 1"
-        state, revision, encoded, tenant, job_id, expected_revision = args
+        state, revision, encoded, tenant, job_id, expected_revision, clear_lease = args
         row = self.rows.get(job_id)
         if not row or row["tenant_id"] != tenant or row["revision"] != expected_revision:
             return "UPDATE 0"
         record = json.loads(encoded)
         row.update(state=state, revision=revision, record=record)
+        if clear_lease:
+            row.update(
+                lease_owner=None, lease_token_hash=None,
+                lease_expires_at=None, lease_deadline_at=None,
+            )
         return "UPDATE 1"
 
 
