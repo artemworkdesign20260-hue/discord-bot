@@ -55,7 +55,11 @@
    only the expected revision. A stale revision raises
    `BrokerRevisionConflict`.
 9. Workers claim jobs using a short-lived lease; heartbeat extends it only
-   while the token is current and unexpired. Every worker transition checks
+   while the token is current and unexpired, and never beyond the fixed
+   per-attempt `lease_deadline_at` (default maximum runtime 3,600 seconds,
+   configurable from 60 to 86,400). A replacement claim receives a new bounded
+   deadline; an individual worker cannot keep one attempt alive indefinitely.
+   Every worker transition checks
    tenant, worker, lease token, expiry, and revision. Reclaimed leases fence
    stale workers.
 10. Cancellation requests set a durable flag; workers observe it on heartbeat
@@ -80,7 +84,8 @@ A separate GitHub Actions workflow also runs
 PostgreSQL 16 service container. It covers concurrent idempotency submissions,
 nonce races, row-locked revision transitions, tenant scoping, worker claim
 races, lease expiry/fencing, cancellation acknowledgement, and database
-record constraints. Its results must be green on both supported Python versions
+record constraints. The integration suite also checks that repeated heartbeat
+requests cannot extend a lease beyond its fixed per-attempt deadline. Its results must be green on both supported Python versions
 before this adapter is considered verified. These tests still do not prove
 production deployment safety, crash recovery across a broker fleet, or
 operational failover.
