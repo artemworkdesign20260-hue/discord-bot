@@ -1379,16 +1379,21 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "tenant-cancel-queued",
                 )
                 self.assertTrue(queued_cancelled)
-                repeated_cancel = await connection.fetchval(
+                repeated_terminal_cancel = await connection.fetchval(
                     "SELECT public.sandbox_broker_cancel_own_job($1)",
                     "tenant-cancel-queued",
                 )
-                self.assertTrue(repeated_cancel)
+                self.assertFalse(repeated_terminal_cancel)
                 active_cancelled = await connection.fetchval(
                     "SELECT public.sandbox_broker_cancel_own_job($1)",
                     claimed["record"]["job_id"],
                 )
                 self.assertTrue(active_cancelled)
+                repeated_active_cancel = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    claimed["record"]["job_id"],
+                )
+                self.assertTrue(repeated_active_cancel)
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
