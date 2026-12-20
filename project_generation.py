@@ -322,6 +322,11 @@ async def generate_discord_project(client_task, groq_request, validate_project,
 Код завершений, самодостатній і компактний (орієнтир до 200 рядків).
 Імпортуй asyncio, os, discord та aiohttp.web лише за потреби.
 Токен лише через os.getenv("DISCORD_TOKEN"), не виводь секрети.
+НІКОЛИ не читай ключі Grox control plane: GEMINI_API_KEY,
+GROX_BUILDER_GROQ_API_KEY, GITHUB_TOKEN, RENDER_API_KEY, VERCEL_TOKEN
+або GROX_DATABASE_URL. Для інтеграції Groq використовуй лише окремий
+GROQ_API_KEY, який буде переданий саме цьому згенерованому проєкту;
+не використовуй і не намагайся отримати ключ Grox.
 Використовуй discord.Intents.default(); вмикай message_content=True лише
 коли читаєш message.content; передай intents у commands.Bot.
 На рівні модуля оголоси discord_ready = False та commands_synced = False.
