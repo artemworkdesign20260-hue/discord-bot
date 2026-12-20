@@ -148,6 +148,27 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         context = _python_structure_context(source)
         self.assertIn("build_bot -> helper_lib.create_bot", context)
 
+    def test_structure_map_does_not_assign_lambda_calls_to_parent(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "def outer():\n"
+            "    callback = lambda: sensitive_helper()\n"
+            "    return True\n"
+            "def sensitive_helper():\n"
+            "    return False\n"
+        )
+        context = _python_structure_context(source)
+        self.assertNotIn("outer -> sensitive_helper", context)
+
+    def test_structure_map_rejects_non_positive_limits(self):
+        from dual_brain import _python_structure_context
+
+        for limit in (0, -1, True, 1.5):
+            with self.subTest(limit=limit):
+                with self.assertRaisesRegex(ValueError, "Ліміт структурної карти"):
+                    _python_structure_context("def helper(): pass", limit=limit)
+
     def test_structure_map_does_not_assign_nested_function_calls_to_parent(self):
         from dual_brain import _python_structure_context
 
