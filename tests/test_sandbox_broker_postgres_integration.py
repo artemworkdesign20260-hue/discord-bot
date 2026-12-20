@@ -2535,13 +2535,39 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "WHERE job_id = $1",
                         "integration-heartbeat-job",
                     )
+                    await caller.execute(
+                        "SET application_name = 'sandbox-heartbeat-lock-test'"
+                    )
                     delayed_heartbeat = asyncio.create_task(caller.fetchval(
                         "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
                         "integration-heartbeat-job", supervisor_id, token_hash,
                         claim["cleanup_revision"], 120,
                     ))
-                    # Give PostgreSQL time to start the statement and block on
-                    # the row lock, then let the lease expire before releasing it.
+                    # Do not rely on a guessed sleep: prove PostgreSQL has
+                    # started this statement and is waiting on the row lock.
+                    wait_deadline = asyncio.get_running_loop().time() + 5
+                    observed_lock_wait = False
+                    while asyncio.get_running_loop().time() < wait_deadline:
+                        observed_lock_wait = await locker.fetchval(
+                            "SELECT EXISTS ("
+                            "SELECT 1 FROM pg_stat_activity "
+                            "WHERE application_name = "
+                            "'sandbox-heartbeat-lock-test' "
+                            "AND state = 'active' AND wait_event_type = 'Lock'"
+                            ")"
+                        )
+                        if observed_lock_wait:
+                            break
+                        await asyncio.sleep(0.05)
+                    if not observed_lock_wait:
+                        delayed_heartbeat.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await delayed_heartbeat
+                        self.fail(
+                            "heartbeat statement never appeared waiting on the row lock"
+                        )
+                    # The one-second lease now expires while the statement is
+                    # demonstrably blocked; releasing the lock must not revive it.
                     await asyncio.sleep(1.25)
                 delayed_result = await delayed_heartbeat
                 self.assertFalse(delayed_result)
