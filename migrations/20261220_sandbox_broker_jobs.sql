@@ -175,8 +175,12 @@ BEGIN
     END IF;
 END;
 $roles$;
-GRANT SELECT, INSERT, UPDATE ON sandbox_broker_jobs TO sandbox_broker_worker;
-GRANT SELECT, UPDATE ON sandbox_broker_jobs TO sandbox_broker_supervisor;
+-- Fail closed: these group roles are intentionally not usable for direct
+-- table access. No trusted tenant-principal mapping or narrowly scoped
+-- SECURITY DEFINER API exists yet. Do not grant membership to application
+-- logins until that boundary and its tests are implemented.
+REVOKE ALL PRIVILEGES ON sandbox_broker_jobs
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
 
 CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
 RETURNS trigger
@@ -285,8 +289,8 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_tenant_scheduler (
     last_claimed_at TIMESTAMPTZ,
     total_claims BIGINT NOT NULL DEFAULT 0 CHECK (total_claims >= 0)
 );
-GRANT SELECT, INSERT, UPDATE ON sandbox_broker_tenant_scheduler
-    TO sandbox_broker_worker;
+REVOKE ALL PRIVILEGES ON sandbox_broker_tenant_scheduler
+    FROM sandbox_broker_worker, sandbox_broker_supervisor;
 
 INSERT INTO sandbox_broker_tenant_scheduler (tenant_id)
 SELECT DISTINCT tenant_id FROM sandbox_broker_jobs
