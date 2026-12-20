@@ -224,6 +224,18 @@ class SandboxBundleMetadataTests(unittest.TestCase):
                 extract_zip_bundle(bytes(bundle), destination)
             self.assertFalse(os.path.exists(destination))
 
+    def test_extraction_rejects_declared_size_mismatch_and_cleans_up(self):
+        bundle = bytearray(make_zip([("src/main.py", b"short")]))
+        central_header = bundle.find(b"PK\x01\x02")
+        self.assertNotEqual(central_header, -1)
+        declared_size = int.from_bytes(bundle[central_header + 24:central_header + 28], "little")
+        bundle[central_header + 24:central_header + 28] = (declared_size + 1).to_bytes(4, "little")
+        with tempfile.TemporaryDirectory() as parent:
+            destination = os.path.join(parent, "size-mismatch")
+            with self.assertRaisesRegex(ValueError, "did not match"):
+                extract_zip_bundle(bytes(bundle), destination)
+            self.assertFalse(os.path.exists(destination))
+
 
 if __name__ == "__main__":
     unittest.main()
