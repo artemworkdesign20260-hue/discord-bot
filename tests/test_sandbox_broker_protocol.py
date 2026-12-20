@@ -219,6 +219,36 @@ class SandboxBrokerProtocolTests(unittest.TestCase):
         with self.assertRaises(SandboxJobError):
             transition_job(record, "QUEUED", expected_revision=1)
 
+    def test_cleanup_pending_is_a_nonterminal_state(self):
+        record = create_job_record(self.validate())
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            record = transition_job(record, state, expected_revision=record["revision"])
+        pending = transition_job(
+            record, "CLEANUP_PENDING", expected_revision=record["revision"],
+        )
+        self.assertEqual(pending["state"], "CLEANUP_PENDING")
+        self.assertEqual(pending["revision"], record["revision"] + 1)
+        self.assertNotIn(pending["state"], {
+            "PASS", "FAIL", "CANNOT_VERIFY", "INFRA_ERROR", "TIMEOUT", "CANCELLED",
+        })
+        finished = transition_job(
+            pending, "FAIL", expected_revision=pending["revision"],
+            vm_cleanup_confirmed=True,
+        )
+        self.assertEqual(finished["state"], "FAIL")
+
+    def test_cleanup_pending_can_be_entered_from_cancelled_execution_stages(self):
+        for state in ("VALIDATING", "STARTING", "RUNNING"):
+            record = create_job_record(self.validate())
+            for stage in ("VALIDATING", "STARTING", "RUNNING"):
+                if stage == state:
+                    break
+                record = transition_job(record, stage, expected_revision=record["revision"])
+            pending = transition_job(
+                record, "CLEANUP_PENDING", expected_revision=record["revision"],
+            )
+            self.assertEqual(pending["state"], "CLEANUP_PENDING")
+
     def test_non_pass_transition_cannot_claim_pass_evidence(self):
         record = create_job_record(self.validate())
         with self.assertRaises(SandboxJobError):
