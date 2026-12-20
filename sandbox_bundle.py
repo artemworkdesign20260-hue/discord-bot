@@ -93,6 +93,7 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
         seen_paths = set()
         file_paths = set()
         directory_paths = set()
+        directory_spellings = {}
         entries = []
         total_size = 0
 
@@ -107,6 +108,18 @@ def validate_zip_bundle(bundle: bytes) -> tuple[BundleEntry, ...]:
             is_directory = info.is_dir()
             path = _normalized_archive_path(info.orig_filename, is_directory)
             collision_key = path.casefold()
+
+            # Portable archives must not use two spellings for the same
+            # case-insensitive directory prefix, even when the full file paths
+            # differ (for example, Foo/a.py and foo/b.py).
+            components = path.split("/")
+            directory_component_count = len(components) if is_directory else len(components) - 1
+            for index in range(1, directory_component_count + 1):
+                directory_path = "/".join(components[:index])
+                directory_key = directory_path.casefold()
+                previous_spelling = directory_spellings.setdefault(directory_key, directory_path)
+                if previous_spelling != directory_path:
+                    raise ValueError("ZIP bundle contains colliding directory path spellings.")
             if collision_key in seen_paths:
                 if (
                     (collision_key in directory_paths and not is_directory)
