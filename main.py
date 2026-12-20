@@ -1077,6 +1077,22 @@ async def retry_discord_request(request, *args, **kwargs):
     raise RuntimeError("Discord send retries exhausted.")
 
 
+async def send_order_completion(thread, order):
+    """Send one completion notice with a stable, short-lived Discord deduplication nonce.
+
+    discord.py 2.7.1 forwards a supplied nonce with enforce_nonce=True. Discord
+    only guarantees nonce uniqueness for a short window, so durable delivery
+    still requires a database outbox; this helper only prevents rapid retries
+    from creating duplicate completion notices.
+    """
+    nonce = f"g{order.order_id}c"
+    return await retry_discord_request(
+        thread.send,
+        completed_message(order),
+        nonce=nonce,
+    )
+
+
 async def notify_order_progress(channel, message: str):
     """Send a non-critical progress update without aborting deployment."""
     try:
@@ -6913,11 +6929,7 @@ async def process_order(
         order.status = "COMPLETED"
         await save_order(order)
 
-        await retry_discord_request(thread.send,
-            completed_message(
-                order
-            )
-        )
+        await send_order_completion(thread, order)
 
         if order.site_url:
             await retry_discord_request(thread.send,
