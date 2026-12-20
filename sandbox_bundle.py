@@ -51,7 +51,9 @@ def _normalized_archive_path(raw_path: str, is_directory: bool) -> str:
     if len(parts) > MAX_PATH_DEPTH:
         raise ValueError("ZIP bundle path exceeds the directory-depth limit.")
     if len(candidate) > MAX_PATH_LENGTH or any(
-        len(part) > MAX_COMPONENT_LENGTH for part in parts
+        len(part) > MAX_COMPONENT_LENGTH
+        or len(part.encode("utf-8")) > 255
+        for part in parts
     ):
         raise ValueError("ZIP bundle path exceeds the portable path-length limit.")
 
