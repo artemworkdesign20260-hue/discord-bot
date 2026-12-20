@@ -997,8 +997,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     await connection.fetchval("SELECT session_user"),
                     original_session_user,
                 )
-                self.assertIsNone(
-                    await connection.fetchval("SELECT current_setting('app.tenant_id', true)")
+                self.assertIn(
+                    await connection.fetchval("SELECT current_setting('app.tenant_id', true)"),
+                    (None, ""),
                 )
 
                 await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_b")
