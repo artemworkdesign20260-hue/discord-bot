@@ -10,7 +10,6 @@ from sandbox_broker_postgres import (
     BrokerPersistenceError,
     BrokerQuotaExceeded,
     BrokerReplayError,
-    BrokerRevisionConflict,
     PostgresBrokerStore,
 )
 from sandbox_broker_protocol import validate_job_request
