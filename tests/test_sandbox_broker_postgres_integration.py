@@ -546,16 +546,38 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIsNone(row["lease_owner"])
 
-    async def test_generic_terminal_transition_cannot_bypass_claimed_job_cleanup(self):
+    async def test_generic_transition_cannot_mutate_any_claimed_job(self):
         await self.store.accept_request(validated_request())
-        await self.store.claim_next(worker_id="worker-generic-cancel", lease_seconds=60)
-        with self.assertRaises(BrokerPersistenceError):
+        claim = await self.store.claim_next(worker_id="worker-generic-cancel", lease_seconds=60)
+        # A non-terminal update must not bypass worker fencing either.
+        with self.assertRaises(BrokerLeaseLost):
+            await self.store.transition(
+                tenant_id="integration-tenant", job_id="integration-job-1",
+                next_state="VALIDATING", expected_revision=0,
+            )
+        # A caller cannot turn a boolean cleanup assertion into worker authority.
+        with self.assertRaises(BrokerLeaseLost):
             await self.store.transition(
                 tenant_id="integration-tenant", job_id="integration-job-1",
                 next_state="CANCELLED", expected_revision=0,
+                vm_cleanup_confirmed=True,
             )
-        cancelled = await self.store.transition(
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT state, revision, lease_owner, lease_token_hash, "
+                "lease_expires_at, lease_deadline_at "
+                "FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertEqual((row["state"], row["revision"]), ("QUEUED", 0))
+        self.assertEqual(row["lease_owner"], "worker-generic-cancel")
+        self.assertIsNotNone(row["lease_token_hash"])
+        self.assertIsNotNone(row["lease_expires_at"])
+        self.assertIsNotNone(row["lease_deadline_at"])
+        # The legitimate current worker can still acknowledge cleanup.
+        cancelled = await self.store.transition_with_lease(
             tenant_id="integration-tenant", job_id="integration-job-1",
+            worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
             next_state="CANCELLED", expected_revision=0,
             vm_cleanup_confirmed=True,
         )
