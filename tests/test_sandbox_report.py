@@ -88,6 +88,57 @@ class SandboxReportVerificationTests(unittest.TestCase):
             now=NOW,
         )
 
+    def test_boolean_policy_limit_is_rejected(self):
+        raw = self.signed(self.valid_report())
+        with self.assertRaises(SandboxReportError):
+            verify_sandbox_report(
+                raw,
+                trusted_keys=self.trusted_keys,
+                expected_job_id=JOB_ID,
+                expected_project_digest=PROJECT_DIGEST,
+                expected_criteria_digest=CRITERIA_DIGEST,
+                expected_harness_version="harness-1",
+                expected_harness_digest="d" * 64,
+                expected_resource_profile_version="discord-small-v1",
+                expected_criterion_ids=["AC-01"],
+                now=NOW,
+                max_wall_seconds=True,
+            )
+
+    def test_policy_limit_above_hard_ceiling_is_rejected(self):
+        raw = self.signed(self.valid_report())
+        with self.assertRaises(SandboxReportError):
+            verify_sandbox_report(
+                raw,
+                trusted_keys=self.trusted_keys,
+                expected_job_id=JOB_ID,
+                expected_project_digest=PROJECT_DIGEST,
+                expected_criteria_digest=CRITERIA_DIGEST,
+                expected_harness_version="harness-1",
+                expected_harness_digest="d" * 64,
+                expected_resource_profile_version="discord-small-v1",
+                expected_criterion_ids=["AC-01"],
+                now=NOW,
+                max_memory_bytes=9 * 1024 * 1024 * 1024,
+            )
+
+    def test_zero_policy_limit_is_rejected(self):
+        raw = self.signed(self.valid_report())
+        with self.assertRaises(SandboxReportError):
+            verify_sandbox_report(
+                raw,
+                trusted_keys=self.trusted_keys,
+                expected_job_id=JOB_ID,
+                expected_project_digest=PROJECT_DIGEST,
+                expected_criteria_digest=CRITERIA_DIGEST,
+                expected_harness_version="harness-1",
+                expected_harness_digest="d" * 64,
+                expected_resource_profile_version="discord-small-v1",
+                expected_criterion_ids=["AC-01"],
+                now=NOW,
+                max_output_bytes=0,
+            )
+
     def test_valid_signed_pass_is_accepted(self):
         result = self.verify(self.signed(self.valid_report()))
         self.assertEqual(result["status"], "PASS")
