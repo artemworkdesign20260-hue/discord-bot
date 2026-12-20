@@ -189,6 +189,27 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "невідомий критерій"):
             self.parse()
 
+    def test_every_declared_criterion_must_have_exactly_one_case(self):
+        self.plan["acceptance_criteria"].append("The bot starts successfully")
+        self.plan["acceptance_test_cases"] = [self.case()]
+        with self.assertRaisesRegex(ValueError, "Не кожен критерій"):
+            self.parse()
+
+    def test_duplicate_criterion_mapping_is_rejected(self):
+        self.plan["acceptance_criteria"].append("The bot starts successfully")
+        second = self.case(
+            criterion_id="AC-02",
+            criterion="The bot starts successfully",
+        )
+        self.plan["acceptance_test_cases"] = [self.case(), second]
+        with self.assertRaisesRegex(ValueError, "лише один тестовий сценарій"):
+            self.parse()
+
+    def test_invalid_criterion_id_format_is_rejected(self):
+        self.plan["acceptance_test_cases"] = [self.case(criterion_id="case-one")]
+        with self.assertRaisesRegex(ValueError, "формату AC-01"):
+            self.parse()
+
     def test_unknown_testability_status_is_rejected(self):
         self.plan["acceptance_test_cases"] = [self.case(testability="PASSED")]
         with self.assertRaisesRegex(ValueError, "Невідомий статус"):
