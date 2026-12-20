@@ -3314,6 +3314,10 @@ def validate_generated_project(
     forbidden_secrets = {
         "GITHUB_TOKEN", "RENDER_API_KEY",
         "VERCEL_TOKEN", "GROX_DATABASE_URL",
+        # Provider credentials owned by the Grox control plane must never be
+        # referenced by generated projects. GROQ_API_KEY remains allowed for
+        # a separately supplied customer key.
+        "GEMINI_API_KEY", "GROX_BUILDER_GROQ_API_KEY",
     }
     secret_literal_patterns = (
         re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
@@ -3944,9 +3948,9 @@ def validate_generated_project(
                 ):
                     errors.append(f"У {filename} заборонено десеріалізацію через pickle.")
 
-                env_key = None
-                if node.args and isinstance(node.args[0], ast.Constant):
-                    env_key = node.args[0].value
+                env_key = (
+                    static_string_value(node.args[0]) if node.args else None
+                )
                 is_getenv = (
                     isinstance(function, ast.Attribute)
                     and function.attr == "getenv"
@@ -3989,13 +3993,10 @@ def validate_generated_project(
                     and value.id in environ_aliases
                 )
                 key = node.slice
-                if (
-                    is_os_environ
-                    and isinstance(key, ast.Constant)
-                    and key.value in forbidden_secrets
-                ):
+                env_key = static_string_value(key)
+                if is_os_environ and env_key in forbidden_secrets:
                     errors.append(
-                        f"У {filename} заборонено читати захищену змінну {key.value}."
+                        f"У {filename} заборонено читати захищену змінну {env_key}."
                     )
 
     # Check common third-party imports against requirements.txt. This catches
