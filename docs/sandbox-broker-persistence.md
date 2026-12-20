@@ -292,9 +292,13 @@ integration suite exercises these invalid values against the actual procedure.
 `PostgresBrokerSupervisorClient` in `sandbox_broker_supervisor.py` calls only
 `sandbox_broker_list_cleanup_pending`. The client validates the batch limit,
 exact response fields, safe identifiers, non-PASS outcome candidate, nonnegative
-revision, timezone-aware timestamp, and duplicate job IDs. The database
-procedure independently enforces a 1–100 row limit and returns metadata only;
-it does not return the full broker record or mutate job state. PostgreSQL
+revision, timezone-aware timestamp, and duplicate job IDs. Its optional cursor
+requires both the last timestamp and job ID and rejects partial or malformed
+cursor values before querying PostgreSQL. The database
+procedure independently enforces a 1–100 row limit, uses a stable
+`(updated_at, job_id)` keyset cursor, and returns metadata only; this allows
+supervisors to progress beyond the first 100 rows without changing job state.
+It does not return the full broker record or mutate job state. PostgreSQL
 integration tests verify supervisor-only EXECUTE privileges, no direct table
 read, deterministic bounded ordering, limit rejection, and that listing leaves
 all pending jobs pending. This is a read-only reconciliation foundation, not
