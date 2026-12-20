@@ -23,6 +23,17 @@ MAX_SAFE_INTEGER = (2**53) - 1
 MAX_REPORT_TTL = timedelta(minutes=5)
 CLOCK_SKEW = timedelta(seconds=30)
 
+# Hard upper bounds prevent a misconfigured caller from silently disabling
+# the broker report's resource ceilings.
+POLICY_LIMIT_CEILINGS = {
+    "max_cpu_seconds": 3600,
+    "max_wall_seconds": 3600,
+    "max_processes": 1024,
+    "max_memory_bytes": 8 * 1024 * 1024 * 1024,
+    "max_disk_bytes": 8 * 1024 * 1024 * 1024,
+    "max_output_bytes": 16 * 1024 * 1024,
+}
+
 TOP_LEVEL_FIELDS = {
     "schema_version", "report_id", "job_id", "project_digest",
     "criteria_digest", "harness_version", "harness_digest", "broker_version",
@@ -141,6 +152,32 @@ def _verify_signature(
         raise SandboxReportError("broker signature verification failed") from exc
 
 
+def _validate_policy_limits(
+    *,
+    max_cpu_seconds: int,
+    max_wall_seconds: int,
+    max_processes: int,
+    max_memory_bytes: int,
+    max_disk_bytes: int,
+    max_output_bytes: int,
+) -> None:
+    """Reject invalid or dangerously permissive verifier configuration."""
+    values = {
+        "max_cpu_seconds": max_cpu_seconds,
+        "max_wall_seconds": max_wall_seconds,
+        "max_processes": max_processes,
+        "max_memory_bytes": max_memory_bytes,
+        "max_disk_bytes": max_disk_bytes,
+        "max_output_bytes": max_output_bytes,
+    }
+    for name, value in values.items():
+        ceiling = POLICY_LIMIT_CEILINGS[name]
+        if type(value) is not int or value <= 0 or value > ceiling:
+            raise SandboxReportError(
+                f"invalid verifier policy limit: {name}"
+            )
+
+
 def verify_sandbox_report(
     raw_report: str | bytes,
     *,
@@ -166,6 +203,14 @@ def verify_sandbox_report(
     criterion coverage, resource ceilings, successful exit, and VM cleanup
     have all been verified. All unexpected or incomplete evidence raises.
     """
+    _validate_policy_limits(
+        max_cpu_seconds=max_cpu_seconds,
+        max_wall_seconds=max_wall_seconds,
+        max_processes=max_processes,
+        max_memory_bytes=max_memory_bytes,
+        max_disk_bytes=max_disk_bytes,
+        max_output_bytes=max_output_bytes,
+    )
     if type(raw_report) not in (str, bytes):
         raise SandboxReportError("report must be UTF-8 text or bytes")
     try:
