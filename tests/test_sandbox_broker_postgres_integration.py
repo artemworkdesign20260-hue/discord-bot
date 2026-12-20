@@ -991,7 +991,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     FROM pg_proc
                     WHERE oid IN (
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
-                        'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure
+                        'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
+                        'public.sandbox_broker_claim_next(text,text,integer,integer,integer)'::regprocedure
                     )
                     ORDER BY proname
                 """)
@@ -1006,6 +1007,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     SELECT has_function_privilege(
                         'sandbox_broker_api',
                         'public.sandbox_broker_accept_own_job(jsonb)',
+                        'EXECUTE'
+                    )
+                """)
+                worker_can_claim = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_claim_next(text,text,integer,integer,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_claim = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_claim_next(text,text,integer,integer,integer)',
                         'EXECUTE'
                     )
                 """)
@@ -1049,7 +1064,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     ) AS privilege
                     WHERE p.oid IN (
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
-                        'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure
+                        'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
+                        'public.sandbox_broker_claim_next(text,text,integer,integer,integer)'::regprocedure
                     )
                       AND privilege.grantee = 0
                       AND privilege.privilege_type = 'EXECUTE'
@@ -1080,10 +1096,12 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(can_read_table)
                 self.assertFalse(can_read_principal_map)
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
-                self.assertEqual(len(secured_functions), 2)
+                self.assertEqual(len(secured_functions), 3)
                 self.assertEqual(public_execute_grants, 0)
                 self.assertFalse(worker_can_admit)
                 self.assertTrue(api_can_admit)
+                self.assertTrue(worker_can_claim)
+                self.assertFalse(api_can_claim)
                 self.assertFalse(api_role_direct_table_access)
                 self.assertTrue(api_role_schema_usage)
                 self.assertEqual(privileged_broker_roles, 0)
@@ -1097,11 +1115,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "can_select": True,
                         "can_insert": True,
-                        "can_update": False,
+                        "can_update": True,
                         "can_delete": False,
                         "can_select_scheduler": True,
                         "can_insert_scheduler": True,
-                        "can_update_scheduler": False,
+                        "can_update_scheduler": True,
                         "can_delete_scheduler": False,
                         "can_insert_principal_map": False,
                         "can_update_principal_map": False,
@@ -1139,6 +1157,63 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute("RESET app.tenant_id")
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
+
+    async def test_worker_claim_procedure_is_scoped_and_hides_plaintext_lease(self):
+        await self.store.accept_request(validated_request(
+            job_id="claim-api-job", tenant_id="claim-api-tenant",
+            idempotency_key="claim-api-idem", request_nonce="claim-api-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_worker_claim'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_claim LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_claim;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            try:
+                await connection.execute("SET SESSION AUTHORIZATION sandbox_test_worker_claim")
+                can_read_jobs = await connection.fetchval("""
+                    SELECT has_table_privilege(
+                        session_user, 'public.sandbox_broker_jobs', 'SELECT'
+                    )
+                """)
+                self.assertFalse(can_read_jobs)
+                claimed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60, 3, 3600)",
+                    "worker-claim-1", "d" * 64,
+                )
+                if isinstance(claimed, str):
+                    claimed = json.loads(claimed)
+                self.assertEqual(claimed["record"]["job_id"], "claim-api-job")
+                self.assertEqual(claimed["record"]["tenant_id"], "claim-api-tenant")
+                self.assertEqual(claimed["attempt_count"], 1)
+                self.assertFalse(claimed["cancel_requested"])
+                self.assertNotIn("lease_token", claimed)
+                self.assertNotIn("lease_token_hash", claimed)
+                self.assertIsNotNone(claimed["lease_expires_at"])
+                self.assertIsNotNone(claimed["lease_deadline_at"])
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            self.assertEqual(await connection.fetchval("SELECT session_user"), original_session_user)
+            row = await connection.fetchrow("""
+                SELECT lease_owner, lease_token_hash, attempt_count
+                FROM sandbox_broker_jobs WHERE job_id = 'claim-api-job'
+            """)
+            scheduler = await connection.fetchrow("""
+                SELECT total_claims FROM sandbox_broker_tenant_scheduler
+                WHERE tenant_id = 'claim-api-tenant'
+            """)
+        self.assertEqual(row["lease_owner"], "worker-claim-1")
+        self.assertEqual(row["lease_token_hash"], "d" * 64)
+        self.assertEqual(row["attempt_count"], 1)
+        self.assertEqual(scheduler["total_claims"], 1)
 
     async def test_unmapped_principal_and_direct_writes_are_denied(self):
         async with self.pool.acquire() as connection:
