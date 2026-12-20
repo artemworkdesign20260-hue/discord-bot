@@ -65,6 +65,32 @@ def cleanup_retry_delay_seconds(
     return min(float(max_delay_seconds), exponential * multiplier)
 
 
+def cleanup_retry_at_utc(
+    now: datetime,
+    attempt: int,
+    *,
+    base_delay_seconds: float = 5,
+    max_delay_seconds: float = 900,
+    jitter_ratio: float = 0.2,
+    jitter_sample: float = 0.5,
+) -> datetime:
+    """Return the UTC instant when a persisted cleanup retry may next run."""
+    if (
+        not isinstance(now, datetime)
+        or now.tzinfo is None
+        or now.utcoffset() != timedelta(0)
+    ):
+        raise ValueError("now must be timezone-aware UTC")
+    delay = cleanup_retry_delay_seconds(
+        attempt,
+        base_delay_seconds=base_delay_seconds,
+        max_delay_seconds=max_delay_seconds,
+        jitter_ratio=jitter_ratio,
+        jitter_sample=jitter_sample,
+    )
+    return now + timedelta(seconds=delay)
+
+
 class CleanupStatus(str, Enum):
     TERMINATED = "TERMINATED"
     ABSENT = "ABSENT"
