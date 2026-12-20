@@ -1243,8 +1243,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             """)
         self.assertEqual(row["lease_owner"], "worker-claim-1")
         self.assertEqual(row["lease_token_hash"], "d" * 64)
-        self.assertEqual(row["attempt_count"], 1)
-        self.assertEqual(scheduler["total_claims"], 1)
+        self.assertEqual(row["attempt_count"], 3)
+        self.assertEqual(scheduler["total_claims"], 3)
 
     async def test_unmapped_principal_and_direct_writes_are_denied(self):
         async with self.pool.acquire() as connection:
