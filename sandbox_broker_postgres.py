@@ -362,7 +362,7 @@ class PostgresBrokerStore:
                     terminal, tenant_id, job_id, expected_revision, token_hash,
                 )
                 if status != "UPDATE 1":
-                    raise BrokerRevisionConflict("broker job changed during worker transition")
+                    raise BrokerLeaseLost("worker lease expired or was replaced during transition")
                 return updated
 
     async def get_job(self, *, tenant_id: str, job_id: str) -> dict[str, Any]:
