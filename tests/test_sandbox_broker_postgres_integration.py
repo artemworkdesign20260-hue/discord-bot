@@ -287,6 +287,41 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(created)
         self.assertEqual(next_record["state"], "QUEUED")
 
+    async def test_cancel_racing_with_claim_never_loses_cancellation(self):
+        await self.store.accept_request(validated_request())
+        claim_result, cancel_result = await asyncio.gather(
+            self.store.claim_next(worker_id="worker-race", lease_seconds=60),
+            self.store.request_cancel(
+                tenant_id="integration-tenant", job_id="integration-job-1"
+            ),
+        )
+        self.assertTrue(cancel_result)
+        if claim_result is None:
+            stored = await self.store.get_job(
+                tenant_id="integration-tenant", job_id="integration-job-1"
+            )
+            self.assertEqual(stored["state"], "CANCELLED")
+        else:
+            heartbeat = await self.store.heartbeat(
+                job_id="integration-job-1",
+                worker_id="worker-race",
+                lease_token=claim_result["lease_token"],
+            )
+            self.assertTrue(heartbeat["cancel_requested"])
+            cancelled = await self.store.transition_with_lease(
+                tenant_id="integration-tenant",
+                job_id="integration-job-1",
+                worker_id="worker-race",
+                lease_token=claim_result["lease_token"],
+                next_state="CANCELLED",
+                expected_revision=0,
+            )
+            self.assertEqual(cancelled["state"], "CANCELLED")
+        stored = await self.store.get_job(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        )
+        self.assertEqual(stored["state"], "CANCELLED")
+
     async def test_cancellation_is_durable_and_worker_must_acknowledge(self):
         await self.store.accept_request(validated_request())
         claim = await self.store.claim_next(worker_id="worker-cancel", lease_seconds=60)
