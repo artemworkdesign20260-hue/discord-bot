@@ -446,13 +446,21 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 lease_token=claim_result["lease_token"],
             )
             self.assertTrue(heartbeat["cancel_requested"])
+            validating = await self.store.transition_with_lease(
+                tenant_id="integration-tenant",
+                job_id="integration-job-1",
+                worker_id="worker-race",
+                lease_token=claim_result["lease_token"],
+                next_state="VALIDATING",
+                expected_revision=0,
+            )
             cancelled = await self.store.transition_with_lease(
                 tenant_id="integration-tenant",
                 job_id="integration-job-1",
                 worker_id="worker-race",
                 lease_token=claim_result["lease_token"],
                 next_state="CLEANUP_PENDING",
-                expected_revision=0,
+                expected_revision=validating["revision"],
                 outcome_candidate="CANCELLED",
             )
             self.assertEqual(cancelled["state"], "CLEANUP_PENDING")
@@ -618,7 +626,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
             )
-        self.assertEqual((row["state"], row["revision"]), ("QUEUED", 0))
+        self.assertEqual((row["state"], row["revision"]), ("VALIDATING", 1))
         self.assertEqual(row["lease_owner"], "worker-generic-cancel")
         self.assertIsNotNone(row["lease_token_hash"])
         self.assertIsNotNone(row["lease_expires_at"])
@@ -632,10 +640,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 next_state="CANCELLED", expected_revision=0,
                 vm_cleanup_confirmed=True,
             )
+        validating = await self.store.transition_with_lease(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
+            next_state="VALIDATING", expected_revision=0,
+        )
         pending = await self.store.transition_with_lease(
             tenant_id="integration-tenant", job_id="integration-job-1",
             worker_id="worker-generic-cancel", lease_token=claim["lease_token"],
-            next_state="CLEANUP_PENDING", expected_revision=0,
+            next_state="CLEANUP_PENDING", expected_revision=validating["revision"],
             outcome_candidate="CANCELLED",
         )
         self.assertEqual(pending["state"], "CLEANUP_PENDING")
@@ -761,10 +774,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_database_rejects_worker_finalizing_cleanup_pending(self):
         await self.store.accept_request(validated_request())
         claim = await self.store.claim_next(worker_id="worker-db-guard", lease_seconds=60)
+        validating = await self.store.transition_with_lease(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            worker_id="worker-db-guard", lease_token=claim["lease_token"],
+            next_state="VALIDATING", expected_revision=0,
+        )
         await self.store.transition_with_lease(
             tenant_id="integration-tenant", job_id="integration-job-1",
             worker_id="worker-db-guard", lease_token=claim["lease_token"],
-            next_state="CLEANUP_PENDING", expected_revision=0,
+            next_state="CLEANUP_PENDING", expected_revision=validating["revision"],
             outcome_candidate="FAIL",
         )
         import asyncpg
@@ -790,7 +808,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         stored = await self.store.get_job(
             tenant_id="integration-tenant", job_id="integration-job-1"
         )
-        self.assertEqual((stored["state"], stored["revision"]), ("CLEANUP_PENDING", 1))
+        self.assertEqual((stored["state"], stored["revision"]), ("CLEANUP_PENDING", 2))
         async with self.pool.acquire() as connection:
             row = await connection.fetchrow(
                 "SELECT outcome_candidate, lease_owner FROM sandbox_broker_jobs WHERE job_id = $1",
@@ -808,7 +826,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         import asyncpg
 
         async with self.pool.acquire() as connection:
-            with self.assertRaises(asyncpg.CheckViolationError):
+            with self.assertRaises(asyncpg.PostgresError) as rejected:
                 await connection.execute(
                     """
                     UPDATE sandbox_broker_jobs
@@ -817,6 +835,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     """,
                     "integration-job-1",
                 )
+            self.assertIn(rejected.exception.sqlstate, {"23514", "P0001"})
 
 
     async def test_database_rejects_illegal_worker_state_jump(self):
