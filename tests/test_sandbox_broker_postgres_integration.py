@@ -484,7 +484,12 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repeated["cancellation_deadline_at"], original_deadline)
         async with self.pool.acquire() as connection:
             await connection.execute(
-                "UPDATE sandbox_broker_jobs SET cancellation_deadline_at = now() - interval '1 second' WHERE job_id = $1",
+                """
+                UPDATE sandbox_broker_jobs
+                SET cancel_requested_at = now() - interval '121 seconds',
+                    cancellation_deadline_at = now() - interval '1 second'
+                WHERE job_id = $1
+                """,
                 "integration-job-1",
             )
         overdue = await self.store.list_cancellation_overdue_jobs(
