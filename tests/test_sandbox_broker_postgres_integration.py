@@ -87,12 +87,18 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261220d_sandbox_broker_worker_read_validation.sql"
         ).read_text(encoding="utf-8")
+        supervisor_cleanup_queue_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261220e_sandbox_broker_supervisor_cleanup_queue.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
             await connection.execute(transition_migration)
             await connection.execute(cancel_migration)
             await connection.execute(worker_read_validation_migration)
+            await connection.execute(supervisor_cleanup_queue_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_jobs, sandbox_broker_tenant_scheduler"
             )
@@ -1020,7 +1026,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure,
                         'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
                         'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure,
-                        'public.sandbox_broker_cancel_own_job(text)'::regprocedure
+                        'public.sandbox_broker_cancel_own_job(text)'::regprocedure,
+                        'public.sandbox_broker_list_cleanup_pending(integer)'::regprocedure
                     )
                     ORDER BY proname
                 """)
@@ -1049,6 +1056,27 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     SELECT has_function_privilege(
                         'sandbox_broker_supervisor',
                         'public.sandbox_broker_get_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_list_cleanup = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_list_cleanup_pending(integer)',
+                        'EXECUTE'
+                    )
+                """)
+                worker_can_list_cleanup = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_list_cleanup_pending(integer)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_list_cleanup = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_list_cleanup_pending(integer)',
                         'EXECUTE'
                     )
                 """)
@@ -1176,13 +1204,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(can_read_table)
                 self.assertFalse(can_read_principal_map)
                 self.assertEqual(function_owner, "sandbox_broker_api_owner")
-                self.assertEqual(len(secured_functions), 6)
+                self.assertEqual(len(secured_functions), 7)
                 self.assertEqual(public_execute_grants, 0)
                 self.assertFalse(worker_can_admit)
                 self.assertTrue(api_can_admit)
                 self.assertTrue(worker_can_read_own_job)
                 self.assertFalse(api_can_read_own_job)
                 self.assertFalse(supervisor_can_read_own_job)
+                self.assertTrue(supervisor_can_list_cleanup)
+                self.assertFalse(worker_can_list_cleanup)
+                self.assertFalse(api_can_list_cleanup)
                 self.assertTrue(worker_can_claim)
                 self.assertFalse(api_can_claim)
                 self.assertTrue(worker_can_transition)
@@ -1842,6 +1873,98 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "tenant-a",
             )
         self.assertEqual(scheduler_rows, 1)
+
+
+    async def test_supervisor_cleanup_queue_is_read_only_scoped_and_bounded(self):
+        for index in range(3):
+            job_id = f"supervisor-cleanup-{index}"
+            tenant_id = f"supervisor-tenant-{index}"
+            await self.store.accept_request(validated_request(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                idempotency_key=f"supervisor-idem-{index}",
+                request_nonce=f"supervisor-nonce-{index}",
+            ))
+            claim = await self.store.claim_next(
+                worker_id=f"supervisor-worker-{index}", lease_seconds=60,
+            )
+            pending = await self.store.transition_with_lease(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                worker_id=f"supervisor-worker-{index}",
+                lease_token=claim["lease_token"],
+                next_state="CLEANUP_PENDING",
+                expected_revision=0,
+                outcome_candidate="FAIL",
+            )
+            self.assertEqual(pending["state"], "CLEANUP_PENDING")
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_supervisor_queue'
+                    ) THEN
+                        CREATE ROLE sandbox_test_supervisor_queue LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_supervisor TO sandbox_test_supervisor_queue;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            try:
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_supervisor_queue"
+                )
+                can_read_jobs = await connection.fetchval("""
+                    SELECT has_table_privilege(
+                        session_user, 'public.sandbox_broker_jobs', 'SELECT'
+                    )
+                """)
+                self.assertFalse(can_read_jobs)
+                rows = await connection.fetchval(
+                    "SELECT public.sandbox_broker_list_cleanup_pending($1)",
+                    2,
+                )
+                if isinstance(rows, str):
+                    rows = json.loads(rows)
+                self.assertEqual(len(rows), 2)
+                self.assertEqual(
+                    [row["job_id"] for row in rows],
+                    ["supervisor-cleanup-0", "supervisor-cleanup-1"],
+                )
+                self.assertTrue(all(row["outcome_candidate"] == "FAIL" for row in rows))
+                self.assertTrue(all("record" not in row for row in rows))
+                self.assertTrue(all("resource_id" not in row for row in rows))
+                with self.assertRaises(Exception) as bad_limit:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_list_cleanup_pending($1)",
+                        101,
+                    )
+                self.assertEqual(
+                    getattr(bad_limit.exception, "sqlstate", None), "22023"
+                )
+                with self.assertRaises(Exception) as no_unbounded_default:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_list_cleanup_pending(NULL)"
+                    )
+                self.assertEqual(
+                    getattr(no_unbounded_default.exception, "sqlstate", None),
+                    "22023",
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            self.assertEqual(
+                await connection.fetchval("SELECT session_user"),
+                original_session_user,
+            )
+            remaining = await connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_jobs "
+                "WHERE state = 'CLEANUP_PENDING'"
+            )
+            self.assertEqual(remaining, 3)
 
 
     async def test_worker_read_procedure_rejects_malformed_job_ids(self):
