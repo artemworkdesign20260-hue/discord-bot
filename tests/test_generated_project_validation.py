@@ -928,6 +928,25 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                     errors,
                 )
 
+    def test_rejects_protected_environment_access_through_local_aliases(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "import os\n"
+            "env = os.environ\n"
+            "env_alias = env\n"
+            'first = env.get("GITHUB_TOKEN")\n'
+            'second = env_alias["RENDER_API_KEY"]\n'
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(
+            any("GITHUB_TOKEN" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("RENDER_API_KEY" in error and "helpers.py" in error for error in errors),
+            errors,
+        )
+
     def test_rejects_secret_access_through_environ_get_in_helper(self):
         files = self.valid_files()
         files["helpers.py"] = 'import os\nkey = os.environ.get("GITHUB_TOKEN")\n'
