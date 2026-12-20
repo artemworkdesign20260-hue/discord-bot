@@ -5416,9 +5416,20 @@ def validate_generated_project(
             )
 
     if main_tree_for_storage is not None:
+        def iter_function_scope_nodes(scope):
+            """Walk a function body without counting nested, uncalled scopes."""
+            yield scope
+            for child in ast.iter_child_nodes(scope):
+                if isinstance(
+                    child,
+                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda),
+                ):
+                    continue
+                yield from iter_function_scope_nodes(child)
+
         function_nodes = {
             node.name: node
-            for node in ast.walk(main_tree_for_storage)
+            for node in main_tree_for_storage.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
         self_test_helpers = {
@@ -5444,7 +5455,8 @@ def validate_generated_project(
                     f"Bot 2 має містити self-test {test_name}()."
                 )
                 continue
-            if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
+            test_scope_nodes = list(iter_function_scope_nodes(test_node))
+            if not any(isinstance(node, ast.Assert) for node in test_scope_nodes):
                 errors.append(
                     f"Self-test {test_name}() має містити assert-перевірки."
                 )
@@ -5452,7 +5464,7 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id == helper_name
-                for node in ast.walk(test_node)
+                for node in test_scope_nodes
             ):
                 errors.append(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
@@ -5464,7 +5476,7 @@ def validate_generated_project(
         else:
             called_tests = {
                 node.func.id
-                for node in ast.walk(runner_node)
+                for node in iter_function_scope_nodes(runner_node)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
             }
             missing_tests = set(self_test_helpers) - called_tests
@@ -5502,7 +5514,11 @@ def validate_generated_project(
                     and isinstance(node.func, ast.Name)
                     and node.func.id == "run_self_tests"
                     for statement in candidate.body
-                    for node in ast.walk(statement)
+                    if not isinstance(
+                        statement,
+                        (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+                    )
+                    for node in iter_function_scope_nodes(statement)
                 )
                 if has_self_test_flag and calls_self_test_runner:
                     self_test_cli_ready = True
