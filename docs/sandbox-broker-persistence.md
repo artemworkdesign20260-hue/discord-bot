@@ -30,9 +30,11 @@
   idempotent recovery; the adapter never silently rewinds them.
 - Cancellation is a durable request. An unclaimed `QUEUED` job is moved
   directly to `CANCELLED` under a row lock because no worker has received it.
-  Once a worker has claimed a job or it has advanced beyond `QUEUED`, the
-  broker only sets the cancellation flag; the current/replacement worker must
-  observe it and acknowledge `CANCELLED` so external work can be stopped.
+  Once a worker has claimed a job, the broker sets the cancellation flag. The
+  worker must stop or avoid starting execution and hand the job to
+  `CLEANUP_PENDING`; this includes a claimed job that is still in `QUEUED`.
+  Only a trusted supervisor may later record a terminal state after cleanup
+  has been independently verified.
 - `migrations/20261220_sandbox_broker_jobs.sql` defines the required table,
   uniqueness constraints, and record/column consistency checks.
 
