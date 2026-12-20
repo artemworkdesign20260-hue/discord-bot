@@ -57,7 +57,7 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_authoritative_absence_confirms_exact_resource(self):
         adapter = FakeProvider(observation(CleanupStatus.ABSENT))
-        result = await request_and_verify_cleanup(adapter, RESOURCE)
+        result = await request_and_verify_cleanup(adapter, RESOURCE, now=NOW)
         self.assertTrue(result.confirmed)
 
     async def test_successful_terminate_request_is_not_enough(self):
@@ -88,7 +88,7 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
             FakeProvider(observation(
                 CleanupStatus.TERMINATED, resource_id="vm-someone-else"
             )),
-            RESOURCE,
+            RESOURCE, now=NOW,
         )
         self.assertFalse(result.confirmed)
 
