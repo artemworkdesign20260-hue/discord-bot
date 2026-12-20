@@ -39,3 +39,33 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_jobs (
 
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
     ON sandbox_broker_jobs (tenant_id, state, created_at);
+
+-- Worker coordination metadata is intentionally stored in dedicated columns,
+-- not duplicated into the immutable request/result record.
+ALTER TABLE sandbox_broker_jobs
+    ADD COLUMN IF NOT EXISTS lease_owner TEXT,
+    ADD COLUMN IF NOT EXISTS lease_token_hash CHAR(64),
+    ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_attempt_count_check;
+ALTER TABLE sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_attempt_count_check
+    CHECK (attempt_count >= 0);
+
+ALTER TABLE sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_lease_shape_check;
+ALTER TABLE sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_lease_shape_check CHECK (
+        (lease_owner IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL)
+        OR
+        (lease_owner IS NOT NULL AND lease_token_hash ~ '^[0-9a-f]{64}$'
+         AND lease_expires_at IS NOT NULL)
+    );
+
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
+    ON sandbox_broker_jobs (state, created_at, job_id)
+    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
