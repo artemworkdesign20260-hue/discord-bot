@@ -1059,7 +1059,7 @@ async def retry_discord_request(request, *args, **kwargs):
     """Retry safe Discord sends; nonce-protected sends also cover ambiguous transient failures."""
     max_attempts = 4
     nonce_protected = kwargs.get("nonce") is not None
-    nonce_retry_elapsed = 0
+    nonce_retry_started_at = time.monotonic() if nonce_protected else None
     for attempt in range(1, max_attempts + 1):
         try:
             return await request(*args, **kwargs)
@@ -1076,11 +1076,13 @@ async def retry_discord_request(request, *args, **kwargs):
                 raise
             delay, reason = discord_retry_delay(error, attempt)
             # Discord only keeps nonce uniqueness for a short window. Keep
-            # the total retry sleep under a conservative 60-second budget.
-            if nonce_protected and nonce_retry_elapsed + delay > 60:
+            # the full wall-clock retry window (including request latency) under
+            # a conservative 60-second budget.
+            if (
+                nonce_protected
+                and time.monotonic() - nonce_retry_started_at + delay > 60
+            ):
                 raise
-            if nonce_protected:
-                nonce_retry_elapsed += delay
             print(
                 f"[DISCORD SEND RETRY] {reason}; "
                 f"retrying in {delay}s (attempt {attempt}/{max_attempts - 1})."
@@ -1090,12 +1092,12 @@ async def retry_discord_request(request, *args, **kwargs):
             # A connection can fail after Discord accepted the message. Retry
             # only when the caller supplied a stable nonce, so the same create
             # request can be deduplicated instead of posting a second notice.
+            # The 60-second budget includes time spent waiting for each response.
             if not nonce_protected or attempt >= max_attempts:
                 raise
             delay = min(2 ** attempt, 8)
-            if nonce_retry_elapsed + delay > 60:
+            if time.monotonic() - nonce_retry_started_at + delay > 60:
                 raise
-            nonce_retry_elapsed += delay
             print(
                 f"[DISCORD SEND RETRY] Ambiguous {type(error).__name__}; "
                 f"retrying in {delay}s with the same nonce "
