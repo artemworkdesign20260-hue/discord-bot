@@ -17,6 +17,8 @@ MAX_ENTRIES = 256
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 MAX_PATH_DEPTH = 8
+MAX_PATH_LENGTH = 240
+MAX_COMPONENT_LENGTH = 100
 MAX_COMPRESSION_RATIO = 1000
 
 _ALLOWED_COMPRESSION = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
@@ -46,14 +48,19 @@ def _normalized_archive_path(raw_path: str, is_directory: bool) -> str:
         raise ValueError("ZIP bundle contains an unsafe path component.")
     if len(parts) > MAX_PATH_DEPTH:
         raise ValueError("ZIP bundle path exceeds the directory-depth limit.")
+    if len(candidate) > MAX_PATH_LENGTH or any(
+        len(part) > MAX_COMPONENT_LENGTH for part in parts
+    ):
+        raise ValueError("ZIP bundle path exceeds the portable path-length limit.")
 
     for part in parts:
         if ":" in part or part.endswith((" ", ".")):
             raise ValueError("ZIP bundle contains a non-portable path component.")
         if any(ord(char) < 32 or ord(char) == 127 for char in part):
             raise ValueError("ZIP bundle contains a control character in a path.")
-        if part.split(".", 1)[0].upper() in {
-            "CON", "PRN", "AUX", "NUL",
+        device_stem = part.split(".", 1)[0].rstrip(" .").upper()
+        if device_stem in {
+            "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
             *(f"COM{index}" for index in range(1, 10)),
             *(f"LPT{index}" for index in range(1, 10)),
         }:
