@@ -195,7 +195,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((updated["state"], updated["revision"]), ("VALIDATING", 1))
         async with self.pool.acquire() as connection:
             row = await connection.fetchrow(
-                "SELECT lease_owner, lease_token_hash, attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
+                "SELECT lease_owner, lease_token_hash, lease_expires_at, attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
             )
         self.assertEqual(row["lease_owner"], "worker-a")
@@ -263,7 +263,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(attempts, 2)
 
-    async def test_exhausted_job_is_closed_and_does_not_starve_next_job(self):
+    async def test_exhausted_job_is_quarantined_and_does_not_starve_next_job(self):
         limited = PostgresBrokerStore(
             self.pool, clock=lambda: NOW, max_worker_attempts=1
         )
@@ -291,8 +291,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "SELECT lease_owner, lease_token_hash, attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
             )
-        self.assertIsNone(row["lease_owner"])
-        self.assertIsNone(row["lease_token_hash"])
+        self.assertEqual(row["lease_owner"], "worker-first")
+        self.assertIsNotNone(row["lease_token_hash"])
+        self.assertLessEqual(row["lease_expires_at"], datetime.now(timezone.utc))
         self.assertEqual(row["attempt_count"], 1)
         # Exhausted work remains active for explicit cleanup/reconciliation;
         # it is not falsely marked terminal while an orphan worker may exist.
