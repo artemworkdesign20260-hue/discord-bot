@@ -8,7 +8,7 @@ is authoritative and scoped to the expected account.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 import re
 from typing import Protocol
@@ -103,6 +103,9 @@ def _matches(resource: ProviderResource, observation: ProviderObservation) -> bo
 async def request_and_verify_cleanup(
     adapter: ProviderCleanupAdapter,
     resource: ProviderResource,
+    *,
+    now: datetime | None = None,
+    max_observation_age_seconds: int = 30,
 ) -> CleanupVerification:
     """Request idempotent termination, then independently read provider state.
 
@@ -111,6 +114,16 @@ async def request_and_verify_cleanup(
     status, mismatched scope, or eventual-consistency states never confirm it.
     The caller must retain the job's quota/resource record unless confirmed.
     """
+    current = now or datetime.now(timezone.utc)
+    if (
+        not isinstance(current, datetime)
+        or current.tzinfo is None
+        or current.utcoffset() != timedelta(0)
+    ):
+        raise ValueError("now must be timezone-aware UTC")
+    if type(max_observation_age_seconds) is not int or not 1 <= max_observation_age_seconds <= 300:
+        raise ValueError("max_observation_age_seconds must be between 1 and 300")
+
     try:
         await adapter.terminate(resource)
         observation = await adapter.get_status(resource)
@@ -121,6 +134,10 @@ async def request_and_verify_cleanup(
         return CleanupVerification(False, "invalid_observation")
     if not _matches(resource, observation):
         return CleanupVerification(False, "resource_identity_mismatch", observation)
+    if observation.observed_at > current + timedelta(seconds=5):
+        return CleanupVerification(False, "observation_from_future", observation)
+    if observation.observed_at < current - timedelta(seconds=max_observation_age_seconds):
+        return CleanupVerification(False, "stale_observation", observation)
     if observation.status in (CleanupStatus.TERMINATED, CleanupStatus.ABSENT):
         return CleanupVerification(True, "provider_confirmed", observation)
     return CleanupVerification(False, observation.status.value.lower(), observation)
