@@ -24,6 +24,7 @@ BEGIN
        OR COALESCE(p_worker_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
        OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
        OR p_expected_revision IS NULL OR p_expected_revision < 0
+       OR p_next_state IS NULL
        OR p_next_state NOT IN (
            'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
        ) THEN
@@ -32,7 +33,7 @@ BEGIN
     END IF;
 
     IF p_next_state = 'CLEANUP_PENDING' THEN
-        IF p_outcome_candidate NOT IN (
+        IF p_outcome_candidate IS NULL OR p_outcome_candidate NOT IN (
             'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED'
         ) THEN
             RAISE EXCEPTION 'cleanup handoff requires a non-PASS outcome candidate'
