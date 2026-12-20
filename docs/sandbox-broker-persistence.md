@@ -195,7 +195,7 @@ active-job quota by itself. The API cancellation procedure derives the tenant
 from the authenticated database principal. It immediately cancels only an
 unclaimed `QUEUED` job; an already claimed job receives a durable cancellation
 request and must be acknowledged by its worker through the cleanup handoff.
-Repeated requests preserve the original 300-second cancellation deadline. Only
+Repeated requests on still-active jobs preserve the original 300-second cancellation deadline; terminal jobs return false. Only
 `sandbox_broker_api` can execute `sandbox_broker_accept_own_job`, which
 derives the tenant from `session_user`, validates the record shape and policy
 fields, applies idempotency and quota checks, and inserts the job.
