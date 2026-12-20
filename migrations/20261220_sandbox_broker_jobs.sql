@@ -366,9 +366,7 @@ ON CONFLICT (tenant_id) DO NOTHING;
 CREATE OR REPLACE FUNCTION sandbox_broker_claim_next(
     p_worker_id TEXT,
     p_lease_token_hash TEXT,
-    p_lease_seconds INTEGER DEFAULT 60,
-    p_max_attempts INTEGER DEFAULT 3,
-    p_max_runtime_seconds INTEGER DEFAULT 3600
+    p_lease_seconds INTEGER DEFAULT 60
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -711,9 +709,7 @@ GRANT EXECUTE ON FUNCTION sandbox_broker_accept_own_job(JSONB)
 
 
 
-       OR p_lease_seconds NOT BETWEEN 10 AND 900
-       OR p_max_attempts NOT BETWEEN 1 AND 10
-       OR p_max_runtime_seconds NOT BETWEEN 60 AND 86400 THEN
+       OR p_lease_seconds NOT BETWEEN 10 AND 900 THEN
         RAISE EXCEPTION 'worker claim arguments are invalid'
             USING ERRCODE = '22023';
     END IF;
@@ -730,7 +726,7 @@ GRANT EXECUTE ON FUNCTION sandbox_broker_accept_own_job(JSONB)
     WHERE j.state = ANY(ARRAY[
         'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING'
     ]::TEXT[])
-      AND j.attempt_count < p_max_attempts
+      AND j.attempt_count < 3
       AND (j.lease_expires_at IS NULL OR j.lease_expires_at <= now())
     ORDER BY s.last_claimed_at ASC NULLS FIRST,
              s.tenant_id, j.created_at, j.job_id
@@ -742,7 +738,7 @@ GRANT EXECUTE ON FUNCTION sandbox_broker_accept_own_job(JSONB)
     END IF;
 
     next_attempt := selected_job.attempt_count + 1;
-    hard_deadline := now() + (p_max_runtime_seconds * interval '1 second');
+    hard_deadline := now() + interval '3600 seconds';
     lease_expiry := LEAST(
         now() + (p_lease_seconds * interval '1 second'),
         hard_deadline
@@ -775,12 +771,12 @@ END;
 $worker_claim$;
 
 GRANT CREATE ON SCHEMA public TO sandbox_broker_api_owner;
-ALTER FUNCTION sandbox_broker_claim_next(TEXT, TEXT, INTEGER, INTEGER, INTEGER)
+ALTER FUNCTION sandbox_broker_claim_next(TEXT, TEXT, INTEGER)
     OWNER TO sandbox_broker_api_owner;
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_api_owner;
-REVOKE ALL ON FUNCTION sandbox_broker_claim_next(TEXT, TEXT, INTEGER, INTEGER, INTEGER)
+REVOKE ALL ON FUNCTION sandbox_broker_claim_next(TEXT, TEXT, INTEGER)
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_supervisor;
-GRANT EXECUTE ON FUNCTION sandbox_broker_claim_next(TEXT, TEXT, INTEGER, INTEGER, INTEGER)
+GRANT EXECUTE ON FUNCTION sandbox_broker_claim_next(TEXT, TEXT, INTEGER)
     TO sandbox_broker_worker;
 
 
