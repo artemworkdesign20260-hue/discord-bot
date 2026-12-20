@@ -19,6 +19,7 @@ async def accept_signed_request(
     *,
     authenticated_tenant_id: str,
     trusted_keys: Mapping[str, bytes],
+    trusted_key_tenants: Mapping[str, str],
     store: PostgresBrokerStore,
     now: datetime | None = None,
     max_bundle_bytes: int = 20 * 1024 * 1024,
@@ -35,6 +36,7 @@ async def accept_signed_request(
     request = verify_signed_job_request(
         raw_envelope,
         trusted_keys=trusted_keys,
+        trusted_key_tenants=trusted_key_tenants,
         expected_tenant_id=authenticated_tenant_id,
         now=now,
         max_bundle_bytes=max_bundle_bytes,
