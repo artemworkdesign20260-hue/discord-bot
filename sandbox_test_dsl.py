@@ -55,6 +55,15 @@ class TestDSLValidationError(ValueError):
     """Raised when a declarative test bundle is ambiguous or unsafe."""
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise TestDSLValidationError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
 def _identifier(value: Any, field: str) -> str:
     if type(value) is not str or not ID_RE.fullmatch(value):
         raise TestDSLValidationError(f"{field} must be a bounded identifier")
@@ -89,7 +98,7 @@ def validate_test_dsl(
         raise TestDSLValidationError("expected criterion IDs are not unique")
 
     try:
-        document = json.loads(encoded.decode("utf-8"))
+        document = json.loads(encoded.decode("utf-8"), object_pairs_hook=_unique_object)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise TestDSLValidationError("DSL is not valid JSON") from exc
     if type(document) is not dict or set(document) != TOP_FIELDS:

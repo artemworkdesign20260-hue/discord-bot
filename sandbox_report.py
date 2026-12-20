@@ -282,7 +282,7 @@ def verify_sandbox_report(
         raise SandboxReportError("sandbox wall-clock deadline exceeded")
     if issued - started > MAX_REPORT_TTL or expires - issued > MAX_REPORT_TTL:
         raise SandboxReportError("report validity window exceeds limit")
-    if issued > current + CLOCK_SKEW or expires < current:
+    if issued > current + CLOCK_SKEW or expires <= current:
         raise SandboxReportError("report is not currently valid")
 
     ids = list(expected_criterion_ids)

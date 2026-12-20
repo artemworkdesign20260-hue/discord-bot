@@ -32,12 +32,16 @@ REQUEST_FIELDS = {
 TERMINAL_STATES = {
     "PASS", "FAIL", "CANNOT_VERIFY", "INFRA_ERROR", "TIMEOUT", "CANCELLED",
 }
+# Execution workers may only hand off an outcome to CLEANUP_PENDING.
+# Terminalization is intentionally absent from this state machine: it requires
+# a separate trusted supervisor path with provider-verified cleanup evidence.
 ALLOWED_TRANSITIONS = {
-    "QUEUED": {"VALIDATING", "CANCELLED", "INFRA_ERROR"},
-    "VALIDATING": {"STARTING", "CANNOT_VERIFY", "FAIL", "INFRA_ERROR", "CANCELLED"},
-    "STARTING": {"RUNNING", "INFRA_ERROR", "TIMEOUT", "CANCELLED"},
-    "RUNNING": {"COLLECTING", "FAIL", "INFRA_ERROR", "TIMEOUT", "CANCELLED"},
-    "COLLECTING": {"PASS", "FAIL", "CANNOT_VERIFY", "INFRA_ERROR", "TIMEOUT"},
+    "QUEUED": {"VALIDATING", "CLEANUP_PENDING", "CANCELLED"},
+    "VALIDATING": {"STARTING", "CLEANUP_PENDING"},
+    "STARTING": {"RUNNING", "CLEANUP_PENDING"},
+    "RUNNING": {"COLLECTING", "CLEANUP_PENDING"},
+    "COLLECTING": {"CLEANUP_PENDING"},
+    "CLEANUP_PENDING": set(),
 }
 
 
@@ -75,13 +79,39 @@ def _timestamp(value: Any, field: str) -> datetime:
         raise SandboxJobError(f"{field} is not a valid timestamp") from exc
 
 
+MAX_CANONICAL_JSON_DEPTH = 16
+MAX_CANONICAL_JSON_NODES = 4096
+
+
+def _check_canonical_value(value: Any, *, depth: int = 0, budget: list[int]) -> None:
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise SandboxJobError("request JSON contains too many values")
+    if depth > MAX_CANONICAL_JSON_DEPTH:
+        raise SandboxJobError("request JSON nesting is too deep")
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                raise SandboxJobError("request JSON object keys must be strings")
+            _check_canonical_value(item, depth=depth + 1, budget=budget)
+    elif type(value) is list:
+        for item in value:
+            _check_canonical_value(item, depth=depth + 1, budget=budget)
+    elif value is None or type(value) in (str, bool, int, float):
+        return
+    else:
+        raise SandboxJobError("request contains a non-JSON value")
+
+
 def _canonical_json(value: Mapping[str, Any]) -> bytes:
     try:
+        normalized = dict(value)
+        _check_canonical_value(normalized, budget=[MAX_CANONICAL_JSON_NODES])
         return json.dumps(
-            dict(value), sort_keys=True, separators=(",", ":"),
+            normalized, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
         ).encode("utf-8")
-    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+    except (TypeError, ValueError, UnicodeEncodeError, RecursionError, OverflowError) as exc:
         raise SandboxJobError("request cannot be canonicalized") from exc
 
 
@@ -175,25 +205,53 @@ def transition_job(
     """Return a new job state; caller must persist with compare-and-swap.
 
     The record is never mutated. A PASS requires independently verified
-    signed report evidence and confirmed VM cleanup. Terminal states are final.
+    signed report evidence and a cleanup attestation. In the current adapter,
+    cleanup is only worker-attested; provider-side verification is not yet
+    implemented and must gate production quota release. Terminal states are final.
     """
     if type(current) is not dict:
         raise SandboxJobError("job record must be an object")
     if type(expected_revision) is not int or expected_revision < 0:
         raise SandboxJobError("expected_revision must be a non-negative integer")
-    if type(current.get("revision")) is not int or current["revision"] != expected_revision:
+    record_fields = REQUEST_FIELDS | {"request_fingerprint", "state", "revision"}
+    if set(current) != record_fields:
+        raise SandboxJobError("job record fields do not match the protocol schema")
+    if type(current.get("revision")) is not int or current["revision"] < 0:
+        raise SandboxJobError("job record revision is invalid")
+    if current["revision"] != expected_revision:
         raise SandboxJobError("stale job revision")
+    fingerprint = current.get("request_fingerprint")
+    if type(fingerprint) is not str or not HEX_256.fullmatch(fingerprint):
+        raise SandboxJobError("job record fingerprint is invalid")
+    immutable = {key: current[key] for key in sorted(REQUEST_FIELDS)}
+    if hashlib.sha256(_canonical_json(immutable)).hexdigest() != fingerprint:
+        raise SandboxJobError("job record fingerprint does not match its fields")
     state = current.get("state")
+    if type(state) is not str:
+        raise SandboxJobError("job record state is invalid")
+    if type(next_state) is not str:
+        raise SandboxJobError("next job state is invalid")
     if state in TERMINAL_STATES:
         raise SandboxJobError("terminal job state is immutable")
     if state not in ALLOWED_TRANSITIONS or next_state not in ALLOWED_TRANSITIONS[state]:
         raise SandboxJobError("job state transition is not allowed")
     if type(verified_report) is not bool or type(vm_cleanup_confirmed) is not bool:
         raise SandboxJobError("transition evidence flags must be booleans")
-    if next_state == "PASS" and not (verified_report and vm_cleanup_confirmed):
-        raise SandboxJobError("PASS requires verified report and confirmed VM cleanup")
-    if next_state != "PASS" and (verified_report or vm_cleanup_confirmed):
-        raise SandboxJobError("PASS evidence is only valid for a PASS transition")
+    if next_state == "PASS":
+        if not (verified_report and vm_cleanup_confirmed):
+            raise SandboxJobError("PASS requires verified report and confirmed VM cleanup")
+    elif next_state in TERMINAL_STATES:
+        if verified_report:
+            raise SandboxJobError("verified PASS report evidence is only valid for PASS")
+        # Every terminal outcome releases the worker lease and active-job quota.
+        # Do not permit that while an isolated VM may still exist. The only
+        # exception is an unclaimed QUEUED job, for which no VM could have started.
+        if not (next_state == "CANCELLED" and state == "QUEUED") and not vm_cleanup_confirmed:
+            raise SandboxJobError(
+                "terminal job outcome requires confirmed VM cleanup"
+            )
+    elif verified_report or vm_cleanup_confirmed:
+        raise SandboxJobError("terminal evidence cannot be attached to a non-terminal transition")
 
     updated = dict(current)
     updated["state"] = next_state
