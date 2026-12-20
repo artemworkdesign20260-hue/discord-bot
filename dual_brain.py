@@ -155,21 +155,36 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                 for member in node.body:
                     if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         continue
-                    method_calls = sorted({
-                        item.func.attr for item in _iter_scope_nodes(member)
-                        if isinstance(item, ast.Call)
-                        and isinstance(item.func, ast.Attribute)
-                        and isinstance(item.func.value, ast.Name)
-                        and item.func.value.id in {"self", "cls"}
-                        and item.func.attr in method_names
-                        and item.func.attr != member.name
-                    })
+                    method_calls = set()
+                    for item in _iter_scope_nodes(member):
+                        if not isinstance(item, ast.Call):
+                            continue
+                        if isinstance(item.func, ast.Name):
+                            if (
+                                item.func.id in top_level_names
+                                and item.func.id != member.name
+                            ):
+                                method_calls.add(item.func.id)
+                            continue
+                        if not isinstance(item.func, ast.Attribute):
+                            continue
+                        qualified_call = _attribute_chain(item.func)
+                        if not qualified_call:
+                            continue
+                        root_name = qualified_call.split(".", 1)[0]
+                        if (
+                            root_name in {"self", "cls"}
+                            and item.func.attr in method_names
+                            and item.func.attr != member.name
+                        ):
+                            method_calls.add(f"{node.name}.{item.func.attr}")
+                        elif root_name in imported_modules or root_name in top_level_names:
+                            method_calls.add(qualified_call)
+                    method_calls = sorted(method_calls)
                     if method_calls:
                         entries.append(
                             f"  залежності-методи {node.name}.{member.name} -> "
-                            + ", ".join(
-                                f"{node.name}.{called}" for called in method_calls[:20]
-                            )
+                            + ", ".join(method_calls[:20])
                         )
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             header = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else ""
