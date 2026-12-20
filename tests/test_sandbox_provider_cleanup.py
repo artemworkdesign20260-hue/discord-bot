@@ -50,7 +50,7 @@ def observation(status, **overrides):
 class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_terminated_status_confirms_exact_resource(self):
         adapter = FakeProvider(observation(CleanupStatus.TERMINATED))
-        result = await request_and_verify_cleanup(adapter, RESOURCE)
+        result = await request_and_verify_cleanup(adapter, RESOURCE, now=NOW)
         self.assertTrue(result.confirmed)
         self.assertEqual(result.reason, "provider_confirmed")
         self.assertEqual(adapter.terminate_calls, [RESOURCE])
@@ -69,7 +69,7 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(status=status):
                 result = await request_and_verify_cleanup(
-                    FakeProvider(observation(status)), RESOURCE
+                    FakeProvider(observation(status)), RESOURCE, now=NOW
                 )
                 self.assertFalse(result.confirmed)
 
@@ -78,7 +78,7 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
             FakeProvider(observation(
                 CleanupStatus.ABSENT, account_scope="account-other"
             )),
-            RESOURCE,
+            RESOURCE, now=NOW,
         )
         self.assertFalse(result.confirmed)
         self.assertEqual(result.reason, "resource_identity_mismatch")
@@ -94,15 +94,37 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_provider_error_fails_closed(self):
         result = await request_and_verify_cleanup(
-            FakeProvider(error=TimeoutError()), RESOURCE
+            FakeProvider(error=TimeoutError()), RESOURCE, now=NOW
         )
         self.assertFalse(result.confirmed)
         self.assertEqual(result.reason, "provider_error")
 
     async def test_malformed_observation_fails_closed(self):
-        result = await request_and_verify_cleanup(FakeProvider(object()), RESOURCE)
+        result = await request_and_verify_cleanup(FakeProvider(object()), RESOURCE, now=NOW)
         self.assertFalse(result.confirmed)
         self.assertEqual(result.reason, "invalid_observation")
+
+    async def test_stale_terminal_observation_fails_closed(self):
+        stale = observation(
+            CleanupStatus.TERMINATED,
+            observed_at=datetime(2026, 12, 20, 11, 58, tzinfo=timezone.utc),
+        )
+        result = await request_and_verify_cleanup(
+            FakeProvider(stale), RESOURCE, now=NOW,
+        )
+        self.assertFalse(result.confirmed)
+        self.assertEqual(result.reason, "stale_observation")
+
+    async def test_future_terminal_observation_fails_closed(self):
+        future = observation(
+            CleanupStatus.TERMINATED,
+            observed_at=datetime(2026, 12, 20, 12, 1, tzinfo=timezone.utc),
+        )
+        result = await request_and_verify_cleanup(
+            FakeProvider(future), RESOURCE, now=NOW,
+        )
+        self.assertFalse(result.confirmed)
+        self.assertEqual(result.reason, "observation_from_future")
 
     def test_resource_identity_requires_account_scope(self):
         with self.assertRaises(ValueError):
