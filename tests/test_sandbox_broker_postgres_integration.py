@@ -993,6 +993,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'DELETE') AS can_delete,
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'SELECT') AS can_select_scheduler,
                         has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'INSERT') AS can_insert_scheduler,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'UPDATE') AS can_update_scheduler,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'DELETE') AS can_delete_scheduler,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_principals', 'INSERT') AS can_insert_principal_map,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_principals', 'UPDATE') AS can_update_principal_map,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_principals', 'DELETE') AS can_delete_principal_map,
                         has_schema_privilege('sandbox_broker_api_owner', 'public', 'CREATE') AS can_create_in_public,
                         (SELECT NOT rolcanlogin FROM pg_roles WHERE rolname = 'sandbox_broker_api_owner') AS is_no_login
                 """)
@@ -1015,6 +1020,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "can_delete": False,
                         "can_select_scheduler": True,
                         "can_insert_scheduler": True,
+                        "can_update_scheduler": False,
+                        "can_delete_scheduler": False,
+                        "can_insert_principal_map": False,
+                        "can_update_principal_map": False,
+                        "can_delete_principal_map": False,
                         "can_create_in_public": False,
                         "is_no_login": True,
                     },
