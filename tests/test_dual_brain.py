@@ -216,6 +216,37 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("outer -> sensitive_helper", context)
 
 
+    def test_class_method_map_includes_imported_api_calls(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "from discord.ext import commands\n"
+            "class BotFactory:\n"
+            "    def create(self):\n"
+            "        return commands.Bot(command_prefix='!')\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "BotFactory.create -> commands.Bot",
+            context,
+        )
+
+    def test_class_method_map_includes_top_level_helper_calls(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "def configure():\n"
+            "    return True\n"
+            "class BotFactory:\n"
+            "    def create(self):\n"
+            "        configure()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "BotFactory.create -> configure",
+            context,
+        )
+
     async def test_structure_map_includes_calls_between_class_methods(self):
         from dual_brain import _python_structure_context
 
