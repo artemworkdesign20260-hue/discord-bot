@@ -1018,7 +1018,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """)
                 secured_functions = await connection.fetch("""
                     SELECT proname, pg_get_userbyid(proowner) AS owner,
-                           prosecdef, provolatile, proconfig
+                           prosecdef, provolatile::TEXT AS provolatile, proconfig
                     FROM pg_proc
                     WHERE oid IN (
                         'public.sandbox_broker_get_own_job(text)'::regprocedure,
