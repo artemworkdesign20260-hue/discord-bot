@@ -92,8 +92,11 @@ ALTER TABLE sandbox_broker_jobs
     DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_outcome_candidate_check;
 ALTER TABLE sandbox_broker_jobs
     ADD CONSTRAINT sandbox_broker_jobs_outcome_candidate_check CHECK (
-        outcome_candidate IS NULL OR outcome_candidate IN (
-            'PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED'
+        outcome_candidate IS NULL OR (
+            outcome_candidate IN (
+                'PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED'
+            )
+            AND state = 'CLEANUP_PENDING'
         )
     );
 ALTER TABLE sandbox_broker_jobs
