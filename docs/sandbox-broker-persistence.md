@@ -190,7 +190,9 @@ migration to add the worker claim and heartbeat procedures, then apply
 lease-fenced worker transition API, followed by
 `migrations/20261220c_sandbox_broker_tenant_cancel.sql` for tenant-bound
 cancellation, then `migrations/20261220d_sandbox_broker_worker_read_validation.sql`
-for database-side validation of worker read identifiers. The worker role can execute the tenant-scoped read, claim, heartbeat, and
+for database-side validation of worker read identifiers, then
+`migrations/20261220e_sandbox_broker_supervisor_cleanup_queue.sql` for the
+supervisor-only bounded cleanup queue. The worker role can execute the tenant-scoped read, claim, heartbeat, and
 transition procedures; the API role can execute tenant cancellation and
 admission procedures but cannot execute the worker read API. The supervisor
 role cannot execute the worker read API either. Claiming is performed under a fixed database policy of three
@@ -223,8 +225,14 @@ connections must use the intended login identity; `SET ROLE` does not change
 `session_user`.
 
 The supervisor role is allowed by the trigger to finalize
-`CLEANUP_PENDING`, but no supervisor procedure or direct table privileges
-exist yet. A separate `PostgresBrokerWorkerClient` in
+`CLEANUP_PENDING`, but it has no direct table privileges. A new read-only
+`sandbox_broker_list_cleanup_pending(limit)` SECURITY DEFINER procedure lets
+the supervisor enumerate a bounded batch of pending jobs without exposing the
+full job record or provider credentials. Only the supervisor role can execute
+it; API and worker roles are explicitly denied. The procedure returns job ID,
+tenant ID, outcome candidate, revision, and update timestamp only. It does not
+claim or finalize jobs, persist provider identity, verify cleanup, or release
+quota. A separate `PostgresBrokerWorkerClient` in
 `sandbox_broker_worker.py` now calls the claim, heartbeat, and worker
 transition procedures only; it does not issue direct table SQL. Its unit
 tests verify token hashing, one-time token return, protocol-matched revisions,
@@ -272,3 +280,17 @@ intentional defense in depth: the Python client rejects malformed identifiers
 before making a database call, and the SECURITY DEFINER function independently
 rejects empty, overlong, or unsafe identifiers with SQLSTATE `22023`. The
 integration suite exercises these invalid values against the actual procedure.
+
+
+## Restricted supervisor cleanup queue
+
+`PostgresBrokerSupervisorClient` in `sandbox_broker_supervisor.py` calls only
+`sandbox_broker_list_cleanup_pending`. The client validates the batch limit,
+exact response fields, safe identifiers, non-PASS outcome candidate, nonnegative
+revision, timezone-aware timestamp, and duplicate job IDs. The database
+procedure independently enforces a 1–100 row limit and returns metadata only;
+it does not return the full broker record or mutate job state. PostgreSQL
+integration tests verify supervisor-only EXECUTE privileges, no direct table
+read, deterministic bounded ordering, limit rejection, and that listing leaves
+all pending jobs pending. This is a read-only reconciliation foundation, not
+an automated cleanup or finalization implementation.
