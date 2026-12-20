@@ -6,6 +6,7 @@ from sandbox_provider_cleanup import (
     CleanupStatus,
     ProviderObservation,
     ProviderResource,
+    cleanup_retry_at_utc,
     cleanup_retry_delay_seconds,
     request_and_verify_cleanup,
 )
@@ -56,6 +57,23 @@ def observation(status, **overrides):
 
 
 class CleanupRetryPolicyTests(unittest.TestCase):
+    def test_retry_at_utc_returns_persistable_due_time(self):
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        due = cleanup_retry_at_utc(
+            now, 3, base_delay_seconds=10, max_delay_seconds=100,
+            jitter_ratio=0, jitter_sample=0.5,
+        )
+        self.assertEqual(due, now + timedelta(seconds=40))
+
+    def test_retry_at_rejects_naive_or_non_utc_time(self):
+        for now in (
+            datetime(2026, 12, 20, 12, 0),
+            datetime(2026, 12, 20, 12, 0, tzinfo=timezone(timedelta(hours=2))),
+        ):
+            with self.subTest(now=now):
+                with self.assertRaises(ValueError):
+                    cleanup_retry_at_utc(now, 1)
+
     def test_exponential_backoff_grows_until_cap(self):
         delays = [
             cleanup_retry_delay_seconds(attempt, jitter_ratio=0)
