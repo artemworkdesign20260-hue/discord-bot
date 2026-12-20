@@ -151,6 +151,20 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             context,
         )
 
+    def test_structure_map_includes_module_calls_from_import(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "from discord.ext import commands as discord_commands\n"
+            "def create_client():\n"
+            "    return discord_commands.Bot(command_prefix='!')\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "create_client -> discord_commands.Bot",
+            context,
+        )
+
     async def test_structure_map_includes_calls_through_imported_module_alias(self):
         from dual_brain import _python_structure_context
 
