@@ -1126,12 +1126,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 self.assertTrue(any("імпортованої функції запуску процесів" in e or "імпортованої функції виконання коду" in e for e in errors))
 
     def test_rejects_empty_slash_command_handler(self):
-        for body in ("    pass\\n", "    ...\\n", "    raise NotImplementedError('later')\\n"):
+        for body in ("    pass\n", "    ...\n", "    raise NotImplementedError('later')\n"):
             with self.subTest(body=body):
                 files = self.valid_files()
                 files["main.py"] += (
-                    "\\n@bot.tree.command(name='ping')\\n"
-                    "async def ping(interaction):\\n"
+                    "\n@bot.tree.command(name='ping')\n"
+                    "async def ping(interaction):\n"
                     + body
                 )
                 errors = validate_generated_project(files, require_discord=True)
@@ -1140,16 +1140,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_implemented_slash_command_handler(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\n@bot.tree.command(name='ping')\\n"
-            "async def ping(interaction):\\n"
-            "    await interaction.response.send_message('Pong!')\\n"
+            "\n@bot.tree.command(name='ping')\n"
+            "async def ping(interaction):\n"
+            "    await interaction.response.send_message('Pong!')\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("Slash-команда /ping" in error for error in errors))
 
     def test_does_not_reject_empty_non_command_helper(self):
         files = self.valid_files()
-        files["main.py"] += "\\ndef optional_hook():\\n    pass\\n"
+        files["main.py"] += "\ndef optional_hook():\n    pass\n"
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("Slash-команда" in error for error in errors))
 
