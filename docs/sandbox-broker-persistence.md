@@ -175,16 +175,21 @@ The migration creates NOLOGIN roles for `sandbox_broker_worker`,
 `sandbox_broker_api_owner` SECURITY DEFINER owner. Worker and supervisor
 group roles have no direct privileges on broker tables. Apply
 `migrations/20261221_sandbox_broker_worker_procedures.sql` after the base
-migration to add the worker claim and heartbeat procedures. The worker role
-can execute the tenant-scoped read, `sandbox_broker_claim_next`, and
-`sandbox_broker_heartbeat` procedures; it cannot execute the admission
-procedure. Claiming is performed under a fixed database policy of three
+migration to add the worker claim and heartbeat procedures, then apply
+`migrations/20261222_sandbox_broker_worker_transition.sql` to add the
+lease-fenced worker transition API. The worker role can execute the
+tenant-scoped read, claim, heartbeat, and transition procedures; it cannot
+execute the admission procedure. Claiming is performed under a fixed database policy of three
 attempts and a one-hour hard runtime ceiling; the worker may request a bounded
 lease duration but cannot raise those ceilings through procedure arguments.
 The claim procedure stores only the supplied lease-token hash, updates fair
 tenant scheduling, and returns no plaintext token. Heartbeats require the
 matching worker ID, lease-token hash, and an unexpired lease and cannot extend
-past the fixed attempt deadline. Only
+past the fixed attempt deadline. Worker transitions use the same lease
+identity, enforce compare-and-swap revisions and the protocol's state graph,
+and hand jobs to `CLEANUP_PENDING` while releasing the worker lease. The
+procedure rejects `PASS` and other terminal outcomes; it cannot release
+active-job quota by itself. Only
 `sandbox_broker_api` can execute `sandbox_broker_accept_own_job`, which
 derives the tenant from `session_user`, validates the record shape and policy
 fields, applies idempotency and quota checks, and inserts the job.
@@ -202,9 +207,10 @@ connections must use the intended login identity; `SET ROLE` does not change
 The supervisor role is allowed by the trigger to finalize
 `CLEANUP_PENDING`, but no supervisor procedure or direct table privileges
 exist yet. A separate `PostgresBrokerWorkerClient` in
-`sandbox_broker_worker.py` now calls the claim and heartbeat procedures only;
-it does not issue direct table SQL. Its unit tests verify token hashing,
-one-time token return, malformed responses, and lease-loss handling. The
+`sandbox_broker_worker.py` now calls the claim, heartbeat, and worker
+transition procedures only; it does not issue direct table SQL. Its unit
+tests verify token hashing, one-time token return, protocol-matched revisions,
+cleanup handoff validation, malformed responses, and lease-loss handling. The
 older `PostgresBrokerStore` methods still contain direct SQL and have not
 been replaced or wired to the new worker client. Cancellation and worker
 state-transition procedures are still missing, as is supervisor finalization.
