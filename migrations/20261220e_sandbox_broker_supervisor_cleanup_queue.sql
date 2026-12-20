@@ -3,6 +3,10 @@
 -- This does not finalize jobs, release quota, or claim that provider cleanup
 -- has happened. Provider evidence and finalization are separate future steps.
 
+CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cleanup_pending_global_idx
+    ON public.sandbox_broker_jobs (updated_at, job_id)
+    WHERE state = 'CLEANUP_PENDING';
+
 CREATE OR REPLACE FUNCTION sandbox_broker_list_cleanup_pending(
     p_limit INTEGER DEFAULT 50,
     p_after_updated_at TIMESTAMPTZ DEFAULT NULL,
