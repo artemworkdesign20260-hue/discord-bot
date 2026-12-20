@@ -12,7 +12,13 @@ from sandbox_test_dsl import validate_test_dsl
 
 
 class FakeDiscordAdapter(Protocol):
-    """Trusted harness boundary; implementations must expose fake objects only."""
+    """Trusted harness boundary; implementations must expose fake objects only.
+
+    Expected command/application exceptions must be captured by invoke_command
+    and exposed through error_class(); only harness/infrastructure faults should
+    escape as exceptions and become CANNOT_VERIFY. reset_case must clear all
+    prior response, effect, and captured-error state.
+    """
 
     def reset_case(self, criterion_id: str) -> None: ...
     def create_guild(self, guild_id: str, owner_id: str) -> None: ...
