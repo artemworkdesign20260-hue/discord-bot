@@ -513,6 +513,39 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_owner"], "worker-overdue")
         self.assertTrue(row["cancel_requested"])
 
+    async def test_terminal_failure_requires_cleanup_before_releasing_lease(self):
+        await self.store.accept_request(validated_request())
+        claim = await self.store.claim_next(worker_id="worker-fail", lease_seconds=60)
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            updated = await self.store.transition_with_lease(
+                tenant_id="integration-tenant", job_id="integration-job-1",
+                worker_id="worker-fail", lease_token=claim["lease_token"],
+                next_state=state, expected_revision=revision,
+            )
+            revision = updated["revision"]
+
+        with self.assertRaises(BrokerPersistenceError):
+            await self.store.transition_with_lease(
+                tenant_id="integration-tenant", job_id="integration-job-1",
+                worker_id="worker-fail", lease_token=claim["lease_token"],
+                next_state="FAIL", expected_revision=revision,
+            )
+
+        failed = await self.store.transition_with_lease(
+            tenant_id="integration-tenant", job_id="integration-job-1",
+            worker_id="worker-fail", lease_token=claim["lease_token"],
+            next_state="FAIL", expected_revision=revision,
+            vm_cleanup_confirmed=True,
+        )
+        self.assertEqual(failed["state"], "FAIL")
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT lease_owner FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertIsNone(row["lease_owner"])
+
     async def test_cancellation_is_durable_and_worker_must_acknowledge(self):
         await self.store.accept_request(validated_request())
         claim = await self.store.claim_next(worker_id="worker-cancel", lease_seconds=60)
