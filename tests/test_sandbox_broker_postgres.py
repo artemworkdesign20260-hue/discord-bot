@@ -111,6 +111,8 @@ class FakeConnection:
     async def execute(self, query, *args):
         if "pg_advisory_xact_lock" in query:
             return "SELECT 1"
+        if "sandbox_broker_tenant_scheduler" in query:
+            return "INSERT 0 1"
         state, revision, encoded, tenant, job_id, expected_revision = args
         row = self.rows.get(job_id)
         if not row or row["tenant_id"] != tenant or row["revision"] != expected_revision:
