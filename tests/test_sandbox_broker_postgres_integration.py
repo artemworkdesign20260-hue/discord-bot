@@ -280,6 +280,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "UPDATE sandbox_broker_jobs SET lease_expires_at = now() - interval '1 second' WHERE job_id = $1",
                 "integration-job-1",
             )
+        with self.assertRaises(BrokerLeaseLost):
+            await limited.heartbeat(
+                job_id="integration-job-1", worker_id="worker-first",
+                lease_token=first["lease_token"], lease_seconds=60,
+            )
+        with self.assertRaises(BrokerLeaseLost):
+            await limited.transition_with_lease(
+                tenant_id="integration-tenant", job_id="integration-job-1",
+                worker_id="worker-first", lease_token=first["lease_token"],
+                next_state="VALIDATING", expected_revision=0,
+            )
         second = await limited.claim_next(worker_id="worker-second", lease_seconds=60)
         self.assertEqual(second["record"]["job_id"], "integration-job-2")
         failed = await limited.get_job(
