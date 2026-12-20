@@ -168,6 +168,21 @@ Therefore:
 
 This is a separate acceptance-test family: simulate lease loss while a mocked provider request is in flight, then prove the old worker performs no subsequent side effects and the recovery worker reconciles before retrying.
 
+## 7.2 Verified integration impact in the current main.py
+
+A read-only inspection of current `main` (blob SHA `d8c0bac619ff25229691d47c1cb4bc0cd88aa049`) found:
+
+- `save_order(order)` has 25 call sites in `main.py`.
+- The calls span initial order creation, thread creation, requirement discovery, customer follow-ups, website revision helpers, and the main processing/finally path.
+- `process_order()` creates the order, then performs Discord thread creation and waits for customer input. The first explicit `save_order()` occurs after `create_order()`; a lease must be claimed before any long-running wait or externally visible thread creation, not merely added to later saves.
+- `process_order()` has a final persistence attempt in `finally`. This path currently catches and logs persistence errors. After fencing is introduced, it must distinguish ordinary database failure from `OrderOwnershipLost`; it must never fall back to an unfenced write when the lease is lost.
+- Several helper functions call `save_order()` without receiving a worker context today. A safe migration must pass an explicit immutable order-work context (order ID, lease token, expected revision, worker role) down through every helper that persists state. Avoid a module-global "current lease" because concurrent asyncio tasks could mix ownership contexts.
+- `create_order()` inserts a new row using the unique Discord message ID. Keep that idempotent insert, then claim the inserted row transactionally before creating the Discord thread or waiting for the customer.
+- The main worker sets `IN_PROGRESS` before generation/deployment. The proposed state machine must define whether clarification is represented as a separately leased active state or remains `WAITING_TZ`; do not infer worker eligibility from a broad "nonterminal" status list.
+- Some error/unsupported branches return before a local save, relying on the finalizer. Tests must cover each early return and cancellation path so a terminal state is persisted only by the current lease owner.
+
+This inventory means lease integration is a cross-cutting refactor, not a safe one-line SQL replacement. Before implementation, enumerate all 25 callers in a checklist and prove no call path can write without the explicit work context.
+
 ## 8. Rollout plan
 
 ### Phase A — design and tests (no production writes)
