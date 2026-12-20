@@ -201,7 +201,9 @@ def transition_job(
     """Return a new job state; caller must persist with compare-and-swap.
 
     The record is never mutated. A PASS requires independently verified
-    signed report evidence and confirmed VM cleanup. Terminal states are final.
+    signed report evidence and a cleanup attestation. In the current adapter,
+    cleanup is only worker-attested; provider-side verification is not yet
+    implemented and must gate production quota release. Terminal states are final.
     """
     if type(current) is not dict:
         raise SandboxJobError("job record must be an object")
