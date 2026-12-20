@@ -147,6 +147,21 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):    def test_te
         context = _python_structure_context(source)
         self.assertIn("build_bot -> helper_lib.create_bot", context)
 
+    def test_structure_map_does_not_assign_nested_function_calls_to_parent(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "def outer():\n"
+            "    def nested():\n"
+            "        return sensitive_helper()\n"
+            "    return True\n"
+            "def sensitive_helper():\n"
+            "    return False\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn("outer", context)
+        self.assertNotIn("outer -> sensitive_helper", context)
+
 
     async def test_structure_map_includes_calls_between_class_methods(self):
         from dual_brain import _python_structure_context
