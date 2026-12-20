@@ -102,7 +102,12 @@ class SandboxBrokerAuthTests(unittest.TestCase):
     def test_authenticated_tenant_must_be_explicit_and_valid(self):
         raw = self.envelope()
         with self.assertRaises(TypeError):
-            verify_signed_job_request(raw, trusted_keys=self.keys, now=NOW)
+            verify_signed_job_request(
+                raw,
+                trusted_keys=self.keys,
+                trusted_key_tenants=self.key_tenants,
+                now=NOW,
+            )
         with self.assertRaises(SandboxRequestAuthError):
             verify_signed_job_request(
                 raw,
