@@ -285,7 +285,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         failed = await limited.get_job(
             tenant_id="integration-tenant", job_id="integration-job-1"
         )
-        self.assertEqual((failed["state"], failed["revision"]), ("INFRA_ERROR", 1))
+        self.assertEqual((failed["state"], failed["revision"]), ("QUEUED", 0))
         async with self.pool.acquire() as connection:
             row = await connection.fetchrow(
                 "SELECT lease_owner, lease_token_hash, attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
@@ -294,6 +294,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row["lease_owner"])
         self.assertIsNone(row["lease_token_hash"])
         self.assertEqual(row["attempt_count"], 1)
+        # Exhausted work remains active for explicit cleanup/reconciliation;
+        # it is not falsely marked terminal while an orphan worker may exist.
+        self.assertIsNone(await limited.claim_next(worker_id="worker-third"))
 
     async def test_unclaimed_queued_job_cancels_immediately_and_releases_quota(self):
         limited = PostgresBrokerStore(
