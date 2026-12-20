@@ -676,7 +676,7 @@ os.getenv("DISCORD_TOKEN").
             },
             ensure_ascii=False,
             indent=2,
-        ) + "\\n"
+        ) + "\n"
         # Generated repositories are public by default; keep local credentials
         # and development artifacts out of accidental commits.
         files[".gitignore"] = (
