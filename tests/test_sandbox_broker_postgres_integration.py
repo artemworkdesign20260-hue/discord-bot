@@ -263,6 +263,30 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(attempts, 2)
 
+    async def test_unclaimed_queued_job_cancels_immediately_and_releases_quota(self):
+        limited = PostgresBrokerStore(
+            self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
+        )
+        await limited.accept_request(validated_request())
+        self.assertTrue(await limited.request_cancel(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        ))
+        cancelled = await limited.get_job(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        )
+        self.assertEqual((cancelled["state"], cancelled["revision"]), ("CANCELLED", 1))
+        self.assertIsNone(await limited.claim_next(worker_id="worker-after-cancel"))
+        self.assertFalse(await limited.request_cancel(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        ))
+        next_record, created = await limited.accept_request(validated_request(
+            job_id="integration-job-2",
+            idempotency_key="integration-idem-2",
+            request_nonce="integration-nonce-2",
+        ))
+        self.assertTrue(created)
+        self.assertEqual(next_record["state"], "QUEUED")
+
     async def test_cancellation_is_durable_and_worker_must_acknowledge(self):
         await self.store.accept_request(validated_request())
         claim = await self.store.claim_next(worker_id="worker-cancel", lease_seconds=60)
