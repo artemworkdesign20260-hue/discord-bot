@@ -284,6 +284,19 @@ class TechnicalPlanStructuredAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "лише один тестовий сценарій"):
             self.parse()
 
+    def test_all_ten_canonical_criterion_ids_are_accepted(self):
+        criteria = [f"criterion {index}" for index in range(1, 11)]
+        self.plan["acceptance_criteria"] = criteria
+        self.plan["acceptance_test_cases"] = [
+            self.case(criterion_id=f"AC-{index:02d}", criterion=criterion)
+            for index, criterion in enumerate(criteria, start=1)
+        ]
+        parsed = self.parse()
+        self.assertEqual(
+            [case["criterion_id"] for case in parsed["acceptance_test_cases"]],
+            [f"AC-{index:02d}" for index in range(1, 11)],
+        )
+
     def test_invalid_criterion_id_format_is_rejected(self):
         for invalid_id in ("case-one", "AC-1", "AC-00", "AC-11", "AC-001"):
             with self.subTest(criterion_id=invalid_id):
