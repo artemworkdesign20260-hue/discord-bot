@@ -85,7 +85,7 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_wrong_resource_id_never_confirms_cleanup(self):
         result = await request_and_verify_cleanup(
-            FakeProvider(FakeProviderObservation := observation(
+            FakeProvider(observation(
                 CleanupStatus.TERMINATED, resource_id="vm-someone-else"
             )),
             RESOURCE,
