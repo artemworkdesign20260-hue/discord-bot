@@ -206,7 +206,13 @@ def verify_sandbox_report(
         raise SandboxReportError("project digest mismatch")
     if report["criteria_digest"] != expected_criteria_digest:
         raise SandboxReportError("criteria digest mismatch")
-    if report["harness_digest"] != expected_harness_digest or not HEX_256.fullmatch(report["harness_digest"]):
+    if (
+        type(expected_harness_digest) is not str
+        or not HEX_256.fullmatch(expected_harness_digest)
+        or type(report["harness_digest"]) is not str
+        or not HEX_256.fullmatch(report["harness_digest"])
+        or report["harness_digest"] != expected_harness_digest
+    ):
         raise SandboxReportError("harness digest mismatch or malformed digest")
     if report["harness_version"] != expected_harness_version:
         raise SandboxReportError("harness version mismatch")
