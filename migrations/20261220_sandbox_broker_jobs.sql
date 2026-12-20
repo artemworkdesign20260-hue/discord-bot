@@ -9,6 +9,10 @@ CREATE TABLE IF NOT EXISTS sandbox_broker_jobs (
         CHECK (request_fingerprint ~ '^[0-9a-f]{64}$'),
     state TEXT NOT NULL CHECK (state IN (
         'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING',
+        'CLEANUP_PENDING',
+        'PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED'
+    )),
+    outcome_candidate TEXT CHECK (outcome_candidate IS NULL OR outcome_candidate IN (
         'PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED'
     )),
     revision BIGINT NOT NULL CHECK (revision >= 0),
@@ -72,7 +76,32 @@ ALTER TABLE sandbox_broker_jobs
     ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
     ADD COLUMN IF NOT EXISTS cancel_requested_at TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS cancellation_deadline_at TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS cancellation_deadline_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS outcome_candidate TEXT;
+
+-- Upgrade an earlier draft without treating any worker assertion as cleanup proof.
+ALTER TABLE sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_state_check;
+ALTER TABLE sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_state_check CHECK (state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING',
+        'CLEANUP_PENDING',
+        'PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED'
+    ));
+ALTER TABLE sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_outcome_candidate_check;
+ALTER TABLE sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_outcome_candidate_check CHECK (
+        outcome_candidate IS NULL OR outcome_candidate IN (
+            'PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED'
+        )
+    );
+ALTER TABLE sandbox_broker_jobs
+    DROP CONSTRAINT IF EXISTS sandbox_broker_jobs_cleanup_pending_candidate_check;
+ALTER TABLE sandbox_broker_jobs
+    ADD CONSTRAINT sandbox_broker_jobs_cleanup_pending_candidate_check CHECK (
+        state <> 'CLEANUP_PENDING' OR outcome_candidate IS NOT NULL
+    );
 
 -- Never extend an existing lease while upgrading the schema.
 UPDATE sandbox_broker_jobs
@@ -121,12 +150,16 @@ ALTER TABLE sandbox_broker_jobs
 
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_tenant_state_created_idx
     ON sandbox_broker_jobs (tenant_id, state, created_at);
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_claim_idx
+DROP INDEX IF EXISTS sandbox_broker_jobs_claim_idx;
+CREATE INDEX sandbox_broker_jobs_claim_idx
     ON sandbox_broker_jobs (state, created_at, job_id)
     WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
-CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_global_state_idx
+DROP INDEX IF EXISTS sandbox_broker_jobs_global_state_idx;
+CREATE INDEX sandbox_broker_jobs_global_state_idx
     ON sandbox_broker_jobs (state, created_at)
-    WHERE state IN ('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING');
+    WHERE state IN (
+        'QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', 'COLLECTING', 'CLEANUP_PENDING'
+    );
 CREATE INDEX IF NOT EXISTS sandbox_broker_jobs_cancel_overdue_idx
     ON sandbox_broker_jobs (tenant_id, cancellation_deadline_at, job_id)
     WHERE cancel_requested = TRUE
