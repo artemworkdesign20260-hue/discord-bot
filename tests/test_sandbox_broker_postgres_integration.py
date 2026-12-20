@@ -12,7 +12,9 @@ from pathlib import Path
 
 from sandbox_broker_postgres import (
     BrokerIdempotencyConflict,
+    BrokerCancellationRequested,
     BrokerJobNotFound,
+    BrokerLeaseLost,
     BrokerQuotaExceeded,
     BrokerReplayError,
     BrokerRevisionConflict,
@@ -168,6 +170,117 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tenant_id="integration-tenant", job_id="integration-job-1"
         )
         self.assertEqual((stored["state"], stored["revision"]), ("VALIDATING", 1))
+
+    async def test_worker_claim_heartbeat_and_lease_bound_transition(self):
+        await self.store.accept_request(validated_request())
+        claim = await self.store.claim_next(worker_id="worker-a", lease_seconds=60)
+        self.assertIsNotNone(claim)
+        self.assertEqual(claim["record"]["state"], "QUEUED")
+        self.assertIsNone(await self.store.claim_next(worker_id="worker-b"))
+        heartbeat = await self.store.heartbeat(
+            job_id="integration-job-1",
+            worker_id="worker-a",
+            lease_token=claim["lease_token"],
+            lease_seconds=60,
+        )
+        self.assertFalse(heartbeat["cancel_requested"])
+        updated = await self.store.transition_with_lease(
+            tenant_id="integration-tenant",
+            job_id="integration-job-1",
+            worker_id="worker-a",
+            lease_token=claim["lease_token"],
+            next_state="VALIDATING",
+            expected_revision=0,
+        )
+        self.assertEqual((updated["state"], updated["revision"]), ("VALIDATING", 1))
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT lease_owner, lease_token_hash, attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertEqual(row["lease_owner"], "worker-a")
+        self.assertNotEqual(row["lease_token_hash"], claim["lease_token"])
+        self.assertEqual(row["attempt_count"], 1)
+
+    async def test_expired_worker_lease_can_be_reclaimed_and_old_worker_fenced(self):
+        await self.store.accept_request(validated_request())
+        first = await self.store.claim_next(worker_id="worker-old", lease_seconds=60)
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE sandbox_broker_jobs SET lease_expires_at = now() - interval '1 second' WHERE job_id = $1",
+                "integration-job-1",
+            )
+        second = await self.store.claim_next(worker_id="worker-new", lease_seconds=60)
+        self.assertIsNotNone(second)
+        self.assertEqual(second["record"]["state"], "QUEUED")
+        with self.assertRaises(BrokerLeaseLost):
+            await self.store.heartbeat(
+                job_id="integration-job-1",
+                worker_id="worker-old",
+                lease_token=first["lease_token"],
+            )
+        with self.assertRaises(BrokerLeaseLost):
+            await self.store.transition_with_lease(
+                tenant_id="integration-tenant",
+                job_id="integration-job-1",
+                worker_id="worker-old",
+                lease_token=first["lease_token"],
+                next_state="VALIDATING",
+                expected_revision=0,
+            )
+        updated = await self.store.transition_with_lease(
+            tenant_id="integration-tenant",
+            job_id="integration-job-1",
+            worker_id="worker-new",
+            lease_token=second["lease_token"],
+            next_state="VALIDATING",
+            expected_revision=0,
+        )
+        self.assertEqual(updated["state"], "VALIDATING")
+        async with self.pool.acquire() as connection:
+            attempts = await connection.fetchval(
+                "SELECT attempt_count FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertEqual(attempts, 2)
+
+    async def test_cancellation_is_durable_and_worker_must_acknowledge(self):
+        await self.store.accept_request(validated_request())
+        claim = await self.store.claim_next(worker_id="worker-cancel", lease_seconds=60)
+        self.assertTrue(await self.store.request_cancel(
+            tenant_id="integration-tenant", job_id="integration-job-1"
+        ))
+        heartbeat = await self.store.heartbeat(
+            job_id="integration-job-1",
+            worker_id="worker-cancel",
+            lease_token=claim["lease_token"],
+        )
+        self.assertTrue(heartbeat["cancel_requested"])
+        with self.assertRaises(BrokerCancellationRequested):
+            await self.store.transition_with_lease(
+                tenant_id="integration-tenant",
+                job_id="integration-job-1",
+                worker_id="worker-cancel",
+                lease_token=claim["lease_token"],
+                next_state="VALIDATING",
+                expected_revision=0,
+            )
+        cancelled = await self.store.transition_with_lease(
+            tenant_id="integration-tenant",
+            job_id="integration-job-1",
+            worker_id="worker-cancel",
+            lease_token=claim["lease_token"],
+            next_state="CANCELLED",
+            expected_revision=0,
+        )
+        self.assertEqual(cancelled["state"], "CANCELLED")
+        async with self.pool.acquire() as connection:
+            row = await connection.fetchrow(
+                "SELECT lease_owner, cancel_requested FROM sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+        self.assertIsNone(row["lease_owner"])
+        self.assertTrue(row["cancel_requested"])
 
     async def test_tenant_scoping_and_database_record_constraint(self):
         await self.store.accept_request(validated_request())
