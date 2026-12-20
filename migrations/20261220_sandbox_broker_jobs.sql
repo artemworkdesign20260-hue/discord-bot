@@ -173,7 +173,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_broker_supervisor') THEN
         CREATE ROLE sandbox_broker_supervisor NOLOGIN;
     END IF;
-END
+END;
 $roles$;
 GRANT SELECT, INSERT, UPDATE ON sandbox_broker_jobs TO sandbox_broker_worker;
 GRANT SELECT, UPDATE ON sandbox_broker_jobs TO sandbox_broker_supervisor;
