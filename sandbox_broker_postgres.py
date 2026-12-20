@@ -172,22 +172,19 @@ class PostgresBrokerStore:
                             "tenant has reached its active broker job limit"
                         )
 
-                    if inserted is not None:
-                        return _record_from_row(inserted), True
-                    existing = await connection.fetchrow(
+                    inserted = await connection.fetchrow(
                         """
-                        SELECT record FROM sandbox_broker_jobs
-                        WHERE tenant_id = $1 AND idempotency_key = $2
-                        FOR UPDATE
+                        INSERT INTO sandbox_broker_jobs (
+                            job_id, tenant_id, idempotency_key, request_nonce,
+                            request_fingerprint, state, revision, record
+                        ) VALUES ($1, $2, $3, $4, $5, 'QUEUED', 0, $6::jsonb)
+                        RETURNING record
                         """,
-                        tenant_id, idempotency_key,
+                        record["job_id"], tenant_id, idempotency_key,
+                        record["request_nonce"], record["request_fingerprint"],
+                        json.dumps(record, sort_keys=True, separators=(",", ":")),
                     )
-                    existing_record = _record_from_row(existing)
-                    if existing_record.get("request_fingerprint") != record["request_fingerprint"]:
-                        raise BrokerIdempotencyConflict(
-                            "idempotency key belongs to a different request"
-                        )
-                    return existing_record, False
+                    return _record_from_row(inserted), True
         except BrokerPersistenceError:
             raise
         except Exception as exc:
