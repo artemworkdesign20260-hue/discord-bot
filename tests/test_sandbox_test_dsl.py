@@ -117,6 +117,11 @@ class DeclarativeTestDSLTests(unittest.TestCase):
         with self.assertRaises(TestDSLValidationError):
             self.validate(value)
 
+    def test_duplicate_json_object_keys_are_rejected(self):
+        raw = '{"schema_version":1,"schema_version":1,"cases":[]}'
+        with self.assertRaises(TestDSLValidationError):
+            validate_test_dsl(raw, expected_criterion_ids=CRITERIA)
+
     def test_oversized_or_invalid_json_is_rejected(self):
         with self.assertRaises(TestDSLValidationError):
             validate_test_dsl(" " * 65537, expected_criterion_ids=CRITERIA)
