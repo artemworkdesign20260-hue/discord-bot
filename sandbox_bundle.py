@@ -203,6 +203,13 @@ def _open_directory_path_no_follow(path: str) -> int:
             if not component:
                 continue
             next_fd = os.open(component, directory_flags, dir_fd=current_fd)
+            component_mode = os.fstat(next_fd).st_mode
+            if component_mode & 0o022 and not component_mode & stat.S_ISVTX:
+                os.close(next_fd)
+                raise PermissionError(
+                    "Extraction path contains a directory writable by other users "
+                    "without the sticky bit."
+                )
             os.close(current_fd)
             current_fd = next_fd
         return current_fd
