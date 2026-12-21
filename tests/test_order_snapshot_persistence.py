@@ -8,6 +8,8 @@ from order_snapshot_persistence import (
     LegacySnapshotWriteResult,
     LEGACY_ORDER_SNAPSHOT_UPSERT_SQL,
     persist_legacy_order_snapshot,
+    OrderSnapshotWriteRejected,
+    require_order_snapshot_saved,
 )
 
 
@@ -66,6 +68,20 @@ class LegacyOrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 status="IN_PROGRESS",
                 payload="{}",
             )
+
+
+    async def test_required_snapshot_accepts_inserted_or_updated(self):
+        require_order_snapshot_saved(LegacySnapshotWriteResult.INSERTED_OR_UPDATED)
+
+    async def test_required_snapshot_rejects_terminal_guard_noop(self):
+        with self.assertRaises(OrderSnapshotWriteRejected):
+            require_order_snapshot_saved(
+                LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED
+            )
+
+    async def test_required_snapshot_rejects_unknown_result(self):
+        with self.assertRaises(TypeError):
+            require_order_snapshot_saved("unknown")
 
     async def test_cancellation_propagates_without_retry_or_translation(self):
         connection = FakeConnection(error=asyncio.CancelledError())
