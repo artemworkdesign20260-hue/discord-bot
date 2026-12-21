@@ -2280,6 +2280,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after_retry["cleanup_attempt_count"], 3)
         self.assertEqual(after_retry["cleanup_revision"], 4)
 
+        # Raise the cap before claiming attempt four; otherwise the broker
+        # correctly refuses the claim before the clock regression is exercised.
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_attempt_limit = 4 WHERE job_id = $1",
+                "integration-job-1",
+            )
+
         # A long-lived transaction must evaluate retry eligibility using the
         # actual clock, not the transaction-start timestamp returned by now().
         clock_claim_hash = hashlib.sha256(b"supervisor-claim-clock").hexdigest()
@@ -2308,11 +2317,6 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         # The final permitted attempt is quarantined after its failed retry.
         async with self.pool.acquire() as connection:
-            await connection.execute(
-                "UPDATE public.sandbox_broker_jobs "
-                "SET cleanup_attempt_limit = 4 WHERE job_id = $1",
-                "integration-job-1",
-            )
             quarantined = await connection.fetchval(
                 "SELECT public.sandbox_broker_schedule_cleanup_retry("
                 "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
@@ -2331,8 +2335,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(review_state["state"], "CLEANUP_PENDING")
             self.assertTrue(review_state["cleanup_manual_review_required"])
-            self.assertEqual(review_state["cleanup_attempt_count"], 3)
-            self.assertEqual(review_state["cleanup_attempt_limit"], 3)
+            self.assertEqual(review_state["cleanup_attempt_count"], 4)
+            self.assertEqual(review_state["cleanup_attempt_limit"], 4)
             active_count = await connection.fetchval(
                 "SELECT count(*) FROM public.sandbox_broker_jobs "
                 "WHERE tenant_id = $1 AND state IN "
