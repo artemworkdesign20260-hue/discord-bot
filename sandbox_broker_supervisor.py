@@ -13,6 +13,8 @@ import secrets
 from datetime import datetime, timezone
 from typing import Any
 
+from sandbox_provider_cleanup import ProviderObservation
+
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _OUTCOME_CANDIDATES = {
@@ -298,6 +300,81 @@ class PostgresBrokerSupervisorClient:
         if type(raw) is not bool:
             raise BrokerSupervisorError(
                 "resource termination response must be boolean"
+            )
+        return raw
+
+    async def record_provider_observation(
+        self,
+        *,
+        resource_key: str,
+        observation: ProviderObservation,
+        provider_request_ref: str,
+        response_digest: str,
+        adapter_version: str,
+        verification_policy_version: str,
+        supervisor_id: str,
+        lease_token: str,
+        cleanup_revision: int,
+    ) -> int:
+        """Append one provider observation under the supervisor's live lease.
+
+        The database rechecks the exact resource identity and lease. The
+        response digest is evidence metadata, not a substitute for trusting
+        the concrete provider adapter that produced the observation.
+        """
+        safe_reference = r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}"
+        for name, value in (
+            ("resource_key", resource_key),
+            ("provider_request_ref", provider_request_ref),
+            ("adapter_version", adapter_version),
+            ("verification_policy_version", verification_policy_version),
+        ):
+            if type(value) is not str or not re.fullmatch(safe_reference, value):
+                raise ValueError(f"{name} must be a safe bounded reference")
+        if not isinstance(observation, ProviderObservation):
+            raise ValueError("observation must be a ProviderObservation")
+        if type(response_digest) is not str or not re.fullmatch(
+            r"[0-9a-f]{64}", response_digest
+        ):
+            raise ValueError("response_digest must be a lowercase SHA-256 hex digest")
+        if type(supervisor_id) is not str or not _SAFE_ID.fullmatch(supervisor_id):
+            raise ValueError("supervisor_id must be a safe bounded identifier")
+        if type(lease_token) is not str or not 32 <= len(lease_token) <= 128:
+            raise ValueError("lease_token must be a bounded one-time token")
+        if type(cleanup_revision) is not int or cleanup_revision < 1:
+            raise ValueError("cleanup_revision must be a positive integer")
+
+        token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        try:
+            async with self._pool.acquire() as connection:
+                raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_record_provider_observation("
+                    "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+                    resource_key,
+                    observation.job_id,
+                    observation.provider,
+                    observation.account_scope,
+                    observation.resource_id,
+                    observation.status.value,
+                    observation.observed_at.astimezone(timezone.utc),
+                    observation.authoritative,
+                    provider_request_ref,
+                    response_digest,
+                    adapter_version,
+                    verification_policy_version,
+                    supervisor_id,
+                    token_hash,
+                    cleanup_revision,
+                )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "42501":
+                raise BrokerSupervisorError(
+                    "database principal is not authorized to record provider observations"
+                ) from None
+            raise
+        if type(raw) is not int or raw < 1:
+            raise BrokerSupervisorError(
+                "provider observation response must be a positive integer ID"
             )
         return raw
 
