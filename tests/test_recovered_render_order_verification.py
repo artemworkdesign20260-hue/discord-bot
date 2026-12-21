@@ -19,10 +19,21 @@ class FakeOrder:
     status: str = "DEPLOYMENT_RECOVERED"
 
 
+class FakeMessage:
+    def __init__(self, content, author_id):
+        self.content = content
+        self.author = type("FakeAuthor", (), {"id": author_id})()
+
+
 class FakeThread:
-    def __init__(self, send_error=None):
+    def __init__(self, send_error=None, history_messages=None):
         self.send_error = send_error
+        self.history_messages = list(history_messages or [])
         self.sent = []
+
+    async def history(self, limit=100):
+        for message in self.history_messages[:limit]:
+            yield message
 
     async def send(self, message, **kwargs):
         self.sent.append((message, kwargs))
@@ -103,6 +114,7 @@ class FakeBot:
         self.channel = channel or FakeThread()
         self.error = error
         self.fetched = []
+        self.user = type("FakeUser", (), {"id": 9999})()
 
     async def fetch_channel(self, channel_id):
         self.fetched.append(channel_id)
@@ -254,6 +266,33 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
         self.assertEqual(len(pool.connection.fetch_calls), 2)
         self.assertEqual(pool.connection.fetch_calls[1][1], (3001,))
+
+    async def test_existing_completion_notice_is_reconciled_without_resending(self):
+        existing_notice = FakeMessage("🟢 **Замовлення #3001 завершене!**\\n\\n✅ Проєкт виконано.", 9999)
+        thread = FakeThread(history_messages=[existing_notice])
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], channel=thread, readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(thread.sent, [])
+        self.assertEqual(notifications, [])
+        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertEqual(pool.connection.executed[0][1], 3001)
+
+    async def test_similar_notice_from_another_author_does_not_suppress_send(self):
+        other_author_notice = FakeMessage("🟢 **Замовлення #3001 завершене!**\\n\\n✅ Проєкт виконано.", 1234)
+        thread = FakeThread(history_messages=[other_author_notice])
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], channel=thread, readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(len(thread.sent), 1)
+        self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
+        self.assertEqual(len(pool.connection.executed), 1)
 
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
