@@ -1119,3 +1119,27 @@ syntax jobs passed on 3.12 and 3.14; generated-project validation jobs passed
 on both versions; PostgreSQL 16 lease integration passed. No live Neon,
 Render, Discord, secret, or deployment was accessed or changed. PR #264 remains
 open, draft, and unmerged.
+
+
+## Test-seam clarification — 2026-12-21 (head 7fa72f9)
+
+The existing PostgreSQL suite already contains
+`test_legacy_save_order_upsert_reports_zero_row_guard_rejection`. It
+characterizes the SQL command tags (`INSERT 0 1` and `INSERT 0 0`) and
+proves that a terminal row's payload is preserved. This is useful database
+evidence, but the test embeds a copy of the UPSERT statement rather than
+calling the production `save_order()` function. It therefore cannot catch
+drift between the copied SQL and `main.py`, nor verify how the 27 production
+callers handle a structured result.
+
+The safe next increment is not another copied-SQL assertion. It is to extract
+the legacy persistence operation behind a small injectable database adapter
+(or equivalent seam), then test the exact production helper against a fake
+connection returning command tags and against PostgreSQL. That extraction
+must preserve the current retry/cancellation behavior and must not silently
+change caller semantics. Only after the helper contract is tested should
+callers be migrated in bounded groups, with explicit policy for duplicate
+matching terminal snapshots versus conflicting terminal state or missing row.
+
+No runtime change is authorized by this audit result alone. PR #264 remains
+open, draft, and unmerged.
