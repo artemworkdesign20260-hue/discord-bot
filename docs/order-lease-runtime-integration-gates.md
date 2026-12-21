@@ -1409,3 +1409,45 @@ Required implementation contract:
 This is a source-backed integration requirement, not a runtime patch. The
 existing lease modules are not yet imported by `main.py`; no behavior or
 deployment was changed.
+
+
+
+## Shutdown cancellation and database-close boundary — 2026-12-21
+
+A direct source/test comparison found a second shutdown integration blocker:
+
+- `cancel_order_tasks()` cancels tracked tasks and awaits
+  `asyncio.gather(..., return_exceptions=True)`. Under ordinary operation this
+  waits for cancellation-resistant workers to finish before returning.
+- `cleanup_runtime_resources()` wraps that await in `try/finally`, and its
+  nested finalizers always proceed to close the Discord client, health runner,
+  and database pool even if the order-task drain raises or is itself cancelled.
+- `tests/test_order_task_shutdown.py::test_cleanup_attempts_later_stages_when_an_earlier_stage_fails`
+  explicitly expects database closure even when the order-task cleanup stage
+  raises. That is a valid best-effort cleanup policy for independent resources,
+  but it is not safe once lease-aware workers may still need the pool to stop
+  heartbeats, persist a fenced terminal state, or unwind provider reconciliation.
+- The separate test for a cancellation-resistant worker proves the normal
+  drain waits for that worker. It does not prove that cancellation of the
+  drain itself cannot fall through to pool closure while the worker remains
+  alive.
+
+Required lease-aware shutdown contract:
+
+1. Distinguish a completed worker drain from a failed/interrupted drain.
+2. Do not close the Neon pool while any tracked lease-aware worker or heartbeat
+   may still be using it. A drain failure must leave the process in a clearly
+   failed shutdown state rather than pretending cleanup completed.
+3. Ensure repeated cancellation cannot bypass the drain barrier. If the
+   platform imposes a hard termination deadline, document that the process may
+   be killed with the lease left to expire; do not close shared resources
+   underneath a still-running coroutine.
+4. Add tests that cancel `cleanup_runtime_resources()` while a worker suppresses
+   cancellation, assert that the pool remains open until the worker exits, and
+   verify heartbeat stop/await ordering before pool closure.
+5. Keep independent cleanup errors observable without allowing a database
+   close to race active worker tasks.
+
+No runtime change was made. This is a lease-integration/shutdown prerequisite;
+the current PR remains documentation and independently tested lease primitives,
+not production-ready lease integration.
