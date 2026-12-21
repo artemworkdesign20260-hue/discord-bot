@@ -232,6 +232,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     getattr(worker_denied.exception, "sqlstate", None), "42501"
                 )
+                with self.assertRaises(Exception) as worker_read_denied:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_get_cleanup_resource($1)",
+                        "resource-evidence-job",
+                    )
+                self.assertEqual(
+                    getattr(worker_read_denied.exception, "sqlstate", None), "42501"
+                )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
@@ -250,6 +258,37 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
             )
             try:
+                resource_json = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_cleanup_resource($1)",
+                    "resource-evidence-job",
+                )
+                resource_record = (
+                    json.loads(resource_json)
+                    if isinstance(resource_json, str)
+                    else resource_json
+                )
+                self.assertEqual(
+                    {
+                        "resource_key": resource_record["resource_key"],
+                        "job_id": resource_record["job_id"],
+                        "provider": resource_record["provider"],
+                        "account_scope": resource_record["account_scope"],
+                        "resource_id": resource_record["resource_id"],
+                        "idempotency_key": resource_record["idempotency_key"],
+                        "lifecycle_state": resource_record["lifecycle_state"],
+                        "revision": resource_record["revision"],
+                    },
+                    {
+                        "resource_key": "resource-key-1",
+                        "job_id": "resource-evidence-job",
+                        "provider": "provider-test",
+                        "account_scope": "account-test-1",
+                        "resource_id": "runtime-123",
+                        "idempotency_key": "idempotency-resource-1",
+                        "lifecycle_state": "ACTIVE",
+                        "revision": 0,
+                    },
+                )
                 observation_id = await connection.fetchval("""
                     SELECT public.sandbox_broker_record_provider_observation(
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
