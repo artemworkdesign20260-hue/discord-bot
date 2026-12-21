@@ -261,22 +261,27 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
             project_branch="generated-projects/order_2001_ab12cd",
         ))
 
-        await asyncio.wait_for(accepted.wait(), timeout=1)
-        task.cancel()
-        with self.assertRaises(asyncio.CancelledError):
-            await task
+        try:
+            await asyncio.wait_for(accepted.wait(), timeout=1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
 
-        # Provider acceptance survives client cancellation. No read-back or
-        # second POST is attempted by this cancelled adapter invocation.
-        self.assertTrue(accepted.is_set())
-        self.assertFalse(provider_created.is_set())
-        self.assertEqual(len(state["session"].post_calls), 1)
-        self.assertEqual(state["reconcile_calls"], [])
+            # Provider acceptance survives client cancellation. No read-back
+            # or second POST is attempted by this cancelled adapter invocation.
+            self.assertTrue(accepted.is_set())
+            self.assertFalse(provider_created.is_set())
+            self.assertEqual(len(state["session"].post_calls), 1)
+            self.assertEqual(state["reconcile_calls"], [])
+        finally:
+            # Always release and join the independent provider task, even if
+            # an assertion fails, so the test cannot leak pending tasks.
+            response_gate.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, *provider_tasks, return_exceptions=True)
 
-        # The provider continues its already-accepted operation even though
-        # the client task is gone; its resource appears after the delay.
-        response_gate.set()
-        await asyncio.gather(*provider_tasks)
+        # The provider continues its accepted operation after client exit.
         self.assertTrue(provider_created.is_set())
 
 
