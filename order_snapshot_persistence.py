@@ -64,3 +64,17 @@ async def persist_legacy_order_snapshot(
         "Unexpected PostgreSQL command tag for order snapshot UPSERT: "
         f"{command_tag!r}"
     )
+
+
+class OrderSnapshotWriteRejected(RuntimeError):
+    """Raised when a required order snapshot was blocked by the terminal guard."""
+
+
+def require_order_snapshot_saved(result: LegacySnapshotWriteResult) -> None:
+    """Fail closed at boundaries where persistence must precede an external effect."""
+    if result is LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED:
+        raise OrderSnapshotWriteRejected(
+            "Order snapshot was rejected by the terminal-status guard."
+        )
+    if result is not LegacySnapshotWriteResult.INSERTED_OR_UPDATED:
+        raise TypeError(f"Unexpected order snapshot result: {result!r}")
