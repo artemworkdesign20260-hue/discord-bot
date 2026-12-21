@@ -50,6 +50,7 @@ def observation(status, **overrides):
         "resource_id": RESOURCE.resource_id,
         "status": status,
         "observed_at": NOW,
+        "authoritative": True,
     }
     fields.update(overrides)
     return ProviderObservation(**fields)
@@ -241,6 +242,33 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
         result = await request_and_verify_cleanup(FakeProvider(object()), RESOURCE, now=NOW)
         self.assertFalse(result.confirmed)
         self.assertEqual(result.reason, "invalid_observation")
+
+    async def test_omitted_authoritative_flag_defaults_to_fail_closed(self):
+        item = observation(CleanupStatus.ABSENT)
+        fields = {
+            "job_id": item.job_id,
+            "provider": item.provider,
+            "account_scope": item.account_scope,
+            "resource_id": item.resource_id,
+            "status": item.status,
+            "observed_at": item.observed_at,
+        }
+        adapter = FakeProvider(ProviderObservation(**fields))
+        result = await request_and_verify_cleanup(adapter, RESOURCE, now=NOW)
+        self.assertFalse(result.confirmed)
+        self.assertEqual(result.reason, "non_authoritative_observation")
+
+    async def test_non_authoritative_terminal_observations_never_confirm_cleanup(self):
+        for status in (CleanupStatus.TERMINATED, CleanupStatus.ABSENT):
+            with self.subTest(status=status):
+                adapter = FakeProvider(observation(status, authoritative=False))
+                result = await request_and_verify_cleanup(adapter, RESOURCE, now=NOW)
+                self.assertFalse(result.confirmed)
+                self.assertEqual(result.reason, "non_authoritative_observation")
+
+    def test_authoritative_flag_must_be_a_real_boolean(self):
+        with self.assertRaises(ValueError):
+            observation(CleanupStatus.ABSENT, authoritative=1)
 
     async def test_stale_terminal_observation_fails_closed(self):
         stale = observation(

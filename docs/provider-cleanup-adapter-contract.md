@@ -23,7 +23,7 @@ resource based only on a user-supplied resource ID.
 2. Independently query provider state in the exact account scope.
 3. Accept cleanup only for an exact match of job, provider, account scope, and
    resource ID.
-4. Accept only a fresh authoritative `TERMINATED` or `ABSENT` observation.
+4. Accept only a fresh observation explicitly marked `authoritative=True` and reporting `TERMINATED` or `ABSENT`. The typed observation defaults to non-authoritative; adapters must opt in only after an authoritative, account-scoped provider read.
    The current pure contract limits observation age to 30 seconds by default
    and rejects timestamps more than five seconds in the future.
 5. Keep cleanup unconfirmed for `STOPPING`, `RUNNING`, `UNKNOWN`, `ERROR`,
@@ -87,3 +87,15 @@ a quarantine for operator reconciliation, not a terminal state and not proof
 that the provider resource has stopped. A manual-review action must be a
 separately authorized, audited workflow; no manual override is implemented by
 this policy.
+
+## Cleanup lease heartbeats
+
+A supervisor claim begins with a short renewable lease and a fixed 10-minute
+per-attempt deadline. The supervisor may heartbeat only with the exact job,
+supervisor ID, one-time token hash, and cleanup revision. Each heartbeat
+extends the lease by at most 10–300 seconds and never beyond the fixed
+deadline. It cannot revive an expired lease, change the fencing revision,
+schedule a retry, or finalize a job. A crashed supervisor therefore becomes
+reclaimable after the current lease expires, while a live attempt has bounded
+time to complete provider reconciliation. The heartbeat is coordination only,
+not evidence that a provider resource has terminated.

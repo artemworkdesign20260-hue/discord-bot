@@ -96,6 +96,43 @@ change an already-finalized job.
 12. The migration must backfill or quarantine existing claimed jobs; it must
     not silently mark their cleanup as confirmed.
 
+## SECURITY DEFINER finalization-owner constraint
+
+The cleanup guard trigger checks `current_user` to distinguish supervisor
+finalization from worker transitions. PostgreSQL executes a
+`SECURITY DEFINER` function with the function owner's privileges, so a
+finalization procedure owned by `sandbox_broker_cleanup_owner` does **not**
+make the trigger see `sandbox_broker_supervisor`; it sees
+`sandbox_broker_cleanup_owner`. A direct UPDATE by a supervisor login also
+does not become privileged merely because that login has EXECUTE on a
+procedure.
+
+This means the existing cleanup claim/heartbeat/retry owner must not be
+reused casually for finalization. Before implementing finalization:
+
+1. Introduce a dedicated `NOLOGIN`, non-member
+   `sandbox_broker_finalizer_owner` role that owns only the narrowly scoped
+   finalization procedure.
+2. Grant it only the exact table privileges required by that procedure.
+   Do not grant the role to a service login or to the general cleanup owner.
+3. Update the trigger policy explicitly for that dedicated effective role,
+   while preserving immutable job/tenant/request identity and requiring the
+   procedure to validate a fresh authoritative observation for the exact
+   persisted resource identity.
+4. Keep claim, heartbeat, retry, and ordinary worker transitions unable to
+   finalize jobs. The finalizer must be the only function owned by this role.
+5. Add PostgreSQL integration tests that run as the actual restricted login
+   roles and verify: direct supervisor UPDATE is denied; worker UPDATE is
+   denied; the finalizer cannot act without matching evidence; wrong job,
+   provider, account scope, resource ID, stale/future/non-authoritative
+   observations are rejected; valid evidence finalizes the stored candidate
+   and releases quota atomically exactly once.
+
+Do not work around this by weakening the trigger, granting broad table
+privileges, or changing the owner of existing claim/heartbeat/retry
+procedures. Until this owner boundary and evidence validation are
+implemented and tested, finalization remains intentionally unavailable.
+
 ## Implementation gate
 
 Do not deploy the current broker cancellation/cleanup path. The worker-facing
