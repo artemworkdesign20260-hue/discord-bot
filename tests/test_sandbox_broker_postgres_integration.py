@@ -495,6 +495,42 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     getattr(mismatch.exception, "sqlstate", None), "22023"
                 )
 
+                # Hold the resource row while the termination request waits.
+                # Its lease expires during the wait; the procedure must recheck
+                # after acquiring the resource lock and refuse the stale request.
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_resources "
+                    "SET lifecycle_state = 'ACTIVE', revision = 2, "
+                    "updated_at = clock_timestamp() WHERE resource_key = $1",
+                    "resource-key-1",
+                )
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_expires_at = clock_timestamp() + interval '2 seconds' "
+                    "WHERE job_id = $1",
+                    "resource-evidence-job",
+                )
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
+                )
+                async with self.pool.acquire() as resource_blocker:
+                    async with resource_blocker.transaction():
+                        await resource_blocker.fetchrow(
+                            "SELECT resource_key FROM public.sandbox_broker_resources "
+                            "WHERE resource_key = $1 FOR UPDATE",
+                            "resource-key-1",
+                        )
+                        pending_request = asyncio.create_task(connection.fetchval("""
+                            SELECT public.sandbox_broker_request_resource_termination(
+                                $1, $2, $3, $4, $5, $6
+                            )
+                        """, "resource-evidence-job", "resource-key-1", 2,
+                             "resource-supervisor", lease_hash, cleanup_revision))
+                        await asyncio.sleep(2.2)
+                    delayed_termination_request = await pending_request
+                self.assertIs(delayed_termination_request, False)
+
                 # Expiry is checked with clock_timestamp(), not transaction time.
                 # Change fixture state as the privileged test role, then restore
                 # the restricted supervisor identity for the procedure call.
