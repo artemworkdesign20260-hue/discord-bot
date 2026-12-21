@@ -186,5 +186,44 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(state["reconcile_calls"]), 1)
 
 
+    async def test_all_ambiguous_http_statuses_reconcile_once_and_never_repeat_post(self):
+        for status in (408, 409, 429, 500, 502, 503):
+            with self.subTest(status=status):
+                state = self.make_state(FakeResponse(
+                    status=status, text_body='{"error":"ambiguous"}'
+                ))
+                function = load_deploy_function(state, reconciliation_result=None)
+
+                with self.assertRaises(FakeCreationError) as raised:
+                    await function(
+                        "grox-order-2001-ab12cd",
+                        "generated_projects/order_2001_ab12cd",
+                        extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+                        project_branch="generated-projects/order_2001_ab12cd",
+                    )
+
+                self.assertTrue(raised.exception.creation_uncertain)
+                self.assertEqual(len(state["session"].post_calls), 1)
+                self.assertEqual(len(state["reconcile_calls"]), 1)
+
+    async def test_definitive_http_rejection_does_not_run_reconciliation(self):
+        state = self.make_state(FakeResponse(
+            status=400, text_body='{"error":"invalid request"}'
+        ))
+        function = load_deploy_function(state)
+
+        with self.assertRaises(FakeCreationError) as raised:
+            await function(
+                "grox-order-2001-ab12cd",
+                "generated_projects/order_2001_ab12cd",
+                extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+                project_branch="generated-projects/order_2001_ab12cd",
+            )
+
+        self.assertFalse(raised.exception.creation_uncertain)
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(state["reconcile_calls"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
