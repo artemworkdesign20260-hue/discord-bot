@@ -505,7 +505,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             FROM pg_stat_activity
                             WHERE datname = current_database()
                               AND wait_event_type = 'Lock'
-                              AND query ILIKE 'UPDATE public.grox_orders%'
+                              AND query ILIKE '%UPDATE public.grox_orders%'
                         )
                         """
                     )
