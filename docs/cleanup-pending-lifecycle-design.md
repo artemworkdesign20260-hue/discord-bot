@@ -9,10 +9,14 @@ or claim that provider cleanup has been independently verified.
 
 The current implementation moves claimed jobs into nonterminal
 `CLEANUP_PENDING`, retains their quota, and records an outcome candidate.
-This is only a partial safety boundary. There is still no production provider
-adapter, durable provider-resource evidence path, or supervisor finalization
-procedure, so this document is both a design and an implementation-status
-record—not a deployment claim.
+This is only a partial safety boundary. Draft migrations provide a durable
+provider-resource registry, append-only provider observations, supervisor
+cleanup leases, termination intent, and role-restricted procedures. A
+restricted Provisioner database client and durable provisioning
+intent/lease/retry procedures also exist on unmerged feature branches. These
+are database foundations, not running provider or supervisor services. There
+is still no supervisor finalization procedure, so this document is both a
+design and an implementation-status record—not a deployment claim.
 
 ## State model
 
@@ -101,12 +105,14 @@ change an already-finalized job.
 Do not deploy the current broker cancellation/cleanup path. The worker-facing
 protocol now rejects terminal transitions from execution workers, and the
 draft migration denies direct table privileges to the shared worker and
-supervisor group roles. However, there is not yet a privileged, narrowly
-scoped supervisor finalization API, durable provider evidence schema, or
-provider adapter. The current broker therefore cannot safely complete the
-cleanup lifecycle. This remains a deployment blocker. The provider-neutral
-contract in `sandbox_provider_cleanup.py` is only a starting interface; no
-real provider adapter or supervisor exists yet.
+supervisor group roles. However, the feature branches do not yet contain a privileged, narrowly
+scoped supervisor finalization API. The durable provider evidence schema and
+supervisor-only procedures exist as unmerged database foundations, but there
+is no provider adapter or running cleanup supervisor. The current broker
+therefore cannot safely complete the cleanup lifecycle. This remains a
+deployment blocker. The provider-neutral contract in
+`sandbox_provider_cleanup.py` is only a starting interface; no real provider
+adapter, scheduler, or supervisor process exists yet.
 
 ## Current implementation security gap: tenant isolation is not yet enforced
 
@@ -199,3 +205,126 @@ Important limitations:
   pool isolation, and connection lifecycle are not implemented.
 - The test and migration must pass CI before this primitive is considered
   verified. Even after CI passes, it is not sufficient for production use.
+
+## Atomic supervisor finalization contract (design only; not implemented)
+
+The finalizer is a security-critical database transaction, not a convenience
+method on the supervisor client. It must be implemented only after the
+provider adapter contract, freshness policy, and outcome-candidate provenance
+are fixed. No procedure, migration, quota release, or production behavior is
+introduced by this design section.
+
+### Preconditions and authority
+
+1. The caller must be authenticated as the dedicated cleanup-supervisor
+   database principal. A SECURITY DEFINER owner role is not itself proof of
+   caller authority: the procedure must validate the original
+   `session_user` membership in the supervisor role, as the existing
+   supervisor evidence procedures do.
+2. Require the exact `job_id`, `resource_key`, supervisor ID, one-time
+   lease-token hash, expected cleanup revision, and expected resource
+   revision. Never accept provider/account/resource identity from the caller
+   as authoritative; load it from the durable resource registry.
+3. Reject unless the job is still `CLEANUP_PENDING`, has a non-null
+   allowlisted `outcome_candidate`, and the cleanup lease owner/token/revision
+   match and both lease expiry and fixed deadline are later than
+   `clock_timestamp()`.
+4. The candidate must be immutable after handoff. The final state is copied
+   from the database candidate, never supplied by the supervisor request.
+5. The resource must belong to that exact job. Lock rows in one global order:
+   job first, then resource. Observation recording, termination intent, and
+   resource lookup must preserve this order to avoid deadlocks.
+
+### Evidence selection and validation
+
+1. Read the latest observation for the exact resource identity, ordered by
+   `received_at DESC, observation_id DESC`. The observation table is
+   append-only; the stable ID tie-break avoids ambiguous ordering when two
+   observations share a timestamp.
+2. Require `authoritative = TRUE`, status exactly `TERMINATED` or
+   `ABSENT`, exact provider/account/resource identity through the resource
+   foreign-key binding, and the expected adapter and verification-policy
+   versions.
+3. Enforce a documented maximum age using database receive time and a
+   documented provider clock-skew bound using `observed_at`. Reject future
+   timestamps outside the skew bound. Do not invent a universal duration:
+   freshness and skew limits must be versioned, provider-specific policy
+   inputs selected by trusted server configuration, not caller arguments.
+4. The selected row must be the newest observation, not merely the newest
+   terminal observation. A newer `RUNNING`, `STOPPING`, `UNKNOWN`, or
+   `ERROR` observation invalidates an older terminal observation.
+5. The adapter must guarantee that `authoritative` means a provider-authenticated
+   read for the exact account and resource, with a documented consistency
+   model. A Boolean supplied by an untrusted caller is not proof. Persisted
+   adapter/policy versions and response digest aid audit but do not alone
+   authenticate provider evidence.
+6. If any check fails, return a non-final result or raise a controlled
+   error; do not alter job state, resource terminal state, lease, or quota.
+   Unknown, stale, contradictory, mismatched, or unverifiable evidence fails
+   closed and leaves `CLEANUP_PENDING`.
+
+### Atomic commit
+
+After all preconditions pass, within the same transaction and while holding
+the job and resource row locks:
+
+1. Recheck the live supervisor lease and expected revisions with
+   `clock_timestamp()` immediately before writes.
+2. Change the resource lifecycle to `TERMINATED_CONFIRMED` for a terminal
+   `TERMINATED` observation or `ABSENT_CONFIRMED` for an authoritative
+   `ABSENT` observation; increment its revision and set verification time
+   from database time. Do not overwrite a newer revision.
+3. Change the job state to the stored outcome candidate, increment the job
+   revision, and update the mirrored `record` JSON fields in the same
+   statement. The existing row constraint requires `record.state` and
+   `record.revision` to match their columns.
+4. Clear cleanup lease owner, token hash, expiry, and deadline. Preserve the
+   outcome candidate as audit provenance unless a separately reviewed schema
+   contract says otherwise.
+5. Rely on the existing admission accounting, which counts
+   `CLEANUP_PENDING` as active and terminal states as inactive, so moving the
+   job out of pending releases the quota exactly once. Do not decrement a
+   separate counter unless a separately locked, reconciled counter design is
+   introduced and tested.
+6. Commit all resource, job, lease, and quota-visible changes together. Any
+   exception rolls back all of them. A repeated call must not change an
+   already-terminal job; terminal-state immutability remains enforced.
+
+### Concurrency and recovery tests required before implementation
+
+- Two supervisors race to finalize the same job: exactly one succeeds; the
+  other sees stale lease/revision or terminal state and cannot release quota
+  twice.
+- A supervisor lease expires while waiting on row locks: the final clock
+  check rejects the write.
+- A newer nonterminal observation arrives before the finalizer locks the job:
+  it is selected and blocks finalization. If it arrives after the finalizer
+  obtains the job lock, observation recording waits and is ordered after the
+  atomic commit; a subsequent contradictory observation must trigger
+  reconciliation/incident handling, not silently rewrite terminal state.
+- Resource revision changes, provider identity mismatches, missing evidence,
+  non-authoritative observations, stale/future timestamps, invalid policy
+  versions, and all nonterminal statuses fail closed with no quota release.
+- Crash before commit rolls back every database mutation. Crash after commit
+  is safe to retry and returns already-finalized without a second release.
+- Worker, API, and Provisioner principals cannot execute the finalizer or
+  mutate evidence/resource/job tables directly. Only the authenticated
+  supervisor procedure can perform the transition.
+- Tenant/global admission tests prove a pending job consumes quota and a
+  successfully finalized job stops consuming it, including concurrent
+  admission races.
+- Tests use real disposable PostgreSQL and actual least-privilege login
+  principals, not only mocked pools or the migration owner.
+
+### Explicit implementation blockers
+
+- No production provider adapter or authenticated provider observation
+  verifier is selected or running.
+- No supervisor runtime invokes the existing cleanup lease/evidence APIs.
+- The broker job's candidate provenance and mirrored JSON update contract
+  need to be exercised end-to-end before a finalizer can be safely written.
+- The current worker runtime and direct-SQL store are not yet replaced by the
+  restricted role-specific database clients; the broader tenant isolation
+  gap documented above remains.
+- Therefore this contract is a reviewable design, not proof of completed
+  cleanup, safe quota release, or production readiness.
