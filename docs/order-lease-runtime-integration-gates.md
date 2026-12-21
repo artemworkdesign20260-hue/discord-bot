@@ -654,3 +654,25 @@ interrupted: rollout must first establish a legacy-worker drain barrier and
 classify/backfill legacy rows. Malformed lease tuples remain fail-closed for
 separate integrity investigation. The current `initialize_database()`
 blanket update remains unchanged and remains a hard runtime rollout blocker.
+
+
+### Startup recovery contract test — generation-zero rejection
+
+The startup recovery contract test was tightened on 2026-12-21 after
+re-audit found that its candidate predicate accepted `lease_generation = 0`.
+Generation zero is the migration default for legacy/unclaimed rows; it is not
+proof that a worker successfully claimed a lease. The test now includes a
+row with an owner, an expired timestamp, and generation zero, and asserts
+that it remains active. The candidate predicate requires
+`lease_generation >= 1` in addition to non-null owner/expiry and expiry at or
+before PostgreSQL `NOW()`.
+
+Verified at head `05ce91917433267b8ca67a2007c3b6d59b9f9ede`:
+- PostgreSQL 16 integration workflow: passed; 18 tests run, including the
+  tightened startup recovery contract test.
+- Python syntax checks: Python 3.12 and 3.14 passed.
+- Generated-project validation: Python 3.12 and 3.14 passed.
+
+This remains a contract test only. The production startup UPDATE in
+`main.py` remains unchanged and still has no safe mixed-version rollout
+barrier. No runtime, Neon, Render, secret, or deployment change was made.
