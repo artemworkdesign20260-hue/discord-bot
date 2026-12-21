@@ -1076,3 +1076,46 @@ generated-project validation, and PostgreSQL order-lease integration (all
 three workflows passed in each event). This commit changes documentation
 only. The tests use GitHub Actions runners and disposable PostgreSQL, not
 live Neon, Render, or Discord. PR #264 remains open, draft, and unmerged.
+
+
+## Legacy save outcome call-site review — 2026-12-21 (head ebf64cfa)
+
+A second pass inspected the surrounding control flow for all 27
+`await save_order(order)` call sites in `main.py`. The no-op behavior cannot
+be repaired by merely raising whenever PostgreSQL returns `INSERT 0 0`:
+
+- The requirements helper persists `EXPIRED` or `CANCELLED` before returning;
+  the parent `process_order()` then persists the same terminal snapshot again.
+- The successful completion path persists `COMPLETED` before delivery
+  notification and later attempts another `COMPLETED` snapshot. The current
+  terminal-state predicate intentionally rejects that second UPSERT.
+- The finalizer also attempts a snapshot after cancellation, but suppresses
+  persistence exceptions to preserve slot cleanup. A future ownership-loss
+  signal must not be swallowed as an ordinary database error if it is used to
+  stop a stale worker.
+- Several pre-Render identity snapshots are deliberately treated as hard
+  gates: failure prevents the next provider action. Those paths already catch
+  and annotate persistence errors before re-raising.
+- Other ordinary progress snapshots in requirement discovery and task
+  admission have no local structured handling; their failure propagates to
+  the enclosing order lifecycle.
+
+Therefore a result contract must distinguish at least: inserted/updated,
+already-terminal/no-op, missing row, and lease ownership lost. The lifecycle
+must explicitly allow harmless duplicate terminal confirmation only when the
+stored terminal state and identity match; it must stop on a conflicting
+terminal state, missing order, or lost lease. The finalizer must never convert
+ownership loss into permission to write an unfenced interruption snapshot.
+
+No runtime patch was made. Existing code has no legacy save-result test seam
+and no real `process_order()` lifecycle test that exercises these duplicate
+terminal writes. Implementing a return type or exception without first
+migrating the callers would either break valid duplicate terminal paths or
+continue hiding stale-writer outcomes.
+
+Exact-head CI for `ebf64cfa48565c160f0eb20f11708733e7afe76e` was rechecked:
+all three workflows passed for both `push` and `pull_request` events. Python
+syntax jobs passed on 3.12 and 3.14; generated-project validation jobs passed
+on both versions; PostgreSQL 16 lease integration passed. No live Neon,
+Render, Discord, secret, or deployment was accessed or changed. PR #264 remains
+open, draft, and unmerged.
