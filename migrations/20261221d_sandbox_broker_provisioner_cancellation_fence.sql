@@ -110,7 +110,9 @@ BEGIN
         'policy_version', i.policy_version,
         'lifecycle_state', i.lifecycle_state,
         'reconciliation_required', (i.lifecycle_state = 'CREATE_REQUESTED'),
-        'cancel_requested', j.cancel_requested,
+        'cancel_requested', (SELECT j.cancel_requested
+                               FROM public.sandbox_broker_jobs AS j
+                               WHERE j.job_id = i.job_id),
         'revision', i.revision,
         'attempt_count', i.attempt_count,
         'lease_expires_at', i.lease_expires_at,
@@ -119,7 +121,7 @@ BEGIN
 
     RETURN claimed;
 END;
-$claim_provisioning_with_reconciliation_flag$;;
+$claim_provisioning_with_reconciliation_flag$;
 
 CREATE OR REPLACE FUNCTION public.sandbox_broker_mark_create_requested(
     p_job_id TEXT,
@@ -187,7 +189,7 @@ BEGIN
 
     RETURN next_revision;
 END;
-$mark_create_requested_fenced$;;
+$mark_create_requested_fenced$;
 
 CREATE OR REPLACE FUNCTION public.sandbox_broker_schedule_provisioning_retry(
     p_job_id TEXT,
@@ -303,4 +305,4 @@ BEGIN
         'last_error_code', p_error_code
     );
 END;
-$schedule_provisioning_retry$;;
+$schedule_provisioning_retry$;
