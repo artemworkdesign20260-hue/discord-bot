@@ -903,13 +903,27 @@ async def verify_recovered_render_orders():
                                 )
                                 continue
 
-                            # A Discord failure leaves the order retryable.
-                            # The stable order ID is a nonce for rapid retry deduplication.
-                            await retry_discord_request(
-                                thread.send,
-                                completed_message(order),
-                                nonce=int(order_id),
-                            )
+                            # Recover the crash window where Discord accepted the
+                            # notice but Grox stopped before persisting COMPLETED.
+                            # Search recent thread history before attempting another send.
+                            expected_notice = completed_message(order)
+                            already_notified = False
+                            async for message in thread.history(limit=100):
+                                if (
+                                    message.author.id == bot.user.id
+                                    and message.content == expected_notice
+                                ):
+                                    already_notified = True
+                                    break
+
+                            if not already_notified:
+                                # A Discord failure leaves the order retryable.
+                                # The stable order ID is a nonce for rapid retry deduplication.
+                                await retry_discord_request(
+                                    thread.send,
+                                    expected_notice,
+                                    nonce=int(order_id),
+                                )
                             result = await connection.execute(
                                 """
                                 UPDATE grox_orders
