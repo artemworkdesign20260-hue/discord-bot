@@ -1067,6 +1067,23 @@ async def cancel_order_tasks():
     order_tasks.difference_update(pending)
 
 
+async def cleanup_runtime_resources(bot_close_task, health_runner):
+    """Attempt every shutdown cleanup stage even if an earlier stage raises."""
+    try:
+        await cancel_order_tasks()
+    finally:
+        try:
+            if bot_close_task is not None:
+                await asyncio.gather(bot_close_task, return_exceptions=True)
+            if not bot.is_closed():
+                await bot.close()
+        finally:
+            try:
+                await health_runner.cleanup()
+            finally:
+                await close_database()
+
+
 async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str) -> tuple[bool, str]:
     """Reserve both token fingerprint and Discord bot identity without storing the token."""
     if db_pool is None:
@@ -7747,13 +7764,7 @@ async def main():
     finally:
         shutdown_requested = True
         discord_ready = False
-        await cancel_order_tasks()
-        if bot_close_task is not None:
-            await asyncio.gather(bot_close_task, return_exceptions=True)
-        if not bot.is_closed():
-            await bot.close()
-        await health_runner.cleanup()
-        await close_database()
+        await cleanup_runtime_resources(bot_close_task, health_runner)
 
 
 # ============================================================
