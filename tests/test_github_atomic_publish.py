@@ -357,7 +357,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
+            ["GET", "GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
 
     async def test_deletes_only_stale_files_inside_project_root(self):
