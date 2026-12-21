@@ -327,6 +327,9 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_provider_observation(
 
 -- Read-only identity lookup for the supervisor. No provider credentials or
 -- arbitrary resource lookup are exposed; the job must still be cleanup-pending.
+-- Remove the earlier unfenced lookup signature during an upgrade.
+DROP FUNCTION IF EXISTS public.sandbox_broker_get_cleanup_resource(TEXT);
+
 CREATE OR REPLACE FUNCTION public.sandbox_broker_get_cleanup_resource(
     p_job_id TEXT,
     p_supervisor_id TEXT,
