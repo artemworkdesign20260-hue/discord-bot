@@ -6430,6 +6430,10 @@ async def build_and_deploy_software_bot(
     order.project_repo_path = root_dir
     order.project_branch = project_branch
     order.render_service_name = service_name
+    # The next publication may produce a different commit on this same branch.
+    # Clear any older SHA before the publish so recovery cannot pair new code
+    # with a stale commit identifier.
+    order.project_commit_sha = None
     try:
         await save_order(order)
     except Exception as error:
