@@ -276,3 +276,72 @@ PostgreSQL integration suite continues to verify the real SQL fencing. The
 adapter is not imported by `main.py` and no production call site is migrated
 in this change. Before wiring, every active and terminal `save_order()`
 call site must be assigned the correct lease context and terminal CAS path.
+
+
+## Second-pass call-site classification (source inspection)
+
+A second pass inspected the surrounding control flow, not only function names.
+It confirms that the 27-call inventory is not 27 interchangeable active
+snapshot writes:
+
+### `discover_requirements` (4 calls)
+- First task snapshot and each accepted clarification (2 call sites): active
+  fenced snapshots.
+- Timeout (`EXPIRED`) and explicit `!cancel` (`CANCELLED`) (2 call sites):
+  terminal CAS. The helper must receive the lease context explicitly; do not
+  use a module-global "current order" to smuggle it into this nested workflow.
+
+### Legacy website helpers (2 calls)
+- `revise_and_test_website` is called only from
+  `post_delivery_conversation` in the inspected source. That conversation
+  runs after `process_order` marks the order `COMPLETED`. Its save therefore
+  cannot be treated as an active lease write. The existing legacy UPSERT
+  blocks terminal rows, but ignores the affected-row result, so the caller can
+  continue as if the snapshot was saved. Before migration, decide whether
+  website revision remains supported; if it does, it needs a separate,
+  explicitly authorized post-completion revision state machine.
+- `generate_test_and_fix_website` has no call site in the inspected
+  `main.py`; its save is currently dormant. Do not spend runtime migration
+  effort on it until the function is either retired or called again.
+
+### Post-delivery conversation (1 call)
+The save occurs after mutating `order.task` during a website revision request,
+while the persisted order is already terminal. It is not a valid active
+snapshot. A metadata-only post-delivery API would need a narrowly allowlisted
+column/payload update and must not reopen or overwrite terminal status. If
+website revisions are retired, removing this redundant persistence path is
+safer than creating that API.
+
+### GitHub/Render builder (4 calls)
+All four saves are active snapshots, but they sit on critical side-effect
+boundaries:
+1. persist deterministic GitHub identity before GitHub publication;
+2. persist the exact published commit SHA before Render is contacted;
+3. persist deterministic Render service name before Render create;
+4. persist returned Render service ID/URL after the create outcome.
+Each needs both the fenced save and a fresh ownership check immediately before
+the corresponding external request. The fourth save must handle an ambiguous
+provider result without issuing a second create.
+
+### `process_order` (16 calls)
+- Active snapshots (4 call sites): first snapshot after insert/claim, thread
+  ID after thread creation, finalized task, and transition to `IN_PROGRESS`.
+- Explicit terminal CAS (10 call sites): thread-creation error paths (2),
+  initial-task timeout, invalid/oversized initial task (2), requirements
+  failure/expiry/cancellation, oversized final task, unsupported project
+  types (2), and successful completion (1). Some paths currently share a
+  single call site but choose a terminal status dynamically.
+- The second `COMPLETED` save after the first completion save is redundant;
+  remove it only within the reviewed runtime migration, not as an isolated
+  cleanup that might alter payload timing.
+- The `finally` save is conditional and currently attempts to persist
+  `INTERRUPTED` on cancellation, otherwise writes the current snapshot.
+  It cannot remain a generic unconditional save under leases: cancellation
+  must use terminal CAS only while the same live lease is still held; stale
+  finally blocks must never overwrite a successor. A failed CAS must be
+  surfaced as ownership loss, not logged as an ordinary retryable save.
+
+The classification above is a source-level review, not a runtime change.
+The helper signatures still do not accept lease context, and none of these
+call sites has been migrated. The earlier rough group labels should not be
+read as proof that all saves in a function are active writes.
