@@ -1105,6 +1105,28 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     getattr(worker_read_denied.exception, "sqlstate", None), "42501"
                 )
+                # Worker principals must not inspect provider resource identities
+                # or provisioning intents through direct table access.
+                with self.assertRaises(Exception) as worker_resource_table_denied:
+                    await connection.fetchval(
+                        "SELECT resource_id FROM public.sandbox_broker_resources "
+                        "WHERE job_id = $1",
+                        "resource-evidence-job",
+                    )
+                self.assertEqual(
+                    getattr(worker_resource_table_denied.exception, "sqlstate", None),
+                    "42501",
+                )
+                with self.assertRaises(Exception) as worker_intent_table_denied:
+                    await connection.fetchval(
+                        "SELECT intent_key FROM public.sandbox_broker_provisioning_intents "
+                        "WHERE job_id = $1",
+                        "resource-evidence-job",
+                    )
+                self.assertEqual(
+                    getattr(worker_intent_table_denied.exception, "sqlstate", None),
+                    "42501",
+                )
                 with self.assertRaises(Exception) as worker_termination_denied:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_request_resource_termination(
