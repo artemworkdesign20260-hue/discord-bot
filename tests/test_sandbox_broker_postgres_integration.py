@@ -3121,6 +3121,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "UPDATE public.sandbox_broker_tenant_principals SET tenant_id = 'tenant-forged' WHERE database_role = 'sandbox_test_tenant_a'",
                     "DELETE FROM public.sandbox_broker_tenant_principals WHERE database_role = 'sandbox_test_tenant_a'",
                     "INSERT INTO public.sandbox_broker_jobs(job_id, tenant_id, idempotency_key, request_nonce, request_fingerprint, state, revision, record) VALUES ('forged', 'tenant-forged', 'forged', 'forged', 'forged', 'QUEUED', 0, '{}'::jsonb)",
+                    "UPDATE public.sandbox_broker_jobs SET state = 'FAIL' WHERE job_id = 'tenant-a-api-job'",
+                    "DELETE FROM public.sandbox_broker_jobs WHERE job_id = 'tenant-a-api-job'",
                 ):
                     with self.assertRaises(Exception) as write_denied:
                         await connection.execute(statement)
