@@ -315,18 +315,44 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
                 # A supervisor records intent with a revision-fenced CAS. Replaying
                 # the old revision cannot change the lifecycle a second time.
+                # Acquire a real supervisor lease; termination intent must be
+                # fenced by both the resource revision and this live lease token.
+                lease_hash = "b" * 64
+                claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)
+                """, "resource-supervisor", lease_hash, 60)
+                claim = json.loads(claim) if isinstance(claim, str) else claim
+                self.assertEqual(claim["job_id"], "resource-evidence-job")
+                cleanup_revision = claim["cleanup_revision"]
+
                 requested = await connection.fetchval("""
                     SELECT public.sandbox_broker_request_resource_termination(
-                        $1, $2, $3
+                        $1, $2, $3, $4, $5, $6
                     )
-                """, "resource-evidence-job", "resource-key-1", 0)
-                stale_replay = await connection.fetchval("""
+                """, "resource-evidence-job", "resource-key-1", 0,
+                     "resource-supervisor", lease_hash, cleanup_revision)
+                stale_resource_replay = await connection.fetchval("""
                     SELECT public.sandbox_broker_request_resource_termination(
-                        $1, $2, $3
+                        $1, $2, $3, $4, $5, $6
                     )
-                """, "resource-evidence-job", "resource-key-1", 0)
+                """, "resource-evidence-job", "resource-key-1", 0,
+                     "resource-supervisor", lease_hash, cleanup_revision)
+                stale_token_replay = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-evidence-job", "resource-key-1", 0,
+                     "resource-supervisor", "c" * 64, cleanup_revision)
+                stale_lease_revision = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-evidence-job", "resource-key-1", 0,
+                     "resource-supervisor", lease_hash, cleanup_revision + 1)
                 self.assertIs(requested, True)
-                self.assertIs(stale_replay, False)
+                self.assertIs(stale_resource_replay, False)
+                self.assertIs(stale_token_replay, False)
+                self.assertIs(stale_lease_revision, False)
 
                 resource_after_request = await connection.fetchval(
                     "SELECT public.sandbox_broker_get_cleanup_resource($1)",
