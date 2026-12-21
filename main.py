@@ -6410,6 +6410,20 @@ async def build_and_deploy_software_bot(
         service_name = f"grox-order-{order.order_id}-{suffix}"
         project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
 
+    # The per-order token was supplied through a private modal and is held only
+    # in memory here. Reserve its fingerprint before publishing or deploying.
+    token_reserved, _token_fingerprint = await reserve_generated_discord_token(
+        order.order_id, generated_discord_token, generated_bot_id
+    )
+    if not token_reserved:
+        await retry_discord_request(thread.send,
+            "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
+            "Я зупинив створення до публікації в GitHub і запуску в Render. "
+            "Для нового бота потрібен окремий токен його Discord-застосунку. "
+            "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
+        )
+        return False
+
     # Persist the deterministic retry identity BEFORE GitHub publication.
     # If Neon is unavailable, no external project is published. If the
     # subsequent commit-SHA write fails, a retry reuses this same identity.
@@ -6431,20 +6445,6 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
-
-    # The per-order token was supplied through a private modal and is held only
-    # in memory here. Reserve its fingerprint before publishing or deploying.
-    token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-        order.order_id, generated_discord_token, generated_bot_id
-    )
-    if not token_reserved:
-        await retry_discord_request(thread.send,
-            "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
-            "Я зупинив створення до публікації в GitHub і запуску в Render. "
-            "Для нового бота потрібен окремий токен його Discord-застосунку. "
-            "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
-        )
-        return False
 
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
