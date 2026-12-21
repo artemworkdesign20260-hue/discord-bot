@@ -2,11 +2,12 @@
 
 ## Status and hard boundary
 
-This is a proposed operational sequence, not an executable runbook yet. The
-repository does not currently have a maintenance/admission switch, a verified
-multi-instance drain procedure, or lease-aware runtime integration. Do not
-apply the lease migration, remove startup interruption, deploy lease code, or
-allow automatic takeover based on this document alone.
+This is a proposed operational sequence, not an executable runbook yet.
+The branch now contains a tested maintenance/admission gate for new Discord
+orders, but it does not provide a verified multi-instance drain procedure or
+lease-aware runtime integration. Do not apply the lease migration, remove
+startup interruption, deploy lease code, or allow automatic takeover based on
+this document alone.
 
 The goal is to prevent any interval in which a legacy worker and a lease-aware
 worker can both process the same order.
@@ -36,9 +37,11 @@ exercise success, exception, cancellation, and shutdown.
 
 ## Phase 0 — prerequisites (must be implemented and tested first)
 
-- Add an explicit maintenance/admission gate checked before a new order is
-  acknowledged or scheduled. It must not block Discord commands needed for
-  operator visibility.
+- The branch-only maintenance/admission gate is implemented and has focused
+  parser tests. Before rollout, add lifecycle tests proving the configured
+  gate actually closes admission while preserving operator commands, and
+  verify the setting is present on every instance. The gate alone does not
+  drain existing workers.
 - Make shutdown stop admission, cancel and await every tracked order worker,
   stop/await heartbeats, and only then close the Neon pool.
 - Ensure all normal active snapshots, terminal transitions, and recovery
@@ -144,11 +147,13 @@ A rollout is **NO-GO** unless every item is evidenced:
 
 ## Current repository status
 
-At the time this proposal was added, the lease SQL helpers and context are
-tested independently but are not called from `main.py`. The blanket startup
-interruption remains active. No maintenance gate or multi-instance drain
-procedure is implemented. Therefore this runbook is currently **NO-GO** and
-must not be treated as permission to perform a live migration or deployment.
+The lease SQL helpers and context are tested independently but are not
+called from `main.py`. A branch-only maintenance/admission gate is implemented
+and its parser has focused unit tests; it is not enabled in the live Render
+environment by this code change. The blanket startup interruption remains
+active, and no verified multi-instance drain procedure exists. Therefore this
+runbook is currently **NO-GO** and must not be treated as permission to perform
+a live migration or deployment.
 
 
 ## Implemented maintenance admission gate (branch-only)
