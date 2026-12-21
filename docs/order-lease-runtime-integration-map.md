@@ -195,3 +195,11 @@ failure, awaited cleanup, single-use startup, and invalid intervals. This is
 still only a lifecycle primitive: no production worker calls it, and it does
 not itself prevent external side effects. Integration still requires the
 ownership checks and fenced writes described above.
+
+
+The heartbeat prototype also exits its renewal loop when the supervised worker
+finishes normally, preventing an orphan heartbeat from continuing to extend a
+lease after the worker has returned. Tests assert this and verify that a
+truthy non-boolean renewal response is rejected fail-closed. The focused local
+suite currently contains 9 passing tests; repository CI for the latest commit
+has not yet been observed.
