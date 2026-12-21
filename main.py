@@ -1031,7 +1031,7 @@ async def run_recovered_order_verification_with_retries():
 def schedule_recovered_order_verification():
     """Schedule a single recovery pass whenever Discord becomes ready or resumes."""
     global recovered_order_verification_task
-    if not discord_ready or db_pool is None:
+    if shutdown_requested or not discord_ready or db_pool is None:
         return
     if (
         recovered_order_verification_task is None
