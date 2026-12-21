@@ -1143,3 +1143,55 @@ matching terminal snapshots versus conflicting terminal state or missing row.
 
 No runtime change is authorized by this audit result alone. PR #264 remains
 open, draft, and unmerged.
+
+
+## Exact-head revalidation — 2026-12-21 (head 2b46dd5)
+
+The current source was re-read after the legacy snapshot command-tag
+exception was added.
+
+### Confirmed change
+
+- `order_snapshot_persistence.persist_legacy_order_snapshot()` now raises
+  the dedicated `UnexpectedOrderSnapshotCommandTag` for an unrecognized
+  PostgreSQL command tag.
+- `save_order()` propagates that exception immediately rather than retrying
+  an outcome whose write effect is unknown.
+- `tests/test_order_snapshot_persistence.py::test_save_order_does_not_retry_unknown_command_tag`
+  verifies the production `save_order()` function makes exactly one adapter
+  call for this anomaly.
+- The focused regression passed on Python 3.12 and 3.14.
+
+### Lifecycle recheck
+
+The current `process_order()` source still performs its finalizer write
+through legacy `save_order(order)`. If cancellation marks a nonterminal
+snapshot `INTERRUPTED`, that write is not fenced by owner/generation/expiry.
+The broad exception handler and several early terminal returns also remain
+outside `OrderLeaseContext`.
+
+This recheck confirms the existing lifecycle gate remains valid. It does not
+justify wiring the context only into the finalizer: doing so would leave
+creation, requirement discovery, provider calls, terminal transitions, and
+other snapshots unfenced. A stale worker could still issue an external effect
+or write a terminal state outside the lease protocol.
+
+### Exact-head CI
+
+At `2b46dd563dfb0ff28e4e42b20ef4e629bfe54ffc`, all three workflows passed
+for both `push` and `pull_request` events:
+- Python syntax checks on 3.12 and 3.14 passed.
+- Generated-project validation on 3.12 and 3.14 passed; each ran 583 tests
+  with 18 skips. The skipped tests require `GROX_TEST_DATABASE_URL` and
+  `asyncpg` in that generated-project job.
+- The separate PostgreSQL 16 lease integration workflow passed 18 tests.
+
+The PostgreSQL integration result is from the disposable GitHub Actions
+PostgreSQL service, not Neon. No live provider account, production database,
+Render service, secret, or deployment was accessed or changed.
+
+### Decision
+
+No runtime lifecycle patch was made. Keep the lease primitives outside
+`main.py` until the complete lifecycle and provider late-sender gates are
+implemented and tested together. PR #264 remains open, draft, and unmerged.
