@@ -1260,3 +1260,51 @@ worker admission, every snapshot and terminal transition, provider-operation
 authorization/reconciliation, recovery, cancellation, and startup drain as
 one tested lifecycle protocol. Do not connect only the finalizer or only the
 build/deploy function. Keep the PR open and draft; do not merge or deploy.
+
+
+
+## Recovery verifier concurrency boundary — 2026-12-21 (head 0954d8d)
+
+The recovered-Render verifier was re-read through its full pagination and
+notification path.
+
+### Confirmed protections
+
+- The verifier uses a process-local asyncio lock to prevent overlapping
+  passes in one process.
+- It uses a PostgreSQL session advisory lock keyed by order ID to serialize
+  other verifier instances.
+- It re-reads the order status after acquiring that lock and skips the
+  notification if the row is no longer `DEPLOYMENT_RECOVERED`.
+- It searches recent Discord thread history for the exact completion notice
+  before sending, then conditionally changes `DEPLOYMENT_RECOVERED` to
+  `COMPLETED`.
+- The advisory lock is released in a `finally` block, including early
+  `continue` paths.
+
+### Remaining concurrency boundary
+
+The advisory lock is cooperative: ordinary `process_order()` workers,
+startup recovery, and legacy `save_order()` do not acquire it. Therefore it
+serializes verifier instances, not every actor that can affect the order.
+The status re-read and final compare-and-set reduce stale updates, but cannot
+fence an ordinary worker's external Discord/Render action already in flight.
+The completion notice is an external effect performed before the final
+status compare-and-set; its history check is reconciliation, not a
+transactional exactly-once guarantee.
+
+This is not safe to fix by adding the same advisory lock only to the verifier
+or only to `process_order()`: all order actors and provider effects must
+share one ownership protocol, and the late-sender operation-ledger contract
+must govern ambiguous external submissions.
+
+### CI confirmation
+
+For head `0954d8dd4783a00984566e76d8f2a08384c08be3`, all three Push workflows
+passed: generated-project validation on Python 3.12 and 3.14, Python syntax
+checks on Python 3.12 and 3.14, and PostgreSQL 16 lease integration. The
+Pull Request event did not produce a separate workflow run for this
+documentation-only commit. The commit remains the open Draft PR head.
+
+No runtime patch was made. No production database, Render service, Discord
+account, secret, or deployment was accessed or changed.
