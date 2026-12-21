@@ -53,6 +53,7 @@ class OrderLeaseHeartbeat:
         self._started = False
         self._lost = asyncio.Event()
         self._failure: Exception | None = None
+        self._detached_renewals: set[asyncio.Task] = set()
 
     @property
     def lost(self) -> bool:
@@ -77,9 +78,14 @@ class OrderLeaseHeartbeat:
         self._heartbeat_task = task
         self._started = True
 
-    @staticmethod
-    def _consume_task_result(task: asyncio.Task) -> None:
-        """Retrieve a detached renewal's result to avoid an unhandled-task warning."""
+    def _detach_renewal(self, task: asyncio.Task) -> None:
+        """Keep a cancellation-resistant renewal alive and consume its result."""
+        self._detached_renewals.add(task)
+        task.add_done_callback(self._consume_task_result)
+
+    def _consume_task_result(self, task: asyncio.Task) -> None:
+        """Retrieve a detached renewal's result and release its strong reference."""
+        self._detached_renewals.discard(task)
         if task.cancelled():
             return
         try:
@@ -88,6 +94,7 @@ class OrderLeaseHeartbeat:
             pass
 
     async def _run(self) -> None:
+        renew_task: asyncio.Task | None = None
         try:
             while True:
                 done, _ = await asyncio.wait(
@@ -111,25 +118,32 @@ class OrderLeaseHeartbeat:
                     self._failure = TimeoutError("lease renewal timed out")
                     self._lost.set()
                     renew_task.cancel()
-                    renew_task.add_done_callback(self._consume_task_result)
+                    self._detach_renewal(renew_task)
+                    renew_task = None
                     break
 
                 try:
                     renewed = renew_task.result()
                 except asyncio.CancelledError:
+                    renew_task = None
                     self._lost.set()
                     break
                 except Exception as error:
+                    renew_task = None
                     self._failure = error
                     self._lost.set()
                     break
 
+                renew_task = None
                 if renewed is not True:
                     self._lost.set()
                     break
         except asyncio.CancelledError:
             raise
         finally:
+            if renew_task is not None and not renew_task.done():
+                renew_task.cancel()
+                self._detach_renewal(renew_task)
             if self._lost.is_set() and not self._worker_task.done():
                 self._worker_task.cancel()
 
