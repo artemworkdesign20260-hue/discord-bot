@@ -315,5 +315,67 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result)
 
 
+    async def test_render_recovery_identity_cas_rejects_changed_identity(self):
+        expected = {
+            "render_service_name": "grox-order-test",
+            "project_repo_path": "owner/repo",
+            "project_branch": "main",
+        }
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status='INTERRUPTED', payload=$2::jsonb WHERE order_id=$1",
+            self.order_id,
+            json.dumps(expected),
+        )
+
+        # Simulate another worker changing persisted identity after the
+        # recovery scan but before its conditional UPDATE.
+        for field, changed in (
+            ("render_service_name", "grox-order-replaced"),
+            ("project_repo_path", "owner/other-repo"),
+            ("project_branch", "release"),
+        ):
+            await self.connection.execute(
+                "UPDATE public.grox_orders SET payload=$2::jsonb WHERE order_id=$1",
+                self.order_id,
+                json.dumps(expected),
+            )
+            changed_payload = {**expected, field: changed}
+            await self.connection.execute(
+                "UPDATE public.grox_orders SET payload=$2::jsonb WHERE order_id=$1",
+                self.order_id,
+                json.dumps(changed_payload),
+            )
+            result = await self.connection.execute(
+                """
+                UPDATE public.grox_orders
+                SET status='DEPLOYMENT_RECOVERED',
+                    payload = payload || $2::jsonb,
+                    updated_at = NOW()
+                WHERE order_id = $1
+                  AND status = 'INTERRUPTED'
+                  AND (
+                        COALESCE(payload->>'render_service_id', '') = ''
+                        OR payload->>'render_service_id' = $3
+                  )
+                  AND COALESCE(payload->>'render_service_name', '') = $4
+                  AND COALESCE(payload->>'project_repo_path', '') = $5
+                  AND COALESCE(payload->>'project_branch', '') = $6
+                """,
+                self.order_id,
+                json.dumps({"render_service_id": "srv-recovered"}),
+                "",
+                expected["render_service_name"],
+                expected["project_repo_path"],
+                expected["project_branch"],
+            )
+            self.assertEqual(result, "UPDATE 0", field)
+            row = await self.connection.fetchrow(
+                "SELECT status, payload FROM public.grox_orders WHERE order_id=$1",
+                self.order_id,
+            )
+            self.assertEqual(row["status"], "INTERRUPTED", field)
+            self.assertNotIn("render_service_id", json.loads(row["payload"]), field)
+
+
 if __name__ == "__main__":
     unittest.main()
