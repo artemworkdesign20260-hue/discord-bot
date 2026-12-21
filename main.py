@@ -29,7 +29,11 @@ from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
 from env_config import normalize_groq_tpm_settings, parse_int_setting
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
-from order_snapshot_persistence import persist_legacy_order_snapshot, require_order_snapshot_saved
+from order_snapshot_persistence import (
+    UnexpectedOrderSnapshotCommandTag,
+    persist_legacy_order_snapshot,
+    require_order_snapshot_saved,
+)
 import asyncpg
 from aiohttp import web
 
@@ -1175,6 +1179,10 @@ async def save_order(order: Order):
                     payload=payload,
                 )
         except asyncio.CancelledError:
+            raise
+        except UnexpectedOrderSnapshotCommandTag:
+            # The SQL may already have executed; repeating an unrecognized
+            # command-tag outcome would be an unsafe blind retry.
             raise
         except Exception as error:
             last_error = error
