@@ -508,3 +508,81 @@ ordinary worker lease without a deliberate design.
 worker-admission/claim sequence, terminal finalization, provider operation
 ledger, and recovery authority are specified together. This inventory narrows
 the work but does not authorize runtime integration.
+
+
+## Focused legacy persistence semantics audit — 2026-12-21
+
+A fresh source scan of `main.py` on this branch confirms 27
+`await save_order(order)` call sites (excluding the function definition).
+The existing call-site inventory above remains accurate by function and
+count. This pass inspected the implementation and the surrounding control
+flow rather than only counting references.
+
+### Verified zero-row success ambiguity
+
+The legacy `save_order()` executes an `INSERT ... ON CONFLICT (order_id)
+DO UPDATE ... WHERE grox_orders.status NOT IN (...terminal statuses...)`
+statement, but discards the command tag returned by asyncpg and returns
+normally after any non-exceptional execution.
+
+When the conflicting database row is already terminal, the `WHERE`
+predicate rejects the update and PostgreSQL changes zero rows. The caller
+still receives normal success from `save_order()`. Therefore the function
+does not distinguish:
+- a snapshot actually inserted or updated;
+- a deliberate terminal-row guard rejection;
+- a stale worker attempting to write after a recovery/finalization transition.
+
+This is a verified observability/correctness gap. The terminal guard prevents
+some overwrites, but the caller cannot know that its requested snapshot was
+not persisted. It is not itself proof of lease ownership and does not protect
+against stale writes while the stored row remains active.
+
+The inspected test tree contains dedicated coverage for
+`OrderLeaseContext`, `persist_active_order_snapshot()`, and PostgreSQL lease
+primitives, but no dedicated legacy `save_order()` regression suite. The
+existing lease-persistence tests prove that the *new fenced helper* raises on
+a false fence result; they do not exercise the legacy UPSERT command tag or
+its zero-row branch.
+
+### Call-site semantic groups
+
+The current 27 call sites break down as follows:
+
+| Group | Count | Required write contract |
+| --- | ---: | --- |
+| Initial order snapshot after idempotent insert | 1 | Verify the insert already created the row; avoid treating a redundant snapshot as lease acquisition. |
+| Thread creation, initial task, validation and admission checkpoints in `process_order()` | 8 | Active snapshot writes must require the current live owner/generation; each early return must still persist its intended terminal outcome. |
+| `process_order()` unsupported/completed outcomes | 3 | Use explicit terminal finalization CAS; do not rely on a terminal snapshot UPSERT. |
+| `process_order()` exception/cancellation `finally` | 1 | A stale or ownership-lost task must not persist ERROR/INTERRUPTED or perform cleanup writes. |
+| Requirement conversation snapshots and EXPIRED/CANCELLED outcomes | 4 | Split active conversation snapshots from terminal finalization. |
+| Website revision / QA snapshots | 2 | These are currently after provider side effects; they require operation-result reconciliation before recording a snapshot. |
+| Post-delivery follow-up snapshot | 1 | Define whether the completed order remains mutable and which authority owns follow-up state. |
+| GitHub/Render identity checkpoints | 4 | Replace with durable operation intent/result transitions coordinated with provider reconciliation, not ordinary active snapshots. |
+| `process_order()` additional active/terminal checkpoints | 3 | Classify individually during lifecycle migration; do not infer safety from the shared helper. |
+
+The groups total 27. The exact source-line inventory remains in the table
+above; the grouping is a planning aid, not authorization to migrate one group
+independently.
+
+### Required narrow regression before changing the helper
+
+Before changing legacy `save_order()`, add a disposable-PostgreSQL test
+covering the actual legacy SQL and asyncpg command tag for:
+1. a new insert;
+2. a successful active-row conflict update;
+3. a conflict rejected because the stored row is terminal;
+4. an active snapshot attempted after a successor has finalized the row;
+5. a missing row / unexpected insert path, if deletion is possible under the
+   supported schema and runtime role.
+
+Then define explicit caller behavior for each result. A false/zero-row result
+must not be silently treated as a successful write, but blindly raising from
+the helper is also unsafe until all 27 callers distinguish active snapshot,
+terminal finalization, and intentionally ignored stale-worker outcomes.
+
+**Decision for this cycle:** no runtime patch. The zero-row ambiguity is now
+documented as a concrete issue with a reproducible SQL-level test plan. The
+next implementation step must be a focused legacy-helper test, followed by
+an explicit result type/error contract and call-site handling design. Do not
+wire lease primitives into `main.py` as part of this isolated helper change.
