@@ -19,6 +19,10 @@ except ImportError:  # PostgreSQL integration dependency is optional for unit-te
     asyncpg = None
 
 from order_lease_context import OrderLeaseContext
+from order_snapshot_persistence import (
+    LegacySnapshotWriteResult,
+    persist_legacy_order_snapshot,
+)
 from order_leases import (
     claim_order_lease,
     finalize_order_lease,
@@ -87,46 +91,31 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.connection.close()
 
     async def test_legacy_save_order_upsert_reports_zero_row_guard_rejection(self):
-        # Characterize the exact legacy save_order() SQL before changing its
-        # caller contract. asyncpg returns INSERT 0 0 when the ON CONFLICT
-        # WHERE guard rejects a terminal-row update.
+        # Exercise the exact persistence adapter imported by main.save_order(),
+        # not a copied SQL statement.
         order_id = self.order_id + 10
         discord_message_id = order_id + 1
         client_id = order_id + 2
-        sql = """
-            INSERT INTO grox_orders (
-                order_id, discord_message_id, client_id, status, payload, updated_at
-            )
-            VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
-            ON CONFLICT (order_id) DO UPDATE SET
-                discord_message_id = EXCLUDED.discord_message_id,
-                client_id = EXCLUDED.client_id,
-                status = EXCLUDED.status,
-                payload = EXCLUDED.payload,
-                updated_at = NOW()
-            WHERE grox_orders.status NOT IN (
-                'INTERRUPTED',
-                'DEPLOYMENT_RECOVERED',
-                'COMPLETED',
-                'ERROR',
-                'EXPIRED',
-                'CANCELLED',
-                'QA_FAILED',
-                'UNSUPPORTED'
-            )
-        """
         try:
-            inserted = await self.connection.execute(
-                sql, order_id, discord_message_id, client_id,
-                "WAITING_TZ", '{"version":1}',
+            inserted = await persist_legacy_order_snapshot(
+                self.connection,
+                order_id=order_id,
+                discord_message_id=discord_message_id,
+                client_id=client_id,
+                status="WAITING_TZ",
+                payload='{"version":1}',
             )
-            self.assertEqual(inserted, "INSERT 0 1")
+            self.assertIs(inserted, LegacySnapshotWriteResult.INSERTED_OR_UPDATED)
 
-            updated = await self.connection.execute(
-                sql, order_id, discord_message_id, client_id,
-                "IN_PROGRESS", '{"version":2}',
+            updated = await persist_legacy_order_snapshot(
+                self.connection,
+                order_id=order_id,
+                discord_message_id=discord_message_id,
+                client_id=client_id,
+                status="IN_PROGRESS",
+                payload='{"version":2}',
             )
-            self.assertEqual(updated, "INSERT 0 1")
+            self.assertIs(updated, LegacySnapshotWriteResult.INSERTED_OR_UPDATED)
             row = await self.connection.fetchrow(
                 "SELECT status, payload FROM grox_orders WHERE order_id=$1",
                 order_id,
@@ -138,11 +127,18 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "UPDATE grox_orders SET status='COMPLETED' WHERE order_id=$1",
                 order_id,
             )
-            rejected = await self.connection.execute(
-                sql, order_id, discord_message_id, client_id,
-                "IN_PROGRESS", '{"version":3}',
+            rejected = await persist_legacy_order_snapshot(
+                self.connection,
+                order_id=order_id,
+                discord_message_id=discord_message_id,
+                client_id=client_id,
+                status="IN_PROGRESS",
+                payload='{"version":3}',
             )
-            self.assertEqual(rejected, "INSERT 0 0")
+            self.assertIs(
+                rejected,
+                LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED,
+            )
             row = await self.connection.fetchrow(
                 "SELECT status, payload FROM grox_orders WHERE order_id=$1",
                 order_id,
