@@ -110,6 +110,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(worker_read_validation_migration)
             await connection.execute(supervisor_cleanup_queue_migration)
             await connection.execute(supervisor_cleanup_claim_migration)
+            # Simulate the prior unfenced one-argument lookup during an upgrade.
+            await connection.execute("""
+                CREATE OR REPLACE FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
+                RETURNS JSONB LANGUAGE SQL AS $ SELECT '{}'::jsonb $
+            """)
             await connection.execute(resource_evidence_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_provider_observations, "
@@ -122,6 +127,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.pool.close()
 
     async def test_resource_identity_and_observations_are_role_scoped_and_durable(self):
+        async with self.pool.acquire() as connection:
+            legacy_lookup = await connection.fetchval(
+                "SELECT to_regprocedure('public.sandbox_broker_get_cleanup_resource(text)')"
+            )
+            fenced_lookup = await connection.fetchval(
+                "SELECT to_regprocedure('public.sandbox_broker_get_cleanup_resource(text,text,text,bigint)')"
+            )
+            self.assertIsNone(legacy_lookup)
+            self.assertIsNotNone(fenced_lookup)
+
         # Register while the job is STARTING, then hand it to cleanup. The
         # resource identity must survive that transition for supervisor use.
         request = validated_request(
