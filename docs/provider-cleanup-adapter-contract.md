@@ -14,7 +14,10 @@ Every resource reference must carry all of:
 - deterministic idempotency key derived from the broker job/resource lifecycle.
 
 The provider adapter must never perform an unscoped lookup or terminate a
-resource based only on a user-supplied resource ID.
+resource based only on a user-supplied resource ID. The supervisor may read the
+registered resource identity only while holding the matching live cleanup
+lease; the lookup is fenced by supervisor ID, one-time token hash, and cleanup
+revision, and checks the lease again after acquiring the resource lock.
 
 ## Required operation order
 
@@ -24,8 +27,10 @@ resource based only on a user-supplied resource ID.
 3. Accept cleanup only for an exact match of job, provider, account scope, and
    resource ID.
 4. Accept only a fresh authoritative `TERMINATED` or `ABSENT` observation.
-   The current pure contract limits observation age to 30 seconds by default
-   and rejects timestamps more than five seconds in the future.
+   The adapter must set the observation's explicit `authoritative` field to
+   the boolean `true`; a missing, malformed, or false authority assertion is
+   rejected. The current pure contract limits observation age to 30 seconds by
+   default and rejects timestamps more than five seconds in the future.
 5. Keep cleanup unconfirmed for `STOPPING`, `RUNNING`, `UNKNOWN`, `ERROR`,
    malformed data, identity mismatch, stale/future observations, provider
    exceptions, or timeouts. Retry/reconcile later; do not release quota.
@@ -38,10 +43,11 @@ persist attempt state and use a trusted random source. The companion
 `cleanup_retry_at_utc` helper converts the delay into an absolute UTC due time;
 that timestamp is a scheduling hint, not proof that cleanup has completed.
 
-A successful terminate API response is not proof of termination. An ABSENT
-result is valid only when the adapter's provider read is authoritative and
-scoped to the expected account. Cached or eventually consistent absence must
-not be represented as authoritative.
+A successful terminate API response is not proof of termination. A
+TERMINATED or ABSENT result is valid only when the adapter's provider read is
+authoritative and scoped to the expected account, and the observation carries
+`authoritative=true`. Cached or eventually consistent state must not be
+represented as authoritative.
 
 ## Trust boundary and integration gate
 
@@ -99,3 +105,59 @@ schedule a retry, or finalize a job. A crashed supervisor therefore becomes
 reclaimable after the current lease expires, while a live attempt has bounded
 time to complete provider reconciliation. The heartbeat is coordination only,
 not evidence that a provider resource has terminated.
+
+## Atomic finalization contract (implementation gate)
+
+The broker schema currently counts `CLEANUP_PENDING` as active work in both
+per-tenant and global admission limits. There is no separate quota-reservation
+row to decrement: capacity becomes available only when the job leaves the
+active-state set. Therefore provider confirmation and the job's terminal state
+must be committed in one database transaction; a retry, lease release, or
+resource-state update alone must never free capacity.
+
+A future supervisor-only finalizer must perform one fenced transaction in this
+order:
+
+1. Lock the job row, then the exact registered resource row, using the same
+   job-before-resource lock order as termination intent and observation writes.
+2. Require `CLEANUP_PENDING`, a non-null allowed `outcome_candidate`, exact
+   supervisor ID, one-time lease-token hash, cleanup revision, unexpired lease,
+   and unexpired per-attempt deadline. Recheck wall-clock lease/deadline after
+   waiting for the resource lock.
+3. Require the registered resource identity to match the job, provider,
+   account scope, and resource ID. Require the resource lifecycle to be
+   `TERMINATION_REQUESTED` and its expected revision to match.
+4. Select the most recently received observation for that exact identity
+   (stable tie-break by observation ID). The newest observation itself must
+   be authoritative, have status `TERMINATED` or `ABSENT`, and have an
+   `observed_at` within the allowed freshness window and no more than five
+   seconds in the future. A newer RUNNING, STOPPING, UNKNOWN, ERROR, or
+   non-authoritative observation must block finalization; do not fall back to
+   an older terminal observation.
+5. In that same transaction, compare-and-swap the resource to
+   `TERMINATED_CONFIRMED` or `ABSENT_CONFIRMED`, increment its revision, and
+   update the job from `CLEANUP_PENDING` to exactly its recorded
+   `outcome_candidate`. Clear `outcome_candidate` and cleanup lease fields;
+   increment the job revision and update the matching `record.state` and
+   `record.revision` JSON fields so the existing row consistency constraint
+   remains satisfied.
+6. Return success only if both row updates succeeded. A duplicate call,
+   stale resource/job revision, expired lease, mismatched identity, or missing
+   fresh evidence must make no state or quota change. The active-job count then
+   decreases naturally because the job is terminal; no independent quota
+   decrement is permitted.
+
+The existing cleanup guard only recognizes the supervisor trust boundary; it
+is not an evidence validator. The finalizer itself must enforce every check
+above. Its SECURITY DEFINER owner, EXECUTE grants, fixed search path, trigger
+identity check, and role-membership rules must be tested together. API and
+worker principals must be unable to invoke it, update resource lifecycle state,
+write observations, or make a job terminal. Tests must cover duplicate calls,
+concurrent finalizers, stale leases/revisions, a newer contradictory
+observation, malformed or stale timestamps, exact account/resource mismatch,
+and quota occupancy before confirmation and release only after the atomic
+terminal transition.
+
+This section is a contract only. No finalizer, provider adapter, quota
+release, migration application, or production behavior is added by this
+specification.

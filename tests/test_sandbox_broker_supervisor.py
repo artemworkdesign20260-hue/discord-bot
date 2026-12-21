@@ -7,6 +7,7 @@ from sandbox_broker_supervisor import (
     BrokerSupervisorError,
     PostgresBrokerSupervisorClient,
 )
+from sandbox_provider_cleanup import CleanupStatus, ProviderObservation
 
 
 class FakeAcquire:
@@ -67,6 +68,112 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
                 (25, None, None),
             )],
         )
+
+    async def test_get_cleanup_resource_reads_and_validates_exact_identity(self):
+        raw = {
+            "resource_key": "provider/account/runtime-123",
+            "job_id": "cleanup-job-1",
+            "provider": "provider-test",
+            "account_scope": "account-test",
+            "resource_id": "runtime-123",
+            "idempotency_key": "cleanup-idem-1",
+            "lifecycle_state": "ACTIVE",
+            "revision": 3,
+            "created_at": "2026-12-20T12:00:00+00:00",
+            "updated_at": "2026-12-20T12:01:00+00:00",
+            "last_verified_at": None,
+        }
+        connection = FakeConnection(json.dumps(raw))
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        result = await client.get_cleanup_resource(
+            job_id="cleanup-job-1",
+            supervisor_id="supervisor-a",
+            lease_token="one-time-supervisor-token-value-123456",
+            cleanup_revision=4,
+        )
+        self.assertEqual(result, raw)
+        query, args = connection.calls[0]
+        self.assertEqual(
+            query,
+            "SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)",
+        )
+        self.assertEqual(args[:2], ("cleanup-job-1", "supervisor-a"))
+        self.assertEqual(
+            args[2],
+            hashlib.sha256(b"one-time-supervisor-token-value-123456").hexdigest(),
+        )
+        self.assertEqual(args[3], 4)
+        self.assertNotIn("one-time-supervisor-token-value-123456", repr(args))
+
+    async def test_get_cleanup_resource_rejects_malformed_or_wrong_identity(self):
+        valid = {
+            "resource_key": "provider/account/runtime-123",
+            "job_id": "cleanup-job-1",
+            "provider": "provider-test",
+            "account_scope": "account-test",
+            "resource_id": "runtime-123",
+            "idempotency_key": "cleanup-idem-1",
+            "lifecycle_state": "ACTIVE",
+            "revision": 3,
+            "created_at": "2026-12-20T12:00:00+00:00",
+            "updated_at": "2026-12-20T12:01:00+00:00",
+            "last_verified_at": None,
+        }
+        invalid_records = []
+        invalid = dict(valid)
+        invalid["job_id"] = "another-job"
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["resource_id"] = "../other"
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["revision"] = True
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["lifecycle_state"] = "TERMINATED"
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["lifecycle_state"] = ["ACTIVE"]
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["created_at"] = "not-a-timestamp"
+        invalid_records.append(invalid)
+        for record in invalid_records:
+            client = PostgresBrokerSupervisorClient(
+                FakePool(FakeConnection(json.dumps(record)))
+            )
+            with self.subTest(record=record):
+                with self.assertRaises(BrokerSupervisorError):
+                    await client.get_cleanup_resource(
+                        job_id="cleanup-job-1",
+                        supervisor_id="supervisor-a",
+                        lease_token="one-time-supervisor-token-value-123456",
+                        cleanup_revision=4,
+                    )
+
+    async def test_get_cleanup_resource_rejects_invalid_arguments_before_database_call(self):
+        connection = FakeConnection("{}")
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        valid = {
+            "job_id": "cleanup-job-1",
+            "supervisor_id": "supervisor-a",
+            "lease_token": "one-time-supervisor-token-value-123456",
+            "cleanup_revision": 4,
+        }
+        for override in (
+            {"job_id": "../other"},
+            {"supervisor_id": "bad supervisor"},
+            {"lease_token": "short"},
+            {"cleanup_revision": 0},
+            {"cleanup_revision": True},
+        ):
+            args = dict(valid)
+            args.update(override)
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    await client.get_cleanup_resource(**args)
+        self.assertEqual(connection.calls, [])
+        self.assertEqual(connection.calls, [])
 
     async def test_empty_queue_is_valid(self):
         client = PostgresBrokerSupervisorClient(FakePool(FakeConnection("[]")))
@@ -332,6 +439,119 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_record_provider_observation_uses_exact_fenced_procedure(self):
+        connection = FakeConnection(42)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        observation = ProviderObservation(
+            job_id="cleanup-job-1",
+            provider="provider-test",
+            account_scope="account-test",
+            resource_id="runtime-123",
+            status=CleanupStatus.ABSENT,
+            observed_at=datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc),
+            authoritative=True,
+        )
+        result = await client.record_provider_observation(
+            resource_key="provider/account/runtime-123",
+            observation=observation,
+            provider_request_ref="request-123",
+            response_digest="a" * 64,
+            adapter_version="adapter-v1",
+            verification_policy_version="policy-v1",
+            supervisor_id="supervisor-a",
+            lease_token="one-time-supervisor-token-value-123456",
+            cleanup_revision=4,
+        )
+        self.assertEqual(result, 42)
+        query, args = connection.calls[0]
+        self.assertIn("sandbox_broker_record_provider_observation", query)
+        self.assertEqual(args[:8], (
+            "provider/account/runtime-123",
+            "cleanup-job-1",
+            "provider-test",
+            "account-test",
+            "runtime-123",
+            "ABSENT",
+            datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc),
+            True,
+        ))
+        self.assertEqual(args[8:12], (
+            "request-123", "a" * 64, "adapter-v1", "policy-v1"
+        ))
+        self.assertEqual(args[12], "supervisor-a")
+        self.assertEqual(
+            args[13],
+            hashlib.sha256(b"one-time-supervisor-token-value-123456").hexdigest(),
+        )
+        self.assertEqual(args[14], 4)
+        self.assertNotIn("one-time-supervisor-token-value-123456", repr(args))
+
+    async def test_record_provider_observation_rejects_stale_lease_and_bad_id(self):
+        stale = PostgresBrokerSupervisorClient(FakePool(FakeConnection(0)))
+        observation = ProviderObservation(
+            job_id="cleanup-job-1", provider="provider-test",
+            account_scope="account-test", resource_id="runtime-123",
+            status=CleanupStatus.UNKNOWN,
+            observed_at=datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc),
+            authoritative=False,
+        )
+        args = {
+            "resource_key": "provider/account/runtime-123",
+            "observation": observation,
+            "provider_request_ref": "request-123",
+            "response_digest": "a" * 64,
+            "adapter_version": "adapter-v1",
+            "verification_policy_version": "policy-v1",
+            "supervisor_id": "supervisor-a",
+            "lease_token": "one-time-supervisor-token-value-123456",
+            "cleanup_revision": 4,
+        }
+        with self.assertRaises(BrokerSupervisorError):
+            await stale.record_provider_observation(**args)
+
+        connection = FakeConnection(42)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        for override in (
+            {"resource_key": "../other"},
+            {"provider_request_ref": "bad request ref"},
+            {"response_digest": "A" * 64},
+            {"adapter_version": ""},
+            {"adapter_version": "adapter/version"},
+            {"verification_policy_version": "policy v1"},
+            {"verification_policy_version": "v" * 65},
+            {"supervisor_id": "bad supervisor"},
+            {"lease_token": "short"},
+            {"cleanup_revision": True},
+        ):
+            invalid = dict(args)
+            invalid.update(override)
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    await client.record_provider_observation(**invalid)
+        self.assertEqual(connection.calls, [])
+
+    async def test_record_provider_observation_rejects_non_positive_database_id(self):
+        client = PostgresBrokerSupervisorClient(FakePool(FakeConnection(True)))
+        observation = ProviderObservation(
+            job_id="cleanup-job-1", provider="provider-test",
+            account_scope="account-test", resource_id="runtime-123",
+            status=CleanupStatus.UNKNOWN,
+            observed_at=datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc),
+            authoritative=False,
+        )
+        with self.assertRaises(BrokerSupervisorError):
+            await client.record_provider_observation(
+                resource_key="provider/account/runtime-123",
+                observation=observation,
+                provider_request_ref="request-123",
+                response_digest="a" * 64,
+                adapter_version="adapter-v1",
+                verification_policy_version="policy-v1",
+                supervisor_id="supervisor-a",
+                lease_token="one-time-supervisor-token-value-123456",
+                cleanup_revision=4,
+            )
+
     async def test_schedule_retry_sends_only_token_hash_and_returns_database_result(self):
         connection = FakeConnection(True)
         client = PostgresBrokerSupervisorClient(FakePool(connection))
@@ -412,6 +632,88 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
                 cleanup_revision=4,
                 retry_at=datetime(2026, 12, 20, 12, 5, tzinfo=timezone.utc),
                 error_code="PROVIDER_TIMEOUT",
+            )
+
+
+    async def test_resource_termination_request_is_fenced_by_live_cleanup_lease(self):
+        connection = FakeConnection(True)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        result = await client.request_resource_termination(
+            job_id="cleanup-job-1",
+            resource_key="provider/account/runtime-123",
+            expected_resource_revision=7,
+            supervisor_id="supervisor-a",
+            lease_token="one-time-supervisor-token-value-123456",
+            cleanup_revision=4,
+        )
+        self.assertIs(result, True)
+        query, args = connection.calls[0]
+        self.assertEqual(
+            query,
+            "SELECT public.sandbox_broker_request_resource_termination($1, $2, $3, $4, $5, $6)",
+        )
+        self.assertEqual(args[:4], (
+            "cleanup-job-1", "provider/account/runtime-123", 7, "supervisor-a"
+        ))
+        self.assertEqual(
+            args[4],
+            hashlib.sha256(b"one-time-supervisor-token-value-123456").hexdigest(),
+        )
+        self.assertEqual(args[5], 4)
+
+    async def test_resource_termination_request_returns_false_for_stale_lease(self):
+        client = PostgresBrokerSupervisorClient(FakePool(FakeConnection(False)))
+        self.assertIs(
+            await client.request_resource_termination(
+                job_id="cleanup-job-1",
+                resource_key="provider/account/runtime-123",
+                expected_resource_revision=6,
+                supervisor_id="supervisor-a",
+                lease_token="one-time-supervisor-token-value-123456",
+                cleanup_revision=4,
+            ),
+            False,
+        )
+
+    async def test_resource_termination_request_rejects_invalid_arguments_before_database_call(self):
+        connection = FakeConnection(True)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        valid = {
+            "job_id": "cleanup-job-1",
+            "resource_key": "provider/account/runtime-123",
+            "expected_resource_revision": 7,
+            "supervisor_id": "supervisor-a",
+            "lease_token": "one-time-supervisor-token-value-123456",
+            "cleanup_revision": 4,
+        }
+        for override in (
+            {"job_id": "../other"},
+            {"resource_key": "bad resource key"},
+            {"resource_key": ""},
+            {"expected_resource_revision": -1},
+            {"expected_resource_revision": True},
+            {"supervisor_id": "../other"},
+            {"lease_token": "short"},
+            {"cleanup_revision": 0},
+            {"cleanup_revision": True},
+        ):
+            args = dict(valid)
+            args.update(override)
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    await client.request_resource_termination(**args)
+        self.assertEqual(connection.calls, [])
+
+    async def test_resource_termination_request_rejects_non_boolean_database_response(self):
+        client = PostgresBrokerSupervisorClient(FakePool(FakeConnection("true")))
+        with self.assertRaises(BrokerSupervisorError):
+            await client.request_resource_termination(
+                job_id="cleanup-job-1",
+                resource_key="provider/account/runtime-123",
+                expected_resource_revision=7,
+                supervisor_id="supervisor-a",
+                lease_token="one-time-supervisor-token-value-123456",
+                cleanup_revision=4,
             )
 
 

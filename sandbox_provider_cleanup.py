@@ -127,6 +127,7 @@ class ProviderObservation:
     resource_id: str
     status: CleanupStatus
     observed_at: datetime
+    authoritative: bool
 
     def __post_init__(self) -> None:
         for name in ("job_id", "provider", "account_scope", "resource_id"):
@@ -135,6 +136,8 @@ class ProviderObservation:
                 raise ValueError(f"{name} must be a bounded safe reference")
         if type(self.status) is not CleanupStatus:
             raise ValueError("status must be a CleanupStatus")
+        if type(self.authoritative) is not bool:
+            raise ValueError("authoritative must be a boolean")
         if (
             not isinstance(self.observed_at, datetime)
             or self.observed_at.tzinfo is None
@@ -224,5 +227,9 @@ async def request_and_verify_cleanup(
     if observation.observed_at < current - timedelta(seconds=max_observation_age_seconds):
         return CleanupVerification(False, "stale_observation", observation)
     if observation.status in (CleanupStatus.TERMINATED, CleanupStatus.ABSENT):
+        if not observation.authoritative:
+            return CleanupVerification(
+                False, "non_authoritative_observation", observation
+            )
         return CleanupVerification(True, "provider_confirmed", observation)
     return CleanupVerification(False, observation.status.value.lower(), observation)

@@ -110,6 +110,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(worker_read_validation_migration)
             await connection.execute(supervisor_cleanup_queue_migration)
             await connection.execute(supervisor_cleanup_claim_migration)
+            # Simulate the prior unfenced one-argument lookup during an upgrade.
+            await connection.execute("""
+                CREATE OR REPLACE FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
+                RETURNS JSONB LANGUAGE SQL AS $legacy$ SELECT '{}'::jsonb $legacy$
+            """)
             await connection.execute(resource_evidence_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_provider_observations, "
@@ -122,6 +127,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.pool.close()
 
     async def test_resource_identity_and_observations_are_role_scoped_and_durable(self):
+        async with self.pool.acquire() as connection:
+            legacy_lookup = await connection.fetchval(
+                "SELECT to_regprocedure('public.sandbox_broker_get_cleanup_resource(text)')"
+            )
+            fenced_lookup = await connection.fetchval(
+                "SELECT to_regprocedure('public.sandbox_broker_get_cleanup_resource(text,text,text,bigint)')"
+            )
+            self.assertIsNone(legacy_lookup)
+            self.assertIsNotNone(fenced_lookup)
+
         # Register while the job is STARTING, then hand it to cleanup. The
         # resource identity must survive that transition for supervisor use.
         request = validated_request(
@@ -233,12 +248,36 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     getattr(worker_denied.exception, "sqlstate", None), "42501"
                 )
                 with self.assertRaises(Exception) as worker_read_denied:
-                    await connection.fetchval(
-                        "SELECT public.sandbox_broker_get_cleanup_resource($1)",
-                        "resource-evidence-job",
-                    )
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                    """, "resource-evidence-job", "resource-supervisor", "a" * 64, 1)
                 self.assertEqual(
                     getattr(worker_read_denied.exception, "sqlstate", None), "42501"
+                )
+                with self.assertRaises(Exception) as worker_termination_denied:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_request_resource_termination(
+                            $1, $2, $3, $4, $5, $6
+                        )
+                    """, "resource-evidence-job", "resource-key-1", 0,
+                         "resource-supervisor", "a" * 64, 1)
+                self.assertEqual(
+                    getattr(worker_termination_denied.exception, "sqlstate", None),
+                    "42501",
+                )
+                with self.assertRaises(Exception) as worker_observation_denied:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                            $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "TERMINATED", NOW, True,
+                         "worker-forged-proof", "a" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", "b" * 64, 1)
+                self.assertEqual(
+                    getattr(worker_observation_denied.exception, "sqlstate", None),
+                    "42501",
                 )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
@@ -258,10 +297,37 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
             )
             try:
-                resource_json = await connection.fetchval(
-                    "SELECT public.sandbox_broker_get_cleanup_resource($1)",
-                    "resource-evidence-job",
+                lease_hash = "b" * 64
+                claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)
+                """, "resource-supervisor", lease_hash, 60)
+                claim = json.loads(claim) if isinstance(claim, str) else claim
+                self.assertEqual(claim["job_id"], "resource-evidence-job")
+                cleanup_revision = claim["cleanup_revision"]
+
+                with self.assertRaises(Exception) as wrong_resource_read_token:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                    """, "resource-evidence-job", "resource-supervisor",
+                         "c" * 64, cleanup_revision)
+                self.assertEqual(
+                    getattr(wrong_resource_read_token.exception, "sqlstate", None),
+                    "22023",
                 )
+                with self.assertRaises(Exception) as stale_resource_read_revision:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                    """, "resource-evidence-job", "resource-supervisor",
+                         lease_hash, cleanup_revision + 1)
+                self.assertEqual(
+                    getattr(stale_resource_read_revision.exception, "sqlstate", None),
+                    "22023",
+                )
+
+                resource_json = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                """, "resource-evidence-job", "resource-supervisor",
+                     lease_hash, cleanup_revision)
                 resource_record = (
                     json.loads(resource_json)
                     if isinstance(resource_json, str)
@@ -289,32 +355,226 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "revision": 0,
                     },
                 )
+                # A supervisor records intent with a revision-fenced CAS. Replaying
+                # the old revision cannot change the lifecycle a second time.
+                # Termination intent is fenced by this live supervisor lease.
+
+                # Authoritative termination evidence is invalid until intent
+                # has been durably recorded for this exact resource.
+                with self.assertRaises(Exception) as premature_absence:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "ABSENT", NOW, True,
+                         "request-premature", "a" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(premature_absence.exception, "sqlstate", None), "22023"
+                )
+
+                requested = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-evidence-job", "resource-key-1", 0,
+                     "resource-supervisor", lease_hash, cleanup_revision)
+                stale_resource_replay = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-evidence-job", "resource-key-1", 0,
+                     "resource-supervisor", lease_hash, cleanup_revision)
+                stale_token_replay = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-evidence-job", "resource-key-1", 0,
+                     "resource-supervisor", "c" * 64, cleanup_revision)
+                stale_lease_revision = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-evidence-job", "resource-key-1", 0,
+                     "resource-supervisor", lease_hash, cleanup_revision + 1)
+                self.assertIs(requested, True)
+                self.assertIs(stale_resource_replay, False)
+                self.assertIs(stale_token_replay, False)
+                self.assertIs(stale_lease_revision, False)
+
+                resource_after_request = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                """, "resource-evidence-job", "resource-supervisor",
+                     lease_hash, cleanup_revision)
+                resource_after_request = (
+                    json.loads(resource_after_request)
+                    if isinstance(resource_after_request, str)
+                    else resource_after_request
+                )
+                self.assertEqual(
+                    resource_after_request["lifecycle_state"],
+                    "TERMINATION_REQUESTED",
+                )
+                self.assertEqual(resource_after_request["revision"], 1)
+
+                with self.assertRaises(Exception) as invalid_observation_status:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                            $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "TERMINATING_SOON", NOW,
+                         False, "request-invalid-status", "2" * 64, "adapter-1",
+                         "policy-1", "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(invalid_observation_status.exception, "sqlstate", None),
+                    "22023",
+                )
+
+                with self.assertRaises(Exception) as future_observation:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7::timestamptz + INTERVAL '1 hour',
+                            $8, $9, $10, $11, $12, $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "RUNNING",
+                         datetime.now(timezone.utc) + timedelta(hours=1), False,
+                         "request-future-timestamp", "3" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(future_observation.exception, "sqlstate", None), "22023"
+                )
+
                 observation_id = await connection.fetchval("""
                     SELECT public.sandbox_broker_record_provider_observation(
-                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "ABSENT", NOW, False,
-                     "request-123", "d" * 64, "adapter-1", "policy-1")
+                     "request-123", "d" * 64, "adapter-1", "policy-1",
+                     "resource-supervisor", lease_hash, cleanup_revision)
                 duplicate_observation_id = await connection.fetchval("""
                     SELECT public.sandbox_broker_record_provider_observation(
-                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "ABSENT", NOW, True,
-                     "request-124", "e" * 64, "adapter-1", "policy-1")
+                     "request-124", "e" * 64, "adapter-1", "policy-1",
+                     "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertNotEqual(observation_id, duplicate_observation_id)
+
+                # A stale token must not append an otherwise valid observation.
+                with self.assertRaises(Exception) as wrong_observation_token:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                            $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "UNKNOWN", NOW, False,
+                         "request-wrong-token", "1" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", "c" * 64, cleanup_revision)
+                self.assertEqual(
+                    getattr(wrong_observation_token.exception, "sqlstate", None),
+                    "22023",
+                )
 
                 with self.assertRaises(Exception) as mismatch:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_record_provider_observation(
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                         )
                     """, "resource-key-1", "resource-evidence-job", "provider-test",
                          "wrong-account", "runtime-123", "ABSENT", NOW, True,
-                         "request-125", "f" * 64, "adapter-1", "policy-1")
+                         "request-125", "f" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertEqual(
                     getattr(mismatch.exception, "sqlstate", None), "22023"
+                )
+
+                # Hold the resource row while the termination request waits.
+                # Its lease expires during the wait; the procedure must recheck
+                # after acquiring the resource lock and refuse the stale request.
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_resources "
+                    "SET lifecycle_state = 'ACTIVE', revision = 2, "
+                    "updated_at = clock_timestamp() WHERE resource_key = $1",
+                    "resource-key-1",
+                )
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_expires_at = clock_timestamp() + interval '2 seconds' "
+                    "WHERE job_id = $1",
+                    "resource-evidence-job",
+                )
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
+                )
+                async with self.pool.acquire() as resource_blocker:
+                    async with resource_blocker.transaction():
+                        await resource_blocker.fetchrow(
+                            "SELECT resource_key FROM public.sandbox_broker_resources "
+                            "WHERE resource_key = $1 FOR UPDATE",
+                            "resource-key-1",
+                        )
+                        pending_request = asyncio.create_task(connection.fetchval("""
+                            SELECT public.sandbox_broker_request_resource_termination(
+                                $1, $2, $3, $4, $5, $6
+                            )
+                        """, "resource-evidence-job", "resource-key-1", 2,
+                             "resource-supervisor", lease_hash, cleanup_revision))
+                        await asyncio.sleep(2.2)
+                    delayed_termination_request = await pending_request
+                self.assertIs(delayed_termination_request, False)
+
+                # Expiry is checked with clock_timestamp(), not transaction time.
+                # Change fixture state as the privileged test role, then restore
+                # the restricted supervisor identity for the procedure call.
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_expires_at = clock_timestamp() - interval '1 second' "
+                    "WHERE job_id = $1",
+                    "resource-evidence-job",
+                )
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
+                )
+                expired_termination_request = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-evidence-job", "resource-key-1", 1,
+                     "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertIs(expired_termination_request, False)
+
+                with self.assertRaises(Exception) as expired_resource_read:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                    """, "resource-evidence-job", "resource-supervisor",
+                         lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(expired_resource_read.exception, "sqlstate", None),
+                    "22023",
+                )
+
+                with self.assertRaises(Exception) as expired_observation_lease:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                            $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "UNKNOWN", NOW, False,
+                         "request-expired-lease", "2" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(expired_observation_lease.exception, "sqlstate", None),
+                    "22023",
                 )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
@@ -2236,6 +2496,37 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     FROM PUBLIC;
                 GRANT EXECUTE ON FUNCTION public.sandbox_test_definer_finalize(TEXT)
                     TO sandbox_test_definer_supervisor, sandbox_test_definer_worker;
+                CREATE OR REPLACE FUNCTION public.sandbox_test_definer_reopen(
+                    p_job_id TEXT
+                )
+                RETURNS BOOLEAN
+                LANGUAGE plpgsql
+                SECURITY DEFINER
+                SET search_path = pg_catalog
+                AS $test_reopen$
+                BEGIN
+                    UPDATE public.sandbox_broker_jobs
+                    SET state = 'CLEANUP_PENDING',
+                        revision = revision + 1,
+                        record = jsonb_set(
+                            jsonb_set(
+                                record,
+                                '{state}',
+                                to_jsonb('CLEANUP_PENDING'::text)
+                            ),
+                            '{revision}', to_jsonb(revision + 1)
+                        ),
+                        updated_at = clock_timestamp()
+                    WHERE job_id = p_job_id;
+                    RETURN FOUND;
+                END;
+                $test_reopen$;
+                ALTER FUNCTION public.sandbox_test_definer_reopen(TEXT)
+                    OWNER TO sandbox_broker_cleanup_owner;
+                REVOKE ALL ON FUNCTION public.sandbox_test_definer_reopen(TEXT)
+                    FROM PUBLIC;
+                GRANT EXECUTE ON FUNCTION public.sandbox_test_definer_reopen(TEXT)
+                    TO sandbox_test_definer_supervisor;
             """)
             original_session_user = await connection.fetchval("SELECT session_user")
             try:
@@ -2246,6 +2537,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "SELECT public.sandbox_test_definer_finalize($1)",
                     "definer-finalize-0",
                 ))
+                # Even the authorized supervisor cannot reopen a terminal job.
+                with self.assertRaises(Exception) as immutable:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_test_definer_reopen($1)",
+                        "definer-finalize-0",
+                    )
+                self.assertEqual(
+                    getattr(immutable.exception, "sqlstate", None), "P0001"
+                )
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
                 await connection.execute(
@@ -2264,6 +2564,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     await connection.fetchval("SELECT session_user"),
                     original_session_user,
+                )
+                await connection.execute(
+                    "DROP FUNCTION IF EXISTS public.sandbox_test_definer_reopen(TEXT)"
                 )
                 await connection.execute(
                     "DROP FUNCTION IF EXISTS public.sandbox_test_definer_finalize(TEXT)"
