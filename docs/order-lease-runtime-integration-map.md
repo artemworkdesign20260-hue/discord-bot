@@ -428,3 +428,22 @@ live and held. If that CAS fails, record ownership loss and do not write again.
 
 This review changed documentation only. No `main.py` call site, startup
 sweeper, migration, Neon database, Render service, or deployment was changed.
+
+## Finalization/heartbeat shutdown race review
+
+A second-pass review found an orderly-shutdown edge case in the context
+prototype: `finalize()` sets `_finalization_started` before stopping the
+heartbeat, while `renew()` previously returned `False` during that window.
+The heartbeat supervisor correctly interprets any non-`True` renewal as
+ownership loss and cancels its worker. That could therefore cancel the worker
+performing a normal terminal transition.
+
+The context now treats renewal callbacks arriving after finalization has
+started as neutral (`True`) while the heartbeat is being stopped. No database
+renewal is issued in this window; `finalize()` immediately awaits heartbeat
+shutdown before attempting the terminal CAS. A focused regression test asserts
+that this path does not acquire a connection or call the SQL renewal helper.
+
+This is a prototype-level race fix, not proof of end-to-end worker safety.
+The latest commit must pass repository CI, and runtime integration still
+requires migrating all active/terminal writes and the startup/drain protocol.
