@@ -138,6 +138,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261221f_sandbox_broker_cleanup_candidate_immutability.sql"
         ).read_text(encoding="utf-8")
+        cleanup_finalization_journal_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261221g_sandbox_broker_cleanup_finalization_journal.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -159,8 +164,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(provisioner_cancellation_migration)
             await connection.execute(provisioner_live_cancellation_read_migration)
             await connection.execute(cleanup_candidate_immutability_migration)
+            await connection.execute(cleanup_finalization_journal_migration)
             await connection.execute(
-                "TRUNCATE TABLE sandbox_broker_provisioning_intents, "
+                "TRUNCATE TABLE sandbox_broker_cleanup_finalizations, "
+                "sandbox_broker_provisioning_intents, "
                 "sandbox_broker_provider_observations, "
                 "sandbox_broker_resources, sandbox_broker_jobs, "
                 "sandbox_broker_tenant_scheduler"
@@ -3363,6 +3370,164 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(scheduler_rows, 1)
 
+
+    async def test_cleanup_finalization_journal_is_bound_and_append_only(self):
+        request = validated_request(
+            job_id="cleanup-audit-job",
+            tenant_id="cleanup-audit-tenant",
+            idempotency_key="cleanup-audit-idem",
+            request_nonce="cleanup-audit-nonce",
+        )
+        await self.store.accept_request(request)
+        claim = await self.store.claim_next(
+            worker_id="cleanup-audit-worker", lease_seconds=60,
+        )
+        await self.store.transition_with_lease(
+            tenant_id="cleanup-audit-tenant",
+            job_id="cleanup-audit-job",
+            worker_id="cleanup-audit-worker",
+            lease_token=claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=0,
+            outcome_candidate="FAIL",
+        )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                INSERT INTO public.sandbox_broker_resources (
+                    resource_key, job_id, provider, account_scope, resource_id,
+                    idempotency_key, lifecycle_state, revision
+                )
+                VALUES (
+                    'cleanup-audit-resource', 'cleanup-audit-job',
+                    'provider-audit', 'account-audit', 'runtime-audit',
+                    'idempotency-audit', 'TERMINATION_REQUESTED', 1
+                )
+            """)
+            observation_id = await connection.fetchval("""
+                INSERT INTO public.sandbox_broker_provider_observations (
+                    resource_key, job_id, provider, account_scope, resource_id,
+                    status, observed_at, authoritative, provider_request_ref,
+                    response_digest, adapter_version, verification_policy_version
+                )
+                VALUES (
+                    'cleanup-audit-resource', 'cleanup-audit-job',
+                    'provider-audit', 'account-audit', 'runtime-audit',
+                    'TERMINATED', $1, TRUE, 'request-audit',
+                    $2, 'adapter-audit-v1', 'policy-audit-v1'
+                )
+                RETURNING observation_id
+            """, NOW, "a" * 64)
+            insert_finalization = """
+                INSERT INTO public.sandbox_broker_cleanup_finalizations (
+                    job_id, resource_key, provider, account_scope, resource_id,
+                    observation_id, observed_status, authoritative,
+                    outcome_candidate, final_state, cleanup_revision,
+                    resource_revision, supervisor_id
+                )
+                VALUES (
+                    'cleanup-audit-job', 'cleanup-audit-resource',
+                    'provider-audit', 'account-audit', 'runtime-audit',
+                    $1, $2, TRUE, $3, $4, 1, 1,
+                    'cleanup-audit-supervisor'
+                )
+            """
+            with self.assertRaises(Exception) as mismatched_observation:
+                await connection.execute(
+                    insert_finalization, observation_id, "ABSENT", "FAIL", "FAIL"
+                )
+            self.assertEqual(
+                getattr(mismatched_observation.exception, "sqlstate", None), "23503"
+            )
+            with self.assertRaises(Exception) as mismatched_candidate:
+                await connection.execute(
+                    insert_finalization, observation_id, "TERMINATED", "TIMEOUT", "FAIL"
+                )
+            self.assertEqual(
+                getattr(mismatched_candidate.exception, "sqlstate", None), "23514"
+            )
+            await connection.execute(
+                insert_finalization, observation_id, "TERMINATED", "FAIL", "FAIL"
+            )
+
+            journal = await connection.fetchrow("""
+                SELECT f.job_id, f.final_state, f.outcome_candidate,
+                       f.observation_id, o.response_digest,
+                       o.adapter_version, o.verification_policy_version
+                FROM public.sandbox_broker_cleanup_finalizations AS f
+                JOIN public.sandbox_broker_provider_observations AS o
+                  ON o.observation_id = f.observation_id
+                 AND o.resource_key = f.resource_key
+                 AND o.job_id = f.job_id
+                 AND o.provider = f.provider
+                 AND o.account_scope = f.account_scope
+                 AND o.resource_id = f.resource_id
+                 AND o.status = f.observed_status
+                 AND o.authoritative = f.authoritative
+                WHERE f.job_id = 'cleanup-audit-job'
+            """)
+            self.assertEqual(journal["final_state"], "FAIL")
+            self.assertEqual(journal["outcome_candidate"], "FAIL")
+            self.assertEqual(journal["observation_id"], observation_id)
+            self.assertEqual(journal["response_digest"].strip(), "a" * 64)
+            self.assertEqual(journal["adapter_version"], "adapter-audit-v1")
+            self.assertEqual(
+                journal["verification_policy_version"], "policy-audit-v1"
+            )
+
+            # The evidence and its finalization reference cannot be rewritten
+            # or deleted, even by the privileged migration/test connection.
+            for statement in (
+                "UPDATE public.sandbox_broker_provider_observations "
+                "SET status = 'UNKNOWN' WHERE observation_id = $1",
+                "DELETE FROM public.sandbox_broker_provider_observations "
+                "WHERE observation_id = $1",
+            ):
+                with self.assertRaises(Exception) as immutable_observation:
+                    await connection.execute(statement, observation_id)
+                self.assertEqual(
+                    getattr(immutable_observation.exception, "sqlstate", None),
+                    "55000",
+                )
+
+            for statement in (
+                "UPDATE public.sandbox_broker_cleanup_finalizations "
+                "SET final_state = 'TIMEOUT' WHERE job_id = $1",
+                "DELETE FROM public.sandbox_broker_cleanup_finalizations "
+                "WHERE job_id = $1",
+            ):
+                with self.assertRaises(Exception) as immutable_finalization:
+                    await connection.execute(statement, "cleanup-audit-job")
+                self.assertEqual(
+                    getattr(immutable_finalization.exception, "sqlstate", None),
+                    "55000",
+                )
+
+            self.assertTrue(await connection.fetchval("""
+                SELECT has_table_privilege(
+                    'sandbox_broker_cleanup_owner',
+                    'public.sandbox_broker_cleanup_finalizations', 'INSERT'
+                )
+            """))
+            for privilege in ("UPDATE", "DELETE"):
+                self.assertFalse(await connection.fetchval("""
+                    SELECT has_table_privilege(
+                        'sandbox_broker_cleanup_owner',
+                        'public.sandbox_broker_cleanup_finalizations', $1
+                    )
+                """, privilege))
+            self.assertFalse(await connection.fetchval("""
+                SELECT has_table_privilege(
+                    'sandbox_broker_supervisor',
+                    'public.sandbox_broker_cleanup_finalizations', 'INSERT'
+                )
+            """))
+            self.assertFalse(await connection.fetchval("""
+                SELECT has_table_privilege(
+                    'sandbox_broker_worker',
+                    'public.sandbox_broker_cleanup_finalizations', 'INSERT'
+                )
+            """))
 
     async def test_cleanup_finalization_trigger_recognizes_definer_session_supervisor(self):
         # Build two cleanup-pending jobs using the ordinary worker lease path.
