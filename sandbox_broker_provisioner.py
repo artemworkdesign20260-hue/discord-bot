@@ -23,7 +23,7 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _CLAIM_FIELDS = {
     "intent_key", "job_id", "tenant_id", "request_fingerprint", "provider",
     "account_scope", "idempotency_key", "resource_profile_version",
-    "policy_version", "lifecycle_state", "reconciliation_required",
+    "policy_version", "lifecycle_state", "reconciliation_required", "cancel_requested",
     "revision", "attempt_count", "lease_expires_at", "lease_deadline_at",
 }
 _INTENT_FIELDS = {
