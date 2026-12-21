@@ -43,6 +43,10 @@ is the fencing value; every claim/takeover increments it atomically.
    inspect expired/unowned leases and make only a guarded transition for rows
    whose ownership has actually expired.
 
+A malformed row with a non-null owner but a null expiry is not claimable;
+treat it as an integrity fault and investigate rather than assuming it is
+abandoned.
+
 A lease claim and its status transition must happen in the same SQL statement
 or transaction. A read followed by a separate write is not safe.
 
