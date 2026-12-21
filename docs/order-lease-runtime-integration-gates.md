@@ -800,3 +800,60 @@ no ledger schema, provider retry, runtime integration, or external call
 behavior was changed in this cycle. Next safe step is to verify the provider
 contracts independently and then turn one provider's proven guarantee into
 one isolated fake-provider test before implementing a shared ledger.
+
+
+
+## Provider side-effect protocol re-audit — 2026-12-21 (head a4c492d)
+
+This review inspected the current branch implementations in
+`github_atomic_publish.py`, `render_deploy.py`, and the corresponding
+`main.py` call paths and focused tests. It did not contact live provider
+accounts or submit external requests.
+
+### Current behavior observed
+
+- **GitHub publication:** files are assembled into one tree and one commit;
+  the target branch is changed only after the commit exists. Existing branch
+  updates use a non-forced ref update. On ordinary write errors/timeouts, the
+  helper reads the ref back and reports success only if it points to the exact
+  expected commit. New-branch creation follows the same exact-SHA read-back
+  rule. Cancellation propagates without a read-back, correctly leaving the
+  result unresolved. A retry may create unreachable tree/commit objects before
+  ref publication; this is not equivalent to publishing a second project.
+- **Render creation:** the worker sends one `POST /services`. Ambiguous HTTP
+  outcomes and malformed successful responses trigger exact service
+  reconciliation using the persisted service name plus owner, repository,
+  branch, and root directory. An unresolved lookup does not trigger a second
+  create POST. Cancellation propagates; it is not interpreted as rejection.
+  The deterministic service name is persisted before the create request.
+- **Discord:** `retry_discord_request()` retries only explicit HTTP 429 or
+  Cloudflare 1015 responses. It does not retry generic 5xx, network errors,
+  or cancellation. Order-thread creation separately retries only 429. This
+  is conservative with respect to ambiguous sends, but no provider-side
+  acceptance fixture currently proves the complete old-sender/successor
+  interleaving for Discord.
+- **Cross-provider boundary:** none of these local mechanisms remotely fences
+  a request already accepted by a provider. The PostgreSQL lease cannot be
+  treated as an idempotency key for any of the three APIs.
+
+### Test evidence at exact current head
+
+At `a4c492db6cc53dfea1f360578f84222eae7bcab7`, both the `push` and
+`pull_request` event runs completed successfully for all three workflows:
+Python syntax check, generated-project validation tests, and PostgreSQL 16
+order-lease integration tests. Both PostgreSQL jobs completed successfully.
+This evidence is for this exact head, not the predecessor commits described
+in older PR-body notes.
+
+### Decision
+
+No isolated safe runtime change was justified by this pass. In particular,
+do not add generic retries around GitHub ref writes, Render service creation,
+Discord thread creation, or Discord sends. Keep unresolved outcomes
+fail-closed until a provider-side acceptance test and a verified sender-drain
+or provider idempotency guarantee exist. The remaining gap is not solved by
+the local retry code: it is durable operation intent plus cross-instance
+sender fencing and recovery orchestration.
+
+No production code, Neon, Render, secrets, or live Discord resources were
+changed. PR #264 remains draft and unmerged.
