@@ -105,3 +105,59 @@ schedule a retry, or finalize a job. A crashed supervisor therefore becomes
 reclaimable after the current lease expires, while a live attempt has bounded
 time to complete provider reconciliation. The heartbeat is coordination only,
 not evidence that a provider resource has terminated.
+
+## Atomic finalization contract (implementation gate)
+
+The broker schema currently counts `CLEANUP_PENDING` as active work in both
+per-tenant and global admission limits. There is no separate quota-reservation
+row to decrement: capacity becomes available only when the job leaves the
+active-state set. Therefore provider confirmation and the job's terminal state
+must be committed in one database transaction; a retry, lease release, or
+resource-state update alone must never free capacity.
+
+A future supervisor-only finalizer must perform one fenced transaction in this
+order:
+
+1. Lock the job row, then the exact registered resource row, using the same
+   job-before-resource lock order as termination intent and observation writes.
+2. Require `CLEANUP_PENDING`, a non-null allowed `outcome_candidate`, exact
+   supervisor ID, one-time lease-token hash, cleanup revision, unexpired lease,
+   and unexpired per-attempt deadline. Recheck wall-clock lease/deadline after
+   waiting for the resource lock.
+3. Require the registered resource identity to match the job, provider,
+   account scope, and resource ID. Require the resource lifecycle to be
+   `TERMINATION_REQUESTED` and its expected revision to match.
+4. Select the most recently received observation for that exact identity
+   (stable tie-break by observation ID). The newest observation itself must
+   be authoritative, have status `TERMINATED` or `ABSENT`, and have an
+   `observed_at` within the allowed freshness window and no more than five
+   seconds in the future. A newer RUNNING, STOPPING, UNKNOWN, ERROR, or
+   non-authoritative observation must block finalization; do not fall back to
+   an older terminal observation.
+5. In that same transaction, compare-and-swap the resource to
+   `TERMINATED_CONFIRMED` or `ABSENT_CONFIRMED`, increment its revision, and
+   update the job from `CLEANUP_PENDING` to exactly its recorded
+   `outcome_candidate`. Clear `outcome_candidate` and cleanup lease fields;
+   increment the job revision and update the matching `record.state` and
+   `record.revision` JSON fields so the existing row consistency constraint
+   remains satisfied.
+6. Return success only if both row updates succeeded. A duplicate call,
+   stale resource/job revision, expired lease, mismatched identity, or missing
+   fresh evidence must make no state or quota change. The active-job count then
+   decreases naturally because the job is terminal; no independent quota
+   decrement is permitted.
+
+The existing cleanup guard only recognizes the supervisor trust boundary; it
+is not an evidence validator. The finalizer itself must enforce every check
+above. Its SECURITY DEFINER owner, EXECUTE grants, fixed search path, trigger
+identity check, and role-membership rules must be tested together. API and
+worker principals must be unable to invoke it, update resource lifecycle state,
+write observations, or make a job terminal. Tests must cover duplicate calls,
+concurrent finalizers, stale leases/revisions, a newer contradictory
+observation, malformed or stale timestamps, exact account/resource mismatch,
+and quota occupancy before confirmation and release only after the atomic
+terminal transition.
+
+This section is a contract only. No finalizer, provider adapter, quota
+release, migration application, or production behavior is added by this
+specification.
