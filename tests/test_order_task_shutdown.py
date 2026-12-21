@@ -20,7 +20,106 @@ def load_cancel_order_tasks():
     return namespace
 
 
+def load_cleanup_runtime_resources(cancel_order_tasks, bot, health_runner, close_database):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "cleanup_runtime_resources"
+    )
+    module = ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[]))
+    namespace = {
+        "asyncio": asyncio,
+        "cancel_order_tasks": cancel_order_tasks,
+        "bot": bot,
+        "health_runner": health_runner,
+        "close_database": close_database,
+    }
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["cleanup_runtime_resources"]
+
+
 class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cleanup_attempts_later_stages_when_an_earlier_stage_fails(self):
+        for failing_stage in ("orders", "bot", "health"):
+            with self.subTest(failing_stage=failing_stage):
+                calls = []
+
+                async def cancel_orders():
+                    calls.append("orders")
+                    if failing_stage == "orders":
+                        raise RuntimeError("orders cleanup failed")
+
+                class FakeBot:
+                    def is_closed(self):
+                        return False
+
+                    async def close(self):
+                        calls.append("bot")
+                        if failing_stage == "bot":
+                            raise RuntimeError("bot close failed")
+
+                class FakeHealthRunner:
+                    async def cleanup(self):
+                        calls.append("health")
+                        if failing_stage == "health":
+                            raise RuntimeError("health cleanup failed")
+
+                async def close_database():
+                    calls.append("database")
+
+                cleanup = load_cleanup_runtime_resources(
+                    cancel_orders, FakeBot(), FakeHealthRunner(), close_database
+                )
+                with self.assertRaisesRegex(RuntimeError, {
+                    "orders": "orders cleanup failed",
+                    "bot": "bot close failed",
+                    "health": "health cleanup failed",
+                }[failing_stage]):
+                    await cleanup(None, FakeHealthRunner())
+
+                expected = {
+                    "orders": ["orders", "bot", "health", "database"],
+                    "bot": ["orders", "bot", "health", "database"],
+                    "health": ["orders", "bot", "health", "database"],
+                }[failing_stage]
+                self.assertEqual(calls, expected)
+
+    async def test_cleanup_awaits_signal_close_task_before_fallback_and_resources(self):
+        calls = []
+
+        async def cancel_orders():
+            calls.append("orders")
+
+        class FakeBot:
+            def is_closed(self):
+                return False
+
+            async def close(self):
+                calls.append("bot-fallback")
+
+        class FakeHealthRunner:
+            async def cleanup(self):
+                calls.append("health")
+
+        async def close_database():
+            calls.append("database")
+
+        async def signal_close():
+            await asyncio.sleep(0)
+            calls.append("signal-close")
+
+        close_task = asyncio.create_task(signal_close())
+        cleanup = load_cleanup_runtime_resources(
+            cancel_orders, FakeBot(), FakeHealthRunner(), close_database
+        )
+        await cleanup(close_task, FakeHealthRunner())
+        self.assertEqual(
+            calls,
+            ["orders", "signal-close", "bot-fallback", "health", "database"],
+        )
+
     async def test_cancels_and_awaits_every_tracked_task(self):
         namespace = load_cancel_order_tasks()
         finalized = []
