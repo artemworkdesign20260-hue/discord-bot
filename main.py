@@ -1094,28 +1094,23 @@ async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str
 
 
 async def release_orphaned_generated_discord_tokens() -> int:
-    """Release reservations only for orders that provably never reached Render creation.
+    """Refuse automatic cleanup until worker ownership can be proven.
 
-    The Render service name is persisted before the create request. Therefore an
-    order with no persisted service name or ID cannot have created a service
-    through the current deployment flow, and its one-time token reservation
-    can be safely reclaimed after a process interruption.
+    Startup can mark a still-running legacy worker's order INTERRUPTED before
+    that worker has persisted its deterministic Render service name. Status
+    and missing Render identity therefore do not prove that the reservation
+    is orphaned. Retaining a stale reservation costs availability; deleting a
+    live reservation can allow the same Discord bot identity to be reused by
+    another order. Fail closed until cleanup is fenced by worker ownership and
+    provider-outcome evidence.
     """
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
 
-    async with db_pool.acquire() as connection:
-        result = await connection.execute(
-            """
-            DELETE FROM grox_discord_token_reservations AS reservations
-            USING grox_orders AS orders
-            WHERE reservations.order_id = orders.order_id
-              AND orders.status IN ('INTERRUPTED', 'ERROR')
-              AND COALESCE(orders.payload->>'render_service_name', '') = ''
-              AND COALESCE(orders.payload->>'render_service_id', '') = ''
-            """
-        )
-    return int(result.rsplit(" ", 1)[-1])
+    raise RuntimeError(
+        "Automatic token reservation cleanup is disabled until worker "
+        "ownership and provider outcome are fenced; reservations were retained."
+    )
 
 
 async def release_generated_discord_token(order_id: int, token: str) -> bool:
