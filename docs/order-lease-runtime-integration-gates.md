@@ -1195,3 +1195,68 @@ Render service, secret, or deployment was accessed or changed.
 No runtime lifecycle patch was made. Keep the lease primitives outside
 `main.py` until the complete lifecycle and provider late-sender gates are
 implemented and tested together. PR #264 remains open, draft, and unmerged.
+
+
+
+## Exact-head source and CI revalidation — 2026-12-21 (head 714c186)
+
+The current branch head was re-read after the lifecycle documentation update.
+PR #264 remains open, draft, and unmerged.
+
+### Worker-entry and finalizer observations
+
+- `process_order()` calls `create_order(message)`, then immediately calls
+  legacy `save_order(order)`; it does not claim an `OrderLeaseContext`
+  before creating the thread or sending the greeting.
+- Thread creation, requirement discovery, active-state writes, unsupported
+  terminal writes, provider orchestration, completion writes, and the final
+  `finally` write all remain in the legacy lifecycle.
+- The cancellation finalizer can set an active order to `INTERRUPTED`, then
+  unconditionally attempts `save_order(order)`. Its broad exception handler
+  logs persistence errors but does not distinguish a future typed lease-loss
+  signal from an ordinary database error.
+- The `except Exception` handler can set `ERROR`; the finalizer then persists
+  that state using the same unfenced save path. Provider orchestration errors
+  may also return after changing in-memory status, relying on the finalizer
+  for persistence.
+- `discover_requirements()` can persist `EXPIRED` or `CANCELLED` and return
+  no final task. The parent then attempts another snapshot save. Successful
+  deployment similarly persists `COMPLETED` before delivery and then writes
+  `COMPLETED` again after the optional preview. These duplicate writes mean
+  the persistence contract must distinguish a matching terminal no-op from
+  conflicting terminal state; a blanket exception on every zero-row UPSERT
+  is not safe.
+
+### Startup and recovery observations
+
+- Startup still updates all `WAITING_TZ` and `IN_PROGRESS` orders to
+  `INTERRUPTED` without owner, generation, expiry, or drain-epoch checks.
+- Automatic orphan-token cleanup now fails closed and retains reservations;
+  this avoids deleting a reservation while an old worker may still be
+  publishing. It intentionally favors safety over availability.
+- Render recovery's status/identity compare-and-set protects the particular
+  row update, but it is not a lease-generation fence.
+- Recovered-order verification uses a PostgreSQL session advisory lock to
+  serialize verifier instances. It sends/checks the Discord completion notice
+  before the final status CAS. The lock does not fence ordinary workers or a
+  remote Discord send already in flight.
+
+### Exact-head CI
+
+At `714c18637e693f18fb7a9d38ffbb0e83d853ed39`, all three workflows passed
+for both `push` and `pull_request` events:
+- Python syntax checks on 3.12 and 3.14 passed.
+- Generated-project validation on 3.12 and 3.14 passed.
+- PostgreSQL 16 order-lease integration tests passed.
+
+The PostgreSQL workflow uses its disposable GitHub Actions database, not
+Neon. No production database, Render service, Discord provider action, secret,
+or deployment was accessed or changed during this revalidation.
+
+### Decision
+
+No isolated runtime change is safe: the lease must be introduced across
+worker admission, every snapshot and terminal transition, provider-operation
+authorization/reconciliation, recovery, cancellation, and startup drain as
+one tested lifecycle protocol. Do not connect only the finalizer or only the
+build/deploy function. Keep the PR open and draft; do not merge or deploy.
