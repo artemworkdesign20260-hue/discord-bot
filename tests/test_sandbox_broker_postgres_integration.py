@@ -300,20 +300,6 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "revision": 0,
                     },
                 )
-                # Authoritative termination evidence is invalid until intent
-                # has been durably recorded for this exact resource.
-                with self.assertRaises(Exception) as premature_absence:
-                    await connection.fetchval("""
-                        SELECT public.sandbox_broker_record_provider_observation(
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
-                        )
-                    """, "resource-key-1", "resource-evidence-job", "provider-test",
-                         "account-test-1", "runtime-123", "ABSENT", NOW, True,
-                         "request-premature", "a" * 64, "adapter-1", "policy-1")
-                self.assertEqual(
-                    getattr(premature_absence.exception, "sqlstate", None), "22023"
-                )
-
                 # A supervisor records intent with a revision-fenced CAS. Replaying
                 # the old revision cannot change the lifecycle a second time.
                 # Acquire a real supervisor lease; termination intent must be
@@ -325,6 +311,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 claim = json.loads(claim) if isinstance(claim, str) else claim
                 self.assertEqual(claim["job_id"], "resource-evidence-job")
                 cleanup_revision = claim["cleanup_revision"]
+
+                # Authoritative termination evidence is invalid until intent
+                # has been durably recorded for this exact resource.
+                with self.assertRaises(Exception) as premature_absence:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "ABSENT", NOW, True,
+                         "request-premature", "a" * 64, "adapter-1", "policy-1",\n                         "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(premature_absence.exception, "sqlstate", None), "22023"
+                )
 
                 requested = await connection.fetchval("""
                     SELECT public.sandbox_broker_request_resource_termination(
@@ -372,28 +372,28 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
                 observation_id = await connection.fetchval("""
                     SELECT public.sandbox_broker_record_provider_observation(
-                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "ABSENT", NOW, False,
-                     "request-123", "d" * 64, "adapter-1", "policy-1")
+                     "request-123", "d" * 64, "adapter-1", "policy-1",\n                     "resource-supervisor", lease_hash, cleanup_revision)
                 duplicate_observation_id = await connection.fetchval("""
                     SELECT public.sandbox_broker_record_provider_observation(
-                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "ABSENT", NOW, True,
-                     "request-124", "e" * 64, "adapter-1", "policy-1")
+                     "request-124", "e" * 64, "adapter-1", "policy-1",\n                     "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertNotEqual(observation_id, duplicate_observation_id)
 
                 with self.assertRaises(Exception) as mismatch:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_record_provider_observation(
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                         )
                     """, "resource-key-1", "resource-evidence-job", "provider-test",
                          "wrong-account", "runtime-123", "ABSENT", NOW, True,
-                         "request-125", "f" * 64, "adapter-1", "policy-1")
+                         "request-125", "f" * 64, "adapter-1", "policy-1",\n                         "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertEqual(
                     getattr(mismatch.exception, "sqlstate", None), "22023"
                 )
