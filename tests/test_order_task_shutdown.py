@@ -110,6 +110,29 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(task.done())
         self.assertFalse(namespace["order_tasks"])
 
+    async def test_startup_recovery_is_not_scheduled_after_shutdown(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "schedule_render_startup_recovery"
+        )
+        module = ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[]))
+        namespace = {
+            "shutdown_requested": True,
+            "render_startup_recovery_task": None,
+            "order_tasks": set(),
+            "asyncio": type("Asyncio", (), {
+                "create_task": staticmethod(lambda *args, **kwargs: (_ for _ in ()).throw(
+                    AssertionError("shutdown must prevent startup recovery scheduling")
+                )),
+            }),
+        }
+        exec(compile(module, str(source_path), "exec"), namespace)
+        namespace["schedule_render_startup_recovery"]()
+        self.assertIsNone(namespace["render_startup_recovery_task"])
+        self.assertFalse(namespace["order_tasks"])
     async def test_waits_for_cancellation_resistant_task_before_returning(self):
         namespace = load_cancel_order_tasks()
         cancellation_seen = asyncio.Event()
