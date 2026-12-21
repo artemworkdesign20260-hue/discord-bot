@@ -169,6 +169,9 @@ class PostgresBrokerProvisionerClientTests(unittest.IsolatedAsyncioTestCase):
             intent_record(self.token_hash, cancel_requested=True),
             intent_record(self.token_hash, job_state="RUNNING"),
             intent_record(self.token_hash, lifecycle_state=[]),
+            intent_record(self.token_hash, lease_deadline_at="2026-12-21T12:00:30+00:00"),
+            intent_record(self.token_hash, attempt_count=11),
+            intent_record(self.token_hash, manual_review_required=True),
             intent_record(self.token_hash, extra="unexpected"),
         ]
         for record in cases:
