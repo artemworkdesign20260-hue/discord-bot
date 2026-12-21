@@ -251,6 +251,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     getattr(worker_termination_denied.exception, "sqlstate", None),
                     "42501",
                 )
+                with self.assertRaises(Exception) as worker_observation_denied:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                            $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "TERMINATED", NOW, True,
+                         "worker-forged-proof", "a" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", "b" * 64, 1)
+                self.assertEqual(
+                    getattr(worker_observation_denied.exception, "sqlstate", None),
+                    "42501",
+                )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
