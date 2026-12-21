@@ -869,41 +869,72 @@ async def verify_recovered_render_orders():
                         )
                         continue
 
-                    # Send before the terminal DB transition. A Discord failure
-                    # leaves the order recoverable for a later verification pass.
-                    # The stable order ID is a nonce for rapid retry deduplication.
-                    await retry_discord_request(
-                        thread.send,
-                        completed_message(order),
-                        nonce=int(order_id),
-                    )
-
+                    # A process-local asyncio lock is insufficient when two
+                    # Grox instances share PostgreSQL. Hold a transaction-scoped
+                    # advisory lock across the final status check, Discord notice,
+                    # and conditional terminal update.
                     async with db_pool.acquire() as connection:
-                        result = await connection.execute(
-                            """
-                            UPDATE grox_orders
-                            SET status = 'COMPLETED',
-                                payload = jsonb_set(
-                                    payload, '{status}', to_jsonb('COMPLETED'::text), true
-                                ),
-                                updated_at = NOW()
-                            WHERE order_id = $1
-                              AND status = 'DEPLOYMENT_RECOVERED'
-                            """,
-                            order_id,
-                        )
+                        async with connection.transaction():
+                            claimed = await connection.fetchval(
+                                """
+                                SELECT pg_try_advisory_xact_lock(
+                                    hashtextextended(
+                                        'grox-recovered-order:' || $1::text, 0
+                                    )
+                                )
+                                """,
+                                order_id,
+                            )
+                            if not claimed:
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                    "is being finalized by another Grox instance."
+                                )
+                                continue
 
-                    if result.endswith(" 1"):
-                        order.status = "COMPLETED"
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
-                            "after Render and Discord identity verification."
-                        )
-                    else:
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
-                            "during verification; completion update skipped."
-                        )
+                            current_status = await connection.fetchval(
+                                "SELECT status FROM grox_orders WHERE order_id = $1",
+                                order_id,
+                            )
+                            if current_status != "DEPLOYMENT_RECOVERED":
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                    "already changed; notification skipped."
+                                )
+                                continue
+
+                            # A Discord failure rolls back the transaction and
+                            # releases the advisory lock, leaving the order retryable.
+                            await retry_discord_request(
+                                thread.send,
+                                completed_message(order),
+                                nonce=int(order_id),
+                            )
+                            result = await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET status = 'COMPLETED',
+                                    payload = jsonb_set(
+                                        payload, '{status}', to_jsonb('COMPLETED'::text), true
+                                    ),
+                                    updated_at = NOW()
+                                WHERE order_id = $1
+                                  AND status = 'DEPLOYMENT_RECOVERED'
+                                """,
+                                order_id,
+                            )
+
+                            if result.endswith(" 1"):
+                                order.status = "COMPLETED"
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
+                                    "after Render and Discord identity verification."
+                                )
+                            else:
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
+                                    "during finalization; completion update skipped."
+                                )
 
                 except asyncio.CancelledError:
                     raise
