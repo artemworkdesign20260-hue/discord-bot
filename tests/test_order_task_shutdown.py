@@ -133,6 +133,71 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
         namespace["schedule_render_startup_recovery"]()
         self.assertIsNone(namespace["render_startup_recovery_task"])
         self.assertFalse(namespace["order_tasks"])
+    async def test_signal_close_task_is_awaited_before_resource_cleanup(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        main = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "main"
+        )
+        callback = next(
+            node for node in ast.walk(main)
+            if isinstance(node, ast.FunctionDef) and node.name == "request_shutdown"
+        )
+        self.assertIn("bot_close_task", {
+            name for statement in callback.body if isinstance(statement, ast.Nonlocal)
+            for name in statement.names
+        })
+        self.assertTrue(any(
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr == "create_task"
+            for node in ast.walk(callback)
+        ))
+
+        finalbody = next(
+            node.finalbody for node in ast.walk(main)
+            if isinstance(node, ast.Try) and node.finalbody
+            and any(
+                isinstance(child, ast.Expr)
+                and isinstance(child.value, ast.Await)
+                and isinstance(child.value.value, ast.Call)
+                and isinstance(child.value.value.func, ast.Name)
+                and child.value.value.func.id == "cancel_order_tasks"
+                for child in node.finalbody
+            )
+        )
+        awaited_calls = [
+            child.value.value.func.id
+            for child in finalbody
+            if isinstance(child, ast.Expr)
+            and isinstance(child.value, ast.Await)
+            and isinstance(child.value.value, ast.Call)
+            and isinstance(child.value.value.func, ast.Name)
+        ]
+        self.assertIn("gather", [
+            child.value.value.func.attr
+            for child in finalbody
+            if isinstance(child, ast.Expr)
+            and isinstance(child.value, ast.Await)
+            and isinstance(child.value.value, ast.Call)
+            and isinstance(child.value.value.func, ast.Attribute)
+        ])
+        self.assertLess(awaited_calls.index("cancel_order_tasks"), awaited_calls.index("close_database"))
+        self.assertLess(
+            next(i for i, child in enumerate(finalbody) if isinstance(child, ast.Expr)
+                 and isinstance(child.value, ast.Await)
+                 and isinstance(child.value.value, ast.Call)
+                 and isinstance(child.value.value.func, ast.Attribute)
+                 and child.value.value.func.attr == "gather"),
+            next(i for i, child in enumerate(finalbody) if isinstance(child, ast.Expr)
+                 and isinstance(child.value, ast.Await)
+                 and isinstance(child.value.value, ast.Call)
+                 and isinstance(child.value.value.func, ast.Name)
+                 and child.value.value.func.id == "close_database"),
+        )
+
     async def test_waits_for_cancellation_resistant_task_before_returning(self):
         namespace = load_cancel_order_tasks()
         cancellation_seen = asyncio.Event()
