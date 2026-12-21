@@ -50,6 +50,7 @@ def observation(status, **overrides):
         "resource_id": RESOURCE.resource_id,
         "status": status,
         "observed_at": NOW,
+        "authoritative": True,
     }
     fields.update(overrides)
     return ProviderObservation(**fields)
@@ -133,6 +134,23 @@ class ProviderCleanupContractTests(unittest.IsolatedAsyncioTestCase):
         adapter = FakeProvider(observation(CleanupStatus.ABSENT))
         result = await request_and_verify_cleanup(adapter, RESOURCE, now=NOW)
         self.assertTrue(result.confirmed)
+
+    async def test_non_authoritative_terminal_observations_never_confirm_cleanup(self):
+        for status in (CleanupStatus.TERMINATED, CleanupStatus.ABSENT):
+            with self.subTest(status=status):
+                result = await request_and_verify_cleanup(
+                    FakeProvider(observation(status, authoritative=False)),
+                    RESOURCE,
+                    now=NOW,
+                )
+                self.assertFalse(result.confirmed)
+                self.assertEqual(result.reason, "non_authoritative_observation")
+
+    async def test_observation_authority_flag_must_be_boolean(self):
+        for value in (None, 0, 1, "true"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    observation(CleanupStatus.ABSENT, authoritative=value)
 
     async def test_successful_terminate_request_is_not_enough(self):
         for status in (

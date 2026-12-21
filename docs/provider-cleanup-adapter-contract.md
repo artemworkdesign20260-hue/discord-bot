@@ -24,8 +24,10 @@ resource based only on a user-supplied resource ID.
 3. Accept cleanup only for an exact match of job, provider, account scope, and
    resource ID.
 4. Accept only a fresh authoritative `TERMINATED` or `ABSENT` observation.
-   The current pure contract limits observation age to 30 seconds by default
-   and rejects timestamps more than five seconds in the future.
+   The `ProviderObservation.authoritative` field must be the boolean `true`;
+   missing, false, or non-boolean authority claims are rejected. The current
+   pure contract limits observation age to 30 seconds by default and rejects
+   timestamps more than five seconds in the future.
 5. Keep cleanup unconfirmed for `STOPPING`, `RUNNING`, `UNKNOWN`, `ERROR`,
    malformed data, identity mismatch, stale/future observations, provider
    exceptions, or timeouts. Retry/reconcile later; do not release quota.
@@ -40,8 +42,10 @@ that timestamp is a scheduling hint, not proof that cleanup has completed.
 
 A successful terminate API response is not proof of termination. An ABSENT
 result is valid only when the adapter's provider read is authoritative and
-scoped to the expected account. Cached or eventually consistent absence must
-not be represented as authoritative.
+scoped to the expected account. The adapter must set the explicit
+`ProviderObservation.authoritative` flag only after an authoritative provider
+read; cached or eventually consistent absence must set it to false and will
+never confirm cleanup.
 
 ## Trust boundary and integration gate
 
