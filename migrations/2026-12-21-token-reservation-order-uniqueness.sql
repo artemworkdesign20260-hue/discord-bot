@@ -13,8 +13,8 @@ BEGIN
         RAISE EXCEPTION
             'Cannot enforce one token reservation per order: duplicate order_id rows exist. Review them manually before rerunning this migration.';
     END IF;
-END
-$$;
+END;
+$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS
     grox_discord_token_reservations_order_id_key
