@@ -318,6 +318,21 @@ scheduler/dispatcher, provider lookup, provider create call, or a runtime
 retry loop. It is isolated on an unmerged feature branch and has not been
 applied to live Neon or connected to Render.
 
+## Explicit reconciliation flag on reclaimed create intents
+
+Migration `20261221c_sandbox_broker_claim_reconciliation_flag.sql` updates
+the Provisioner claim result with `reconciliation_required`. It is false for
+a fresh `INTENT_RECORDED` claim and true whenever an expired
+`CREATE_REQUESTED` intent is reclaimed. This makes the crash-recovery
+obligation explicit in the data returned to the future Provisioner runtime:
+a reclaimed create request is a reconciliation task, not permission to issue
+another create call. The flag is a workflow signal, not proof of provider
+state; the selected provider must still supply authoritative lookup semantics.
+
+This is a provider-neutral database guardrail only. It does not implement
+provider lookup or make the database itself capable of verifying that an
+external resource exists or is absent.
+
 ## Required provider-specific acceptance tests
 
 Before enabling a provider, test at least:
