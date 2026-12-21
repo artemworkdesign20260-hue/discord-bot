@@ -200,8 +200,8 @@ class PostgresBrokerProvisionerClient:
             raise BrokerProvisionerError("intent revision does not match the current claim")
         if item["job_state"] != "STARTING" or type(item["cancel_requested"]) is not bool:
             raise BrokerProvisionerError("intent job state is invalid")
-        if type(item["manual_review_required"]) is not bool:
-            raise BrokerProvisionerError("intent manual-review flag is invalid")
+        if type(item["manual_review_required"]) is not bool or item["manual_review_required"]:
+            raise BrokerProvisionerError("intent is marked for manual review")
         if type(item["lifecycle_state"]) is not str or item["lifecycle_state"] not in {"INTENT_RECORDED", "CREATE_REQUESTED"}:
             raise BrokerProvisionerError("intent lifecycle state is invalid")
         if type(item["request_fingerprint"]) is not str or not _SHA256.fullmatch(item["request_fingerprint"].strip()):
@@ -214,6 +214,17 @@ class PostgresBrokerProvisionerClient:
             raise BrokerProvisionerError("intent attempt count is invalid")
         if type(item["attempt_limit"]) is not int or not 1 <= item["attempt_limit"] <= 50:
             raise BrokerProvisionerError("intent attempt limit is invalid")
+        if item["attempt_count"] > item["attempt_limit"]:
+            raise BrokerProvisionerError("intent attempt count exceeds its limit")
+        expiry = datetime.fromisoformat(item["lease_expires_at"].replace("Z", "+00:00"))
+        deadline = datetime.fromisoformat(item["lease_deadline_at"].replace("Z", "+00:00"))
+        if deadline < expiry:
+            raise BrokerProvisionerError("intent lease deadline precedes expiry")
+        if item["last_error_code"] is not None and (
+            type(item["last_error_code"]) is not str
+            or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", item["last_error_code"])
+        ):
+            raise BrokerProvisionerError("intent last error code is invalid")
         # Never return the database's token hash to higher-level runtime code.
         item.pop("lease_token_hash")
         return item
