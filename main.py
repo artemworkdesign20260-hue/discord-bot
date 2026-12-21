@@ -689,12 +689,18 @@ async def recover_unlinked_render_services():
                                     COALESCE(payload->>'render_service_id', '') = ''
                                     OR payload->>'render_service_id' = $3
                               )
+                              AND COALESCE(payload->>'render_service_name', '') = $4
+                              AND COALESCE(payload->>'project_repo_path', '') = $5
+                              AND COALESCE(payload->>'project_branch', '') = $6
                             """,
                             row["order_id"],
                             json.dumps(render_recovery_payload_updates(
                                 recovered_service_id, recovered.get("url")
                             )),
                             persisted_service_id,
+                            identity["service_name"],
+                            identity["root_dir"],
+                            identity["branch"],
                         )
                     if result.endswith(" 1"):
                         recovered_count += 1
