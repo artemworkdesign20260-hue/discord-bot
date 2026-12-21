@@ -69,6 +69,77 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             )],
         )
 
+    async def test_get_cleanup_resource_reads_and_validates_exact_identity(self):
+        raw = {
+            "resource_key": "provider/account/runtime-123",
+            "job_id": "cleanup-job-1",
+            "provider": "provider-test",
+            "account_scope": "account-test",
+            "resource_id": "runtime-123",
+            "idempotency_key": "cleanup-idem-1",
+            "lifecycle_state": "ACTIVE",
+            "revision": 3,
+            "created_at": "2026-12-20T12:00:00+00:00",
+            "updated_at": "2026-12-20T12:01:00+00:00",
+            "last_verified_at": None,
+        }
+        connection = FakeConnection(json.dumps(raw))
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        result = await client.get_cleanup_resource(job_id="cleanup-job-1")
+        self.assertEqual(result, raw)
+        self.assertEqual(
+            connection.calls,
+            [(
+                "SELECT public.sandbox_broker_get_cleanup_resource($1)",
+                ("cleanup-job-1",),
+            )],
+        )
+
+    async def test_get_cleanup_resource_rejects_malformed_or_wrong_identity(self):
+        valid = {
+            "resource_key": "provider/account/runtime-123",
+            "job_id": "cleanup-job-1",
+            "provider": "provider-test",
+            "account_scope": "account-test",
+            "resource_id": "runtime-123",
+            "idempotency_key": "cleanup-idem-1",
+            "lifecycle_state": "ACTIVE",
+            "revision": 3,
+            "created_at": "2026-12-20T12:00:00+00:00",
+            "updated_at": "2026-12-20T12:01:00+00:00",
+            "last_verified_at": None,
+        }
+        invalid_records = []
+        invalid = dict(valid)
+        invalid["job_id"] = "another-job"
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["resource_id"] = "../other"
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["revision"] = True
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["lifecycle_state"] = "TERMINATED"
+        invalid_records.append(invalid)
+        invalid = dict(valid)
+        invalid["created_at"] = "not-a-timestamp"
+        invalid_records.append(invalid)
+        for record in invalid_records:
+            client = PostgresBrokerSupervisorClient(
+                FakePool(FakeConnection(json.dumps(record)))
+            )
+            with self.subTest(record=record):
+                with self.assertRaises(BrokerSupervisorError):
+                    await client.get_cleanup_resource(job_id="cleanup-job-1")
+
+    async def test_get_cleanup_resource_rejects_invalid_job_before_database_call(self):
+        connection = FakeConnection("{}")
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        with self.assertRaises(ValueError):
+            await client.get_cleanup_resource(job_id="../other")
+        self.assertEqual(connection.calls, [])
+
     async def test_empty_queue_is_valid(self):
         client = PostgresBrokerSupervisorClient(FakePool(FakeConnection("[]")))
         self.assertEqual(await client.list_cleanup_pending(), [])
