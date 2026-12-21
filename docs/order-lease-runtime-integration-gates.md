@@ -1491,3 +1491,47 @@ The integration contract must therefore cover every exception boundary:
    immediately after a provider returns.
 
 This finding is source-backed. No runtime code was changed.
+
+
+
+## Deployment helper cleanup side effects after ownership loss — 2026-12-21
+
+The complete `build_and_deploy_software_bot()` body was re-read after the
+nested-handler finding. Several local recovery handlers perform additional
+database or Discord actions before re-raising or returning:
+
+- The GitHub publication `except Exception` attempts to release the generated
+  Discord-token reservation and then sends a Discord failure notice.
+- The snapshot-persistence handlers for project identity and published commit
+  also attempt reservation release after any persistence exception.
+- The handler around the persisted Render service identity likewise attempts
+  reservation release before propagating the error.
+- The outer `process_order()` deployment handler then catches ordinary
+  exceptions and sends another Discord failure notice.
+
+After lease adoption, a fenced persistence helper may raise ownership loss
+inside these handlers. Treating that as an ordinary failure would allow a
+stale worker to delete shared reservation state or send messages after losing
+its lease. The reservation-release helper currently checks order/token
+identity, not lease owner/generation; it is therefore not safe as a
+lease-loss cleanup action.
+
+Required contract:
+
+1. Catch and immediately re-raise the typed ownership-loss exception before
+   any reservation release, Discord notification, status mutation, or retry.
+2. Make token reservation release a separately authorized state transition,
+   fenced by the live lease generation and provider-outcome evidence. Do not
+   let a stale worker release it from a generic exception handler.
+3. Keep local-only cleanup (zeroing references to the raw token, closing
+   sessions, releasing in-process capacity) separate from shared database
+   cleanup.
+4. Test ownership loss at each of these boundaries: before/after GitHub
+   publication, before/after the commit snapshot, before/after Render identity
+   persistence, and before/after Render creation. Assert that stale workers
+   neither release the reservation nor send notifications; the successor
+   reconciles the deterministic provider identity.
+5. The finalizer must not convert a cleanup exception into permission for a
+   second database write or another provider request.
+
+No runtime behavior or live reservation was changed.
