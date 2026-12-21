@@ -277,7 +277,27 @@ BEGIN
         RAISE EXCEPTION 'provisioner role required' USING ERRCODE = '42501';
     END IF;
 
-    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}    SET lifecycle_state = 'CREATE_REQUESTED',
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_intent_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$'
+       OR COALESCE(p_provisioner_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
+       OR p_expected_revision IS NULL OR p_expected_revision < 1 THEN
+        RAISE EXCEPTION 'create-request transition arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    SELECT j.state INTO job_state
+    FROM public.sandbox_broker_jobs AS j
+    WHERE j.job_id = p_job_id
+    FOR UPDATE;
+
+    IF NOT FOUND OR job_state <> 'STARTING' THEN
+        RAISE EXCEPTION 'create request requires a STARTING job'
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.sandbox_broker_provisioning_intents AS i
+    SET lifecycle_state = 'CREATE_REQUESTED',
         revision = i.revision + 1,
         updated_at = clock_timestamp()
     FROM public.sandbox_broker_jobs AS j
