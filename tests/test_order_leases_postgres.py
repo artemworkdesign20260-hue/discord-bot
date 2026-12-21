@@ -86,6 +86,74 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await self.connection.close()
 
+    async def test_legacy_save_order_upsert_reports_zero_row_guard_rejection(self):
+        # Characterize the exact legacy save_order() SQL before changing its
+        # caller contract. asyncpg returns INSERT 0 0 when the ON CONFLICT
+        # WHERE guard rejects a terminal-row update.
+        order_id = self.order_id + 10
+        discord_message_id = order_id + 1
+        client_id = order_id + 2
+        sql = """
+            INSERT INTO grox_orders (
+                order_id, discord_message_id, client_id, status, payload, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
+            ON CONFLICT (order_id) DO UPDATE SET
+                discord_message_id = EXCLUDED.discord_message_id,
+                client_id = EXCLUDED.client_id,
+                status = EXCLUDED.status,
+                payload = EXCLUDED.payload,
+                updated_at = NOW()
+            WHERE grox_orders.status NOT IN (
+                'INTERRUPTED',
+                'DEPLOYMENT_RECOVERED',
+                'COMPLETED',
+                'ERROR',
+                'EXPIRED',
+                'CANCELLED',
+                'QA_FAILED',
+                'UNSUPPORTED'
+            )
+        """
+        try:
+            inserted = await self.connection.execute(
+                sql, order_id, discord_message_id, client_id,
+                "WAITING_TZ", '{"version":1}',
+            )
+            self.assertEqual(inserted, "INSERT 0 1")
+
+            updated = await self.connection.execute(
+                sql, order_id, discord_message_id, client_id,
+                "IN_PROGRESS", '{"version":2}',
+            )
+            self.assertEqual(updated, "INSERT 0 1")
+            row = await self.connection.fetchrow(
+                "SELECT status, payload FROM grox_orders WHERE order_id=$1",
+                order_id,
+            )
+            self.assertEqual(row["status"], "IN_PROGRESS")
+            self.assertEqual(json.loads(row["payload"]), {"version": 2})
+
+            await self.connection.execute(
+                "UPDATE grox_orders SET status='COMPLETED' WHERE order_id=$1",
+                order_id,
+            )
+            rejected = await self.connection.execute(
+                sql, order_id, discord_message_id, client_id,
+                "IN_PROGRESS", '{"version":3}',
+            )
+            self.assertEqual(rejected, "INSERT 0 0")
+            row = await self.connection.fetchrow(
+                "SELECT status, payload FROM grox_orders WHERE order_id=$1",
+                order_id,
+            )
+            self.assertEqual(row["status"], "COMPLETED")
+            self.assertEqual(json.loads(row["payload"]), {"version": 2})
+        finally:
+            await self.connection.execute(
+                "DELETE FROM grox_orders WHERE order_id=$1", order_id
+            )
+
     async def test_two_connections_racing_claim_exactly_one_lease(self):
         second = await asyncpg.connect(DATABASE_URL)
         try:
