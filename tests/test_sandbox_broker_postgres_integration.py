@@ -240,6 +240,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     getattr(worker_read_denied.exception, "sqlstate", None), "42501"
                 )
+                with self.assertRaises(Exception) as worker_termination_denied:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_request_resource_termination(
+                            $1, $2, $3
+                        )
+                    """, "resource-evidence-job", "resource-key-1", 0)
+                self.assertEqual(
+                    getattr(worker_termination_denied.exception, "sqlstate", None),
+                    "42501",
+                )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
@@ -289,6 +299,36 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "revision": 0,
                     },
                 )
+                # A supervisor records intent with a revision-fenced CAS. Replaying
+                # the old revision cannot change the lifecycle a second time.
+                requested = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3
+                    )
+                """, "resource-evidence-job", "resource-key-1", 0)
+                stale_replay = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3
+                    )
+                """, "resource-evidence-job", "resource-key-1", 0)
+                self.assertIs(requested, True)
+                self.assertIs(stale_replay, False)
+
+                resource_after_request = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_cleanup_resource($1)",
+                    "resource-evidence-job",
+                )
+                resource_after_request = (
+                    json.loads(resource_after_request)
+                    if isinstance(resource_after_request, str)
+                    else resource_after_request
+                )
+                self.assertEqual(
+                    resource_after_request["lifecycle_state"],
+                    "TERMINATION_REQUESTED",
+                )
+                self.assertEqual(resource_after_request["revision"], 1)
+
                 observation_id = await connection.fetchval("""
                     SELECT public.sandbox_broker_record_provider_observation(
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
