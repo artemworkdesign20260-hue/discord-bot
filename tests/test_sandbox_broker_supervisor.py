@@ -123,6 +123,9 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
         invalid["lifecycle_state"] = "TERMINATED"
         invalid_records.append(invalid)
         invalid = dict(valid)
+        invalid["lifecycle_state"] = ["ACTIVE"]
+        invalid_records.append(invalid)
+        invalid = dict(valid)
         invalid["created_at"] = "not-a-timestamp"
         invalid_records.append(invalid)
         for record in invalid_records:
