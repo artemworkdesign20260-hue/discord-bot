@@ -4148,7 +4148,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute("RESET SESSION AUTHORIZATION")
                 await connection.execute("""
                     UPDATE public.sandbox_broker_jobs
-                    SET cancel_requested = TRUE
+                    SET cancel_requested = TRUE,
+                        cancel_requested_at = clock_timestamp(),
+                        cancellation_deadline_at = clock_timestamp() + interval '300 seconds'
                     WHERE job_id = 'cancel-before-claim'
                 """)
                 await connection.execute(
@@ -4165,7 +4167,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute("RESET SESSION AUTHORIZATION")
                 await connection.execute("""
                     UPDATE public.sandbox_broker_jobs
-                    SET cancel_requested = TRUE
+                    SET cancel_requested = TRUE,
+                        cancel_requested_at = clock_timestamp(),
+                        cancellation_deadline_at = clock_timestamp() + interval '300 seconds'
                     WHERE job_id = 'cancel-before-create'
                 """)
                 await connection.execute(
@@ -4194,7 +4198,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute("RESET SESSION AUTHORIZATION")
                 await connection.execute("""
                     UPDATE public.sandbox_broker_jobs
-                    SET cancel_requested = TRUE
+                    SET cancel_requested = TRUE,
+                        cancel_requested_at = clock_timestamp(),
+                        cancellation_deadline_at = clock_timestamp() + interval '300 seconds'
                     WHERE job_id = 'cancel-during-create'
                 """)
                 await connection.execute("""
@@ -4231,7 +4237,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute("RESET SESSION AUTHORIZATION")
                 await connection.execute("""
                     UPDATE public.sandbox_broker_jobs
-                    SET cancel_requested = TRUE
+                    SET cancel_requested = TRUE,
+                        cancel_requested_at = clock_timestamp(),
+                        cancellation_deadline_at = clock_timestamp() + interval '300 seconds'
                     WHERE job_id = 'cancel-before-retry'
                 """)
                 await connection.execute(
