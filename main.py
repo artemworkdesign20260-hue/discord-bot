@@ -29,7 +29,7 @@ from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
 from env_config import normalize_groq_tpm_settings, parse_int_setting
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
-from order_snapshot_persistence import persist_legacy_order_snapshot
+from order_snapshot_persistence import persist_legacy_order_snapshot, require_order_snapshot_saved
 import asyncpg
 from aiohttp import web
 
@@ -6617,7 +6617,7 @@ async def build_and_deploy_software_bot(
     # with a stale commit identifier.
     order.project_commit_sha = None
     try:
-        await save_order(order)
+        require_order_snapshot_saved(await save_order(order))
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_project_identity"
@@ -6703,7 +6703,7 @@ async def build_and_deploy_software_bot(
     # The identity was already persisted before publication. This second
     # snapshot binds it to the exact Git commit before Render is contacted.
     try:
-        await save_order(order)
+        require_order_snapshot_saved(await save_order(order))
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_published_commit"
@@ -6722,7 +6722,7 @@ async def build_and_deploy_software_bot(
     # assume Render may have accepted the request even if the process stops.
     order.render_service_name = service_name
     try:
-        await save_order(order)
+        require_order_snapshot_saved(await save_order(order))
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_service_name"
@@ -6785,7 +6785,7 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     try:
-        await save_order(order)
+        require_order_snapshot_saved(await save_order(order))
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_identity"
