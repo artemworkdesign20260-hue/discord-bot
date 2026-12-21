@@ -296,6 +296,28 @@ Neon. The lease fences database writes; it does not make provider side effects
 exactly-once. A trusted provider adapter and idempotency-key reconciliation
 remain mandatory before any external create call.
 
+## Fenced Provisioner retry scheduling implemented on a feature branch
+
+Migration `20261221b_sandbox_broker_provisioner_retry.sql` adds
+`sandbox_broker_schedule_provisioning_retry`. It requires the exact job,
+Provisioner identity, one-time token hash, expected revision, a live lease, and
+a live fixed deadline. It accepts only bounded retry delays (1–900 seconds)
+and sanitized error codes, records the next-attempt timestamp, increments the
+revision, and clears the consumed lease atomically.
+
+When the attempt limit is exhausted, or the caller marks an error as requiring
+human review, the procedure sets `manual_review_required` instead of making
+the intent eligible for automatic retry. The lifecycle state is deliberately
+preserved: in particular, `CREATE_REQUESTED` stays `CREATE_REQUESTED`.
+That state means a provider side effect may already have happened; a future
+Provisioner runtime must reconcile the same provider/account/idempotency key
+before it may decide whether another create request is safe.
+
+The procedure only persists retry scheduling. It does not implement a
+scheduler/dispatcher, provider lookup, provider create call, or a runtime
+retry loop. It is isolated on an unmerged feature branch and has not been
+applied to live Neon or connected to Render.
+
 ## Required provider-specific acceptance tests
 
 Before enabling a provider, test at least:
@@ -325,5 +347,7 @@ verification.
 Do not apply migrations to live Neon, connect Render services, create cloud
 resources, or provision credentials as part of this design work.
 
-This contract does not add a provisioner, provider SDK, runtime, scheduler,
-migration, quota release, or production behavior.
+This contract and the stacked feature branches add provider-neutral
+database foundations only. They do not add a concrete provider SDK, a running
+Provisioner service, a scheduler/dispatcher, isolated guest execution, quota
+release, or production behavior.
