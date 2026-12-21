@@ -75,12 +75,17 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             lease_seconds=90, heartbeat_interval_seconds=25,
             renew_timeout_seconds=10,
         )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
         with patch.object(order_lease_context, "persist_active_order_snapshot", new=AsyncMock()) as save:
             await context.save_active(FakeOrder())
         save.assert_awaited_once_with(
             self.pool.connection, unittest.mock.ANY,
             owner_id=self.owner, generation=3,
         )
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
     async def test_active_save_rejects_order_id_mismatch_before_database(self):
         context = OrderLeaseContext(
@@ -128,10 +133,14 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             lease_seconds=90, heartbeat_interval_seconds=25,
             renew_timeout_seconds=10,
         )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
         with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock(return_value=False)):
             with self.assertRaises(OrderLeaseOwnershipLost):
                 await context.finalize(FakeOrder(status="ERROR"))
         self.assertFalse(context._finalized)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
     async def test_lost_heartbeat_blocks_active_save(self):
         context = OrderLeaseContext(
@@ -148,6 +157,25 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         await context.stop_heartbeat()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_active_save_requires_heartbeat_to_be_started(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        with self.assertRaisesRegex(RuntimeError, "heartbeat must be started"):
+            await context.save_active(FakeOrder())
+        self.assertEqual(self.pool.acquisitions, 0)
+
+    async def test_invalid_claim_configuration_does_not_acquire_database_lease(self):
+        with self.assertRaises(ValueError):
+            await OrderLeaseContext.claim(
+                self.pool, order_id=41, owner_id=self.owner,
+                lease_seconds=30, heartbeat_interval_seconds=25,
+                renew_timeout_seconds=10,
+            )
+        self.assertEqual(self.pool.acquisitions, 0)
 
     async def test_heartbeat_timing_must_fit_inside_lease_ttl(self):
         with self.assertRaises(ValueError):
