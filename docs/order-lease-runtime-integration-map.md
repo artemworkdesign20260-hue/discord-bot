@@ -50,6 +50,22 @@ The initial row is inserted in `create_order()` through
 and before thread creation or any other order processing. If claim fails,
 the worker must stop without processing.
 
+## Direct SQL status mutations outside the 27 save calls
+
+The audit also found three direct `UPDATE grox_orders` statements in
+`main.py`; they are not included in the 27-call inventory above:
+
+| Source line | Operation | Required treatment |
+|---:|---|---|
+| 506 | Startup changes all `WAITING_TZ` / `IN_PROGRESS` rows to `INTERRUPTED`. | Must be replaced only as part of the coordinated lease-aware startup/recovery rollout; never run concurrently with legacy workers. |
+| 681 | Render recovery changes a matching `INTERRUPTED` row to `DEPLOYMENT_RECOVERED`. | Preserve its exact service-identity guard and affected-row check; define how it coordinates with lease-aware workers before changing it. |
+| 929 | Verified Render recovery changes `DEPLOYMENT_RECOVERED` to `COMPLETED`. | Preserve the advisory-lock/history reconciliation behavior and exact status CAS; do not route this through an active-order save helper. |
+
+These recovery transitions operate on recovery/terminal states rather than the
+normal active worker path. They still need explicit review during integration
+because they mutate the same order record and can race with startup or
+recovery. The lease migration must not weaken their current identity checks.
+
 ## Worker lifecycle requirements
 
 A safe integration needs one worker-incarnation UUID (not a user ID and not
