@@ -10,6 +10,7 @@ import os
 import unittest
 import uuid
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -25,6 +26,14 @@ from order_leases import (
     renew_order_lease,
     save_active_order_snapshot,
 )
+
+
+@dataclass
+class LeaseTestOrder:
+    order_id: int
+    discord_message_id: int
+    client_id: int
+    status: str
 
 
 DATABASE_URL = os.getenv("GROX_TEST_DATABASE_URL")
@@ -463,7 +472,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await second.close()
 
-    async def test_cancelled_inflight_renewal_does_not_extend_lease(self):
+    async def test_cancelled_inflight_renewal_leaves_context_fenced(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
         )
@@ -476,6 +485,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             DATABASE_URL, min_size=1, max_size=1, command_timeout=30
         )
         transaction = blocker.transaction()
+        blocker_transaction_open = False
         worker = asyncio.create_task(asyncio.Event().wait())
         context = OrderLeaseContext(
             pool,
@@ -486,16 +496,21 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             heartbeat_interval_seconds=0.01,
             renew_timeout_seconds=0.1,
         )
+        order = LeaseTestOrder(
+            order_id=self.order_id,
+            discord_message_id=self.order_id + 1,
+            client_id=self.order_id + 2,
+            status="COMPLETED",
+        )
         try:
             await transaction.start()
+            blocker_transaction_open = True
             await blocker.fetchrow(
                 "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
                 self.order_id,
             )
             context.start_heartbeat(worker)
 
-            # Wait until the renewal UPDATE is demonstrably blocked by the row
-            # lock. This avoids treating a pool-acquire delay as an SQL race.
             async def renewal_is_blocked():
                 while True:
                     blocked = await self.connection.fetchval(
@@ -518,19 +533,44 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(worker, timeout=2)
             self.assertTrue(context.lost)
 
-            # Releasing the blocker after heartbeat timeout must not allow the
-            # cancelled in-flight UPDATE to commit a late lease extension.
+            # PostgreSQL may have committed the in-flight renewal before its
+            # cancellation reached the server. This is an availability risk:
+            # takeover can be delayed, but the context must remain fail-closed.
             await transaction.commit()
+            blocker_transaction_open = False
             async with asyncio.timeout(5):
                 async with pool.acquire():
                     pass
-            observed_expiry = await self.connection.fetchval(
-                "SELECT lease_expires_at FROM public.grox_orders WHERE order_id=$1",
+
+            observed = await self.connection.fetchrow(
+                """
+                SELECT lease_owner, lease_generation, lease_expires_at, status
+                FROM public.grox_orders WHERE order_id=$1
+                """,
                 self.order_id,
             )
-            self.assertEqual(observed_expiry, original_expiry)
+            self.assertEqual(observed["lease_owner"], self.owner_a)
+            self.assertEqual(observed["lease_generation"], generation)
+            self.assertEqual(observed["status"], "WAITING_TZ")
+            self.assertGreaterEqual(observed["lease_expires_at"], original_expiry)
+
+            with self.assertRaisesRegex(
+                RuntimeError, "lease heartbeat has lost ownership"
+            ):
+                await context.save_active(order)
+            with self.assertRaisesRegex(
+                RuntimeError, "lost ownership before finalization"
+            ):
+                await context.finalize(order)
+
+            final_row = await self.connection.fetchrow(
+                "SELECT status, payload FROM public.grox_orders WHERE order_id=$1",
+                self.order_id,
+            )
+            self.assertEqual(final_row["status"], "WAITING_TZ")
+            self.assertEqual(json.loads(final_row["payload"]), {})
         finally:
-            if transaction.is_active:
+            if blocker_transaction_open:
                 await transaction.rollback()
             await context.stop_heartbeat()
             if not worker.done():
