@@ -268,7 +268,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool.connection.fetch_calls[1][1], (3001,))
 
     async def test_existing_completion_notice_is_reconciled_without_resending(self):
-        existing_notice = FakeMessage("🟢 **Замовлення #3001 завершене!**\\n\\n✅ Проєкт виконано.", 9999)
+        existing_notice = FakeMessage("completed 3001", 9999)
         thread = FakeThread(history_messages=[existing_notice])
         function, pool, _bot, _calls, notifications = self.make_namespace(
             [valid_row()], channel=thread, readiness=True
@@ -282,7 +282,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool.connection.executed[0][1], 3001)
 
     async def test_similar_notice_from_another_author_does_not_suppress_send(self):
-        other_author_notice = FakeMessage("🟢 **Замовлення #3001 завершене!**\\n\\n✅ Проєкт виконано.", 1234)
+        other_author_notice = FakeMessage("completed 3001", 1234)
         thread = FakeThread(history_messages=[other_author_notice])
         function, pool, _bot, _calls, notifications = self.make_namespace(
             [valid_row()], channel=thread, readiness=True
