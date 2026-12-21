@@ -368,3 +368,63 @@ This prototype is not imported by `main.py`. Startup interruption behavior
 and legacy workers are unchanged. The context does not make
 Discord/GitHub/Render side effects exactly-once and does not solve the
 coordinated mixed-version rollout.
+
+
+## Deployment gate and finalization-path findings (second control pass)
+
+The startup path in `initialize_database()` currently performs a blanket update
+of every `WAITING_TZ` and `IN_PROGRESS` row to `INTERRUPTED` (current
+`main.py` lines 504-511). This runs before any worker can claim an order.
+It is incompatible with lease adoption: it would terminalize eligible rows
+before `claim_order_lease()` can see them. It must not simply be deleted in
+isolation. During a rolling deployment, an old process that does not honor
+leases could continue working while a new process claims the same row.
+
+The schema migration adds nullable `lease_owner`, monotonic
+`lease_generation`, and `lease_expires_at`; existing rows begin with
+generation zero and no owner. The safe rollout therefore needs a separately
+controlled drain/maintenance boundary: stop admission of new orders, stop and
+await all old workers, verify no legacy process remains, then enable lease-aware
+workers and only then change startup recovery. No such drain/maintenance
+mechanism has been implemented here. Do not apply the schema migration or
+deploy this branch as a partial rolling update.
+
+### Claim point and status transitions
+
+`create_order()` inserts a new `WAITING_TZ` row before returning. The only
+safe first claim point in the current flow is immediately after a successful
+insert/return from `create_order()`, before the first snapshot, Discord thread
+creation, or other work. A duplicate insert returns `None` and must not claim.
+
+The source review confirms 27 `save_order(order)` call sites:
+- 10 active snapshots: two in `discover_requirements()`, four in
+  `build_and_deploy_software_bot()`, and four in `process_order()`.
+- 13 terminal writes: two in `discover_requirements()` and eleven in
+  `process_order()`; some `process_order()` paths choose status dynamically.
+- 2 post-completion website-revision writes: one in
+  `revise_and_test_website()`, one in `post_delivery_conversation()`.
+  These are not lease-active snapshots. Website revision is currently outside
+  the supported Discord-bot-only product path and needs a separate decision.
+- 1 dormant write in `generate_test_and_fix_website()`, which has no caller
+  in the inspected `main.py`.
+- 1 conditional `finally` write, which currently saves the current snapshot
+  or changes a cancelling worker to `INTERRUPTED`.
+
+Two duplicate terminal-write paths need explicit removal/guarding in the
+runtime migration:
+1. `discover_requirements()` already persists `EXPIRED` or `CANCELLED`
+   before returning `None`; `process_order()` then reaches its
+   `not final_task` branch and attempts another save. The second terminal
+   write must not become a second CAS.
+2. Successful completion writes `COMPLETED` twice. One terminal CAS is
+   sufficient; the second write must be removed in the same reviewed migration.
+
+The catch/finally lifecycle also needs a deliberate structure. Ordinary
+exceptions should set a terminal error state and attempt one fenced terminal
+CAS. Cancellation must not be swallowed by `except Exception`; after
+heartbeat cancellation, a stale worker must not attempt a generic active save.
+A cancelled worker may only finalize `INTERRUPTED` if its exact lease is still
+live and held. If that CAS fails, record ownership loss and do not write again.
+
+This review changed documentation only. No `main.py` call site, startup
+sweeper, migration, Neon database, Render service, or deployment was changed.
