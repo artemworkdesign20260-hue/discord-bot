@@ -23,6 +23,7 @@ from dual_brain import review_generated_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
+from order_admission import maintenance_mode_blocks_orders
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
@@ -7407,6 +7408,23 @@ async def on_message(
     if not is_order_message(
         message.content
     ):
+        return
+
+    # Maintenance blocks only new order admission. Commands were processed
+    # above, so owner diagnostics and operator controls remain available.
+    # Invalid configuration fails closed inside the pure parser.
+    if maintenance_mode_blocks_orders(os.getenv("GROX_MAINTENANCE_MODE")):
+        try:
+            await retry_discord_request(
+                message.reply,
+                "Grox тимчасово не приймає нові замовлення через технічне "
+                "обслуговування. Спробуй пізніше."
+            )
+        except Exception as error:
+            print(
+                "[MAINTENANCE] Could not send admission notice: "
+                f"{type(error).__name__}"
+            )
         return
 
     # Suppress rapid identical prompts. If Discord rate-limits the acknowledgement,
