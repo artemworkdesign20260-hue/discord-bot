@@ -729,3 +729,69 @@ No runtime patch was made in this pass. The identity matcher itself is
 strict, but the database write-back is not yet a full identity compare-and-swap.
 Keep startup recovery read-only with respect to service creation and do not
 enable lease rollout until the DB-side race is covered.
+
+## Focused third pass: startup interruption and recovered-order verification
+
+The current runtime was re-read after the Render identity-CAS test landed.
+
+### Render recovery identity CAS: now covered
+
+The recovery UPDATE in `recover_unlinked_render_services()` now compares all
+persisted lookup identity fields (service name, repository root, branch) and
+the expected service ID, in addition to requiring `INTERRUPTED`. The
+PostgreSQL integration test now uses two independent connections: one reads
+the recovery snapshot, the second changes each identity field, and the first
+then attempts the CAS. Each stale write must affect zero rows. The runtime
+query is separately checked by the AST-level test for the matching predicates.
+This closes the previously documented payload-identity race for this specific
+write-back; it does not add lease-generation fencing or prove end-to-end
+recovery ownership.
+
+### Startup blanket interruption remains a rollout blocker
+
+`initialize_database()` still changes every `WAITING_TZ` and
+`IN_PROGRESS` row to `INTERRUPTED` without checking `lease_owner`,
+`lease_generation`, or `lease_expires_at`. If leases are introduced while
+this statement remains unchanged, startup can interrupt an order whose lease
+is still live in another process. It also runs before Discord startup and
+before any lease-aware recovery coordinator could make an ownership decision.
+
+Do not simply remove this statement as an isolated patch: existing legacy
+workers may still be active, and the runtime does not yet claim or supervise
+leases. The rollout needs a coordinated transition: stop/drain legacy workers,
+then make startup recovery conditional on lease expiry and exact generation,
+and test two instances starting concurrently while one holds a live lease.
+No migration or runtime change is authorized by this audit.
+
+### Recovered-order verification has an external-side-effect race
+
+`verify_recovered_render_orders()` takes a PostgreSQL session advisory lock
+per order, reads the current status, then performs Discord history lookup and
+may send the completion notice. Only after that external send does it update
+the row with `WHERE status = 'DEPLOYMENT_RECOVERED'`. The advisory lock
+serializes this verifier against another verifier, but it does not fence
+ordinary order workers or other code paths that can mutate the row.
+
+Consequently, a concurrent status/payload change after the status read can
+still allow a stale Discord completion notice before the final status UPDATE
+returns zero rows. The final UPDATE prevents an incorrect database completion,
+but cannot retract the already-sent message. The current verification path also
+does not compare the service ID, deployment URL, published commit SHA, or
+reserved bot ID again immediately before notification.
+
+Before enabling lease-aware runtime recovery, introduce a recovery authority
+or fenced recovery claim that binds the exact verified service/commit/bot
+identity to one recovery generation. The notifier must prove that claim is
+still current immediately before sending. Keep Discord nonce/history
+deduplication as a secondary safeguard; it is not a substitute for ownership
+fencing. Add deterministic tests for a competing order mutation between
+preflight and notification, and for ownership loss while readiness/history
+checks are in progress.
+
+### Decision
+
+The Render identity-CAS improvement is now implemented and covered by the
+two-connection PostgreSQL test plus the runtime-query AST check. The startup
+blanket interruption and recovered-order notification race remain unresolved
+rollout blockers. No runtime code, Neon schema, Render service, or production
+data was changed in this pass.
