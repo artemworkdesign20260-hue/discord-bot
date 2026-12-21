@@ -3,6 +3,12 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
+from order_snapshot_persistence import (
+    LegacySnapshotWriteResult,
+    OrderSnapshotWriteRejected,
+    require_order_snapshot_saved,
+)
+
 
 class AsyncLock:
     async def __aenter__(self):
@@ -42,7 +48,8 @@ class FakeCreationError(Exception):
 
 def load_build_function(state, *, readiness=True, publish_error=None,
                         render_error=None, persist_error_on_call=None,
-                        generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678")):
+                        generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
+                        persist_result=LegacySnapshotWriteResult.INSERTED_OR_UPDATED):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -77,6 +84,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                                 getattr(order, "project_commit_sha", None)))
         if state["save_calls"] == persist_error_on_call:
             raise RuntimeError("Neon persistence unavailable")
+        return persist_result
 
     async def generate(_task):
         state["events"].append(("generate",))
@@ -132,6 +140,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "notify_order_progress": notify,
         "retry_discord_request": retry_send,
         "save_order": save_order,
+        "require_order_snapshot_saved": require_order_snapshot_saved,
         "generate_software_project": generate,
         "request_generated_discord_token": request_token,
         "reserve_generated_discord_token": reserve,
@@ -171,6 +180,25 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         function = load_build_function(state, **kwargs)
         result = await function(self.make_order(), FakeThread())
         return result, state
+
+    async def test_rejected_required_snapshot_stops_before_github_publish(self):
+        state = {"events": [], "notifications": []}
+        build = load_build_function(
+            state,
+            persist_result=LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED,
+        )
+        with self.assertRaises(OrderSnapshotWriteRejected):
+            await build(
+                self.make_order(),
+                FakeThread(),
+                generated_discord_token="separate-discord-token",
+                generated_bot_id="123456789012345678",
+            )
+        event_names = [event[0] for event in state["events"]]
+        self.assertIn("save", event_names)
+        self.assertNotIn("publish", event_names)
+        self.assertNotIn("deploy", event_names)
+        self.assertIn("release_token", event_names)
 
     async def test_happy_path_orders_generation_publish_persist_deploy_and_readiness(self):
         result, state = await self.run_build()
