@@ -58,9 +58,9 @@ BEGIN
     IF current_job.lease_owner IS DISTINCT FROM p_worker_id
        OR current_job.lease_token_hash IS DISTINCT FROM p_lease_token_hash
        OR current_job.lease_expires_at IS NULL
-       OR current_job.lease_expires_at <= now()
+       OR current_job.lease_expires_at <= clock_timestamp()
        OR current_job.lease_deadline_at IS NULL
-       OR current_job.lease_deadline_at <= now() THEN
+       OR current_job.lease_deadline_at <= clock_timestamp() THEN
         RETURN NULL;
     END IF;
 
@@ -107,7 +107,7 @@ BEGIN
         lease_token_hash = CASE WHEN p_next_state = 'CLEANUP_PENDING' THEN NULL ELSE lease_token_hash END,
         lease_expires_at = CASE WHEN p_next_state = 'CLEANUP_PENDING' THEN NULL ELSE lease_expires_at END,
         lease_deadline_at = CASE WHEN p_next_state = 'CLEANUP_PENDING' THEN NULL ELSE lease_deadline_at END,
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE job_id = p_job_id
       AND revision = p_expected_revision;
 
