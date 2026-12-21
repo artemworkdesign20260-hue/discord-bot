@@ -346,18 +346,83 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
 CREATE OR REPLACE FUNCTION public.sandbox_broker_request_resource_termination(
     p_job_id TEXT,
     p_resource_key TEXT,
-    p_expected_revision BIGINT
+    p_expected_resource_revision BIGINT,
+    p_supervisor_id TEXT,
+    p_lease_token_hash TEXT,
+    p_expected_cleanup_revision BIGINT
 )
 RETURNS BOOLEAN
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog
 AS $request_resource_termination$
+DECLARE
+    locked_job_id TEXT;
 BEGIN
-    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
-       OR COALESCE(p_resource_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$'
-       OR p_expected_revision IS NULL
-       OR p_expected_revision < 0 THEN
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+
+GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
+) OWNER TO sandbox_broker_cleanup_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_provisioner;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
+) TO sandbox_broker_supervisor;
+
+       OR COALESCE(p_resource_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}
+
+GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) OWNER TO sandbox_broker_cleanup_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_provisioner;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) TO sandbox_broker_supervisor;
+
+       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+
+GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) OWNER TO sandbox_broker_cleanup_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_provisioner;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) TO sandbox_broker_supervisor;
+
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}
+
+GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) OWNER TO sandbox_broker_cleanup_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_provisioner;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) TO sandbox_broker_supervisor;
+
+       OR p_expected_resource_revision IS NULL
+       OR p_expected_resource_revision < 0
+       OR p_expected_cleanup_revision IS NULL
+       OR p_expected_cleanup_revision < 1 THEN
         RAISE EXCEPTION 'resource termination request arguments are invalid'
             USING ERRCODE = '22023';
     END IF;
@@ -368,17 +433,31 @@ BEGIN
         RAISE EXCEPTION 'supervisor role required' USING ERRCODE = '42501';
     END IF;
 
+    -- Lock the job first so a concurrent finalizer, retry release, or lease
+    -- reclaim cannot race the provider termination request.
+    SELECT j.job_id INTO locked_job_id
+    FROM public.sandbox_broker_jobs AS j
+    WHERE j.job_id = p_job_id
+      AND j.state = 'CLEANUP_PENDING'
+      AND j.cleanup_lease_owner = p_supervisor_id
+      AND j.cleanup_lease_token_hash = p_lease_token_hash
+      AND j.cleanup_revision = p_expected_cleanup_revision
+      AND j.cleanup_lease_expires_at > clock_timestamp()
+      AND j.cleanup_lease_deadline_at > clock_timestamp()
+    FOR UPDATE OF j;
+
+    IF NOT FOUND THEN
+        RETURN FALSE;
+    END IF;
+
     UPDATE public.sandbox_broker_resources AS r
     SET lifecycle_state = 'TERMINATION_REQUESTED',
         revision = r.revision + 1,
         updated_at = clock_timestamp()
-    FROM public.sandbox_broker_jobs AS j
     WHERE r.job_id = p_job_id
       AND r.resource_key = p_resource_key
-      AND r.revision = p_expected_revision
-      AND r.lifecycle_state IN ('ACTIVE', 'UNKNOWN')
-      AND j.job_id = r.job_id
-      AND j.state = 'CLEANUP_PENDING';
+      AND r.revision = p_expected_resource_revision
+      AND r.lifecycle_state IN ('ACTIVE', 'UNKNOWN');
 
     RETURN FOUND;
 END;
