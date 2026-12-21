@@ -943,3 +943,59 @@ service, secret, or live Discord resource was changed. Do not connect
 `OrderLeaseContext` to `main.py` on the strength of these provider contracts
 alone. The next implementation gate remains a shared fake-provider test with
 two worker lifecycles and a durable operation-intent/result state machine.
+
+
+## Runtime call-site audit — 2026-12-21
+
+A direct source review of the current `main.py` order lifecycle confirms the
+following integration gap:
+
+- `process_order(message)` creates and persists an order, changes it to
+  `IN_PROGRESS`, then calls `build_and_deploy_software_bot(order, thread)`.
+- The reviewed `process_order` path does not claim an `OrderLeaseContext`,
+  renew a lease, check ownership before provider calls, or finalize through
+  the fenced lease API.
+- Progress notifications call `notify_order_progress`, which delegates to
+  `retry_discord_request(channel.send, message)`; this send path carries no
+  durable per-operation intent/result identity.
+- Other direct `retry_discord_request(thread.send, ...)` calls also exist
+  throughout requirement discovery, order lifecycle, and delivery.
+- A cancellation handler marks a nonterminal order `INTERRUPTED` in the
+  `finally` block, but this is not a cross-process fence. A process can be
+  paused or disconnected without executing its cancellation/finally path.
+
+### Decision
+
+This is a confirmed integration blocker, not a safe one-line patch. Adding a
+lease claim only around `build_and_deploy_software_bot` would leave earlier
+order creation, requirement discovery, progress sends, and terminal writes
+outside the ownership protocol. It could also create a mixed legacy/new
+worker population in which old tasks continue to mutate the same order.
+
+No runtime change was made in this pass. The existing PostgreSQL tests prove
+that fenced database writes reject a stale owner, but they do not prove that
+the production `process_order` worker checks ownership before every external
+side effect.
+
+### Required narrow implementation sequence
+
+1. Introduce a worker lifecycle boundary that owns the order lease from
+   admission/recovery through terminal state, with explicit legacy-worker
+   drain/barrier before enabling it.
+2. Route all order snapshot writes and terminal transitions through fenced
+   persistence; treat a rejected write as ownership loss and stop the worker.
+3. Add a durable operation-intent/result record for provider side effects.
+   Record intent before the request; record confirmed provider identity after
+   success; retain an explicit unknown-outcome state after timeout or
+   cancellation.
+4. Add a common preflight guard for every external side effect, plus
+   provider-specific reconciliation and idempotency where supported.
+5. Test two worker lifecycles against fake providers: pause worker A after
+   intent, expire/take over with worker B, then resume A. Assert A cannot
+   start new effects, cannot overwrite B's result, and any already-submitted
+   effect is reconciled rather than blindly repeated.
+6. Only after these tests pass, plan a controlled rollout with a drain/barrier.
+   Do not run a mixed un-fenced/fenced production fleet.
+
+Until those gates are implemented and verified, the lease primitives remain
+useful tested building blocks, not active production worker protection.
