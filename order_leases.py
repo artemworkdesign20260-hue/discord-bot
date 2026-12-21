@@ -31,8 +31,9 @@ async def claim_order_lease(
 ) -> int | None:
     """Atomically claim an unowned/expired active order and return its fence.
 
-    A missing return value means another worker owns the live lease, or the
-    order is not in an active status. PostgreSQL time is authoritative.
+    A missing return value means another worker owns the live lease, the row
+    has malformed fencing state, or the order is not active. PostgreSQL time
+    is authoritative.
     """
     _validate_lease_arguments(order_id, owner_id, lease_seconds)
     generation = await connection.fetchval(
@@ -43,6 +44,7 @@ async def claim_order_lease(
             lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
         WHERE order_id = $1
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+          AND lease_generation >= 0
           AND (
               lease_owner IS NULL
               OR lease_expires_at <= NOW()
