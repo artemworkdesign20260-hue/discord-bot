@@ -126,6 +126,107 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.pool.close()
 
+    async def test_provisioner_registration_rejects_wrong_job_state_and_reused_idempotency(self):
+        # Two jobs reach STARTING and one remains QUEUED. The provisioner may
+        # register only the starting jobs, and a provider/account idempotency
+        # key must never be attached to two different broker jobs.
+        jobs = [
+            ("resource-guard-job-1", "resource-guard-tenant-1"),
+            ("resource-guard-job-2", "resource-guard-tenant-2"),
+            ("resource-guard-job-3", "resource-guard-tenant-3"),
+        ]
+        for index, (job_id, tenant_id) in enumerate(jobs, start=1):
+            await self.store.accept_request(validated_request(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                idempotency_key=f"resource-guard-idem-{index}",
+                request_nonce=f"resource-guard-nonce-{index}",
+            ))
+
+        for job_id, tenant_id in jobs[:2]:
+            claim = await self.store.claim_next(
+                worker_id="resource-guard-worker", lease_seconds=60,
+            )
+            self.assertIsNotNone(claim)
+            await self.store.transition_with_lease(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                worker_id="resource-guard-worker",
+                lease_token=claim["lease_token"],
+                next_state="VALIDATING",
+                expected_revision=0,
+            )
+            await self.store.transition_with_lease(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                worker_id="resource-guard-worker",
+                lease_token=claim["lease_token"],
+                next_state="STARTING",
+                expected_revision=1,
+            )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_resource_guard_provisioner'
+                    ) THEN
+                        CREATE ROLE sandbox_test_resource_guard_provisioner LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_provisioner
+                    TO sandbox_test_resource_guard_provisioner;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_resource_guard_provisioner"
+            )
+            try:
+                first = await connection.fetchval("""
+                    SELECT public.sandbox_broker_register_resource(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-guard-key-1", jobs[0][0], "provider-guard",
+                     "account-guard", "runtime-guard-1", "shared-provider-key")
+                self.assertEqual(first, "resource-guard-key-1")
+
+                with self.assertRaises(Exception) as reused_key:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_register_resource(
+                            $1, $2, $3, $4, $5, $6
+                        )
+                    """, "resource-guard-key-2", jobs[1][0], "provider-guard",
+                         "account-guard", "runtime-guard-2", "shared-provider-key")
+                self.assertEqual(
+                    getattr(reused_key.exception, "sqlstate", None), "23505"
+                )
+
+                with self.assertRaises(Exception) as queued_job:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_register_resource(
+                            $1, $2, $3, $4, $5, $6
+                        )
+                    """, "resource-guard-key-3", jobs[2][0], "provider-guard",
+                         "account-guard", "runtime-guard-3", "queued-provider-key")
+                self.assertEqual(
+                    getattr(queued_job.exception, "sqlstate", None), "22023"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            stored = await connection.fetch("""
+                SELECT job_id, resource_id, idempotency_key
+                FROM public.sandbox_broker_resources
+                ORDER BY job_id
+            """)
+            self.assertEqual(
+                [(row["job_id"], row["resource_id"], row["idempotency_key"])
+                 for row in stored],
+                [(jobs[0][0], "runtime-guard-1", "shared-provider-key")],
+            )
+
     async def test_resource_identity_and_observations_are_role_scoped_and_durable(self):
         async with self.pool.acquire() as connection:
             legacy_lookup = await connection.fetchval(
