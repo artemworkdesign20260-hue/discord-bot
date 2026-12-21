@@ -299,6 +299,20 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         "revision": 0,
                     },
                 )
+                # Authoritative termination evidence is invalid until intent
+                # has been durably recorded for this exact resource.
+                with self.assertRaises(Exception) as premature_absence:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "ABSENT", NOW, True,
+                         "request-premature", "a" * 64, "adapter-1", "policy-1")
+                self.assertEqual(
+                    getattr(premature_absence.exception, "sqlstate", None), "22023"
+                )
+
                 # A supervisor records intent with a revision-fenced CAS. Replaying
                 # the old revision cannot change the lifecycle a second time.
                 requested = await connection.fetchval("""
