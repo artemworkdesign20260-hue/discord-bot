@@ -215,5 +215,9 @@ class OrderLeaseContext:
         """Await heartbeat cleanup without releasing or changing the lease."""
         async with self._heartbeat_stop_lock:
             if self._heartbeat is not None and self._heartbeat_active:
-                await self._heartbeat.stop()
-                self._heartbeat_active = False
+                try:
+                    await self._heartbeat.stop()
+                finally:
+                    # Even if the caller is cancelled while joining shutdown,
+                    # active writes must not treat this context as supervised.
+                    self._heartbeat_active = False
