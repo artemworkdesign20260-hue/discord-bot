@@ -206,6 +206,7 @@ class PostgresBrokerProvisionerClient:
             raise BrokerProvisionerError("intent lifecycle state is invalid")
         if type(item["request_fingerprint"]) is not str or not _SHA256.fullmatch(item["request_fingerprint"].strip()):
             raise BrokerProvisionerError("intent request fingerprint is invalid")
+        item["request_fingerprint"] = item["request_fingerprint"].strip()
         for field in ("created_at", "updated_at", "next_attempt_at", "lease_expires_at", "lease_deadline_at"):
             _timestamp(item[field], field)
         _timestamp(item["last_attempt_at"], "last_attempt_at", nullable=True)
