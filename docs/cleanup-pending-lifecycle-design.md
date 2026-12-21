@@ -239,7 +239,9 @@ introduced by this design section.
    append-only finalization record, copy the candidate there atomically, and
    clear `outcome_candidate` in the same transaction. Do not silently drop
    the candidate or weaken the existing constraint.
-5. The resource must belong to that exact job. Lock rows in one global order:
+5. The resource must belong to that exact job and still be in
+   `TERMINATION_REQUESTED`; a merely registered `ACTIVE` or `UNKNOWN`
+   resource is not eligible for finalization. Lock rows in one global order:
    job first, then resource. Observation recording, termination intent, and
    resource lookup must preserve this order to avoid deadlocks.
 
