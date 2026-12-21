@@ -178,6 +178,21 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_owner"], self.owner_b)
         self.assertEqual(row["lease_generation"], 2)
 
+    async def test_malformed_owned_lease_without_expiry_fails_closed(self):
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET lease_owner = $2, lease_generation = 1, lease_expires_at = NULL
+            WHERE order_id = $1
+            """,
+            self.order_id,
+            self.owner_a,
+        )
+        result = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertIsNone(result)
+
     async def test_terminal_order_cannot_be_claimed(self):
         await self.connection.execute(
             "UPDATE public.grox_orders SET status='COMPLETED' WHERE order_id=$1",
