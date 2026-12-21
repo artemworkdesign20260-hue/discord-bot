@@ -1,0 +1,158 @@
+# Runtime integration map for fenced order leases
+
+## Audit scope and status
+
+Audited `main.py` on the `fix/fenced-order-leases-core` branch after the
+PostgreSQL lease primitives passed their dedicated CI job.
+
+This is an implementation map, not a runtime change. The lease helpers are
+still not called by `main.py`. No production behavior, Neon schema, Render
+service, or deployment is changed by this document.
+
+The current source contains 27 calls to `save_order(order)`, grouped below.
+Line numbers are an audit snapshot and will move as the file changes.
+
+## Current persistence behavior
+
+`save_order()` serializes the complete in-memory `Order` and performs an
+`INSERT ... ON CONFLICT (order_id) DO UPDATE`. Its update predicate blocks
+writes only when the persisted row is already in a terminal/recovery status.
+It does not check lease owner, lease generation, or expiry. It also does not
+inspect the command tag returned by asyncpg, so a blocked terminal-row update
+can look like a successful save to the caller.
+
+Consequences:
+- A stale process can overwrite a newer active snapshot while the row remains
+  active.
+- A lease-aware writer cannot safely be introduced by changing only the SQL
+  in `save_order()`: initial insert, active saves, terminal transitions, and
+  post-delivery metadata have different ownership semantics.
+- Every terminal transition must become an explicit compare-and-set (CAS)
+  operation matching the current owner and generation, and must clear the
+  lease atomically.
+- Post-delivery conversation runs after the order is `COMPLETED`; it must not
+  reacquire an active-order lease or rewrite terminal status.
+
+## Inventory of all 27 save call sites
+
+| Function | Current source lines | Calls | Required treatment |
+|---|---:|---:|---|
+| `discover_requirements` | 2110, 2159, 2171, 2224 | 4 | Fenced active snapshots for initial task and replies; expiry/cancel must use terminal CAS. |
+| `revise_and_test_website` | 2538 | 1 | Legacy website helper. If retained, active save must use the same lease context; do not bypass fencing. |
+| `post_delivery_conversation` | 2696 | 1 | Runs after completion; separate non-status metadata policy or remove the redundant save. Never use an active lease. |
+| `generate_test_and_fix_website` | 3307 | 1 | Legacy website helper; same fenced active-save rule if retained. |
+| `build_and_deploy_software_bot` | 6616, 6702, 6721, 6784 | 4 | Fenced active snapshots around deterministic GitHub/Render identities and provider results; recheck ownership before each external side effect. |
+| `process_order` | 6908, 6929, 6947, 6951, 7003, 7015, 7026, 7045, 7057, 7061, 7086, 7111, 7177, 7185, 7208, 7290 | 16 | Initial insert is separate; all active saves use lease fencing; ERROR/EXPIRED/CANCELLED/UNSUPPORTED/COMPLETED/INTERRUPTED transitions use terminal CAS. The finalizer must never overwrite a successor. |
+
+The initial row is inserted in `create_order()` through
+`insert_order_if_new()`, before the first `save_order()` call in
+`process_order()`. Claiming must therefore occur after successful insert
+and before thread creation or any other order processing. If claim fails,
+the worker must stop without processing.
+
+## Worker lifecycle requirements
+
+A safe integration needs one worker-incarnation UUID (not a user ID and not
+a secret) and a per-order fencing generation returned by PostgreSQL.
+
+1. Insert the new order once, then atomically claim it before any processing.
+2. Start the heartbeat before waiting for client input or performing external
+   work. The initial clarification wait can be long enough to outlive a lease.
+3. Renew well before expiry using the exact owner and generation.
+4. If renewal fails or the database cannot establish ownership, cancel the
+   order task and prohibit further writes and new external side effects.
+5. Await heartbeat cancellation on every exit path. Do not release a lease
+   from a stale `finally` block.
+6. Fence every active snapshot write with order ID, owner, generation, live
+   expiry, and active status.
+7. Make each terminal transition a single CAS write matching order ID,
+   owner, generation, and active status; update payload/status and clear
+   owner/expiry atomically.
+8. Treat zero affected rows as lost ownership or a state conflict, not as a
+   successful save.
+9. Keep post-completion follow-up separate from active-order processing.
+10. On shutdown, cancel and await workers before closing the database pool.
+
+## External side-effect boundary
+
+A PostgreSQL lease cannot atomically fence Discord, GitHub, or Render requests.
+A worker can lose its lease after checking it and before a provider accepts
+the request. Existing deterministic GitHub/Render identities and read-only
+reconciliation must remain in place. Add an ownership check immediately
+before each new external side effect, but do not describe that check as
+exactly-once delivery.
+
+## Startup and rollout hazards
+
+`initialize_database()` currently changes every `WAITING_TZ` and
+`IN_PROGRESS` row to `INTERRUPTED` during startup. This behavior must not
+simply be deleted or replaced with "claim every unowned row":
+
+- A rolling deployment could overlap an old worker that does not understand
+  leases with a new lease-aware worker.
+- Existing active rows have no reliable owner-generation history.
+- A legacy process may continue external work even after another process
+  changes the database status.
+- Expired-lease takeover is safe only after all processing workers obey the
+  lease protocol.
+
+Before enabling automatic takeover, define a coordinated rollout that drains
+old workers, classifies legacy active rows, and prevents mixed-version
+processing. The owner-run migration must be applied before runtime code
+expects the columns. The repository's initial migration grants table-level
+UPDATE to `grox_runtime`, but live Neon grants have not been inspected.
+
+## Required tests before runtime adoption
+
+### Persistence and state machine
+- Initial insert followed by exactly one successful claim.
+- Every active save path rejects wrong owner, wrong generation, expired lease,
+  and terminal status.
+- Each terminal CAS succeeds once, clears the lease, and cannot be replayed by
+  a stale owner.
+- Concurrent claim versus terminal transition never resurrects or downgrades a
+  terminal row.
+- A zero-row write is surfaced as a hard ownership conflict.
+- Post-delivery updates cannot reopen or rewrite terminal order state.
+
+### Worker lifecycle
+- Heartbeat starts before the first long wait/external operation.
+- Heartbeat renews repeatedly and is cancelled/awaited on success, error,
+  timeout, cancellation, and shutdown.
+- Renewal failure cancels the worker before another side effect or save.
+- Cancellation and stale `finally` paths cannot overwrite a successor.
+- Pool exhaustion and Neon/network errors fail closed.
+- Two independent worker processes cannot both process the same order.
+
+### Recovery and external effects
+- Crash/connection-close followed by expiry allows one successor to claim.
+- Startup recovery never interrupts a live lease.
+- Mixed-version rollout is blocked or explicitly drained.
+- Ambiguous GitHub/Render outcomes are reconciled without duplicate create
+  requests.
+- Provider operations remain described as at-least-once/best-effort unless the
+  provider itself enforces a durable idempotency key.
+
+## Recommended implementation sequence
+
+1. Add and test a small persistence API: initial insert, claim, fenced active
+   save, terminal CAS, and post-delivery metadata policy. Keep old
+   `save_order()` unchanged until callers are migrated.
+2. Add a worker lease context that owns heartbeat creation, lease-loss
+   cancellation, and awaited cleanup; test it independently.
+3. Migrate `process_order` and `discover_requirements` first, including all
+   early returns and the finalizer.
+4. Migrate the four GitHub/Render persistence points with pre-side-effect
+   ownership checks and existing reconciliation.
+5. Resolve or explicitly retire the legacy website helpers and the
+   post-delivery save path.
+6. Add lifecycle/concurrency tests, then prepare a separately reviewed
+   rollout plan for startup recovery. Do not enable automatic takeover until
+   old workers are drained and all runtime paths are fenced.
+
+## Explicit non-goals
+
+- No live Neon migration or SQL execution.
+- No Render settings, environment, secret, or deployment changes.
+- No removal of startup interruption behavior in this design-only step.
+- No claim that a passing lease SQL test proves worker-lifecycle safety.
