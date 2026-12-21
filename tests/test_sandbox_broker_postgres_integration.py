@@ -112,6 +112,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261221a_sandbox_broker_provisioner_lease.sql"
         ).read_text(encoding="utf-8")
+        provisioner_retry_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261221b_sandbox_broker_provisioner_retry.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -128,6 +133,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(resource_evidence_migration)
             await connection.execute(provisioning_intent_migration)
             await connection.execute(provisioner_lease_migration)
+            await connection.execute(provisioner_retry_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_provisioning_intents, "
                 "sandbox_broker_provider_observations, "
@@ -411,6 +417,256 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
             )
             self.assertEqual(count, 1)
+
+    async def test_provisioner_retry_is_fenced_bounded_and_durable(self):
+        await self.store.accept_request(validated_request(
+            job_id="provision-retry-job",
+            tenant_id="provision-retry-tenant",
+            idempotency_key="provision-retry-admission",
+            request_nonce="provision-retry-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="provision-retry-worker", lease_seconds=60,
+        )
+        await self.store.transition_with_lease(
+            tenant_id="provision-retry-tenant",
+            job_id="provision-retry-job",
+            worker_id="provision-retry-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="VALIDATING",
+            expected_revision=0,
+        )
+        await self.store.transition_with_lease(
+            tenant_id="provision-retry-tenant",
+            job_id="provision-retry-job",
+            worker_id="provision-retry-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="STARTING",
+            expected_revision=1,
+        )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_provision_retry'
+                    ) THEN
+                        CREATE ROLE sandbox_test_provision_retry LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_provision_retry_worker'
+                    ) THEN
+                        CREATE ROLE sandbox_test_provision_retry_worker LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_provisioner TO sandbox_test_provision_retry;
+                GRANT sandbox_broker_worker TO sandbox_test_provision_retry_worker;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_provision_retry"
+            )
+            try:
+                intent_key = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "provision-retry-intent", "provision-retry-job",
+                     "provider-retry", "account-retry", "provider-retry-key",
+                     "discord-small-v1", "policy-retry")
+                token_hash = hashlib.sha256(b"provision-retry-token").hexdigest()
+                claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "provision-retry-owner", token_hash, 60)
+                claim = json.loads(claim) if isinstance(claim, str) else claim
+                self.assertEqual(claim["revision"], 1)
+
+                scheduled = await connection.fetchval("""
+                    SELECT public.sandbox_broker_schedule_provisioning_retry(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "provision-retry-job", "provision-retry-owner",
+                     token_hash, claim["revision"], 60, "PROVIDER_RATE_LIMIT", False)
+                scheduled = json.loads(scheduled) if isinstance(scheduled, str) else scheduled
+                self.assertEqual(scheduled["intent_key"], intent_key)
+                self.assertEqual(scheduled["revision"], 2)
+                self.assertFalse(scheduled["manual_review_required"])
+                self.assertEqual(scheduled["lifecycle_state"], "INTENT_RECORDED")
+                self.assertEqual(scheduled["last_error_code"], "PROVIDER_RATE_LIMIT")
+
+                with self.assertRaises(Exception) as stale_lease:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_schedule_provisioning_retry(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "provision-retry-job", "provision-retry-owner",
+                         token_hash, claim["revision"], 60, "RETRY_STALE", False)
+                self.assertEqual(
+                    getattr(stale_lease.exception, "sqlstate", None), "22023"
+                )
+
+                with self.assertRaises(Exception) as invalid_delay:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_schedule_provisioning_retry(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "provision-retry-job", "provision-retry-owner",
+                         token_hash, scheduled["revision"], 901, "BAD_DELAY", False)
+                self.assertEqual(
+                    getattr(invalid_delay.exception, "sqlstate", None), "22023"
+                )
+
+                with self.assertRaises(Exception) as invalid_error_code:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_schedule_provisioning_retry(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "provision-retry-job", "provision-retry-owner",
+                         token_hash, scheduled["revision"], 60, "provider secret: abc", False)
+                self.assertEqual(
+                    getattr(invalid_error_code.exception, "sqlstate", None), "22023"
+                )
+
+                with self.assertRaises(Exception) as worker_denied:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_schedule_provisioning_retry(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "provision-retry-job", "provision-retry-owner",
+                         token_hash, scheduled["revision"], 60, "WORKER_FORGED", False)
+                self.assertEqual(
+                    getattr(worker_denied.exception, "sqlstate", None), "42501"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            stored = await connection.fetchrow("""
+                SELECT lifecycle_state, revision, attempt_count, next_attempt_at,
+                       manual_review_required, last_error_code, lease_owner,
+                       lease_token_hash, lease_expires_at, lease_deadline_at
+                FROM public.sandbox_broker_provisioning_intents
+                WHERE job_id = $1
+            """, "provision-retry-job")
+            self.assertEqual(stored["lifecycle_state"], "INTENT_RECORDED")
+            self.assertEqual(stored["revision"], 2)
+            self.assertEqual(stored["attempt_count"], 1)
+            self.assertGreaterEqual(
+                stored["next_attempt_at"],
+                datetime.now(timezone.utc) + timedelta(seconds=58),
+            )
+            self.assertFalse(stored["manual_review_required"])
+            self.assertEqual(stored["last_error_code"], "PROVIDER_RATE_LIMIT")
+            self.assertIsNone(stored["lease_owner"])
+            self.assertIsNone(stored["lease_token_hash"])
+            self.assertIsNone(stored["lease_expires_at"])
+            self.assertIsNone(stored["lease_deadline_at"])
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_provision_retry"
+            )
+            try:
+                not_due = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "provision-retry-owner-2",
+                     hashlib.sha256(b"provision-retry-token-2").hexdigest(), 60)
+                self.assertIsNone(not_due)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+    async def test_provisioner_retry_preserves_create_requested_and_quarantines_exhausted(self):
+        await self.store.accept_request(validated_request(
+            job_id="provision-retry-unknown-job",
+            tenant_id="provision-retry-unknown-tenant",
+            idempotency_key="provision-retry-unknown-admission",
+            request_nonce="provision-retry-unknown-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="provision-retry-unknown-worker", lease_seconds=60,
+        )
+        await self.store.transition_with_lease(
+            tenant_id="provision-retry-unknown-tenant",
+            job_id="provision-retry-unknown-job",
+            worker_id="provision-retry-unknown-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="VALIDATING",
+            expected_revision=0,
+        )
+        await self.store.transition_with_lease(
+            tenant_id="provision-retry-unknown-tenant",
+            job_id="provision-retry-unknown-job",
+            worker_id="provision-retry-unknown-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="STARTING",
+            expected_revision=1,
+        )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_provision_retry_unknown'
+                    ) THEN
+                        CREATE ROLE sandbox_test_provision_retry_unknown LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_provisioner
+                    TO sandbox_test_provision_retry_unknown;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_provision_retry_unknown"
+            )
+            try:
+                await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "provision-retry-unknown-intent", "provision-retry-unknown-job",
+                     "provider-retry", "account-retry", "provider-retry-unknown-key",
+                     "discord-small-v1", "policy-retry")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_provisioning_intents
+                    SET attempt_limit = 1
+                    WHERE job_id = $1
+                """, "provision-retry-unknown-job")
+                token_hash = hashlib.sha256(b"provision-retry-unknown-token").hexdigest()
+                claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "provision-retry-unknown-owner", token_hash, 60)
+                claim = json.loads(claim) if isinstance(claim, str) else claim
+                next_revision = await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
+                """, "provision-retry-unknown-job", "provision-retry-unknown-intent",
+                     "provision-retry-unknown-owner", token_hash, claim["revision"])
+                scheduled = await connection.fetchval("""
+                    SELECT public.sandbox_broker_schedule_provisioning_retry(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "provision-retry-unknown-job", "provision-retry-unknown-owner",
+                     token_hash, next_revision, 60, "PROVIDER_OUTCOME_UNKNOWN", False)
+                scheduled = json.loads(scheduled) if isinstance(scheduled, str) else scheduled
+                self.assertEqual(scheduled["lifecycle_state"], "CREATE_REQUESTED")
+                self.assertTrue(scheduled["manual_review_required"])
+                self.assertEqual(scheduled["last_error_code"], "PROVIDER_OUTCOME_UNKNOWN")
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            stored = await connection.fetchrow("""
+                SELECT lifecycle_state, manual_review_required, last_error_code,
+                       lease_owner, lease_token_hash
+                FROM public.sandbox_broker_provisioning_intents
+                WHERE job_id = $1
+            """, "provision-retry-unknown-job")
+            self.assertEqual(stored["lifecycle_state"], "CREATE_REQUESTED")
+            self.assertTrue(stored["manual_review_required"])
+            self.assertEqual(stored["last_error_code"], "PROVIDER_OUTCOME_UNKNOWN")
+            self.assertIsNone(stored["lease_owner"])
+            self.assertIsNone(stored["lease_token_hash"])
 
     async def test_provisioner_registration_rejects_wrong_job_state_and_reused_idempotency(self):
         # Two jobs reach STARTING and one remains QUEUED. Resource registration
