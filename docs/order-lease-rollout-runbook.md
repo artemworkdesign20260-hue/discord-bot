@@ -35,10 +35,16 @@ reopen admission.
 
 The existing shutdown helper cancels and awaits tasks in `order_tasks`, and
 the application shutdown path invokes it before closing the database pool.
-That is a useful base, but lease integration must additionally prove that
-every heartbeat is stopped and awaited before pool closure. Do not assume the
-current task-set behavior proves this until worker-context integration tests
-exercise success, exception, cancellation, and shutdown.
+A focused handler-extraction regression test now verifies that all tracked
+tasks receive cancellation and are awaited, including a task that temporarily
+suppresses cancellation before exiting. This confirms the helper does not
+close the pool while a tracked task is still unwinding. It also exposes the
+availability tradeoff: there is no shutdown deadline, so a task that never
+finishes cancellation can hold shutdown indefinitely until the platform kills
+the process. Do not add a timeout that closes the pool underneath live tasks.
+Lease integration must additionally prove that every heartbeat is stopped and
+awaited before pool closure, and exercise worker success, exception,
+cancellation, and shutdown.
 
 ## Phase 0 — prerequisites (must be implemented and tested first)
 
