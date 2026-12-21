@@ -277,6 +277,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(len(calls), 1)
         self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
         self.assertEqual(notifications, [])
 
 
