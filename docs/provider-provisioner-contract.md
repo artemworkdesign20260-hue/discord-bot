@@ -269,6 +269,30 @@ live Neon or connected to Render. A provisioner lease/heartbeat, provider
 adapter, crash-reconciliation loop, runtime isolation, and generated-bot
 execution tests remain unimplemented gates.
 
+## Provisioner lease foundation implemented on a feature branch
+
+Migration `20261221a_sandbox_broker_provisioner_lease.sql` adds a durable
+Provisioner lease to each provisioning intent:
+
+- atomic claim with `FOR UPDATE SKIP LOCKED`, a one-time token hash, bounded
+  lease duration, fixed per-attempt deadline, attempt counter, and revision;
+- reclaim of expired `INTENT_RECORDED` and `CREATE_REQUESTED` intents;
+  reclaiming `CREATE_REQUESTED` means reconcile the same provider idempotency
+  key first, never blindly issue a second create;
+- heartbeat requires the exact job, Provisioner identity, token hash, current
+  revision, live lease, and live fixed deadline; it cannot extend past that
+  deadline;
+- transition to `CREATE_REQUESTED` and resource registration require the live
+  lease and expected revision; the legacy unfenced procedure signatures are
+  revoked from the Provisioner service role;
+- successful resource registration atomically advances to
+  `RESOURCE_IDENTIFIED` and clears the lease.
+
+The migration is isolated on a feature branch and has not been applied to live
+Neon. The lease fences database writes; it does not make provider side effects
+exactly-once. A trusted provider adapter and idempotency-key reconciliation
+remain mandatory before any external create call.
+
 ## Required provider-specific acceptance tests
 
 Before enabling a provider, test at least:
