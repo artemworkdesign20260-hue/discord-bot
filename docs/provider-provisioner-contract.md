@@ -201,6 +201,42 @@ external side effects.
 - Every external call has a bounded timeout. Timeout means unknown outcome,
   never automatic success or confirmed failure.
 
+## Generated-bot test harness is a separate missing integration
+
+The repository has a strict JSON acceptance-test DSL and a deterministic
+runner, but these components do not execute generated project code:
+
+- `sandbox_test_dsl.py` accepts only a small allowlist of fake Discord
+  fixtures, command invocation, and assertions. It validates declarative JSON;
+  it does not execute Python or load a generated bot.
+- `sandbox_test_runner.py` calls a trusted `FakeDiscordAdapter`. Its module
+  documentation explicitly says it never imports or evaluates generated
+  project code and is not a VM launcher or security boundary.
+- `project_generation.py` currently asks the planning model for structured
+  natural-language `acceptance_test_cases` (setup/action/expected effect,
+  response, and negative case). It does not import the DSL, generate a DSL
+  document, or call `run_test_dsl`.
+- The generated project artifact list does not include an executable
+  acceptance-test bundle, and the generation/deploy path does not invoke this
+  runner.
+
+Therefore a green unit/integration test for the DSL proves the validator and
+fake-adapter interpreter behave as specified. It does **not** prove that a
+generated `main.py` starts, handles Discord interactions, or performs the
+requested side effects.
+
+A complete end-to-end pipeline needs a separate isolated guest harness that
+loads the generated bot inside the disposable runtime, supplies fake Discord
+objects from inside that same boundary, captures structured effects and
+responses, and returns a bounded report. The generated code must never run in
+the Grox API, worker, supervisor, or provisioner process. The guest harness
+must not receive production Discord tokens or other secrets.
+
+This integration is a separate gate from provider provisioning: both the
+resource lifecycle and the guest execution/test harness must be implemented
+and independently verified before Grox can claim generated-bot runtime tests
+have passed.
+
 ## Required provider-specific acceptance tests
 
 Before enabling a provider, test at least:
