@@ -166,7 +166,6 @@ class PostgresBrokerProvisionerClientTests(unittest.IsolatedAsyncioTestCase):
             intent_record("b" * 64),
             intent_record(self.token_hash, lease_owner="other"),
             intent_record(self.token_hash, revision=2),
-            intent_record(self.token_hash, cancel_requested=True),
             intent_record(self.token_hash, job_state="RUNNING"),
             intent_record(self.token_hash, lifecycle_state=[]),
             intent_record(self.token_hash, lease_deadline_at="2026-12-21T12:00:30+00:00"),
@@ -180,6 +179,14 @@ class PostgresBrokerProvisionerClientTests(unittest.IsolatedAsyncioTestCase):
                 await client.get_owned_intent(
                     job_id="job-1", lease_token=self.token, expected_revision=1
                 )
+
+    async def test_get_owned_intent_returns_live_cancellation_snapshot(self):
+        client, _ = self.client(intent_record(self.token_hash, cancel_requested=True))
+        result = await client.get_owned_intent(
+            job_id="job-1", lease_token=self.token, expected_revision=1
+        )
+        self.assertIs(result["cancel_requested"], True)
+        self.assertEqual(result["job_state"], "STARTING")
 
     async def test_heartbeat_calls_fenced_procedure(self):
         client, connection = self.client(True)
