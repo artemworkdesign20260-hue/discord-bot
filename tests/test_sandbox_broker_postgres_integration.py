@@ -403,6 +403,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     def acquire(self):
                         return FixedAcquire()
 
+                # Defer the earlier CREATE_REQUESTED intent so the client
+                # deterministically claims the second, fresh intent below.
+                await connection.fetchval("""
+                    SELECT public.sandbox_broker_schedule_provisioning_retry(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, jobs[0][0], "provisioner-test-2", lease_hash_2,
+                     3, 900, "TEST_DEFERRED", False)
+
                 client = PostgresBrokerProvisionerClient(
                     FixedPool(), provisioner_id="provisioner-client"
                 )
