@@ -94,9 +94,10 @@ def _decode_claim(raw: Any) -> dict[str, Any] | None:
         ("policy_version", _SAFE_VERSION),
     ):
         _safe(item[field], pattern, field)
-    if not _SHA256.fullmatch(item["request_fingerprint"]) if type(item["request_fingerprint"]) is str else True:
+    if type(item["request_fingerprint"]) is not str or not _SHA256.fullmatch(item["request_fingerprint"].strip()):
         raise BrokerProvisionerError("claim request fingerprint is invalid")
-    if item["lifecycle_state"] not in {"INTENT_RECORDED", "CREATE_REQUESTED"}:
+    item["request_fingerprint"] = item["request_fingerprint"].strip()
+    if type(item["lifecycle_state"]) is not str or item["lifecycle_state"] not in {"INTENT_RECORDED", "CREATE_REQUESTED"}:
         raise BrokerProvisionerError("claim lifecycle state is invalid")
     if type(item["reconciliation_required"]) is not bool:
         raise BrokerProvisionerError("claim reconciliation flag is invalid")
@@ -201,12 +202,12 @@ class PostgresBrokerProvisionerClient:
             raise BrokerProvisionerError("intent job state is invalid")
         if type(item["manual_review_required"]) is not bool:
             raise BrokerProvisionerError("intent manual-review flag is invalid")
-        if item["lifecycle_state"] not in {"INTENT_RECORDED", "CREATE_REQUESTED"}:
+        if type(item["lifecycle_state"]) is not str or item["lifecycle_state"] not in {"INTENT_RECORDED", "CREATE_REQUESTED"}:
             raise BrokerProvisionerError("intent lifecycle state is invalid")
         if type(item["request_fingerprint"]) is not str or not _SHA256.fullmatch(item["request_fingerprint"].strip()):
             raise BrokerProvisionerError("intent request fingerprint is invalid")
         for field in ("created_at", "updated_at", "next_attempt_at", "lease_expires_at", "lease_deadline_at"):
-            _timestamp(item[field], field, nullable=field in {"lease_expires_at", "lease_deadline_at"})
+            _timestamp(item[field], field)
         _timestamp(item["last_attempt_at"], "last_attempt_at", nullable=True)
         if type(item["attempt_count"]) is not int or item["attempt_count"] < 1:
             raise BrokerProvisionerError("intent attempt count is invalid")
@@ -301,7 +302,9 @@ class PostgresBrokerProvisionerClient:
             raise BrokerProvisionerError("retry response identity or revision is invalid")
         if type(result["manual_review_required"]) is not bool:
             raise BrokerProvisionerError("retry manual-review flag is invalid")
-        if result["lifecycle_state"] not in {"INTENT_RECORDED", "CREATE_REQUESTED"}:
+        if result["intent_key"] == "" or type(result["intent_key"]) is not str or not _SAFE_KEY.fullmatch(result["intent_key"]):
+            raise BrokerProvisionerError("retry intent key is invalid")
+        if type(result["lifecycle_state"]) is not str or result["lifecycle_state"] not in {"INTENT_RECORDED", "CREATE_REQUESTED"}:
             raise BrokerProvisionerError("retry lifecycle state is invalid")
         if result["last_error_code"] != error_code:
             raise BrokerProvisionerError("retry error code does not match the request")
