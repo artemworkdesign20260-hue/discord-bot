@@ -1,6 +1,6 @@
 # Lease runtime integration audit — verified blockers
 
-Status: audit/design only. Rechecked on the lease branch on 2026-12-21 after the maintenance-admission gate, PostgreSQL disconnect/idempotency tests, and paused-worker takeover test were added.
+Status: audit/design only. Rechecked on the lease branch on 2026-12-21 after the maintenance-admission gate, PostgreSQL disconnect/idempotency tests, paused-worker takeover test, and cancellation-suppression test were added.
 
 This document records why the PostgreSQL lease primitives must not yet be
 connected to `main.py`. It does not authorize a Neon migration, Render
@@ -14,6 +14,11 @@ change, production rollout, or PR merge.
 - The PostgreSQL job log for head `a302d6b` explicitly reports **13 tests run, OK**. It uses
   the disposable GitHub Actions PostgreSQL service configured by
   `.github/workflows/postgres-order-leases.yml`, not Neon.
+
+The heartbeat/context unit suite also verifies that a worker which catches
+`CancelledError` and keeps running still cannot write through a context whose
+heartbeat has lost ownership. This demonstrates a database-write fence, not a
+hard barrier against an already-running external provider request.
 
 The tests cover lease claim contention, live-owner blocking, expiry takeover,
 stale owner renewal/save/finalization fencing, expired-owner release fencing,
