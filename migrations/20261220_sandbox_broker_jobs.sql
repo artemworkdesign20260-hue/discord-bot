@@ -250,6 +250,12 @@ CREATE OR REPLACE FUNCTION sandbox_broker_guard_cleanup_finalization()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $guard$
+DECLARE
+    is_cleanup_supervisor BOOLEAN :=
+        current_user = 'sandbox_broker_supervisor'
+        OR pg_catalog.pg_has_role(
+            session_user, 'sandbox_broker_supervisor', 'member'
+        );
 BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.state <> 'QUEUED' THEN
@@ -258,7 +264,7 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    IF current_user <> 'sandbox_broker_supervisor' AND (
+    IF NOT is_cleanup_supervisor AND (
         NEW.job_id IS DISTINCT FROM OLD.job_id
         OR NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
         OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
@@ -272,12 +278,12 @@ BEGIN
 
     IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
        AND NEW.state IS DISTINCT FROM OLD.state
-       AND current_user <> 'sandbox_broker_supervisor' THEN
+       AND NOT is_cleanup_supervisor THEN
         RAISE EXCEPTION 'terminal broker states are immutable';
     END IF;
 
     IF OLD.state = 'CLEANUP_PENDING'
-       AND current_user <> 'sandbox_broker_supervisor' THEN
+       AND NOT is_cleanup_supervisor THEN
         IF NEW.state <> OLD.state
            OR NEW.outcome_candidate IS DISTINCT FROM OLD.outcome_candidate THEN
             RAISE EXCEPTION 'only cleanup supervisor may finalize or alter pending cleanup';
@@ -285,7 +291,7 @@ BEGIN
     END IF;
 
     IF NEW.state IS DISTINCT FROM OLD.state
-       AND current_user <> 'sandbox_broker_supervisor' THEN
+       AND NOT is_cleanup_supervisor THEN
         IF NOT (
             (OLD.state = 'QUEUED' AND NEW.state IN ('VALIDATING', 'CLEANUP_PENDING', 'CANCELLED'))
             OR (OLD.state = 'VALIDATING' AND NEW.state IN ('STARTING', 'CLEANUP_PENDING'))
