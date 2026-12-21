@@ -617,14 +617,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                      "provider-test", "account-test-1", "idempotency-resource-1",
                      "discord-small-v1", "policy-resource-evidence")
                 lease_hash = hashlib.sha256(b"resource-evidence-lease").hexdigest()
-                claim = await connection.fetchval("""
+                provisioner_claim = await connection.fetchval("""
                     SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
                 """, "resource-evidence-provisioner", lease_hash, 60)
-                claim = json.loads(claim) if isinstance(claim, str) else claim
+                provisioner_claim = json.loads(provisioner_claim) if isinstance(provisioner_claim, str) else provisioner_claim
                 await connection.fetchval("""
                     SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
                 """, "resource-evidence-job", intent_key, "resource-evidence-provisioner",
-                     lease_hash, claim["revision"])
+                     lease_hash, provisioner_claim["revision"])
 
                 resource_key = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
@@ -632,7 +632,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "idempotency-resource-1",
-                     "resource-evidence-provisioner", lease_hash, claim["revision"] + 1)
+                     "resource-evidence-provisioner", lease_hash, provisioner_claim["revision"] + 1)
                 self.assertEqual(resource_key, "resource-key-1")
                 intent_state = await connection.fetchval("""
                     SELECT public.sandbox_broker_get_provisioning_intent($1)
@@ -653,7 +653,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         )
                     """, "resource-key-1", "resource-evidence-job", "provider-test",
                          "account-test-1", "runtime-123", "idempotency-resource-1",
-                         "resource-evidence-provisioner", lease_hash, claim["revision"] + 1)
+                         "resource-evidence-provisioner", lease_hash, provisioner_claim["revision"] + 1)
                 self.assertEqual(
                     getattr(stale_replay.exception, "sqlstate", None), "22023"
                 )
@@ -665,7 +665,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         )
                     """, "resource-key-1", "resource-evidence-job", "provider-test",
                          "account-test-2", "runtime-123", "idempotency-resource-1",
-                         "resource-evidence-provisioner", lease_hash, claim["revision"] + 1)
+                         "resource-evidence-provisioner", lease_hash, provisioner_claim["revision"] + 1)
                 self.assertEqual(
                     getattr(changed_replay.exception, "sqlstate", None), "22023"
                 )
