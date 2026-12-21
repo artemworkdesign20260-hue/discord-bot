@@ -14,19 +14,21 @@ worker can both process the same order.
 
 ## Admission-gate placement in the current Discord handler
 
-The current `on_message()` handler calls `bot.process_commands(message)`
-before it checks the configured client channel and `is_order_message()`.
-The future maintenance gate should therefore be placed **after** the
-`is_order_message()` check and **before** duplicate suppression,
-`reserve_order_slot()`, or `asyncio.create_task(process_order(...))`.
+The branch implements the maintenance gate in `on_message()`. The handler
+calls `bot.process_commands(message)` before checking the configured client
+channel and `is_order_message()`; the gate then runs after order detection and
+before duplicate suppression, `reserve_order_slot()`, or
+`asyncio.create_task(process_order(...))`.
 
-This preserves operator/application commands while preventing new order work
-from entering the queue. The gate must return before reserving an active-client
-slot or adding a recent-prompt entry. If maintenance is active, it should send
-one clear maintenance response and not create a database order row. A helper
-should be unit-tested independently for enabled/disabled states and malformed
-configuration; an invalid or unreadable maintenance setting must fail closed
-(block new orders), not silently reopen admission.
+This preserves owner operator/application commands while preventing new order
+work from entering the queue. The gate returns before reserving an active-client
+slot or adding a recent-prompt entry. If maintenance is active, it attempts to
+send one clear maintenance response and does not create a database order row.
+The pure parser has focused unit tests for enabled/disabled states and malformed
+configuration. **The handler placement and command-preservation behavior do
+not yet have an end-to-end lifecycle test**; add that test before rollout.
+An invalid or unreadable maintenance setting must fail closed (block new
+orders), not silently reopen admission.
 
 The existing shutdown helper cancels and awaits tasks in `order_tasks`, and
 the application shutdown path invokes it before closing the database pool.
