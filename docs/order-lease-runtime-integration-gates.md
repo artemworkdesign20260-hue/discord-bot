@@ -430,3 +430,28 @@ started. The method now clears that flag in a `finally` block, and a regression
 test asserts that active snapshot writes are rejected after caller cancellation.
 This is a local fail-closed state correction; it does not change lease SQL or
 runtime wiring.
+
+## Revalidation at PR head 452a190 (2026-12-21)
+
+The draft PR was rechecked after the documentation call-site count correction.
+At that exact head, all six GitHub Actions runs completed successfully:
+- Push: Python syntax/dependency checks (3.12 and 3.14), generated-project
+  validation (3.12 and 3.14), and PostgreSQL order-lease integration.
+- Pull request: the same three workflows, with both Python versions completing
+  successfully in the generated-project and syntax jobs.
+
+A fresh static scan of `main.py` at this head confirms:
+- 27 legacy `await save_order(order)` call sites remain.
+- Three direct SQL updates target `grox_orders`, at lines 510, 687, 941:
+  startup active-to-INTERRUPTED, INTERRUPTED-to-DEPLOYMENT_RECOVERED, and
+  DEPLOYMENT_RECOVERED-to-COMPLETED.
+- The startup blanket interruption predicate still matches every
+  `WAITING_TZ` and `IN_PROGRESS` row without lease ownership checks.
+- No `OrderLeaseContext`, `claim_order_lease`, or
+  `OrderLeaseHeartbeat` reference is wired into `main.py`.
+
+This revalidation does not close any runtime integration gate. The successful
+CI validates the isolated primitives, regression tests, and generated-project
+checks; it does not validate a lease-aware live order lifecycle. No runtime
+code, database schema, Render service, secret, deployment, or production
+resource was changed by this revalidation.
