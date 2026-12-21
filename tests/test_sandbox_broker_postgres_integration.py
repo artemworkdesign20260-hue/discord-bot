@@ -3009,6 +3009,70 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(stored["lease_expires_at"])
             self.assertIsNone(stored["lease_deadline_at"])
 
+    async def test_worker_transition_uses_wall_clock_after_transaction_wait(self):
+        await self.store.accept_request(validated_request(
+            job_id="transition-wall-clock-job",
+            tenant_id="transition-wall-clock-tenant",
+            idempotency_key="transition-wall-clock-idem",
+            request_nonce="transition-wall-clock-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_worker_wall_clock'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_wall_clock LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_wall_clock;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_wall_clock"
+            )
+            try:
+                claimed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-wall-clock-1", "b" * 64,
+                )
+                if isinstance(claimed, str):
+                    claimed = json.loads(claimed)
+                self.assertEqual(claimed["attempt_count"], 1)
+
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_jobs
+                    SET lease_expires_at = clock_timestamp() + interval '1 second'
+                    WHERE job_id = 'transition-wall-clock-job'
+                """)
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_worker_wall_clock"
+                )
+                async with connection.transaction():
+                    await connection.fetchval("SELECT pg_sleep(1.1)")
+                    transition = await connection.fetchval(
+                        "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                        "transition-wall-clock-job",
+                        "worker-wall-clock-1",
+                        "b" * 64,
+                        0,
+                        "VALIDATING",
+                        None,
+                    )
+                self.assertIsNone(transition)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            stored = await connection.fetchrow("""
+                SELECT state, revision
+                FROM public.sandbox_broker_jobs
+                WHERE job_id = 'transition-wall-clock-job'
+            """)
+            self.assertEqual((stored["state"], stored["revision"]), ("QUEUED", 0))
+
     async def test_worker_heartbeat_requires_live_matching_lease(self):
         await self.store.accept_request(validated_request(
             job_id="heartbeat-api-job", tenant_id="heartbeat-api-tenant",
