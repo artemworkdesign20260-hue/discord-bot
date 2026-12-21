@@ -554,11 +554,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                      "account-test-1", "runtime-123", "idempotency-resource-1")
                 self.assertEqual(resource_key, "resource-key-1")
                 intent_state = await connection.fetchval("""
-                    SELECT lifecycle_state
-                    FROM public.sandbox_broker_provisioning_intents
-                    WHERE job_id = $1
+                    SELECT public.sandbox_broker_get_provisioning_intent($1)
                 """, "resource-evidence-job")
-                self.assertEqual(intent_state, "RESOURCE_IDENTIFIED")
+                intent_state = (
+                    json.loads(intent_state)
+                    if isinstance(intent_state, str) else intent_state
+                )
+                self.assertEqual(
+                    intent_state["lifecycle_state"], "RESOURCE_IDENTIFIED"
+                )
+                self.assertEqual(intent_state["revision"], 2)
 
                 replay = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
