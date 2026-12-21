@@ -47,9 +47,10 @@ implemented by the database migrations.
 
 ## Provisioning-intent schema and invariants
 
-A future migration should add a separate table, rather than inserting
-placeholder values into `sandbox_broker_resources`. At minimum, the record
-needs these fields:
+Migration `20261220h_sandbox_broker_provisioning_intent.sql` adds the
+separate `sandbox_broker_provisioning_intents` table rather than inserting
+placeholder values into `sandbox_broker_resources`. Its immutable identity and
+lifecycle fields include:
 
 | Field | Required invariant |
 |---|---|
