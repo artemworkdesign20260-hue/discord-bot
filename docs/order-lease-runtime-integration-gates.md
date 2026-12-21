@@ -61,11 +61,22 @@ persists the exact commit SHA, then persists the deterministic Render service
 name before submitting Render create. Therefore, the no-Render-name predicate
 also covers the earlier GitHub publication window.
 
-**Gate:** reservation cleanup must require conclusive worker fencing and
-provider-specific proof that no Render create could have been accepted.
-Ambiguous Render submission must retain the reservation. Add a two-connection
-test that pauses a worker after token reservation and before service-name
-persistence while another process attempts cleanup.
+**Safety change on 2026-12-21:** the automatic orphan cleanup helper now
+fails closed without issuing DELETE. Startup still attempts the helper, but
+catches the explicit refusal and logs that reservations are retained. The
+previous predicate (terminal-ish status plus missing Render identity) was not
+sufficient to prove the old worker had stopped; it could delete a reservation
+while that worker was still publishing to GitHub. This intentionally trades
+temporary token-reservation leakage for preventing duplicate use of a live bot
+identity. The per-order release path for failures before Render create remains
+separate and is not changed by this patch.
+
+**Gate:** do not re-enable bulk cleanup until it requires conclusive worker
+fencing and provider-specific proof that no Render create could have been
+accepted. Ambiguous Render submission must retain the reservation. Add a
+two-connection test that pauses a worker after token reservation and before
+service-name persistence while another process attempts cleanup, and verify
+the reservation remains until the worker is fenced.
 
 ### 3. The worker lifecycle still uses unfenced writes
 
