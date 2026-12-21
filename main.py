@@ -870,28 +870,28 @@ async def verify_recovered_render_orders():
                         continue
 
                     # A process-local asyncio lock is insufficient when two
-                    # Grox instances share PostgreSQL. Hold a transaction-scoped
-                    # advisory lock across the final status check, Discord notice,
-                    # and conditional terminal update.
+                    # Grox instances share PostgreSQL. A session advisory lock
+                    # serializes finalization without holding a DB transaction open
+                    # during the external Discord request.
                     async with db_pool.acquire() as connection:
-                        async with connection.transaction():
-                            claimed = await connection.fetchval(
-                                """
-                                SELECT pg_try_advisory_xact_lock(
-                                    hashtextextended(
-                                        'grox-recovered-order:' || $1::text, 0
-                                    )
+                        claimed = await connection.fetchval(
+                            """
+                            SELECT pg_try_advisory_lock(
+                                hashtextextended(
+                                    'grox-recovered-order:' || $1::text, 0
                                 )
-                                """,
-                                order_id,
                             )
-                            if not claimed:
-                                print(
-                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
-                                    "is being finalized by another Grox instance."
-                                )
-                                continue
+                            """,
+                            order_id,
+                        )
+                        if not claimed:
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                "is being finalized by another Grox instance."
+                            )
+                            continue
 
+                        try:
                             current_status = await connection.fetchval(
                                 "SELECT status FROM grox_orders WHERE order_id = $1",
                                 order_id,
@@ -903,8 +903,8 @@ async def verify_recovered_render_orders():
                                 )
                                 continue
 
-                            # A Discord failure rolls back the transaction and
-                            # releases the advisory lock, leaving the order retryable.
+                            # A Discord failure leaves the order retryable.
+                            # The stable order ID is a nonce for rapid retry deduplication.
                             await retry_discord_request(
                                 thread.send,
                                 completed_message(order),
@@ -935,6 +935,17 @@ async def verify_recovered_render_orders():
                                     f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
                                     "during finalization; completion update skipped."
                                 )
+                        finally:
+                            await connection.execute(
+                                """
+                                SELECT pg_advisory_unlock(
+                                    hashtextextended(
+                                        'grox-recovered-order:' || $1::text, 0
+                                    )
+                                )
+                                """,
+                                order_id,
+                            )
 
                 except asyncio.CancelledError:
                     raise
