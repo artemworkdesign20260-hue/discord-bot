@@ -49,6 +49,9 @@ GRANT SELECT, INSERT ON public.sandbox_broker_provisioning_intents
 GRANT UPDATE (intent_key)
     ON public.sandbox_broker_provisioning_intents
     TO sandbox_broker_resource_owner;
+GRANT UPDATE (lifecycle_state, revision, updated_at)
+    ON public.sandbox_broker_provisioning_intents
+    TO sandbox_broker_resource_owner;
 GRANT USAGE ON SCHEMA public TO sandbox_broker_provisioner;
 
 -- This function durably records the exact provider/account/idempotency tuple
