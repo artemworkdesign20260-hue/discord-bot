@@ -179,6 +179,35 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_owner"], self.owner_b)
         self.assertEqual(row["lease_generation"], 2)
 
+    async def test_expired_owner_cannot_release_before_successor_claim(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        self.assertEqual(generation, 1)
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE order_id=$1",
+            self.order_id,
+        )
+
+        released = await release_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertFalse(released)
+        row = await self.connection.fetchrow(
+            "SELECT lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(row["lease_owner"], self.owner_a)
+        self.assertEqual(row["lease_generation"], generation)
+
+        successor_generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(successor_generation, 2)
+
     async def test_malformed_owned_lease_without_expiry_fails_closed(self):
         await self.connection.execute(
             """
