@@ -418,3 +418,15 @@ cancellation-resistant coroutine can otherwise remain detached; do not treat
 this patch as proof of a universal task-lifetime bound or as authorization for
 runtime integration. CI for the updated code must pass before this change is
 considered verified.
+
+
+### Follow-up correction — cancelled stop cannot leave writes enabled
+
+A second race was found while reviewing the shutdown patch: if the caller of
+`OrderLeaseContext.stop_heartbeat()` is itself cancelled while awaiting the
+heartbeat, the previous assignment after the await would not run. The context
+could retain its local `_heartbeat_active=True` flag even though shutdown had
+started. The method now clears that flag in a `finally` block, and a regression
+test asserts that active snapshot writes are rejected after caller cancellation.
+This is a local fail-closed state correction; it does not change lease SQL or
+runtime wiring.
