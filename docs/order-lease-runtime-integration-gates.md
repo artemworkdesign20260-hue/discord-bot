@@ -352,3 +352,44 @@ both active save and terminal finalization; it also checks the order snapshot
 itself remains unchanged. This is a takeover-delay/availability risk, not a
 permission-restoration path. A separate bounded-lifetime/DB-side cancellation
 policy is still required before runtime integration.
+
+
+## Follow-up audit — active write inventory and explicit-stop boundary (2026-12-21)
+
+A fresh static scan of the current branch's `main.py` found 24 call sites of
+legacy `save_order(order)` (including the initial insert, intermediate
+checkpoints, terminal writes, and the `process_order()` cancellation/finally
+path). The implementation remains a whole-snapshot UPSERT without
+`lease_owner`, `lease_generation`, or `lease_expires_at` predicates and does
+not inspect the affected-row count. This confirms that the lease primitives
+must not be connected by changing only the worker's entry point: every one of
+these persistence paths must be migrated or explicitly proven to be outside
+lease ownership before runtime adoption.
+
+The same scan reconfirmed that `initialize_database()` still blanket-updates
+all `WAITING_TZ` and `IN_PROGRESS` rows to `INTERRUPTED` before Discord
+Gateway startup. This behavior is unchanged and remains a hard rollout block.
+
+### Additional heartbeat stop/finalization availability gap
+
+`OrderLeaseHeartbeat.stop()` cancels the supervisor and awaits it. If the
+supervisor is currently awaiting a renewal coroutine that suppresses
+cancellation, the supervisor's `finally` block awaits that renewal with
+`gather()` without a deadline. The timeout path in `_run()` detaches a
+cancellation-resistant renewal, but the explicit-stop path does not use that
+bounded path. Consequently, `OrderLeaseContext.finalize()` can wait
+indefinitely in `stop_heartbeat()` before issuing its terminal compare-and-set;
+a shutdown path can likewise remain blocked while awaiting heartbeat cleanup.
+
+Existing tests verify that explicit stop cancels and awaits an ordinary
+in-flight renewal, and that cancellation of the caller propagates. They do not
+prove bounded completion when the renewal suppresses cancellation indefinitely.
+This is an availability/lifecycle gap in the isolated primitive, not evidence
+that a stale owner can write through the SQL fence. Do not paper over it by
+closing the pool underneath a possibly live renewal. Before runtime integration,
+add a bounded-stop policy and tests for cancellation-resistant renewal during
+explicit finalization and process shutdown, while preserving the database
+late-commit fencing behavior documented above.
+
+No runtime code, Neon schema, Render service, secret, or deployment was changed
+by this follow-up audit.
