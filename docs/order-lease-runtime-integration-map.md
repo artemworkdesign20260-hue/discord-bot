@@ -231,3 +231,20 @@ The heartbeat unit suite now covers 11 cases, including worker completion,
 strict boolean renewal results, and shutdown while a renewal callback is
 in-flight. All 11 passed in the local focused test run. Repository CI for the
 latest commit has not yet been observed.
+
+
+## Bounded heartbeat renewal
+
+A renewal callback is now bounded by `renew_timeout_seconds` (default 10s).
+If the database call stalls past that deadline, the supervisor records the
+`TimeoutError`, marks ownership uncertain, and cancels the worker. This
+prevents a hung connection/query from silently allowing the lease to expire
+while the worker continues. The timeout must remain comfortably below the
+lease TTL; the caller must configure both values coherently. The prototype
+still does not enforce that relationship because it does not own the lease
+configuration and is not wired into runtime.
+
+Input validation also rejects non-finite, non-positive, and excessively large
+interval values cleanly. Added focused tests cover a stalled renewal, timeout
+validation, and huge integer intervals. These changes remain a prototype and
+must pass the latest full repository CI before runtime integration.
