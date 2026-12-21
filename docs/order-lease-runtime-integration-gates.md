@@ -708,3 +708,95 @@ CI evidence for head `05ce91917433267b8ca67a2007c3b6d59b9f9ede`:
 
 The subsequent documentation-only commit records this review; it does not
 change the above test evidence or runtime behavior.
+
+
+## External-operation ledger — design boundary and retry rules (2026-12-21)
+
+A source-tree inventory confirms there is currently no provider-operation ledger
+module or migration on this branch. The existing lease primitives protect
+PostgreSQL order rows; they do not grant remote fencing authority. Do not
+interpret a lease generation as a GitHub, Render, or Discord idempotency key.
+
+### Required durable record (design only; not migrated)
+
+Before implementing provider orchestration, define one durable operation
+record with at least:
+- stable `operation_id` and `order_id`;
+- `provider` and a deterministic per-order `operation_key` (unique together);
+- operation kind and immutable request fingerprint;
+- state: `PREPARED`, `SUBMISSION_UNKNOWN`, `CONFIRMED`, or
+  `DEFINITIVE_FAILURE`;
+- attempt owner UUID and lease generation for audit/fencing of database
+  transitions;
+- provider resource identity / resulting commit or message identity, when
+  known;
+- timestamps for intent creation, submission start, reconciliation, and
+  confirmation; plus a bounded diagnostic for ambiguous outcomes.
+
+The record must be committed before the provider call. State transitions and
+resource-identity writes must be compare-and-set operations bound to the exact
+operation key, request fingerprint, owner, and generation. A different
+request fingerprint under an existing key is a hard conflict, not an update.
+
+### Non-negotiable retry rule
+
+A persisted intent or a lease takeover is not permission to submit again.
+After a sender may have started, the operation becomes
+`SUBMISSION_UNKNOWN` until one of these independently established conditions
+holds:
+
+1. provider-documented idempotency for the exact request and key, with the
+   guarantee's scope and retention window covering the retry; or
+2. provider-documented uniqueness/CAS semantics that make repeating this
+   exact operation safe; or
+3. an independently verified sender-drain barrier proves every process/task
+   capable of issuing the old request has terminated.
+
+A negative read-only lookup is not sufficient: an accepted request may not
+yet be visible. A database lease check immediately before an HTTP call is
+also insufficient because the lease may expire between the check and provider
+acceptance. Never hold a PostgreSQL transaction open across a provider network
+request as a substitute for remote fencing.
+
+### Provider-specific status — evidence required before enabling retries
+
+- **GitHub:** deterministic branch/ref plus exact expected commit can support
+  reconciliation and compare-and-swap reasoning. Still require a test proving
+  the chosen API operation's retry semantics for the exact ref update and
+  branch-creation path. A cancelled client request is not a negative result.
+- **Render:** deterministic service name and persisted repository/branch/root
+  identity support read-back. Do not infer create idempotency or uniqueness
+  from the name alone. Obtain provider documentation or a controlled test
+  proving duplicate create behavior before authorizing a second POST.
+- **Discord:** message history/nonce checks can help deduplicate notices but
+  do not fence a sender that already passed a local check. Establish the exact
+  nonce/idempotency guarantees and retention scope; otherwise keep the send
+  unknown and reconcile before any retry.
+
+### Required transition and concurrency tests
+
+Use one shared fake provider whose server-side acceptance is independent of
+the client task, and two worker lifecycles sharing the same disposable
+PostgreSQL database. For each provider, test:
+1. persist intent, pause sender immediately before acceptance;
+2. expire/take over the order lease and let the successor reconcile;
+3. return a negative lookup while the old sender remains paused;
+4. prove successor does not submit a duplicate;
+5. allow old provider-side acceptance to complete after client cancellation;
+6. reconcile the exact provider resource and confirm one logical operation;
+7. separately test definitive rejection, idempotent replay (only if
+   documented), request-fingerprint conflict, and process-drain authorization.
+
+The test must fail if it relies only on an in-memory flag or a mocked database
+status check. Provider-side acceptance must be represented by independent
+state, and the successor must query/act through the same provider fixture.
+
+### Current decision
+
+This is a specification gate, not an implementation approval. The source
+inventory found no existing operation ledger to extend, and the provider
+retry guarantees have not yet been established in this repository. Therefore
+no ledger schema, provider retry, runtime integration, or external call
+behavior was changed in this cycle. Next safe step is to verify the provider
+contracts independently and then turn one provider's proven guarantee into
+one isolated fake-provider test before implementing a shared ledger.
