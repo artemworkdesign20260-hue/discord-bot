@@ -238,6 +238,10 @@ BEGIN
       AND r.provider = p_provider
       AND r.account_scope = p_account_scope
       AND r.resource_id = p_resource_id
+      AND (
+          NOT (p_authoritative AND p_status IN ('TERMINATED', 'ABSENT'))
+          OR r.lifecycle_state = 'TERMINATION_REQUESTED'
+      )
     FOR SHARE OF j, r;
 
     IF NOT FOUND THEN
