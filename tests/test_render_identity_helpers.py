@@ -4,7 +4,7 @@ import unittest
 
 
 def load_helpers():
-    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "render_deploy.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     names = {"select_render_service_candidate", "render_service_matches_request"}
     nodes = [
@@ -13,7 +13,7 @@ def load_helpers():
     ]
     namespace = {}
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])),
-                 str(Path(__file__).resolve().parents[1] / "main.py"), "exec"), namespace)
+                 str(Path(__file__).resolve().parents[1] / "render_deploy.py"), "exec"), namespace)
     return namespace
 
 
