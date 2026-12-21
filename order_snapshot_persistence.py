@@ -60,10 +60,14 @@ async def persist_legacy_order_snapshot(
         return LegacySnapshotWriteResult.INSERTED_OR_UPDATED
     if command_tag == "INSERT 0 0":
         return LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED
-    raise RuntimeError(
+    raise UnexpectedOrderSnapshotCommandTag(
         "Unexpected PostgreSQL command tag for order snapshot UPSERT: "
         f"{command_tag!r}"
     )
+
+
+class UnexpectedOrderSnapshotCommandTag(RuntimeError):
+    """Raised when PostgreSQL returns an unrecognized UPSERT command tag."""
 
 
 class OrderSnapshotWriteRejected(RuntimeError):
