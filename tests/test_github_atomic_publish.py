@@ -383,7 +383,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             "replace generated project",
         )
         entries = session.calls[3][2]["json"]["tree"]
-        deletions = [item["path"] for item in entries if item.get("sha") is None]
+        deletions = [item["path"] for item in entries if item.get("sha", "missing") is None]
         self.assertEqual(deletions, [
             "generated/order_4/old.py",
             "generated/order_4/nested/old.json",
