@@ -5592,9 +5592,12 @@ async def wait_for_generated_service_ready(
     health_path: str = "/",
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
-    expected_commit_sha: str | None = None,
+    *,
+    expected_commit_sha: str,
 ) -> bool:
     """Require the exact published commit, a live deploy, and healthy application."""
+    if not isinstance(expected_commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha):
+        raise ValueError("A valid published Git commit SHA is required.")
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
