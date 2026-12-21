@@ -107,6 +107,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261220h_sandbox_broker_provisioning_intent.sql"
         ).read_text(encoding="utf-8")
+        provisioner_lease_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261221a_sandbox_broker_provisioner_lease.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -122,6 +127,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             """)
             await connection.execute(resource_evidence_migration)
             await connection.execute(provisioning_intent_migration)
+            await connection.execute(provisioner_lease_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_provisioning_intents, "
                 "sandbox_broker_provider_observations, "
@@ -227,10 +233,67 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stored["tenant_id"], jobs[0][1])
                 self.assertEqual(stored["resource_profile_version"], "discord-small-v1")
 
+                lease_hash = hashlib.sha256(b"provision-intent-lease").hexdigest()
+                claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "provisioner-test-1", lease_hash, 60)
+                claim = json.loads(claim) if isinstance(claim, str) else claim
+                self.assertEqual(claim["intent_key"], first)
+                self.assertEqual(claim["revision"], 1)
+                self.assertEqual(claim["attempt_count"], 1)
+
+                competing_claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "provisioner-test-2", hashlib.sha256(b"other-lease").hexdigest(), 60)
+                self.assertIsNone(competing_claim)
+
+                heartbeat = await connection.fetchval("""
+                    SELECT public.sandbox_broker_heartbeat_provisioning($1, $2, $3, $4, $5)
+                """, jobs[0][0], "provisioner-test-1", lease_hash, claim["revision"], 60)
+                self.assertTrue(heartbeat)
+                stale_heartbeat = await connection.fetchval("""
+                    SELECT public.sandbox_broker_heartbeat_provisioning($1, $2, $3, $4, $5)
+                """, jobs[0][0], "provisioner-test-1",
+                     hashlib.sha256(b"wrong-lease").hexdigest(), claim["revision"], 60)
+                self.assertFalse(stale_heartbeat)
+
+                # Simulate a crashed process: expire its lease using the
+                # disposable test database owner, then reclaim the same intent.
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_provisioning_intents
+                    SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+                    WHERE job_id = $1
+                """, jobs[0][0])
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_provision_intent_provisioner"
+                )
+                expired_heartbeat = await connection.fetchval("""
+                    SELECT public.sandbox_broker_heartbeat_provisioning($1, $2, $3, $4, $5)
+                """, jobs[0][0], "provisioner-test-1", lease_hash, claim["revision"], 60)
+                self.assertFalse(expired_heartbeat)
+
+                lease_hash_2 = hashlib.sha256(b"provision-intent-lease-reclaimed").hexdigest()
+                reclaimed = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "provisioner-test-2", lease_hash_2, 60)
+                reclaimed = json.loads(reclaimed) if isinstance(reclaimed, str) else reclaimed
+                self.assertEqual(reclaimed["intent_key"], first)
+                self.assertEqual(reclaimed["attempt_count"], 2)
+                self.assertEqual(reclaimed["revision"], 2)
+
+                with self.assertRaises(Exception) as old_owner_fenced:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
+                    """, jobs[0][0], first, "provisioner-test-1", lease_hash, claim["revision"])
+                self.assertEqual(
+                    getattr(old_owner_fenced.exception, "sqlstate", None), "22023"
+                )
+
                 next_revision = await connection.fetchval("""
-                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
-                """, jobs[0][0], first, 0)
-                self.assertEqual(next_revision, 1)
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
+                """, jobs[0][0], first, "provisioner-test-2", lease_hash_2, reclaimed["revision"])
+                self.assertEqual(next_revision, 3)
 
                 stored_after_mark = await connection.fetchval("""
                     SELECT public.sandbox_broker_get_provisioning_intent($1)
@@ -242,12 +305,13 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     stored_after_mark["lifecycle_state"], "CREATE_REQUESTED"
                 )
-                self.assertEqual(stored_after_mark["revision"], 1)
+                self.assertEqual(stored_after_mark["revision"], 3)
 
                 with self.assertRaises(Exception) as stale_transition:
                     await connection.fetchval("""
-                        SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
-                    """, jobs[0][0], first, 0)
+                        SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
+                    """, jobs[0][0], first, "provisioner-test-1",
+                         hashlib.sha256(b"wrong-lease").hexdigest(), claim["revision"])
                 self.assertEqual(
                     getattr(stale_transition.exception, "sqlstate", None), "22023"
                 )
@@ -413,24 +477,33 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """, "resource-guard-intent-1", jobs[0][0], "provider-guard",
                      "account-guard", "shared-provider-key",
                      "discord-small-v1", "policy-guard")
+                lease_hash = hashlib.sha256(b"resource-guard-lease-1").hexdigest()
+                claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "resource-guard-provisioner", lease_hash, 60)
+                claim = json.loads(claim) if isinstance(claim, str) else claim
                 await connection.fetchval("""
-                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
-                """, jobs[0][0], intent_key, 0)
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
+                """, jobs[0][0], intent_key, "resource-guard-provisioner",
+                     lease_hash, claim["revision"])
+                current_revision = claim["revision"] + 1
                 first = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
-                        $1, $2, $3, $4, $5, $6
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9
                     )
                 """, "resource-guard-key-1", jobs[0][0], "provider-guard",
-                     "account-guard", "runtime-guard-1", "shared-provider-key")
+                     "account-guard", "runtime-guard-1", "shared-provider-key",
+                     "resource-guard-provisioner", lease_hash, current_revision)
                 self.assertEqual(first, "resource-guard-key-1")
 
                 with self.assertRaises(Exception) as reused_key:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_register_resource(
-                            $1, $2, $3, $4, $5, $6
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9
                         )
                     """, "resource-guard-key-2", jobs[1][0], "provider-guard",
-                         "account-guard", "runtime-guard-2", "shared-provider-key")
+                         "account-guard", "runtime-guard-2", "shared-provider-key",
+                         "resource-guard-provisioner", lease_hash, current_revision)
                 self.assertEqual(
                     getattr(reused_key.exception, "sqlstate", None), "22023"
                 )
@@ -438,10 +511,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Exception) as queued_job:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_register_resource(
-                            $1, $2, $3, $4, $5, $6
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9
                         )
                     """, "resource-guard-key-3", jobs[2][0], "provider-guard",
-                         "account-guard", "runtime-guard-3", "queued-provider-key")
+                         "account-guard", "runtime-guard-3", "queued-provider-key",
+                         "resource-guard-provisioner", lease_hash, current_revision)
                 self.assertEqual(
                     getattr(queued_job.exception, "sqlstate", None), "22023"
                 )
@@ -542,16 +616,62 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """, "resource-evidence-intent", "resource-evidence-job",
                      "provider-test", "account-test-1", "idempotency-resource-1",
                      "discord-small-v1", "policy-resource-evidence")
+                lease_hash = hashlib.sha256(b"resource-evidence-lease").hexdigest()
+                provisioner_claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "resource-evidence-provisioner", lease_hash, 60)
+                provisioner_claim = json.loads(provisioner_claim) if isinstance(provisioner_claim, str) else provisioner_claim
                 await connection.fetchval("""
-                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
-                """, "resource-evidence-job", intent_key, 0)
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
+                """, "resource-evidence-job", intent_key, "resource-evidence-provisioner",
+                     lease_hash, provisioner_claim["revision"])
+
+                # Expire the first attempt after the provider request was marked.
+                # Its late response must be rejected after a second Provisioner claims it.
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_provisioning_intents
+                    SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+                    WHERE job_id = $1
+                """, "resource-evidence-job")
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_resource_provisioner"
+                )
+                reclaimed_hash = hashlib.sha256(
+                    b"resource-evidence-reclaimed-lease"
+                ).hexdigest()
+                reclaimed_claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "resource-evidence-provisioner-2", reclaimed_hash, 60)
+                reclaimed_claim = (
+                    json.loads(reclaimed_claim)
+                    if isinstance(reclaimed_claim, str) else reclaimed_claim
+                )
+                self.assertEqual(reclaimed_claim["lifecycle_state"], "CREATE_REQUESTED")
+                self.assertEqual(reclaimed_claim["attempt_count"], 2)
+
+                with self.assertRaises(Exception) as old_attempt_registration:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_register_resource(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9
+                        )
+                    """, "resource-key-old", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-old", "idempotency-resource-1",
+                         "resource-evidence-provisioner", lease_hash,
+                         provisioner_claim["revision"] + 1)
+                self.assertEqual(
+                    getattr(old_attempt_registration.exception, "sqlstate", None),
+                    "22023",
+                )
 
                 resource_key = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
-                        $1, $2, $3, $4, $5, $6
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
-                     "account-test-1", "runtime-123", "idempotency-resource-1")
+                     "account-test-1", "runtime-123", "idempotency-resource-1",
+                     "resource-evidence-provisioner-2", reclaimed_hash,
+                     reclaimed_claim["revision"])
                 self.assertEqual(resource_key, "resource-key-1")
                 intent_state = await connection.fetchval("""
                     SELECT public.sandbox_broker_get_provisioning_intent($1)
@@ -563,23 +683,28 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     intent_state["lifecycle_state"], "RESOURCE_IDENTIFIED"
                 )
-                self.assertEqual(intent_state["revision"], 2)
+                self.assertEqual(intent_state["revision"], 4)
 
-                replay = await connection.fetchval("""
-                    SELECT public.sandbox_broker_register_resource(
-                        $1, $2, $3, $4, $5, $6
-                    )
-                """, "resource-key-1", "resource-evidence-job", "provider-test",
-                     "account-test-1", "runtime-123", "idempotency-resource-1")
-                self.assertEqual(replay, resource_key)
+                with self.assertRaises(Exception) as stale_replay:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_register_resource(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "idempotency-resource-1",
+                         "resource-evidence-provisioner", lease_hash, provisioner_claim["revision"] + 1)
+                self.assertEqual(
+                    getattr(stale_replay.exception, "sqlstate", None), "22023"
+                )
 
                 with self.assertRaises(Exception) as changed_replay:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_register_resource(
-                            $1, $2, $3, $4, $5, $6
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9
                         )
                     """, "resource-key-1", "resource-evidence-job", "provider-test",
-                         "account-test-2", "runtime-123", "idempotency-resource-1")
+                         "account-test-2", "runtime-123", "idempotency-resource-1",
+                         "resource-evidence-provisioner", lease_hash, provisioner_claim["revision"] + 1)
                 self.assertEqual(
                     getattr(changed_replay.exception, "sqlstate", None), "22023"
                 )
@@ -594,11 +719,12 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Exception) as worker_denied:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_register_resource(
-                            $1, $2, $3, $4, $5, $6
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9
                         )
                     """, "worker-resource-key", "resource-evidence-job",
                          "provider-test", "account-test-1", "runtime-456",
-                         "worker-idempotency")
+                         "worker-idempotency", "resource-evidence-provisioner",
+                         hashlib.sha256(b"worker-lease").hexdigest(), 1)
                 self.assertEqual(
                     getattr(worker_denied.exception, "sqlstate", None), "42501"
                 )
