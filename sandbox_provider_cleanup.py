@@ -1,9 +1,12 @@
-"""Provider-neutral, fail-closed contract for sandbox resource cleanup.
+"""Provider-neutral policy helper for sandbox resource cleanup.
 
-This module defines an adapter boundary only. It does not call a cloud API,
-authenticate a provider account, persist resource identity, or release broker
-quota. Production use requires a concrete provider adapter whose status lookup
-is authoritative and scoped to the expected account.
+This module does not authenticate a provider account, prove adapter identity,
+persist resource identity, or release broker quota. The adapter-supplied
+``authoritative`` flag is an assertion, not authenticated evidence: any
+in-process caller can construct a matching ProviderObservation. The returned
+``confirmed`` value is therefore not a security boundary and must never
+authorize quota release or finalization. Production use requires a separate
+provider verifier identity and verifier-only persistence boundary.
 """
 from __future__ import annotations
 
@@ -119,7 +122,11 @@ class ProviderResource:
 
 @dataclass(frozen=True, slots=True)
 class ProviderObservation:
-    """A provider's status observation for one exact resource identity."""
+    """A status claim for one exact resource identity, not proof of authenticity.
+
+    ``authoritative`` is supplied by the adapter caller. This dataclass cannot
+    establish that a provider was contacted or authenticate its response.
+    """
 
     job_id: str
     provider: str
@@ -147,11 +154,12 @@ class ProviderObservation:
 
 
 class ProviderCleanupAdapter(Protocol):
-    """Trusted adapter for one provider/account integration.
+    """Adapter protocol; implementing it does not create a trust boundary.
 
-    terminate() must be idempotent for the supplied resource identity and
-    idempotency key. get_status() must perform an authoritative lookup in the
-    same account_scope; cached or unscoped absence is not sufficient.
+    terminate() should be idempotent for the supplied identity and key.
+    get_status() should perform a fresh lookup in the same account_scope.
+    The returned authority flag remains an untrusted in-process assertion
+    until a separate verifier authenticates the provider interaction.
     """
 
     async def terminate(self, resource: ProviderResource) -> None:
@@ -185,12 +193,13 @@ async def request_and_verify_cleanup(
     max_observation_age_seconds: int = 30,
     provider_call_timeout_seconds: float = 30,
 ) -> CleanupVerification:
-    """Request idempotent termination, then independently read provider state.
+    """Request termination, then apply fail-closed policy to a status claim.
 
-    Only an exact-identity TERMINATED or authoritative ABSENT observation
-    confirms cleanup. A successful terminate request, exceptions, unknown
+    ``confirmed`` means only that the adapter returned a fresh, matching
+    terminal observation with ``authoritative=True``. It does not authenticate
+    the adapter or provider response and is not sufficient for quota release
+    or finalization. A successful terminate request, exceptions, unknown
     status, mismatched scope, or eventual-consistency states never confirm it.
-    The caller must retain the job's quota/resource record unless confirmed.
     """
     current = now or datetime.now(timezone.utc)
     if (
