@@ -345,3 +345,26 @@ The classification above is a source-level review, not a runtime change.
 The helper signatures still do not accept lease context, and none of these
 call sites has been migrated. The earlier rough group labels should not be
 read as proof that all saves in a function are active writes.
+
+
+## Pool-backed lease context prototype (not wired into main.py)
+
+`order_lease_context.OrderLeaseContext` composes claim, renewal, heartbeat,
+active-snapshot persistence, and terminal CAS into one explicit per-order
+context. It validates local configuration before claiming, requires heartbeat
+supervision before active saves/finalization, uses short-lived pool
+connections per database operation, checks order identity, and stops/awaits
+heartbeat before terminal CAS. A rejected CAS raises ownership loss. Cleanup
+never generically releases an active lease.
+
+The caller must start supervision with the current worker task before its
+first long wait or side effect, use `save_active()` for active snapshots,
+use `finalize()` for terminal transitions, and await
+`stop_heartbeat()` on every exit path. If a worker exits without terminal
+finalization, the lease is deliberately left to expire rather than being
+released while a stale worker might still run.
+
+This prototype is not imported by `main.py`. Startup interruption behavior
+and legacy workers are unchanged. The context does not make
+Discord/GitHub/Render side effects exactly-once and does not solve the
+coordinated mixed-version rollout.
