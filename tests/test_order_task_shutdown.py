@@ -40,7 +40,94 @@ def load_cleanup_runtime_resources(cancel_order_tasks, bot, health_runner, close
     return namespace["cleanup_runtime_resources"]
 
 
+def load_start_health_server(web, port):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "start_health_server"
+    )
+    module = ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[]))
+    namespace = {"web": web, "PORT": port, "health_handler": object(), "readiness_handler": object()}
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["start_health_server"]
+
+
 class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
+    async def test_health_server_start_failure_cleans_partially_started_runner(self):
+        calls = []
+
+        class FakeApp:
+            class Router:
+                def add_get(self, *args):
+                    calls.append(("route", args[0]))
+
+            router = Router()
+
+        class FakeRunner:
+            async def setup(self):
+                calls.append("setup")
+
+            async def cleanup(self):
+                calls.append("cleanup")
+
+        class FakeSite:
+            def __init__(self, runner, host, port):
+                calls.append(("site", host, port))
+
+            async def start(self):
+                calls.append("start")
+                raise OSError("port unavailable")
+
+        fake_web = type("Web", (), {
+            "Application": FakeApp,
+            "AppRunner": FakeRunner,
+            "TCPSite": FakeSite,
+        })
+        start = load_start_health_server(fake_web, 8080)
+        with self.assertRaisesRegex(OSError, "port unavailable"):
+            await start()
+        self.assertIn("setup", calls)
+        self.assertIn("start", calls)
+        self.assertEqual(calls.count("cleanup"), 1)
+
+    async def test_health_server_setup_failure_still_attempts_runner_cleanup(self):
+        calls = []
+
+        class FakeApp:
+            class Router:
+                def add_get(self, *args):
+                    calls.append(("route", args[0]))
+
+            router = Router()
+
+        class FakeRunner:
+            async def setup(self):
+                calls.append("setup")
+                raise RuntimeError("runner setup failed")
+
+            async def cleanup(self):
+                calls.append("cleanup")
+
+        class FakeSite:
+            def __init__(self, *args):
+                self.args = args
+
+            async def start(self):
+                calls.append("start")
+
+        fake_web = type("Web", (), {
+            "Application": FakeApp,
+            "AppRunner": FakeRunner,
+            "TCPSite": FakeSite,
+        })
+        start = load_start_health_server(fake_web, 8080)
+        with self.assertRaisesRegex(RuntimeError, "runner setup failed"):
+            await start()
+        self.assertIn("cleanup", calls)
+        self.assertNotIn("start", calls)
+
     async def test_cleanup_attempts_later_stages_when_an_earlier_stage_fails(self):
         for failing_stage in ("orders", "bot", "health"):
             with self.subTest(failing_stage=failing_stage):
