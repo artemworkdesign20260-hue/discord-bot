@@ -337,3 +337,105 @@ constraint validates a row shape, not the history of transitions.
 18. A retry preserves the logical key and fingerprint, increments the
     attempt count only at the next dispatch authorization, and retains the
     earlier attempt evidence.
+
+
+## 11. Concrete SQL helper contract (implementation-ready checklist)
+
+Keep the first implementation small: expose transaction helpers, not a
+general-purpose ORM or provider framework.
+
+### `ensure_operation_planned(...)`
+
+Inputs: order ID, operation key, provider, operation kind, canonical provider
+identity, fingerprint version, and request fingerprint; plus the current
+lease owner and generation.
+
+Within one transaction:
+- lock and validate the parent order first;
+- attempt to insert the PLANNED row with immutable identity fields;
+- on `(order_id, operation_key)` conflict, read the existing row and compare
+  every immutable field;
+- return the existing operation only when the immutable identity matches;
+- otherwise raise a typed identity-conflict error and leave all evidence
+  untouched.
+
+The helper must not accept caller-supplied state, attempt count, timestamps,
+or provider result. Those are controlled by the transition helpers.
+
+### `authorize_operation_submission(...)`
+
+Inputs: order ID, operation key, lease owner, and generation.
+
+Within one transaction:
+- lock and validate the parent order first;
+- lock the operation row;
+- require state PLANNED and valid immutable identity/fingerprint;
+- change state to SUBMISSION_POSSIBLE, increment attempt count, set the
+  submission timestamp, and record the generation;
+- commit before returning an authorization result.
+
+A false/empty result means no provider call may be made. A returned
+authorization is not a remote fencing token: the caller must still follow
+the provider-specific late-sender and idempotency rules in section 6.
+
+### `record_operation_observation(...)`
+
+Inputs: order ID, operation key, expected state, lease owner/generation,
+observation kind, and verified non-secret provider evidence.
+
+Within one transaction:
+- lock and validate the parent order first;
+- lock the operation row and compare the expected state;
+- permit only the documented transition to CONFIRMED, OUTCOME_UNKNOWN, or
+  REJECTED_NO_EFFECT;
+- persist the minimal evidence and timestamp;
+- reject stale generations and all mutations to CONFIRMED rows.
+
+If the worker has lost its lease, it must not write an observation. A successor
+may record a reconciliation observation under its own live generation after
+independently verifying provider state.
+
+### Isolation, return values, and database errors
+
+PostgreSQL READ COMMITTED with the explicit parent-row lock is sufficient for
+serializing operations belonging to one order, provided every helper follows
+the same lock order and validates ownership after acquiring the lock. The
+unique constraint remains the final guard against duplicate logical keys.
+Do not rely on SERIALIZABLE isolation as a substitute for the lease predicate.
+
+Each helper should return a typed outcome distinguishing:
+- applied transition;
+- already-present matching operation;
+- expected-state conflict;
+- lease ownership lost;
+- immutable-identity conflict.
+
+Do not collapse these into a generic boolean. Database/network exceptions
+must propagate; a caller must not interpret a transaction exception as a
+provider rejection or as permission to submit.
+
+### Provider call boundary
+
+The dispatch function must receive an explicit successful authorization
+object from `authorize_operation_submission`. It must not infer permission
+from a row read or from the existence of a PLANNED record. If the process
+crashes after authorization, recovery treats the operation as ambiguous even
+if the actual HTTP call may not have started.
+
+The authorization object is local control flow only. It must not be described
+as a distributed lock, provider idempotency key, or guarantee that a stale
+process cannot send. The only safe retry conditions remain those in section 6.
+
+### Review gate for the first implementation
+
+Before writing migration SQL, settle:
+- whether operation records survive parent-order deletion;
+- whether attempts are represented by a separate append-only table;
+- provider/kind allowlists and maximum JSON payload sizes;
+- exact result/evidence schema for GitHub commit, Render service, and Discord
+  message;
+- database grants for the runtime role;
+- how unresolved operations block terminal order finalization.
+
+Then implement one provider-neutral transaction layer and test it against a
+disposable PostgreSQL database before adding any calls to `main.py`.
