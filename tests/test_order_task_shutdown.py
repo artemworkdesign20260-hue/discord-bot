@@ -107,7 +107,7 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
         allow_commands_to_finish.set()
         await asyncio.wait_for(task, timeout=1)
 
-        self.assertTrue(handler.done())
+        self.assertTrue(task.done())
         self.assertFalse(namespace["order_tasks"])
 
     async def test_waits_for_cancellation_resistant_task_before_returning(self):
