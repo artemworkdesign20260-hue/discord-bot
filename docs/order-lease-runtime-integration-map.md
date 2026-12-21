@@ -829,3 +829,31 @@ the worker is safely fenced and the order is conclusively pre-Render.
 No runtime change was made: changing the DELETE predicate alone would be
 unsafe until the startup interruption and worker ownership protocol are
 migrated together.
+
+#### Exact vulnerable interval in the deployment flow
+
+The reservation is created in `reserve_generated_discord_token()` before
+`save_order()` persists the GitHub project identity. The same flow then
+publishes the project to GitHub, validates and persists the published commit
+SHA, and only later persists `render_service_name` immediately before the
+Render create request. The startup cleanup's "no service name and no service
+ID" predicate therefore covers a wider interval than "worker never started
+external work": it also covers a worker that has reserved the token and is
+currently publishing to GitHub or persisting the commit identity.
+
+This makes the race concrete: instance A can hold the token reservation and
+be inside GitHub publication; instance B can run startup interruption plus
+orphan cleanup, delete A's reservation because the Render name is not yet
+persisted, and then accept the same token for order B. If A continues after
+the GitHub operation, both attempts can reach the Render boundary with the
+same bot token. The fact that A has not yet sent a Render create request does
+not make its reservation safe to release.
+
+The required concurrency test must pause A after the token reservation
+succeeds but before `render_service_name` is persisted (ideally while the
+GitHub publish call is blocked). B then runs the actual cleanup SQL. Assert
+that A's reservation remains unavailable to a second order while A's worker
+generation is still authorized. In a separate case, fence A, prove it cannot
+resume toward Render, then permit cleanup and prove a new reservation can be
+created. This test should exercise the startup status transition and cleanup
+together, not only the DELETE statement in isolation.
