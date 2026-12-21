@@ -9,10 +9,15 @@ or claim that provider cleanup has been independently verified.
 
 The current implementation moves claimed jobs into nonterminal
 `CLEANUP_PENDING`, retains their quota, and records an outcome candidate.
-This is only a partial safety boundary. There is still no production provider
-adapter, durable provider-resource evidence path, or supervisor finalization
-procedure, so this document is both a design and an implementation-status
-record—not a deployment claim.
+This is only a partial safety boundary. Draft migrations now provide a durable
+provider-resource registry, append-only provider observations, supervisor
+cleanup leases, termination intent, and role-restricted SECURITY DEFINER
+procedures. A restricted Provisioner database client and durable provisioning
+intent/lease/retry procedures also exist on unmerged feature branches. These
+are database foundations, not a running provider adapter, scheduler,
+Provisioner, cleanup supervisor, or end-to-end execution service. There is
+still no supervisor finalization procedure, so this document is both a design
+and an implementation-status record—not a deployment claim.
 
 ## State model
 
@@ -101,12 +106,14 @@ change an already-finalized job.
 Do not deploy the current broker cancellation/cleanup path. The worker-facing
 protocol now rejects terminal transitions from execution workers, and the
 draft migration denies direct table privileges to the shared worker and
-supervisor group roles. However, there is not yet a privileged, narrowly
-scoped supervisor finalization API, durable provider evidence schema, or
-provider adapter. The current broker therefore cannot safely complete the
-cleanup lifecycle. This remains a deployment blocker. The provider-neutral
-contract in `sandbox_provider_cleanup.py` is only a starting interface; no
-real provider adapter or supervisor exists yet.
+supervisor group roles. However, the current feature branches do not yet contain a privileged,
+narrowly scoped supervisor finalization API. The durable provider evidence
+schema and supervisor-only procedures are present as unmerged database
+foundations, but there is no provider adapter or running cleanup supervisor.
+The current broker therefore cannot safely complete the cleanup lifecycle.
+This remains a deployment blocker. The provider-neutral contract in
+`sandbox_provider_cleanup.py` is only a starting interface; no real provider
+adapter, scheduler, or supervisor process exists yet.
 
 ## Current implementation security gap: tenant isolation is not yet enforced
 
