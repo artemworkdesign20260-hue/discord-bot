@@ -188,12 +188,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             persist_result=LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED,
         )
         with self.assertRaises(OrderSnapshotWriteRejected):
-            await build(
-                self.make_order(),
-                FakeThread(),
-                generated_discord_token="separate-discord-token",
-                generated_bot_id="123456789012345678",
-            )
+            await build(self.make_order(), FakeThread())
         event_names = [event[0] for event in state["events"]]
         self.assertIn("save", event_names)
         self.assertNotIn("publish", event_names)
