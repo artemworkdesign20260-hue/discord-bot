@@ -848,32 +848,32 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_startup_recovery_contract_only_interrupts_expired_owned_leases(self):
-        # Proposed lease-aware startup recovery contract. Unowned legacy rows
-        # and malformed lease tuples are deliberately left untouched until a
-        # separate rollout/drain or integrity-repair decision classifies them.
+        # Only a complete, valid, expired lease (owner + positive generation
+        # + expiry) may be interrupted. Legacy and malformed tuples fail closed.
         base = self.order_id + 100
         rows = [
-            (base + 1, self.owner_a, "NOW() + INTERVAL '60 seconds'", "live"),
-            (base + 2, self.owner_b, "NOW() - INTERVAL '1 second'", "expired"),
-            (base + 3, None, "NULL", "unowned"),
-            (base + 4, self.owner_a, "NULL", "owner_without_expiry"),
-            (base + 5, None, "NOW() - INTERVAL '1 second'", "expiry_without_owner"),
+            (base + 1, self.owner_a, 1, "NOW() + INTERVAL '60 seconds'", "live"),
+            (base + 2, self.owner_b, 1, "NOW() - INTERVAL '1 second'", "expired"),
+            (base + 3, None, 0, "NULL", "unowned"),
+            (base + 4, self.owner_a, 1, "NULL", "owner_without_expiry"),
+            (base + 5, None, 1, "NOW() - INTERVAL '1 second'", "expiry_without_owner"),
+            (base + 6, self.owner_a, 0, "NOW() - INTERVAL '1 second'", "owner_with_zero_generation"),
         ]
         try:
-            for order_id, owner, expiry_expr, _label in rows:
+            for order_id, owner, generation, expiry_expr, _label in rows:
                 await self.connection.execute(
                     f"""
                     INSERT INTO public.grox_orders
                         (order_id, discord_message_id, client_id, status, payload,
-                         lease_owner, lease_expires_at)
+                         lease_owner, lease_generation, lease_expires_at)
                     VALUES ($1, $2, $3, 'IN_PROGRESS', '{{}}'::jsonb,
-                            $4, {expiry_expr})
+                            $4, $5, {expiry_expr})
                     """,
-                    order_id, order_id + 1000, order_id + 2000, owner,
+                    order_id, order_id + 1000, order_id + 2000, owner, generation,
                 )
 
-            # Safe candidate for a lease-aware recovery transition: only a
-            # structurally valid, expired, explicitly-owned active lease.
+            # Safe candidate: only a structurally valid, expired lease whose
+            # generation proves that it was actually claimed.
             result = await self.connection.execute(
                 """
                 UPDATE public.grox_orders
@@ -884,16 +884,16 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     updated_at = NOW()
                 WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
                   AND lease_owner IS NOT NULL
+                  AND lease_generation >= 1
                   AND lease_expires_at IS NOT NULL
                   AND lease_expires_at <= NOW()
-                  AND lease_generation >= 0
                 """
             )
             self.assertEqual(result, "UPDATE 1")
 
             found = await self.connection.fetch(
                 """
-                SELECT order_id, status, lease_owner, lease_expires_at
+                SELECT order_id, status, lease_owner, lease_generation, lease_expires_at
                 FROM public.grox_orders
                 WHERE order_id = ANY($1::bigint[])
                 ORDER BY order_id
@@ -906,10 +906,11 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(by_id[base + 3]["status"], "IN_PROGRESS")
             self.assertEqual(by_id[base + 4]["status"], "IN_PROGRESS")
             self.assertEqual(by_id[base + 5]["status"], "IN_PROGRESS")
+            self.assertEqual(by_id[base + 6]["status"], "IN_PROGRESS")
         finally:
             await self.connection.execute(
                 "DELETE FROM public.grox_orders WHERE order_id BETWEEN $1 AND $2",
-                base + 1, base + 5,
+                base + 1, base + 6,
             )
 
 
