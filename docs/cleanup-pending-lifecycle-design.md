@@ -24,10 +24,11 @@ The nonterminal `CLEANUP_PENDING` state is implemented in the broker protocol
 and draft migration. It counts as active for tenant and global admission
 quotas and is not claimable by ordinary execution workers.
 
-The worker submits an immutable outcome candidate when execution ends:
-- `PASS` candidate only after the signed report has passed verification;
-- `FAIL`, `CANNOT_VERIFY`, `INFRA_ERROR`, `TIMEOUT`, or `CANCELLED`
-  candidates according to the observed execution result.
+The worker submits an immutable non-PASS outcome candidate when execution
+ends: `FAIL`, `CANNOT_VERIFY`, `INFRA_ERROR`, `TIMEOUT`, or
+`CANCELLED`. The current worker transition explicitly rejects `PASS` as a
+cleanup candidate; a successful PASS lifecycle is not implemented by this
+handoff path and must not be implied by this design.
 
 The candidate is not the final job state. It is stored with the durable
 provider resource identity and a revision/CAS check while the job moves to
@@ -231,6 +232,13 @@ introduced by this design section.
    `clock_timestamp()`.
 4. The candidate must be immutable after handoff. The final state is copied
    from the database candidate, never supplied by the supervisor request.
+   The current schema constrains non-null `outcome_candidate` to jobs whose
+   state is `CLEANUP_PENDING`; therefore finalization cannot preserve that
+   column unchanged after moving the job to a terminal state. Before coding,
+   add a separately constrained immutable terminal-outcome/audit field or
+   append-only finalization record, copy the candidate there atomically, and
+   clear `outcome_candidate` in the same transaction. Do not silently drop
+   the candidate or weaken the existing constraint.
 5. The resource must belong to that exact job. Lock rows in one global order:
    job first, then resource. Observation recording, termination intent, and
    resource lookup must preserve this order to avoid deadlocks.
@@ -278,9 +286,10 @@ the job and resource row locks:
    revision, and update the mirrored `record` JSON fields in the same
    statement. The existing row constraint requires `record.state` and
    `record.revision` to match their columns.
-4. Clear cleanup lease owner, token hash, expiry, and deadline. Preserve the
-   outcome candidate as audit provenance unless a separately reviewed schema
-   contract says otherwise.
+4. Copy the candidate into the new immutable terminal-outcome/audit field
+   introduced by the prerequisite schema change, then clear
+   `outcome_candidate` to satisfy the existing CHECK constraint. Clear
+   cleanup lease owner, token hash, expiry, and deadline in the same update.
 5. Rely on the existing admission accounting, which counts
    `CLEANUP_PENDING` as active and terminal states as inactive, so moving the
    job out of pending releases the quota exactly once. Do not decrement a
@@ -321,6 +330,11 @@ the job and resource row locks:
 - No production provider adapter or authenticated provider observation
   verifier is selected or running.
 - No supervisor runtime invokes the existing cleanup lease/evidence APIs.
+- The current worker transition accepts only non-PASS cleanup candidates;
+  there is no verified successful-PASS terminal path in this handoff.
+- The current CHECK constraint permits a non-null `outcome_candidate` only
+  while state is `CLEANUP_PENDING`; a dedicated immutable terminal outcome
+  or finalization-audit schema must be added before implementation.
 - The broker job's candidate provenance and mirrored JSON update contract
   need to be exercised end-to-end before a finalizer can be safely written.
 - The current worker runtime and direct-SQL store are not yet replaced by the
