@@ -1,0 +1,186 @@
+"""Real PostgreSQL concurrency tests for fenced order leases.
+
+Set GROX_TEST_DATABASE_URL to a disposable PostgreSQL database. The suite
+creates only its own uniquely identified rows and never targets Neon.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import unittest
+import uuid
+from pathlib import Path
+
+import asyncpg
+
+from order_leases import (
+    claim_order_lease,
+    release_order_lease,
+    renew_order_lease,
+    save_active_order_snapshot,
+)
+
+
+DATABASE_URL = os.getenv("GROX_TEST_DATABASE_URL")
+MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "2026-12-21-active-order-leases.sql"
+).read_text(encoding="utf-8")
+
+
+@unittest.skipUnless(DATABASE_URL, "GROX_TEST_DATABASE_URL is not configured")
+class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.connection = await asyncpg.connect(DATABASE_URL)
+        await self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.grox_orders (
+                order_id BIGINT PRIMARY KEY,
+                discord_message_id BIGINT NOT NULL UNIQUE,
+                client_id BIGINT NOT NULL,
+                status TEXT NOT NULL,
+                payload JSONB NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        await self.connection.execute(MIGRATION)
+        self.order_id = uuid.uuid4().int % (2**60) + 10_000
+        self.owner_a = uuid.uuid4()
+        self.owner_b = uuid.uuid4()
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_orders
+                (order_id, discord_message_id, client_id, status, payload)
+            VALUES ($1, $2, $3, 'WAITING_TZ', '{}'::jsonb)
+            """,
+            self.order_id,
+            self.order_id + 1,
+            self.order_id + 2,
+        )
+
+    async def asyncTearDown(self):
+        if self.connection is not None:
+            await self.connection.execute(
+                "DELETE FROM public.grox_orders WHERE order_id = $1",
+                self.order_id,
+            )
+            await self.connection.close()
+
+    async def test_two_connections_racing_claim_exactly_one_lease(self):
+        second = await asyncpg.connect(DATABASE_URL)
+        try:
+            results = await asyncio.gather(
+                claim_order_lease(
+                    self.connection, order_id=self.order_id, owner_id=self.owner_a
+                ),
+                claim_order_lease(
+                    second, order_id=self.order_id, owner_id=self.owner_b
+                ),
+            )
+            self.assertEqual(sum(value is not None for value in results), 1)
+            self.assertEqual(sorted(value for value in results if value is not None), [1])
+            row = await self.connection.fetchrow(
+                "SELECT lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
+                self.order_id,
+            )
+            self.assertIn(row["lease_owner"], (self.owner_a, self.owner_b))
+            self.assertEqual(row["lease_generation"], 1)
+        finally:
+            await second.close()
+
+    async def test_live_lease_blocks_second_owner(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        blocked = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(generation, 1)
+        self.assertIsNone(blocked)
+
+    async def test_expired_lease_takeover_fences_old_owner(self):
+        first_generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE order_id=$1",
+            self.order_id,
+        )
+        second_generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual((first_generation, second_generation), (1, 2))
+
+        self.assertFalse(
+            await renew_order_lease(
+                self.connection,
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+                generation=first_generation,
+            )
+        )
+        self.assertFalse(
+            await release_order_lease(
+                self.connection,
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+                generation=first_generation,
+            )
+        )
+        self.assertFalse(
+            await save_active_order_snapshot(
+                self.connection,
+                order_id=self.order_id,
+                discord_message_id=self.order_id + 1,
+                client_id=self.order_id + 2,
+                status="IN_PROGRESS",
+                payload='{"stale":true}',
+                owner_id=self.owner_a,
+                generation=first_generation,
+            )
+        )
+
+        self.assertTrue(
+            await renew_order_lease(
+                self.connection,
+                order_id=self.order_id,
+                owner_id=self.owner_b,
+                generation=second_generation,
+            )
+        )
+        self.assertTrue(
+            await save_active_order_snapshot(
+                self.connection,
+                order_id=self.order_id,
+                discord_message_id=self.order_id + 1,
+                client_id=self.order_id + 2,
+                status="IN_PROGRESS",
+                payload='{"current":true}',
+                owner_id=self.owner_b,
+                generation=second_generation,
+            )
+        )
+        row = await self.connection.fetchrow(
+            "SELECT status, payload, lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(row["status"], "IN_PROGRESS")
+        self.assertEqual(row["payload"], {"current": True})
+        self.assertEqual(row["lease_owner"], self.owner_b)
+        self.assertEqual(row["lease_generation"], 2)
+
+    async def test_terminal_order_cannot_be_claimed(self):
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status='COMPLETED' WHERE order_id=$1",
+            self.order_id,
+        )
+        result = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        self.assertIsNone(result)
+
+
+if __name__ == "__main__":
+    unittest.main()
