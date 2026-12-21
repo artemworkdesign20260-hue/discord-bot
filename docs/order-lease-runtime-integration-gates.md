@@ -999,3 +999,32 @@ side effect.
 
 Until those gates are implemented and verified, the lease primitives remain
 useful tested building blocks, not active production worker protection.
+
+## Exact-head revalidation — 2026-12-21 (head 6045c935)
+
+The current PR head was rechecked after the runtime call-site audit. The
+branch still contains exactly 27 `await save_order(order)` call sites in
+`main.py`, three direct `UPDATE grox_orders` statements (startup interruption
+and the two recovery transitions), and the legacy whole-snapshot UPSERT at
+`save_order()`. The call-site grouping and source-line map above remain
+consistent with this source snapshot.
+
+The lease modules expose claim/renew/save/finalize primitives and heartbeat
+supervision, but there is no production worker-lifecycle coordinator that
+wraps `process_order()`. Existing tests exercise those primitives and
+supervision independently; they do not execute the real order lifecycle with
+two lease-owning workers and shared fake providers. Adding a test-only wrapper
+would not establish production integration, so no speculative lifecycle seam
+or runtime patch was introduced.
+
+Exact-head CI for `6045c935eb3166031d2d4a99dde5959465454f1f` completed
+successfully for both `push` and `pull_request` events:
+- Python syntax/dependency/generated-project validation: Python 3.12 and
+  3.14 passed; each generated-project validation job ran 573 tests (18 skipped).
+- PostgreSQL 16 lease integration: 18 tests passed.
+
+These are branch tests on GitHub Actions' disposable PostgreSQL service, not
+Neon or live Render/Discord verification. The successful CI does not close the
+worker-lifecycle or provider late-sender gates. PR #264 remains open, draft,
+and unmerged. No production code, database, service, secret, or deployment was
+changed.
