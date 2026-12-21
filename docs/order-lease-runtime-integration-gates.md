@@ -330,3 +330,14 @@ SQL is submitted after the cancelled acquire. Record the acquire/command
 timeout policy and ensure detached renewal tasks have a bounded lifetime.
 Do not treat client-task cancellation alone as proof that an in-flight SQL
 statement had no effect.
+
+**Observed disposable-PostgreSQL result (2026-12-21):** the controlled-lock
+test released the blocker after heartbeat timeout and observed the lease
+expiry advance by roughly 30 ms before the cancelled asyncpg call returned its
+connection. This is direct evidence that the late-commit branch is reachable
+in the current driver/server setup. The test now treats this as an allowed
+database outcome, then asserts the context remains sticky-lost and refuses
+both active save and terminal finalization; it also checks the order snapshot
+itself remains unchanged. This is a takeover-delay/availability risk, not a
+permission-restoration path. A separate bounded-lifetime/DB-side cancellation
+policy is still required before runtime integration.
