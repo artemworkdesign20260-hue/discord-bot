@@ -94,7 +94,7 @@ async def release_order_lease(
     owner_id: uuid.UUID,
     generation: int,
 ) -> bool:
-    """Release only the lease still owned by this exact generation."""
+    """Release only a still-live lease held by this exact generation."""
     if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
         raise ValueError("order_id must be a positive integer")
     if not isinstance(owner_id, uuid.UUID):
@@ -109,6 +109,7 @@ async def release_order_lease(
         WHERE order_id = $1
           AND lease_owner = $2
           AND lease_generation = $3
+          AND lease_expires_at > NOW()
         RETURNING order_id
         """,
         order_id,
