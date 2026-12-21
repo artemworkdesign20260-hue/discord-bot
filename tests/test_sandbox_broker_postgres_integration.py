@@ -389,6 +389,22 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                      "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertNotEqual(observation_id, duplicate_observation_id)
 
+                # A stale token must not append an otherwise valid observation.
+                with self.assertRaises(Exception) as wrong_observation_token:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                            $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "UNKNOWN", NOW, False,
+                         "request-wrong-token", "1" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", "c" * 64, cleanup_revision)
+                self.assertEqual(
+                    getattr(wrong_observation_token.exception, "sqlstate", None),
+                    "22023",
+                )
+
                 with self.assertRaises(Exception) as mismatch:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_record_provider_observation(
@@ -400,6 +416,28 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                          "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertEqual(
                     getattr(mismatch.exception, "sqlstate", None), "22023"
+                )
+
+                # Expiry is checked with clock_timestamp(), not transaction time.
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_expires_at = clock_timestamp() - interval '1 second' "
+                    "WHERE job_id = $1",
+                    "resource-evidence-job",
+                )
+                with self.assertRaises(Exception) as expired_observation_lease:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                            $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "UNKNOWN", NOW, False,
+                         "request-expired-lease", "2" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(expired_observation_lease.exception, "sqlstate", None),
+                    "22023",
                 )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
