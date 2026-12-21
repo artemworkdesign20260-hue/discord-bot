@@ -857,3 +857,84 @@ sender fencing and recovery orchestration.
 
 No production code, Neon, Render, secrets, or live Discord resources were
 changed. PR #264 remains draft and unmerged.
+
+
+
+## Provider contract verification — 2026-12-21
+
+This pass checked the public provider API contracts against the adapters in
+this branch. It did not send requests to live GitHub, Render, or Discord
+accounts.
+
+### GitHub refs
+
+The GitHub Git References API documents two relevant constraints:
+- creating a ref returns `409 Conflict` when the ref cannot be created;
+- updating a ref with `force: false` requires a fast-forward update and
+  returns `409 Conflict` for conflicts.
+
+The current adapter uses `force: false` for an existing branch and creates
+new project refs only after the complete commit exists. This gives useful
+ref-level conflict protection: concurrent sibling commits cannot both
+advance the same branch as fast-forward updates, and a branch name cannot be
+created twice. It is not a general idempotency key for the whole publication
+workflow. The exact expected SHA read-back remains necessary after an
+ambiguous response; cancellation still leaves the result unresolved.
+
+References:
+- https://docs.github.com/en/rest/git/refs
+- https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-your-git-database
+
+### Render service creation
+
+The current Render API reference marks service `name` as required and
+states that it must be unique within the workspace. This is a provider-side
+uniqueness constraint for the service identity, but the create endpoint does
+not document a general idempotency-key parameter or a replay contract for
+concurrent duplicate POSTs.
+
+Therefore a duplicate create must not be treated as a successful retry merely
+because the name is deterministic. A conflict or ambiguous response must
+continue through exact read-only reconciliation of service name, workspace
+owner, service type, repository, branch, and root directory. If reconciliation
+cannot establish the exact resource, keep the operation outcome unknown and
+retain its token reservation; do not issue another POST.
+
+Reference:
+- https://api-docs.render.com/reference/create-service
+
+### Discord message creation
+
+The Discord Create Message API supports `nonce` and `enforce_nonce`.
+When enforcement is enabled, Discord checks nonce uniqueness only over the
+past few minutes and returns the existing message instead of creating another
+message for the same author and nonce. This is a short-window duplicate
+reduction mechanism, not a durable operation ledger or a long-term sender
+fence. The current Grox send paths do not yet persist a stable per-operation
+nonce and confirmed message ID as a durable notification record.
+
+Do not rely on message history or this short nonce window as proof that an
+older sender cannot still deliver later. A future notification protocol may
+use a deterministic nonce as an additional guard, but must still retain the
+durable intent, unknown-outcome state, and reconciliation rules described
+above.
+
+Reference:
+- https://discord.com/developers/docs/resources/message#create-message
+
+### Result and implementation decision
+
+The provider documentation sharpens the available guarantees but does not
+close the cross-provider late-sender problem:
+- GitHub has ref-level fast-forward/conflict semantics, not whole-workflow
+  idempotency.
+- Render documents workspace-unique service names, but no create idempotency
+  key/replay guarantee in the service-create endpoint.
+- Discord nonce enforcement is explicitly short-lived and cannot replace
+  durable notification state.
+
+No runtime code, retry behavior, migration, production database, Render
+service, secret, or live Discord resource was changed. Do not connect
+`OrderLeaseContext` to `main.py` on the strength of these provider contracts
+alone. The next implementation gate remains a shared fake-provider test with
+two worker lifecycles and a durable operation-intent/result state machine.
