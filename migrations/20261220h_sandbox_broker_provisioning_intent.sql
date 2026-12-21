@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS public.sandbox_broker_provisioning_intents (
     provider TEXT NOT NULL
         CHECK (provider ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'),
     account_scope TEXT NOT NULL
-        CHECK (account_scope ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+        CHECK (account_scope ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'),
         CHECK (idempotency_key ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$'),
     resource_profile_version TEXT NOT NULL
         CHECK (resource_profile_version ~ '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'),
