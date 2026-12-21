@@ -857,3 +857,79 @@ generation is still authorized. In a separate case, fence A, prove it cannot
 resume toward Render, then permit cleanup and prove a new reservation can be
 created. This test should exercise the startup status transition and cleanup
 together, not only the DELETE statement in isolation.
+
+## Focused fourth pass: startup/shutdown ordering and lease rollout barrier
+
+The startup and shutdown entry points were traced end to end.
+
+### Observed lifecycle
+
+1. `main()` starts the health server and retries `initialize_database()` before
+   opening the Discord Gateway connection.
+2. `initialize_database()` validates the existing schema, then unconditionally
+   marks every `WAITING_TZ` and `IN_PROGRESS` row as `INTERRUPTED`.
+3. It next calls `release_orphaned_generated_discord_tokens()`, then schedules
+   read-only Render reconciliation.
+4. Only after database initialization succeeds does `main()` call
+   `bot.start()`.
+5. On orderly shutdown, `main()` cancels and awaits this process's tracked
+   `order_tasks`, closes the Discord client, then closes the database pool.
+
+The in-process shutdown order is sensible, but it does not prove that a
+separate old process has stopped. A hard crash, forced termination, or
+overlapping deployment can leave another process executing an order while a
+new process performs steps 2 and 3. The current startup transition therefore
+cannot be made safe merely by adding lease columns or changing the cleanup
+DELETE.
+
+### Required rollout barrier
+
+Lease adoption must be a coordinated, fail-closed deployment transition:
+
+- First stop routing new order work to legacy workers.
+- Drain or explicitly terminate every legacy worker and verify that no
+  legacy process can continue external work. A database lease cannot fence a
+  process that does not know about leases.
+- Only after that barrier, deploy the lease-aware worker and enable claims.
+- Make startup recovery and token cleanup conditional on the lease/recovery
+  authority protocol; do not blanket-interrupt rows with a live lease.
+- Keep the runtime unable to process orders if the required lease schema or
+  rollout mode is missing. Do not silently fall back to legacy writes.
+- Do not allow old and new worker versions to process the same order during
+  the transition.
+
+A global advisory lock alone is not a substitute for draining legacy workers:
+old code does not acquire it, and therefore cannot be excluded by it.
+
+### Required verification matrix
+
+Use disposable PostgreSQL and deterministic barriers, not Neon or production:
+
+1. Worker A claims an order and pauses before persisting the Render service
+   name. Startup worker B must not interrupt A or delete A's token reservation.
+2. Worker A pauses during GitHub publication after token reservation. B must
+   not make the same token available to another order while A remains
+   authorized.
+3. Expire/fence A's lease, then prove A cannot renew, save an active snapshot,
+   finalize, or pass the worker's pre-side-effect ownership check.
+4. Only after A is fenced and the order is conclusively pre-Render may cleanup
+   release the token. If Render creation may have been submitted, retain the
+   reservation and reconcile the deterministic service identity first.
+5. Start two lease-aware instances concurrently. Exactly one may claim each
+   active order; neither may interrupt a live lease.
+6. Simulate orderly cancellation and abrupt process loss separately. A clean
+   shutdown is not evidence that crash recovery is safe.
+
+External provider calls remain a separate boundary: PostgreSQL fencing cannot
+cancel or retract a GitHub/Render/Discord request already accepted by that
+provider. Persist deterministic intent before each side effect, retain
+reservations on ambiguous outcomes, and reconcile by exact provider identity
+before retrying. Do not claim exactly-once provider delivery.
+
+### Decision
+
+No runtime code, database schema, Neon data, or Render service was changed.
+The startup lifecycle confirms that lease rollout requires a legacy-worker
+drain barrier before any new startup recovery behavior is enabled. The
+existing lease primitives are useful building blocks, but are not yet a
+complete worker lifecycle or deployment protocol.
