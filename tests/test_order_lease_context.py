@@ -145,6 +145,31 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(OrderLeaseOwnershipLost):
                 await context.finalize(FakeOrder(status="ERROR"))
         self.assertFalse(context._finalized)
+        self.assertTrue(context._finalization_started)
+        with self.assertRaisesRegex(RuntimeError, "already finalized or finalizing"):
+            await context.finalize(FakeOrder(status="ERROR"))
+        finalize.assert_awaited_once()
+        with self.assertRaisesRegex(RuntimeError, "finalized or finalizing"):
+            await context.save_active(FakeOrder())
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_finalize_database_error_is_not_retried(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock(side_effect=RuntimeError("connection lost after submit"))) as finalize:
+            with self.assertRaisesRegex(RuntimeError, "connection lost"):
+                await context.finalize(FakeOrder(status="ERROR"))
+            with self.assertRaisesRegex(RuntimeError, "already finalized or finalizing"):
+                await context.finalize(FakeOrder(status="ERROR"))
+        finalize.assert_awaited_once()
+        self.assertTrue(context._finalization_started)
+        self.assertFalse(context._finalized)
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
