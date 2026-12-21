@@ -41,12 +41,35 @@ class FakeDiscord:
         pass
 
 
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
 class FakeConnection:
-    def __init__(self, rows, execute_result="UPDATE 1"):
+    def __init__(self, rows, execute_result="UPDATE 1",
+                 advisory_claim=True, current_status="DEPLOYMENT_RECOVERED"):
         self.rows = rows
         self.execute_result = execute_result
+        self.advisory_claim = advisory_claim
+        self.current_status = current_status
         self.executed = []
         self.fetch_calls = []
+        self.fetchval_calls = []
+
+    def transaction(self):
+        return FakeTransaction()
+
+    async def fetchval(self, query, *args):
+        self.fetchval_calls.append((query, args))
+        if "pg_try_advisory_xact_lock" in query:
+            return self.advisory_claim
+        if "SELECT status FROM grox_orders" in query:
+            return self.current_status
+        raise AssertionError(f"Unexpected fetchval query: {query}")
 
     async def __aenter__(self):
         return self
@@ -64,8 +87,11 @@ class FakeConnection:
 
 
 class FakePool:
-    def __init__(self, rows, execute_result="UPDATE 1"):
-        self.connection = FakeConnection(rows, execute_result)
+    def __init__(self, rows, execute_result="UPDATE 1",
+                 advisory_claim=True, current_status="DEPLOYMENT_RECOVERED"):
+        self.connection = FakeConnection(
+            rows, execute_result, advisory_claim, current_status
+        )
 
     def acquire(self):
         return self.connection
@@ -126,8 +152,9 @@ def valid_row(**overrides):
 
 class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
     def make_namespace(self, rows, *, ready=True, channel=None, fetch_error=None,
-                       readiness=True, execute_result="UPDATE 1"):
-        pool = FakePool(rows, execute_result)
+                       readiness=True, execute_result="UPDATE 1",
+                       advisory_claim=True, current_status="DEPLOYMENT_RECOVERED"):
+        pool = FakePool(rows, execute_result, advisory_claim, current_status)
         bot = FakeBot(channel, fetch_error)
         readiness_calls = []
         notifications = []
@@ -218,6 +245,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][1]["expected_commit_sha"], "a" * 40)
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
+        self.assertIn("pg_try_advisory_xact_lock", pool.connection.fetchval_calls[0][0])
+        self.assertEqual(pool.connection.fetchval_calls[1][1], (3001,))
         self.assertEqual(pool.connection.executed[0][1], 3001)
         self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
         self.assertEqual(len(pool.connection.fetch_calls), 2)
@@ -244,6 +273,29 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(len(calls), 1)
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(notifications, [])
+
+
+    async def test_second_grox_instance_skips_order_when_advisory_lock_is_held(self):
+        function, pool, _bot, calls, notifications = self.make_namespace(
+            [valid_row()], advisory_claim=False
+        )
+
+        await function()
+
+        self.assertEqual(len(pool.connection.fetchval_calls), 1)
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(notifications, [])
+
+    async def test_changed_status_is_rechecked_after_advisory_lock(self):
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], current_status="COMPLETED"
+        )
+
+        await function()
+
+        self.assertEqual(len(pool.connection.fetchval_calls), 2)
         self.assertEqual(pool.connection.executed, [])
         self.assertEqual(notifications, [])
 
