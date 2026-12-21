@@ -161,7 +161,7 @@ class PostgresBrokerProvisionerClientTests(unittest.IsolatedAsyncioTestCase):
             ("SELECT public.sandbox_broker_get_provisioning_intent($1)", ("job-1",)),
         )
 
-    async def test_get_owned_intent_rejects_wrong_owner_token_revision_and_cancelled_job(self):
+    async def test_get_owned_intent_rejects_wrong_owner_token_revision_and_invalid_state(self):
         cases = [
             intent_record("b" * 64),
             intent_record(self.token_hash, lease_owner="other"),
