@@ -149,6 +149,11 @@ the result. Do not run the migration as part of this audit.
    or any processing side effect.
 6. Supervise each worker with heartbeat cancellation; after ownership loss,
    perform no active snapshot, terminal, or cleanup write from the stale task.
+   Cancellation is cooperative: a coroutine can catch `CancelledError` and
+   continue. The heartbeat signal and database write fence prevent stale
+   snapshots, but they do not prove that no external request can still be sent.
+   Every provider call therefore needs a separate late-sender/idempotency
+   protocol; never treat `Task.cancel()` as a remote side-effect barrier.
 7. Migrate every active save and terminal path to exact owner/generation/live
    expiry compare-and-set semantics.
 8. Make token cleanup conditional on a proven fenced worker and provider
