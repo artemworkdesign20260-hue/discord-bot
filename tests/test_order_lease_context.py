@@ -193,6 +193,61 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_finalize_waits_for_in_flight_active_snapshot(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        save_entered = asyncio.Event()
+        allow_save = asyncio.Event()
+        operations = []
+
+        async def blocked_save(*args, **kwargs):
+            operations.append("active-save-start")
+            save_entered.set()
+            await allow_save.wait()
+            operations.append("active-save-finish")
+
+        async def terminal_finalize(*args, **kwargs):
+            operations.append("terminal-finalize")
+            return True
+
+        order = FakeOrder(status="COMPLETED")
+        with patch.object(
+            order_lease_context,
+            "persist_active_order_snapshot",
+            new=AsyncMock(side_effect=blocked_save),
+        ) as save, patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(side_effect=terminal_finalize),
+        ) as finalize:
+            active_write = asyncio.create_task(context.save_active(FakeOrder()))
+            await asyncio.wait_for(save_entered.wait(), timeout=1)
+            terminal_write = asyncio.create_task(context.finalize(order))
+            for _ in range(100):
+                if context._finalization_started:
+                    break
+                await asyncio.sleep(0)
+            self.assertTrue(context._finalization_started)
+            self.assertFalse(finalize.await_count)
+            allow_save.set()
+            await asyncio.wait_for(active_write, timeout=1)
+            await asyncio.wait_for(terminal_write, timeout=1)
+
+        save.assert_awaited_once()
+        finalize.assert_awaited_once()
+        self.assertEqual(
+            operations,
+            ["active-save-start", "active-save-finish", "terminal-finalize"],
+        )
+        self.assertTrue(context._finalized)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_finalize_rejects_nonterminal_order(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
