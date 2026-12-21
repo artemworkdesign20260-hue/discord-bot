@@ -206,6 +206,26 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(state["session"].post_calls), 1)
                 self.assertEqual(len(state["reconcile_calls"]), 1)
 
+    async def test_cancellation_during_create_propagates_without_reconciliation_or_retry(self):
+        state = self.make_state(FakeResponse(
+            enter_error=asyncio.CancelledError()
+        ))
+        function = load_deploy_function(state, reconciliation_result=self.service())
+
+        with self.assertRaises(asyncio.CancelledError):
+            await function(
+                "grox-order-2001-ab12cd",
+                "generated_projects/order_2001_ab12cd",
+                extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+                project_branch="generated-projects/order_2001_ab12cd",
+            )
+
+        # Cancellation is not a negative provider result. The request may
+        # already have been accepted; do not retry create or infer no effect.
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(state["reconcile_calls"], [])
+
+
     async def test_definitive_http_rejection_does_not_run_reconciliation(self):
         state = self.make_state(FakeResponse(
             status=400, text_body='{"error":"invalid request"}'
