@@ -212,7 +212,10 @@ CREATE OR REPLACE FUNCTION public.sandbox_broker_record_provider_observation(
     p_provider_request_ref TEXT,
     p_response_digest TEXT,
     p_adapter_version TEXT,
-    p_verification_policy_version TEXT
+    p_verification_policy_version TEXT,
+    p_supervisor_id TEXT,
+    p_lease_token_hash TEXT,
+    p_expected_cleanup_revision BIGINT
 )
 RETURNS BIGINT
 LANGUAGE plpgsql
@@ -222,18 +225,33 @@ AS $record_observation$
 DECLARE
     inserted_id BIGINT;
 BEGIN
+    IF COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
+       OR p_expected_cleanup_revision IS NULL
+       OR p_expected_cleanup_revision < 1 THEN
+        RAISE EXCEPTION 'provider observation lease arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
     IF NOT pg_catalog.pg_has_role(
         session_user, 'sandbox_broker_supervisor', 'member'
     ) THEN
         RAISE EXCEPTION 'supervisor role required' USING ERRCODE = '42501';
     END IF;
 
+    -- Lock in the same job-then-resource order as termination intent. This
+    -- fences observations against lease expiry, retry release, and reclaim.
     PERFORM 1
     FROM public.sandbox_broker_jobs AS j
     JOIN public.sandbox_broker_resources AS r
       ON r.job_id = j.job_id
     WHERE j.job_id = p_job_id
       AND j.state = 'CLEANUP_PENDING'
+      AND j.cleanup_lease_owner = p_supervisor_id
+      AND j.cleanup_lease_token_hash = p_lease_token_hash
+      AND j.cleanup_revision = p_expected_cleanup_revision
+      AND j.cleanup_lease_expires_at > clock_timestamp()
+      AND j.cleanup_lease_deadline_at > clock_timestamp()
       AND r.resource_key = p_resource_key
       AND r.provider = p_provider
       AND r.account_scope = p_account_scope
@@ -242,10 +260,10 @@ BEGIN
           NOT (p_authoritative AND p_status IN ('TERMINATED', 'ABSENT'))
           OR r.lifecycle_state = 'TERMINATION_REQUESTED'
       )
-    FOR SHARE OF j, r;
+    FOR UPDATE OF j, r;
 
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'cleanup job and exact resource identity not found'
+        RAISE EXCEPTION 'live cleanup lease and exact resource identity required'
             USING ERRCODE = '22023';
     END IF;
 
@@ -268,17 +286,17 @@ $record_observation$;
 GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
 ALTER FUNCTION public.sandbox_broker_record_provider_observation(
     TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, BOOLEAN,
-    TEXT, TEXT, TEXT, TEXT
+    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT
 ) OWNER TO sandbox_broker_cleanup_owner;
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
 REVOKE ALL ON FUNCTION public.sandbox_broker_record_provider_observation(
     TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, BOOLEAN,
-    TEXT, TEXT, TEXT, TEXT
+    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT
 ) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
      sandbox_broker_provisioner;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_provider_observation(
     TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, BOOLEAN,
-    TEXT, TEXT, TEXT, TEXT
+    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT
 ) TO sandbox_broker_supervisor;
 
 -- Read-only identity lookup for the supervisor. No provider credentials or
