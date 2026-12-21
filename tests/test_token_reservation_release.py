@@ -181,6 +181,40 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
 
         self.assertFalse(reserved)
 
+    def test_duplicate_order_reservation_is_rejected_by_conflict(self):
+        namespace = load_reserve_function()
+        connection = FakeReservationConnection(result=None)
+        namespace["db_pool"] = FakePool(connection)
+
+        reserved, _ = asyncio.run(
+            namespace["reserve_generated_discord_token"](
+                1234, "different-token-value-" * 3, "123456789012345679"
+            )
+        )
+
+        self.assertFalse(reserved)
+        query, _, order_id, _ = connection.calls[0]
+        self.assertIn("ON CONFLICT DO NOTHING", query)
+        self.assertEqual(order_id, 1234)
+
+    def test_migration_enforces_unique_order_id_without_deleting_legacy_rows(self):
+        migration_path = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "2026-12-21-token-reservation-order-uniqueness.sql"
+        )
+        migration = migration_path.read_text(encoding="utf-8")
+
+        self.assertIn("GROUP BY order_id", migration)
+        self.assertIn("HAVING COUNT(*) > 1", migration)
+        self.assertIn("RAISE EXCEPTION", migration)
+        self.assertIn(
+            "ON public.grox_discord_token_reservations (order_id)",
+            migration,
+        )
+        self.assertNotIn("DELETE FROM", migration)
+        self.assertNotIn("DROP TABLE", migration)
+
     def test_reservation_rejects_malformed_application_id(self):
         namespace = load_reserve_function()
         namespace["db_pool"] = FakePool(FakeReservationConnection())
