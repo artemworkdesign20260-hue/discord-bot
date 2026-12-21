@@ -455,3 +455,56 @@ CI validates the isolated primitives, regression tests, and generated-project
 checks; it does not validate a lease-aware live order lifecycle. No runtime
 code, database schema, Render service, secret, deployment, or production
 resource was changed by this revalidation.
+
+## Detailed legacy-save inventory — current main.py scan (2026-12-21)
+
+The 27 `await save_order(order)` call sites were grouped by top-level
+function to make a later migration reviewable. This is an inventory only; no
+runtime code was changed.
+
+| Top-level function | Lines | Count | Classification |
+| --- | --- | ---: | --- |
+| `discover_requirements()` | 2134, 2183, 2195, 2248 | 4 | Active conversation snapshots plus EXPIRED/CANCELLED terminal transitions |
+| `revise_and_test_website()` | 2562 | 1 | Active snapshot after provider deployment and QA |
+| `post_delivery_conversation()` | 2720 | 1 | Post-delivery follow-up snapshot; ownership/status semantics need review |
+| `generate_test_and_fix_website()` | 3331 | 1 | Active snapshot after provider deployment and QA |
+| `build_and_deploy_software_bot()` | 6641, 6727, 6746, 6809 | 4 | External GitHub/Render identity checkpoints; must be coordinated with durable operation intents, not blindly replaced by active-save |
+| `process_order()` | 6933, 6954, 6972, 6976, 7028, 7040, 7051, 7070, 7082, 7086, 7111, 7136, 7202, 7210, 7233, 7315 | 16 | Initial insert snapshot, thread/task checkpoints, active transition, terminal outcomes, and cancellation/finally persistence |
+
+### Migration implications
+
+1. The 4 `build_and_deploy_software_bot()` writes cannot be migrated as ordinary
+   active snapshots in isolation: the adjacent GitHub and Render calls have
+   ambiguous accepted-but-unacknowledged outcomes. They need operation-ledger
+   intent/result semantics and provider reconciliation.
+2. The 16 `process_order()` writes mix the first persistence after
+   `create_order()`, active snapshots, terminal transitions, and cancellation
+   cleanup. A single wrapper substitution would be incorrect: first insert and
+   lease claim ordering must be designed explicitly, terminal states must use
+   finalization CAS, and stale/cancelled workers must not write in `finally`.
+3. The 4 `discover_requirements()` writes include both active conversation
+   updates and terminal EXPIRED/CANCELLED paths. The 3 website/follow-up
+   writes are also not homogeneous; deployment and QA side effects precede
+   persistence.
+4. `save_order()` itself remains a whole-snapshot UPSERT. Its terminal-status
+   WHERE guard does not prove active lease ownership, does not fence a stale
+   active writer against a successor generation, and does not check the
+   affected-row count.
+
+### Direct status mutation line refresh
+
+The three direct SQL updates in the current `main.py` snapshot are at lines
+510, 687, and 941:
+- line 510: startup blanket transition of every WAITING_TZ/IN_PROGRESS row;
+- line 687: recovery transition INTERRUPTED -> DEPLOYMENT_RECOVERED;
+- line 941: recovery transition DEPLOYMENT_RECOVERED -> COMPLETED.
+
+The startup mutation remains the highest-priority rollout blocker because it
+can alter rows belonging to a still-running process. Recovery mutations need
+a distinct recovery-authority protocol; they must not be forced through the
+ordinary worker lease without a deliberate design.
+
+**Review decision:** do not change any of these 27 call sites until the
+worker-admission/claim sequence, terminal finalization, provider operation
+ledger, and recovery authority are specified together. This inventory narrows
+the work but does not authorize runtime integration.
