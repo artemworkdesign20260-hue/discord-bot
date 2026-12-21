@@ -177,6 +177,8 @@ class OrderLeaseContext:
             raise ValueError("order must have a supported terminal status")
         if self._heartbeat is not None:
             await self._heartbeat.stop()
+            self._heartbeat_active = False
+            self._heartbeat_active = False
             if self._heartbeat.lost:
                 raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
 
