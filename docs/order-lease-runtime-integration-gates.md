@@ -301,27 +301,32 @@ cancels the worker. `OrderLeaseContext` keeps the lost state sticky, so a
 late renewal result cannot restore permission to save or finalize through that
 context.
 
-However, `OrderLeaseContext.renew()` acquires a pool connection and then
-runs `renew_order_lease()`. The current `main.py` pool sets
-`command_timeout=30`, but the context does not pass an explicit timeout
-to `pool.acquire()` or to the individual renewal call. If a renewal is
-delayed while acquiring a connection and resumes after the heartbeat's
-10-second renewal deadline, its SQL can still extend the lease if the original
-owner/generation remains live at the instant PostgreSQL evaluates the guarded
-UPDATE. The worker context remains fenced locally, but the delayed renewal may
-extend the orphaned lease and postpone successor takeover.
+The current `main.py` pool sets `command_timeout=30`, while the
+heartbeat's renewal deadline is 10 seconds. A cancellation delivered while
+`pool.acquire()` is waiting should normally abort that await; there is no
+evidence in this code that a cancelled acquire later resumes and submits SQL.
+Therefore pool-acquire delay alone must not be described as a late renewal.
 
-This is an availability/recovery concern rather than permission for the stale
-context to write: the heartbeat's lost flag remains set, and active saves and
-finalization still use exact owner/generation/live-expiry database predicates.
+The unresolved boundary is an in-flight `connection.execute()`: cancellation
+can race with PostgreSQL completing the guarded UPDATE. The server may have
+committed the renewal before the client observes cancellation, even though the
+heartbeat has already marked the context lost and cancelled the worker. The
+sticky local lost flag prevents that context from regaining permission to save
+or finalize, but a committed renewal could still extend the lease and delay a
+successor. The 30-second driver command timeout is also longer than the
+10-second heartbeat deadline, so it is not itself a proof that the database
+operation has stopped by the time the heartbeat gives up.
 
-**Required test before runtime integration:** on disposable PostgreSQL, hold
-the renewal before its SQL UPDATE (for example, by exhausting the pool), let
-the heartbeat timeout and cancel its worker, then release the blocked acquire
-while the original lease is still live. Verify whether the late renewal can
-extend expiry; verify the old context remains permanently lost and cannot save
-or finalize; verify a successor cannot claim until the resulting expiry. Repeat
-with the acquire released after expiry and prove that the SQL renewal is
-rejected. Record the chosen acquire/command timeout policy and ensure any
-detached renewal has a bounded lifetime. Do not treat cancellation of the
-client task as proof the SQL had no effect.
+**Required test before runtime integration:** on disposable PostgreSQL, pause
+the renewal inside the database statement (using a controlled lock/barrier),
+allow the heartbeat's 10-second deadline to expire, then release the database
+barrier around the cancellation boundary. Verify both possible outcomes:
+(1) the guarded UPDATE is cancelled/rejected and expiry is unchanged; (2) the
+UPDATE commits before cancellation is observed and expiry advances, while the
+old context remains permanently lost and cannot save or finalize. In both
+cases verify a successor can claim only according to the actual database
+expiry and generation. Separately test pool-acquire cancellation and prove no
+SQL is submitted after the cancelled acquire. Record the acquire/command
+timeout policy and ensure detached renewal tasks have a bounded lifetime.
+Do not treat client-task cancellation alone as proof that an in-flight SQL
+statement had no effect.
