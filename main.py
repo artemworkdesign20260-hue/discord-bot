@@ -532,21 +532,63 @@ async def initialize_database():
         f"marked {interrupted} interrupted order(s)."
     )
 
-    try:
-        await recover_unlinked_render_services()
-    except asyncio.CancelledError:
-        raise
-    except Exception as error:
-        print(
-            f"[RENDER RECOVERY] Startup reconciliation unavailable "
-            f"({type(error).__name__}); Grox will continue without creating services."
+    schedule_render_startup_recovery()
+
+
+RENDER_STARTUP_RECOVERY_MAX_ATTEMPTS = 3
+RENDER_STARTUP_RECOVERY_RETRY_DELAYS = (60, 300)
+render_startup_recovery_task: asyncio.Task | None = None
+
+
+def schedule_render_startup_recovery():
+    """Run bounded Render reconciliation in the background without blocking bot startup."""
+    global render_startup_recovery_task
+    if (
+        render_startup_recovery_task is None
+        or render_startup_recovery_task.done()
+    ):
+        render_startup_recovery_task = asyncio.create_task(
+            run_render_startup_recovery_with_retries(),
+            name="recover-unlinked-render-services",
         )
+        order_tasks.add(render_startup_recovery_task)
+        render_startup_recovery_task.add_done_callback(order_tasks.discard)
+        print("[RENDER RECOVERY] Scheduled bounded startup reconciliation.")
+
+
+async def run_render_startup_recovery_with_retries():
+    """Retry transient startup reconciliation failures without ever creating services."""
+    for attempt in range(RENDER_STARTUP_RECOVERY_MAX_ATTEMPTS):
+        try:
+            needs_retry = await recover_unlinked_render_services()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            needs_retry = True
+            print(
+                f"[RENDER RECOVERY] Attempt {attempt + 1} failed "
+                f"({type(error).__name__}); unresolved services remain untouched."
+            )
+
+        if not needs_retry:
+            return
+
+        if attempt >= RENDER_STARTUP_RECOVERY_MAX_ATTEMPTS - 1:
+            break
+
+        delay = RENDER_STARTUP_RECOVERY_RETRY_DELAYS[attempt]
+        print(
+            f"[RENDER RECOVERY] Unresolved services remain; "
+            f"retry {attempt + 2}/{RENDER_STARTUP_RECOVERY_MAX_ATTEMPTS} "
+            f"in {delay}s."
+        )
+        await asyncio.sleep(delay)
 
 
 async def recover_unlinked_render_services():
     """Link already-created Render services to orders after a lost Neon write."""
     if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
-        return
+        return False
 
     async with db_pool.acquire() as connection:
         rows = await connection.fetch(
@@ -563,7 +605,7 @@ async def recover_unlinked_render_services():
         )
 
     if not rows:
-        return
+        return False
 
     headers = {
         "Authorization": f"Bearer {RENDER_API_KEY}",
@@ -663,6 +705,9 @@ async def recover_unlinked_render_services():
         f"[RENDER RECOVERY] Checked {len(rows)} unlinked order(s); "
         f"recovered {recovered_count}."
     )
+    # A missing service can be temporary immediately after an ambiguous POST.
+    # Retry only reconciliation (read-only); never issue another create request.
+    return recovered_count < len(rows)
 
 
 RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 3
