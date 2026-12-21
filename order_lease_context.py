@@ -87,6 +87,17 @@ class OrderLeaseContext:
         renew_timeout_seconds: float = 10.0,
     ) -> "OrderLeaseContext | None":
         """Claim an active row once; return None if another owner holds it."""
+        # Validate all local configuration before touching PostgreSQL. A bad
+        # heartbeat setting must never leave behind a claimed lease.
+        context = cls(
+            pool,
+            order_id=order_id,
+            owner_id=owner_id,
+            generation=1,
+            lease_seconds=lease_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            renew_timeout_seconds=renew_timeout_seconds,
+        )
         async with pool.acquire() as connection:
             generation = await claim_order_lease(
                 connection,
@@ -96,15 +107,8 @@ class OrderLeaseContext:
             )
         if generation is None:
             return None
-        return cls(
-            pool,
-            order_id=order_id,
-            owner_id=owner_id,
-            generation=generation,
-            lease_seconds=lease_seconds,
-            heartbeat_interval_seconds=heartbeat_interval_seconds,
-            renew_timeout_seconds=renew_timeout_seconds,
-        )
+        context.generation = generation
+        return context
 
     @property
     def lost(self) -> bool:
@@ -142,6 +146,8 @@ class OrderLeaseContext:
     async def save_active(self, order) -> None:
         if self._finalized:
             raise RuntimeError("cannot save through a finalized lease context")
+        if self._heartbeat is None:
+            raise RuntimeError("heartbeat must be started before active-order work")
         if self.lost:
             raise OrderLeaseOwnershipLost("lease heartbeat has lost ownership")
         if getattr(order, "order_id", None) != self.order_id:
@@ -158,6 +164,8 @@ class OrderLeaseContext:
         """Stop renewals, then CAS the terminal snapshot under this fence."""
         if self._finalized:
             raise RuntimeError("lease context is already finalized")
+        if self._heartbeat is None:
+            raise RuntimeError("heartbeat must be started before finalization")
         if not is_dataclass(order) or isinstance(order, type):
             raise TypeError("order must be a dataclass instance")
         if getattr(order, "order_id", None) != self.order_id:
