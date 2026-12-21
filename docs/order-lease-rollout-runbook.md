@@ -1,0 +1,128 @@
+# Fenced order lease rollout runbook (proposal)
+
+## Status and hard boundary
+
+This is a proposed operational sequence, not an executable runbook yet. The
+repository does not currently have a maintenance/admission switch, a verified
+multi-instance drain procedure, or lease-aware runtime integration. Do not
+apply the lease migration, remove startup interruption, deploy lease code, or
+allow automatic takeover based on this document alone.
+
+The goal is to prevent any interval in which a legacy worker and a lease-aware
+worker can both process the same order.
+
+## Phase 0 — prerequisites (must be implemented and tested first)
+
+- Add an explicit maintenance/admission gate checked before a new order is
+  acknowledged or scheduled. It must not block Discord commands needed for
+  operator visibility.
+- Make shutdown stop admission, cancel and await every tracked order worker,
+  stop/await heartbeats, and only then close the Neon pool.
+- Ensure all normal active snapshots, terminal transitions, and recovery
+  mutations have defined lease-aware or separately guarded semantics.
+- Add lifecycle tests for claim failure, heartbeat loss, worker cancellation,
+  graceful shutdown, and stale-finally behavior.
+- Define how to observe every running Render instance/version and prove that
+  no legacy instance remains. A single successful deployment response is not
+  proof that all old processes have stopped.
+- Validate the owner-run migration and runtime database grants in a disposable
+  PostgreSQL environment before any live database action.
+
+If any prerequisite is missing, stop here.
+
+## Phase 1 — close admission and drain legacy workers
+
+1. Enable the future maintenance gate so no new orders are acknowledged or
+   scheduled. Keep operator health/diagnostic commands available.
+2. Wait for in-flight work to finish where practical. For remaining workers,
+   use the tested graceful shutdown path; do not kill a process while it may
+   still be performing a GitHub or Render side effect unless that interruption
+   is an intentional incident response.
+3. Confirm each old process has stopped and its tracked workers have been
+   awaited. Inspect Render's full instance/deployment state; do not infer this
+   from one instance or a health endpoint alone.
+4. Keep admission closed until the complete lease-aware version is deployed.
+5. Record the active order IDs and reconcile any ambiguous external side
+   effects (GitHub repository/commit, Render service identity/readiness) before
+   classifying legacy active rows.
+
+A drain timeout or an instance that cannot be accounted for is a hard stop.
+Do not start a new worker generation while a legacy process may still run.
+
+## Phase 2 — database preparation
+
+1. With admission still closed and all legacy workers confirmed stopped, take
+   the normal database backup/snapshot required by the operator's policy.
+2. Apply the owner-run migration adding `lease_owner`,
+   `lease_generation`, and `lease_expires_at` exactly once.
+3. Verify the three columns, types, nullability/defaults, and runtime role
+   privileges using read-only catalog queries.
+4. Do not manually clear leases or alter generations to make rows claimable.
+5. Classify pre-existing `WAITING_TZ`/`IN_PROGRESS` rows using the recorded
+   drain evidence and provider reconciliation. Unknown/ambiguous rows remain
+   paused for manual review; do not blindly mark them interrupted or claim
+   them.
+
+No migration should be run by application startup.
+
+## Phase 3 — deploy lease-aware runtime while still closed
+
+1. Deploy one complete version containing the lease context integration,
+   fenced writes for every active path, terminal CAS, heartbeat supervision,
+   guarded recovery, and tested shutdown behavior.
+2. Keep the maintenance gate closed throughout rollout. Verify every Render
+   instance is on the intended commit and no legacy process remains.
+3. Run read-only readiness checks and a controlled test order only after all
+   instances are confirmed lease-aware.
+4. Confirm logs/metrics can distinguish claim conflict, heartbeat renewal
+   failure, lease expiry/takeover, ownership-loss cancellation, and terminal
+   CAS rejection without logging secrets.
+5. Reconcile test order side effects and confirm exactly one terminal row
+   transition.
+
+## Phase 4 — reopen gradually
+
+1. Reopen admission only after all checks above pass.
+2. Initially monitor every order and lease transition closely.
+3. Alert on repeated renew failures, unexpectedly expired leases, ownership
+   conflicts, stale-write rejection, duplicate provider resources, or any
+   worker processing without a confirmed claim.
+4. Keep automatic takeover disabled or tightly constrained until real
+   production observations show stable heartbeat timing and recovery behavior.
+5. Expand traffic only after an explicit review of the observed evidence.
+
+## Rollback rules
+
+- Never roll back directly to a legacy worker while lease-aware workers may
+  still be processing orders.
+- First close admission, drain and await all lease-aware workers, verify every
+  instance stopped, and reconcile in-flight external side effects.
+- Only then may an operator consider a code rollback. Keep the new schema
+  columns; older code may ignore them, but it must not overlap with active
+  lease-aware work.
+- Do not reset `lease_generation`, manually clear a live owner, or force a
+  terminal status to unblock processing.
+- If ownership state is uncertain, keep admission closed and investigate.
+
+## Go/no-go checklist
+
+A rollout is **NO-GO** unless every item is evidenced:
+
+- [ ] Admission gate exists and has tests.
+- [ ] Every legacy process and worker is stopped and accounted for.
+- [ ] All external side effects from legacy in-flight orders are reconciled.
+- [ ] Migration is tested and applied by an authorized database owner.
+- [ ] Runtime role can perform only the required lease operations.
+- [ ] All runtime active writes and terminal paths are fenced/CAS-protected.
+- [ ] Heartbeat loss cancels work before further writes or new side effects.
+- [ ] Recovery SQL cannot overwrite a live lease or terminal state.
+- [ ] All deployed instances run the same lease-aware commit.
+- [ ] Controlled order passes end-to-end verification with one terminal CAS.
+
+## Current repository status
+
+At the time this proposal was added, the lease SQL helpers and context are
+tested independently but are not called from `main.py`. The blanket startup
+interruption remains active. No maintenance gate or multi-instance drain
+procedure is implemented. Therefore this runbook is currently **NO-GO** and
+must not be treated as permission to perform a live migration or deployment.
