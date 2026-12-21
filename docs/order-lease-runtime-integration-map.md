@@ -203,3 +203,31 @@ lease after the worker has returned. Tests assert this and verify that a
 truthy non-boolean renewal response is rejected fail-closed. The focused local
 suite currently contains 9 passing tests; repository CI for the latest commit
 has not yet been observed.
+
+
+## Exact process_order insertion and shutdown boundaries
+
+The current `process_order()` creates/inserts the order through
+`create_order()`, then immediately calls the legacy `save_order(order)` at
+its first persistence point, before Discord thread creation. Therefore the
+lease claim must be placed after `create_order()` returns a newly inserted
+order and before that first `save_order()` call. Claiming later (for example,
+after the thread is created) leaves a window where two workers can perform
+side effects before ownership is established.
+
+The runtime already tracks processing tasks in `order_tasks`. Its shutdown
+path calls `cancel_order_tasks()` and awaits all tracked tasks before closing
+the Discord client, cleaning up the health server, and closing the database
+pool. A lease-aware worker must preserve this ordering and ensure its own
+heartbeat is stopped/awaited as part of the task's cleanup. The pool must not
+be closed while heartbeat callbacks can still be acquiring connections.
+
+No runtime call sites were changed in this cycle. The legacy startup update
+still marks all active rows `INTERRUPTED`; this remains a hard rollout blocker
+for automatic lease takeover until old workers are drained and startup logic
+is redesigned under a separate reviewed change.
+
+The heartbeat unit suite now covers 11 cases, including worker completion,
+strict boolean renewal results, and shutdown while a renewal callback is
+in-flight. All 11 passed in the local focused test run. Repository CI for the
+latest commit has not yet been observed.
