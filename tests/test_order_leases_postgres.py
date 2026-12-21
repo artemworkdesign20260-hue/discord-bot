@@ -316,65 +316,77 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_render_recovery_identity_cas_rejects_changed_identity(self):
+        second = await asyncpg.connect(DATABASE_URL)
         expected = {
             "render_service_name": "grox-order-test",
             "project_repo_path": "owner/repo",
             "project_branch": "main",
         }
-        await self.connection.execute(
-            "UPDATE public.grox_orders SET status='INTERRUPTED', payload=$2::jsonb WHERE order_id=$1",
-            self.order_id,
-            json.dumps(expected),
-        )
-
-        # Simulate another worker changing persisted identity after the
-        # recovery scan but before its conditional UPDATE.
-        for field, changed in (
-            ("render_service_name", "grox-order-replaced"),
-            ("project_repo_path", "owner/other-repo"),
-            ("project_branch", "release"),
-        ):
+        try:
             await self.connection.execute(
-                "UPDATE public.grox_orders SET payload=$2::jsonb WHERE order_id=$1",
+                "UPDATE public.grox_orders SET status='INTERRUPTED', payload=$2::jsonb WHERE order_id=$1",
                 self.order_id,
                 json.dumps(expected),
             )
-            changed_payload = {**expected, field: changed}
-            await self.connection.execute(
-                "UPDATE public.grox_orders SET payload=$2::jsonb WHERE order_id=$1",
-                self.order_id,
-                json.dumps(changed_payload),
-            )
-            result = await self.connection.execute(
-                """
-                UPDATE public.grox_orders
-                SET status='DEPLOYMENT_RECOVERED',
-                    payload = payload || $2::jsonb,
-                    updated_at = NOW()
-                WHERE order_id = $1
-                  AND status = 'INTERRUPTED'
-                  AND (
-                        COALESCE(payload->>'render_service_id', '') = ''
-                        OR payload->>'render_service_id' = $3
-                  )
-                  AND COALESCE(payload->>'render_service_name', '') = $4
-                  AND COALESCE(payload->>'project_repo_path', '') = $5
-                  AND COALESCE(payload->>'project_branch', '') = $6
-                """,
-                self.order_id,
-                json.dumps({"render_service_id": "srv-recovered"}),
-                "",
-                expected["render_service_name"],
-                expected["project_repo_path"],
-                expected["project_branch"],
-            )
-            self.assertEqual(result, "UPDATE 0", field)
-            row = await self.connection.fetchrow(
-                "SELECT status, payload FROM public.grox_orders WHERE order_id=$1",
-                self.order_id,
-            )
-            self.assertEqual(row["status"], "INTERRUPTED", field)
-            self.assertNotIn("render_service_id", json.loads(row["payload"]), field)
+
+            # The recovery worker reads its snapshot on one connection. A
+            # second worker changes persisted identity before the first
+            # connection attempts its compare-and-set update.
+            for field, changed in (
+                ("render_service_name", "grox-order-replaced"),
+                ("project_repo_path", "owner/other-repo"),
+                ("project_branch", "release"),
+            ):
+                await second.execute(
+                    "UPDATE public.grox_orders SET payload=$2::jsonb WHERE order_id=$1",
+                    self.order_id,
+                    json.dumps(expected),
+                )
+                snapshot = await self.connection.fetchrow(
+                    "SELECT status, payload FROM public.grox_orders WHERE order_id=$1",
+                    self.order_id,
+                )
+                self.assertEqual(snapshot["status"], "INTERRUPTED")
+                scanned_identity = json.loads(snapshot["payload"])
+
+                changed_payload = {**expected, field: changed}
+                await second.execute(
+                    "UPDATE public.grox_orders SET payload=$2::jsonb WHERE order_id=$1",
+                    self.order_id,
+                    json.dumps(changed_payload),
+                )
+                result = await self.connection.execute(
+                    """
+                    UPDATE public.grox_orders
+                    SET status='DEPLOYMENT_RECOVERED',
+                        payload = payload || $2::jsonb,
+                        updated_at = NOW()
+                    WHERE order_id = $1
+                      AND status = 'INTERRUPTED'
+                      AND (
+                            COALESCE(payload->>'render_service_id', '') = ''
+                            OR payload->>'render_service_id' = $3
+                      )
+                      AND COALESCE(payload->>'render_service_name', '') = $4
+                      AND COALESCE(payload->>'project_repo_path', '') = $5
+                      AND COALESCE(payload->>'project_branch', '') = $6
+                    """,
+                    self.order_id,
+                    json.dumps({"render_service_id": "srv-recovered"}),
+                    "",
+                    scanned_identity["render_service_name"],
+                    scanned_identity["project_repo_path"],
+                    scanned_identity["project_branch"],
+                )
+                self.assertEqual(result, "UPDATE 0", field)
+                row = await self.connection.fetchrow(
+                    "SELECT status, payload FROM public.grox_orders WHERE order_id=$1",
+                    self.order_id,
+                )
+                self.assertEqual(row["status"], "INTERRUPTED", field)
+                self.assertNotIn("render_service_id", json.loads(row["payload"]), field)
+        finally:
+            await second.close()
 
 
 if __name__ == "__main__":
