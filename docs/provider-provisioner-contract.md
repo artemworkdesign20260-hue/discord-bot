@@ -333,6 +333,21 @@ This is a provider-neutral database guardrail only. It does not implement
 provider lookup or make the database itself capable of verifying that an
 external resource exists or is absent.
 
+## Live cancellation snapshot for Provisioner reads
+
+The Provisioner-only `sandbox_broker_get_provisioning_intent` procedure now
+returns the intent together with the current broker `cancel_requested` flag
+and `job_state`. The Provisioner can re-read this narrow snapshot after
+claiming and immediately before making an external provider call. It does not
+grant direct table access to API, worker, or supervisor roles.
+
+This is a point-in-time read, not a distributed lock held across the provider
+request. Cancellation can still race after the read; any already-authorized
+`CREATE_REQUESTED` operation must therefore retain the same idempotency key
+and reconcile the provider outcome. A true cancellation flag means do not
+initiate a new create request; reconcile only an operation that may already
+have been sent and register any discovered resource for cleanup.
+
 ## Cancellation fencing for Provisioner work
 
 The claim/transition/retry procedures also honor the broker job's
