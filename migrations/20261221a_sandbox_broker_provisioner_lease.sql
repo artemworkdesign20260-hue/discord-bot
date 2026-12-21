@@ -124,7 +124,18 @@ BEGIN
       AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
     ORDER BY i.next_attempt_at ASC, i.created_at ASC, i.intent_key ASC
     LIMIT 1
-    FOR UPDATE OF i, j SKIP LOCKED;
+    FOR UPDATE OF j SKIP LOCKED;
+
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    -- Keep lock order consistent with mark/register: broker job first,
+    -- provisioning intent second. The job lock excludes a competing claim.
+    PERFORM 1
+    FROM public.sandbox_broker_provisioning_intents AS i
+    WHERE i.intent_key = selected_intent
+    FOR UPDATE;
 
     IF NOT FOUND THEN
         RETURN NULL;
