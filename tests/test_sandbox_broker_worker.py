@@ -112,6 +112,45 @@ class PostgresBrokerWorkerClientTests(unittest.IsolatedAsyncioTestCase):
             await client.claim_next()
 
 
+    async def test_claim_rejects_naive_or_reversed_lease_timestamps(self):
+        for expires_at, deadline_at in (
+            ("2026-12-20T12:01:00", "2026-12-20T13:00:00+00:00"),
+            ("2026-12-20T12:02:00+00:00", "2026-12-20T12:01:00+00:00"),
+            ("not-a-timestamp", "2026-12-20T13:00:00+00:00"),
+        ):
+            response = {
+                "record": job_record(),
+                "cancel_requested": False,
+                "attempt_count": 1,
+                "lease_expires_at": expires_at,
+                "lease_deadline_at": deadline_at,
+            }
+            client = PostgresBrokerWorkerClient(
+                FakePool(FakeConnection(json.dumps(response))),
+                worker_id="worker-unit-invalid-lease-window",
+            )
+            with self.subTest(expires_at=expires_at, deadline_at=deadline_at):
+                with self.assertRaises(BrokerPersistenceError):
+                    await client.claim_next()
+
+    async def test_claim_rejects_provider_resource_identity_in_job_record(self):
+        record = job_record()
+        record["provider_resource_id"] = "provider-runtime-should-not-cross-boundary"
+        response = {
+            "record": record,
+            "cancel_requested": False,
+            "attempt_count": 1,
+            "lease_expires_at": "2026-12-20T12:01:00+00:00",
+            "lease_deadline_at": "2026-12-20T13:00:00+00:00",
+        }
+        connection = FakeConnection(json.dumps(response))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-no-provider-identity"
+        )
+
+        with self.assertRaises(BrokerPersistenceError):
+            await client.claim_next()
+
     async def test_transition_uses_procedure_and_matches_protocol_revision(self):
         record = job_record()
         expected = dict(record)
@@ -231,6 +270,27 @@ class PostgresBrokerWorkerClientTests(unittest.IsolatedAsyncioTestCase):
             hashlib.sha256(token.encode("utf-8")).hexdigest(),
             120,
         ))
+
+    async def test_heartbeat_rejects_naive_or_reversed_lease_timestamps(self):
+        for expires_at, deadline_at in (
+            ("2026-12-20T12:02:00", "2026-12-20T13:00:00+00:00"),
+            ("2026-12-20T13:01:00+00:00", "2026-12-20T13:00:00+00:00"),
+        ):
+            response = {
+                "lease_expires_at": expires_at,
+                "lease_deadline_at": deadline_at,
+                "cancel_requested": False,
+                "cancellation_deadline_at": None,
+            }
+            client = PostgresBrokerWorkerClient(
+                FakePool(FakeConnection(json.dumps(response))),
+                worker_id="worker-unit-invalid-heartbeat-window",
+            )
+            with self.subTest(expires_at=expires_at, deadline_at=deadline_at):
+                with self.assertRaises(BrokerPersistenceError):
+                    await client.heartbeat(
+                        job_id="worker-client-job", lease_token="token"
+                    )
 
     async def test_heartbeat_raises_when_database_rejects_lease(self):
         connection = FakeConnection(None)

@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import secrets
+from datetime import datetime
 from typing import Any
 
 from sandbox_broker_postgres import (
@@ -33,6 +34,26 @@ def _json_object(value: Any, *, expected_fields: set[str], label: str) -> dict[s
     if type(value) is not dict or set(value) != expected_fields:
         raise BrokerPersistenceError(f"{label} response fields are invalid")
     return value
+
+
+
+def _aware_timestamp(value: Any, *, label: str) -> datetime:
+    if type(value) is not str:
+        raise BrokerPersistenceError(f"{label} timestamp is invalid")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise BrokerPersistenceError(f"{label} timestamp is invalid") from None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise BrokerPersistenceError(f"{label} timestamp must include a timezone")
+    return parsed
+
+
+def _validate_lease_window(expires_at: Any, deadline_at: Any, *, label: str) -> None:
+    expires = _aware_timestamp(expires_at, label=f"{label} expiry")
+    deadline = _aware_timestamp(deadline_at, label=f"{label} deadline")
+    if deadline < expires:
+        raise BrokerPersistenceError(f"{label} lease deadline precedes expiry")
 
 
 class PostgresBrokerWorkerClient:
@@ -75,10 +96,12 @@ class PostgresBrokerWorkerClient:
             type(payload["cancel_requested"]) is not bool
             or type(payload["attempt_count"]) is not int
             or not 1 <= payload["attempt_count"] <= 3
-            or type(payload["lease_expires_at"]) is not str
-            or type(payload["lease_deadline_at"]) is not str
         ):
             raise BrokerPersistenceError("worker claim response values are invalid")
+        _validate_lease_window(
+            payload["lease_expires_at"], payload["lease_deadline_at"],
+            label="worker claim",
+        )
 
         return {
             "record": record,
@@ -201,16 +224,17 @@ class PostgresBrokerWorkerClient:
             },
             label="worker heartbeat",
         )
-        if (
-            type(payload["lease_expires_at"]) is not str
-            or type(payload["lease_deadline_at"]) is not str
-            or type(payload["cancel_requested"]) is not bool
-            or (
-                payload["cancellation_deadline_at"] is not None
-                and type(payload["cancellation_deadline_at"]) is not str
-            )
-        ):
+        if type(payload["cancel_requested"]) is not bool:
             raise BrokerPersistenceError("worker heartbeat response values are invalid")
+        _validate_lease_window(
+            payload["lease_expires_at"], payload["lease_deadline_at"],
+            label="worker heartbeat",
+        )
+        if payload["cancellation_deadline_at"] is not None:
+            _aware_timestamp(
+                payload["cancellation_deadline_at"],
+                label="worker heartbeat cancellation deadline",
+            )
         return payload
 
 

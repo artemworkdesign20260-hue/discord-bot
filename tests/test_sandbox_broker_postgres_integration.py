@@ -23,6 +23,7 @@ from sandbox_broker_postgres import (
     PostgresBrokerStore,
 )
 from sandbox_broker_protocol import create_job_record, validate_job_request
+from sandbox_broker_provisioner import PostgresBrokerProvisionerClient
 
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -389,6 +390,81 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     getattr(queued_job.exception, "sqlstate", None), "22023"
                 )
 
+                # Exercise the production client against real PostgreSQL while
+                # retaining the restricted Provisioner session principal.
+                class FixedAcquire:
+                    async def __aenter__(self):
+                        return connection
+
+                    async def __aexit__(self, exc_type, exc, tb):
+                        return False
+
+                class FixedPool:
+                    def acquire(self):
+                        return FixedAcquire()
+
+                # Defer the earlier CREATE_REQUESTED intent so the client
+                # deterministically claims the second, fresh intent below.
+                await connection.fetchval("""
+                    SELECT public.sandbox_broker_schedule_provisioning_retry(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, jobs[0][0], "provisioner-test-2", lease_hash_2,
+                     3, 900, "TEST_DEFERRED", False)
+
+                client = PostgresBrokerProvisionerClient(
+                    FixedPool(), provisioner_id="provisioner-client"
+                )
+                client_intent_key = "provision-client-intent-1"
+                await client.record_intent(
+                    intent_key=client_intent_key,
+                    job_id=jobs[1][0],
+                    provider="provider-client",
+                    account_scope="account-client",
+                    idempotency_key="external-idempotency-client",
+                    resource_profile_version="discord-small-v1",
+                    policy_version="policy-v1",
+                )
+                client_claim = await client.claim_next(lease_seconds=60)
+                self.assertIsNotNone(client_claim)
+                self.assertEqual(client_claim["job_id"], jobs[1][0])
+                self.assertFalse(client_claim["reconciliation_required"])
+                self.assertFalse(client_claim["cancel_requested"])
+                client_intent = await client.get_owned_intent(
+                    job_id=jobs[1][0],
+                    lease_token=client_claim["lease_token"],
+                    expected_revision=client_claim["revision"],
+                )
+                self.assertFalse(client_intent["cancel_requested"])
+                self.assertNotIn("lease_token_hash", client_intent)
+                self.assertTrue(await client.heartbeat(
+                    job_id=jobs[1][0],
+                    lease_token=client_claim["lease_token"],
+                    expected_revision=client_claim["revision"],
+                    lease_seconds=60,
+                ))
+                client_revision = await client.mark_create_requested(
+                    job_id=jobs[1][0],
+                    intent_key=client_intent_key,
+                    lease_token=client_claim["lease_token"],
+                    expected_revision=client_claim["revision"],
+                )
+                self.assertEqual(client_revision, client_claim["revision"] + 1)
+                registered_key = await client.register_resource(
+                    resource_key="provider-client/account-client/runtime-client-1",
+                    job_id=jobs[1][0],
+                    provider="provider-client",
+                    account_scope="account-client",
+                    resource_id="runtime-client-1",
+                    idempotency_key="external-idempotency-client",
+                    lease_token=client_claim["lease_token"],
+                    expected_revision=client_revision,
+                )
+                self.assertEqual(
+                    registered_key,
+                    "provider-client/account-client/runtime-client-1",
+                )
+
                 with self.assertRaises(Exception) as provisioner_direct_read:
                     await connection.fetchval(
                         "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
@@ -435,7 +511,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             count = await connection.fetchval(
                 "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
             )
-            self.assertEqual(count, 1)
+            self.assertEqual(count, 2)
+            resource_count = await connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_resources"
+            )
+            self.assertEqual(resource_count, 1)
+            client_lifecycle = await connection.fetchval(
+                "SELECT lifecycle_state FROM public.sandbox_broker_provisioning_intents WHERE job_id = $1",
+                jobs[1][0],
+            )
+            self.assertEqual(client_lifecycle, "RESOURCE_IDENTIFIED")
 
     async def test_provisioner_retry_is_fenced_bounded_and_durable(self):
         await self.store.accept_request(validated_request(
@@ -1019,6 +1104,28 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     """, "resource-evidence-job", "resource-supervisor", "a" * 64, 1)
                 self.assertEqual(
                     getattr(worker_read_denied.exception, "sqlstate", None), "42501"
+                )
+                # Worker principals must not inspect provider resource identities
+                # or provisioning intents through direct table access.
+                with self.assertRaises(Exception) as worker_resource_table_denied:
+                    await connection.fetchval(
+                        "SELECT resource_id FROM public.sandbox_broker_resources "
+                        "WHERE job_id = $1",
+                        "resource-evidence-job",
+                    )
+                self.assertEqual(
+                    getattr(worker_resource_table_denied.exception, "sqlstate", None),
+                    "42501",
+                )
+                with self.assertRaises(Exception) as worker_intent_table_denied:
+                    await connection.fetchval(
+                        "SELECT intent_key FROM public.sandbox_broker_provisioning_intents "
+                        "WHERE job_id = $1",
+                        "resource-evidence-job",
+                    )
+                self.assertEqual(
+                    getattr(worker_intent_table_denied.exception, "sqlstate", None),
+                    "42501",
                 )
                 with self.assertRaises(Exception) as worker_termination_denied:
                     await connection.fetchval("""
@@ -2902,6 +3009,70 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(stored["lease_expires_at"])
             self.assertIsNone(stored["lease_deadline_at"])
 
+    async def test_worker_transition_uses_wall_clock_after_transaction_wait(self):
+        await self.store.accept_request(validated_request(
+            job_id="transition-wall-clock-job",
+            tenant_id="transition-wall-clock-tenant",
+            idempotency_key="transition-wall-clock-idem",
+            request_nonce="transition-wall-clock-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_worker_wall_clock'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_wall_clock LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_wall_clock;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_wall_clock"
+            )
+            try:
+                claimed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-wall-clock-1", "b" * 64,
+                )
+                if isinstance(claimed, str):
+                    claimed = json.loads(claimed)
+                self.assertEqual(claimed["attempt_count"], 1)
+
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_jobs
+                    SET lease_expires_at = clock_timestamp() + interval '1 second'
+                    WHERE job_id = 'transition-wall-clock-job'
+                """)
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_worker_wall_clock"
+                )
+                async with connection.transaction():
+                    await connection.fetchval("SELECT pg_sleep(1.1)")
+                    transition = await connection.fetchval(
+                        "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                        "transition-wall-clock-job",
+                        "worker-wall-clock-1",
+                        "b" * 64,
+                        0,
+                        "VALIDATING",
+                        None,
+                    )
+                self.assertIsNone(transition)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            stored = await connection.fetchrow("""
+                SELECT state, revision
+                FROM public.sandbox_broker_jobs
+                WHERE job_id = 'transition-wall-clock-job'
+            """)
+            self.assertEqual((stored["state"], stored["revision"]), ("QUEUED", 0))
+
     async def test_worker_heartbeat_requires_live_matching_lease(self):
         await self.store.accept_request(validated_request(
             job_id="heartbeat-api-job", tenant_id="heartbeat-api-tenant",
@@ -3014,6 +3185,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "UPDATE public.sandbox_broker_tenant_principals SET tenant_id = 'tenant-forged' WHERE database_role = 'sandbox_test_tenant_a'",
                     "DELETE FROM public.sandbox_broker_tenant_principals WHERE database_role = 'sandbox_test_tenant_a'",
                     "INSERT INTO public.sandbox_broker_jobs(job_id, tenant_id, idempotency_key, request_nonce, request_fingerprint, state, revision, record) VALUES ('forged', 'tenant-forged', 'forged', 'forged', 'forged', 'QUEUED', 0, '{}'::jsonb)",
+                    "UPDATE public.sandbox_broker_jobs SET state = 'FAIL' WHERE job_id = 'tenant-a-api-job'",
+                    "DELETE FROM public.sandbox_broker_jobs WHERE job_id = 'tenant-a-api-job'",
                 ):
                     with self.assertRaises(Exception) as write_denied:
                         await connection.execute(statement)

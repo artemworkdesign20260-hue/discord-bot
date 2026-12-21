@@ -40,46 +40,45 @@ key, resource profile, and policy version. The lease migration adds atomic
 claims, bounded expiry, a fixed attempt deadline, token-hash and revision
 fencing for the create-request transition and resource registration.
 
-The remaining workflow gaps are the Provisioner runtime client/loop, a
-concrete provider adapter, provider-side idempotency/reconciliation, and the
-handoff from a durably registered resource to the worker. These are not
-implemented by the database migrations.
+The restricted PostgreSQL Provisioner client is now implemented on the
+stacked feature branch (PR #248). It calls only Provisioner-scoped
+SECURITY DEFINER procedures and has a disposable-PostgreSQL integration test.
+The remaining workflow gaps are the long-running Provisioner dispatcher/loop,
+a concrete provider adapter, provider-side idempotency/reconciliation wired to
+that adapter, and the handoff from a durably registered resource to the worker.
+The client is a persistence boundary, not a running Provisioner service.
 
 ## Provisioning-intent schema and invariants
 
-Migration `20261220h_sandbox_broker_provisioning_intent.sql` adds the
-separate `sandbox_broker_provisioning_intents` table rather than inserting
-placeholder values into `sandbox_broker_resources`. Its immutable identity and
-lifecycle fields include:
+Migration `20261220h_sandbox_broker_provisioning_intent.sql` creates
+`sandbox_broker_provisioning_intents` separately from the resource registry.
+The following describes the actual schema on this feature branch, including
+lease/retry columns added by later migrations; it is not a proposed schema.
 
-| Field | Required invariant |
+| Actual column | Enforced meaning |
 |---|---|
-| `intent_id` | Server-generated immutable primary key. |
-| `job_id`, `tenant_id` | Exact foreign-key/job ownership binding; immutable. |
-| `provider`, `account_scope` | Trusted configured provider/account; immutable. |
-| `resource_generation` | Positive integer; unique per job. |
-| `idempotency_key` | Server-derived, unique within provider/account; immutable. |
-| `spec_fingerprint` | SHA-256 of canonical immutable resource profile. |
-| `profile_version` | Allowlisted runtime profile version. |
-| `state` | Constrained lifecycle, including ambiguous/unknown outcomes. |
+| `intent_key` | Immutable text primary key. |
+| `job_id` | Unique foreign key to one broker job; at most one intent per job. |
+| `tenant_id` | Tenant copied from the admitted broker job and checked by the intent-recording procedure. |
+| `request_fingerprint` | SHA-256 fingerprint of the admitted request. |
+| `provider`, `account_scope` | Immutable provider and configured account scope. |
+| `idempotency_key` | Immutable key, unique within provider/account scope. |
+| `resource_profile_version`, `policy_version` | Immutable versions bound to the admitted job/profile and provisioning policy. |
+| `lifecycle_state` | Constrained to `INTENT_RECORDED`, `CREATE_REQUESTED`, `RESOURCE_IDENTIFIED`, `ACTIVE`, or `UNKNOWN`. |
 | `revision` | Monotonic compare-and-swap revision. |
-| `attempt_count`, `next_attempt_at` | Bounded retry and scheduler state. |
-| `lease_owner`, `lease_token_hash`, `lease_expires_at`, `lease_deadline_at` | All-null or all-present live-lease tuple; only a dedicated provisioner procedure can claim/renew/release it. |
-| `provider_request_ref`, `last_error_code` | Sanitized non-secret diagnostics only. |
+| `attempt_count`, `attempt_limit`, `next_attempt_at` | Bounded attempt count (limit 1–50) and due time for retry scheduling. |
+| `lease_owner`, `lease_token_hash`, `lease_expires_at`, `lease_deadline_at` | Either all null or a constrained lease tuple; the plaintext token is never stored. |
+| `last_attempt_at`, `last_error_code`, `manual_review_required` | Sanitized attempt diagnostics and manual-review gate. |
 | `created_at`, `updated_at` | Database wall-clock timestamps. |
 
-Recommended uniqueness constraints:
-
-- `UNIQUE(job_id, resource_generation)`;
-- `UNIQUE(provider, account_scope, idempotency_key)`;
-- `UNIQUE(intent_id, job_id, tenant_id, provider, account_scope)` for exact
-  identity references where a composite foreign key is useful.
-
-The resource registry should gain a nullable `intent_id` reference during a
-safe migration, with a unique constraint preventing more than one resource
-from being registered for an intent. It should not accept a placeholder
-`resource_id`. Backfill is not applicable to existing resources unless their
-originating intent can be proven; do not fabricate historical intent rows.
+The actual uniqueness constraints are the primary key on `intent_key`, a
+unique `job_id`, and `UNIQUE(provider, account_scope, idempotency_key)`.
+There is no `intent_id`, `resource_generation`, or explicit intent foreign
+key on `sandbox_broker_resources` in these migrations. The resource row is
+bound to the intent through the same job and the exact provider/account/
+idempotency tuple checked by the restricted registration procedure. Do not
+document the proposed composite foreign key or generation scheme as already
+implemented.
 
 ## Required database procedure boundaries
 
@@ -89,14 +88,17 @@ originating intent can be proven; do not fabricate historical intent rows.
   one-time token, and return only the immutable specification and trusted
   account alias needed for that attempt.
 - Provisioner: record `CREATE_REQUESTED` before the provider call, then
-  record the exact resource identity only if the intent ID, lease token hash,
-  unexpired deadline, expected revision, job ID, tenant ID, provider, account,
-  idempotency key, and spec fingerprint all match.
-- Provisioner: record ambiguous outcomes as `CREATE_UNKNOWN`; do not clear
-  quota or claim failure merely because the HTTP call timed out.
-- Worker: may receive a resource only after the registry row and intent state
-  are durably committed and mutually consistent. It receives no provider
-  credentials.
+  register the exact resource identity only when the job, provider, account,
+  idempotency key, live Provisioner lease token hash, and expected revision
+  match the durable intent. The current schema uses `intent_key` and
+  `request_fingerprint`, not `intent_id` and `spec_fingerprint`.
+- Provisioner: treat an ambiguous provider result as still
+  `CREATE_REQUESTED` and reconcile it; the schema also permits `UNKNOWN`,
+  but the current retry path deliberately preserves `CREATE_REQUESTED`.
+  Never clear quota or claim failure merely because an HTTP call timed out.
+- Worker: currently has no procedure to read provider resource identity and
+  no direct table access. A future handoff must expose only the exact
+  registered resource needed for execution, without provider credentials.
 - Supervisor: retains exclusive termination and cleanup verification. It
   cannot use a create intent to bypass the existing cleanup lease/evidence
   checks.
@@ -109,34 +111,33 @@ together so a test does not mistake an ACL denial for a trigger result.
 
 ## Required durable lifecycle
 
-Before enabling real provisioning, persist a create intent in a dedicated
-provisioning-intent record (or an equivalent schema with the same guarantees).
-Do not weaken the existing evidence registry by inserting placeholder provider
-IDs.
+Before enabling real provisioning, persist a create intent in the
+dedicated provisioning-intent record. The current feature-branch schema already
+does this before any provider call; it does not insert placeholder provider IDs
+into the resource registry.
 
-The durable intent must bind, immutably:
+The durable intent currently binds, immutably:
 
 - broker job ID and tenant ID;
-- provider identifier and configured account/project scope;
-- deterministic idempotency key derived from the broker job and resource
-  generation (never supplied as an arbitrary provider resource ID);
-- immutable resource profile/version and bounded resource limits;
-- provisioner policy/adapter version;
-- intent revision and timestamps;
-- lifecycle state and a bounded error/reconciliation classification.
+- provider identifier and account/project scope;
+- provider/account-scoped idempotency key;
+- admitted request fingerprint, resource-profile version, and policy version;
+- intent revision and database timestamps;
+- lifecycle state, bounded attempt state, and manual-review classification.
 
-The intent must exist before the first external side effect. A unique constraint
-must prevent two intents for the same job/resource generation, and a unique
-provider/account/idempotency constraint must prevent cross-job key reuse.
+The current schema permits one intent per broker job and enforces uniqueness
+of the provider/account/idempotency tuple. It does not have a
+resource-generation column. If future support requires multiple resource
+generations per job, that requires a separately reviewed schema migration and
+must not be assumed by the current runtime contract.
 
-Suggested lifecycle:
-
-`INTENT_RECORDED -> CREATE_REQUESTED -> RESOURCE_IDENTIFIED -> ACTIVE`
-
-Ambiguous or failed outcomes must remain nonterminal, for example
-`CREATE_UNKNOWN` or `RECONCILIATION_REQUIRED`. Do not treat a timeout as
-proof that creation failed. Do not release job quota while an external resource
-may exist.
+Current lifecycle values are constrained to
+`INTENT_RECORDED`, `CREATE_REQUESTED`, `RESOURCE_IDENTIFIED`, `ACTIVE`,
+and `UNKNOWN`. The current retry procedure preserves `CREATE_REQUESTED`
+after an ambiguous create outcome; it does not introduce a
+`CREATE_UNKNOWN` or `RECONCILIATION_REQUIRED` database state. Do not treat a
+timeout as proof that creation failed or release quota while an external
+resource may exist.
 
 ## Provisioner operation contract
 
@@ -445,3 +446,44 @@ The provider's idempotency retention period, lookup consistency window,
 account-scope semantics, and authoritative response definition must be
 verified against the selected provider's current documentation and tests.
 This repository intentionally supplies no generic duration or default.
+
+
+## Restricted Provisioner PostgreSQL client
+
+`sandbox_broker_provisioner.py` is a database client boundary, not a running
+Provisioner service. It connects through an asyncpg-compatible pool that must
+authenticate as a login inheriting `sandbox_broker_provisioner`. It calls only
+the Provisioner-granted SECURITY DEFINER procedures; it does not issue direct
+table SQL.
+
+The client exposes the current database foundation:
+
+- `record_intent`: persist the immutable intent before any external side
+  effect;
+- `claim_next`: atomically claim one due intent and return the live
+  cancellation snapshot plus a one-time lease token to the process while only
+  its SHA-256 hash is sent to PostgreSQL;
+- `get_owned_intent`: read the live cancellation snapshot and immutable
+  identity, checking owner, token hash, and revision, then remove the token
+  hash from the returned object;
+- `heartbeat`: renew only the exact fenced lease;
+- `mark_create_requested`: perform the cancellation-aware, fenced transition
+  immediately before a provider create call;
+- `register_resource`: register the exact returned provider identity under
+  the same lease and revision;
+- `schedule_retry`: persist a bounded retry or manual-review decision under
+  the same fence.
+
+All JSON responses are shape- and type-validated. The client rejects
+unexpected fields, mismatched identities, stale revisions, malformed
+timestamps, and unexpected state transitions. It never logs or returns the
+stored lease-token hash.
+
+This is still not an operational Provisioner loop: no scheduler, provider
+adapter, provider credentials, external lookup/create call, process lifecycle,
+or Worker handoff is implemented. In particular, a caller must reconcile
+ambiguous provider outcomes with the pure policy helper and the selected
+provider's documented guarantees before it can decide whether to create,
+register, retry lookup, or stop. No production service should use this client
+until the provider adapter, account isolation, lifecycle supervisor, and
+end-to-end tests exist.
