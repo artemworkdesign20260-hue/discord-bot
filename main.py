@@ -6376,12 +6376,61 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    # Prepare the isolated project branch before reserving a token. A bad
-    # branch prefix must never consume a one-time token reservation.
-    suffix = uuid.uuid4().hex[:6]
-    root_dir = f"generated_projects/order_{order.order_id}_{suffix}"
-    service_name = f"grox-order-{order.order_id}-{suffix}"
-    project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
+    # Reuse a previously persisted attempt identity. If GitHub publication
+    # succeeds but the later commit-SHA write to Neon fails, a retry of this
+    # same order must target the same project branch and Render service name.
+    existing_identity = (
+        getattr(order, "project_repo_path", None),
+        getattr(order, "project_branch", None),
+        getattr(order, "render_service_name", None),
+    )
+    if any(existing_identity):
+        root_dir, project_branch, service_name = existing_identity
+        expected_root = re.fullmatch(
+            rf"generated_projects/order_{order.order_id}_([0-9a-f]{{6}})",
+            root_dir if isinstance(root_dir, str) else "",
+        )
+        expected_service = re.fullmatch(
+            rf"grox-order-{order.order_id}-([0-9a-f]{{6}})",
+            service_name if isinstance(service_name, str) else "",
+        )
+        if (
+            not expected_root
+            or not expected_service
+            or expected_root.group(1) != expected_service.group(1)
+            or generated_project_branch(root_dir, GROX_PROJECTS_BRANCH) != project_branch
+        ):
+            raise RuntimeError(
+                "Збережена ідентичність спроби проєкту неповна або некоректна; "
+                "повторну публікацію зупинено."
+            )
+    else:
+        suffix = uuid.uuid4().hex[:6]
+        root_dir = f"generated_projects/order_{order.order_id}_{suffix}"
+        service_name = f"grox-order-{order.order_id}-{suffix}"
+        project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
+
+    # Persist the deterministic retry identity BEFORE GitHub publication.
+    # If Neon is unavailable, no external project is published. If the
+    # subsequent commit-SHA write fails, a retry reuses this same identity.
+    order.project_repo_path = root_dir
+    order.project_branch = project_branch
+    order.render_service_name = service_name
+    try:
+        await save_order(order)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_project_identity"
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
 
     # The per-order token was supplied through a private modal and is held only
     # in memory here. Reserve its fingerprint before publishing or deploying.
@@ -6464,18 +6513,14 @@ async def build_and_deploy_software_bot(
         f"SHA: `{published_commit_sha}`"
     )
 
-    order.project_repo_path = root_dir
-    order.project_branch = project_branch
     order.project_commit_sha = published_commit_sha
-    # Persist this attempt's stable Render identity before the create request. If
-    # Render succeeds but the following Neon write fails, startup recovery can
-    # still locate the exact service without creating a duplicate.
-    order.render_service_name = service_name
+    # The identity was already persisted before publication. This second
+    # snapshot binds it to the exact Git commit before Render is contacted.
     try:
         await save_order(order)
     except Exception as error:
         order.error_type = type(error).__name__
-        order.error_stage = "persist_deployment_identity"
+        order.error_stage = "persist_published_commit"
         try:
             await release_generated_discord_token(
                 order.order_id, generated_discord_token
