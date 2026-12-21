@@ -1,6 +1,6 @@
 # Lease runtime integration audit — verified blockers
 
-Status: audit/design only. Rechecked on the lease branch on 2026-12-21 after the maintenance-admission gate and PostgreSQL disconnect/idempotency tests were added.
+Status: audit/design only. Rechecked on the lease branch on 2026-12-21 after the maintenance-admission gate, PostgreSQL disconnect/idempotency tests, and paused-worker takeover test were added.
 
 This document records why the PostgreSQL lease primitives must not yet be
 connected to `main.py`. It does not authorize a Neon migration, Render
@@ -11,7 +11,7 @@ change, production rollout, or PR merge.
 - Python syntax/unit workflows: Python 3.12 and 3.14 passed.
 - Generated-project validation: Python 3.12 and 3.14 passed.
 - PostgreSQL 16 integration workflow passed.
-- The PostgreSQL job log explicitly reports **12 tests run, OK**. It uses
+- The PostgreSQL job log for head `a302d6b` explicitly reports **13 tests run, OK**. It uses
   the disposable GitHub Actions PostgreSQL service configured by
   `.github/workflows/postgres-order-leases.yml`, not Neon.
 
@@ -19,9 +19,10 @@ The tests cover lease claim contention, live-owner blocking, expiry takeover,
 stale owner renewal/save/finalization fencing, expired-owner release fencing,
 malformed lease state, terminal-order rejection, finalization/takeover race,
 Render recovery identity CAS, migration idempotency/schema metadata, and the
-rule that a disconnected worker's lease remains blocking until expiry. They
-do not prove the full Grox worker lifecycle is safe under a mixed-version or
-multi-process rollout.
+rule that a disconnected worker's lease remains blocking until expiry, and a
+paused worker with an open connection cannot save or finalize after a successor
+takes over generation 2. They do not prove the full Grox worker lifecycle is
+safe under a mixed-version or multi-process rollout.
 
 ## Current runtime facts
 
