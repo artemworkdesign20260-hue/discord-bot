@@ -43,9 +43,6 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         self.assertTrue(any("AND status = 'INTERRUPTED'" in query for query in sql))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_recovery_paginates_all_unlinked_orders_by_monotonic_order_id(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -81,3 +78,7 @@ if __name__ == "__main__":
         self.assertIn("checked_count += len(rows)", source)
         self.assertIn("return recovered_count < checked_count", source)
         self.assertIn("while rows:", source)
+
+
+if __name__ == "__main__":
+    unittest.main()
