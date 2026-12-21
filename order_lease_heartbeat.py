@@ -143,14 +143,11 @@ class OrderLeaseHeartbeat:
         finally:
             if renew_task is not None and not renew_task.done():
                 renew_task.cancel()
-                # Give ordinary cancellation handlers one scheduling turn so
-                # stop() observes completed cleanup, without awaiting a
-                # coroutine that may suppress cancellation indefinitely.
-                await asyncio.sleep(0)
-                if renew_task.done():
-                    self._consume_task_result(renew_task)
-                else:
-                    self._detach_renewal(renew_task)
+                # Explicit shutdown must finish renewal cleanup before a
+                # caller can finalize the order. The timeout path above is
+                # different: it detaches the renewal after marking ownership
+                # lost, so a stuck child cannot delay worker cancellation.
+                await asyncio.gather(renew_task, return_exceptions=True)
             if self._lost.is_set() and not self._worker_task.done():
                 self._worker_task.cancel()
 
