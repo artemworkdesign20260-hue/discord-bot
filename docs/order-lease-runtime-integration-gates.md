@@ -552,14 +552,14 @@ The current 27 call sites break down as follows:
 | Group | Count | Required write contract |
 | --- | ---: | --- |
 | Initial order snapshot after idempotent insert | 1 | Verify the insert already created the row; avoid treating a redundant snapshot as lease acquisition. |
-| Thread creation, initial task, validation and admission checkpoints in `process_order()` | 8 | Active snapshot writes must require the current live owner/generation; each early return must still persist its intended terminal outcome. |
-| `process_order()` unsupported/completed outcomes | 3 | Use explicit terminal finalization CAS; do not rely on a terminal snapshot UPSERT. |
+| `process_order()` thread-creation and validation/error terminal branches | 7 | Persist the intended terminal outcome through explicit finalization; do not treat these as ordinary active snapshots. |
+| `process_order()` thread identity, final task and IN_PROGRESS checkpoints | 3 | Active snapshot writes must require the current live owner/generation. |
+| `process_order()` unsupported/completed outcomes | 4 | Use explicit terminal finalization CAS; do not rely on a terminal snapshot UPSERT. |
 | `process_order()` exception/cancellation `finally` | 1 | A stale or ownership-lost task must not persist ERROR/INTERRUPTED or perform cleanup writes. |
-| Requirement conversation snapshots and EXPIRED/CANCELLED outcomes | 4 | Split active conversation snapshots from terminal finalization. |
+| Requirement conversation snapshots and EXPIRED/CANCELLED outcomes | 4 | Split active conversation updates from terminal finalization. |
 | Website revision / QA snapshots | 2 | These are currently after provider side effects; they require operation-result reconciliation before recording a snapshot. |
 | Post-delivery follow-up snapshot | 1 | Define whether the completed order remains mutable and which authority owns follow-up state. |
 | GitHub/Render identity checkpoints | 4 | Replace with durable operation intent/result transitions coordinated with provider reconciliation, not ordinary active snapshots. |
-| `process_order()` additional active/terminal checkpoints | 3 | Classify individually during lifecycle migration; do not infer safety from the shared helper. |
 
 The groups total 27. The exact source-line inventory remains in the table
 above; the grouping is a planning aid, not authorization to migrate one group
