@@ -179,6 +179,9 @@ ALTER FUNCTION public.sandbox_broker_record_provisioning_intent(
 ) OWNER TO sandbox_broker_resource_owner;
 ALTER FUNCTION public.sandbox_broker_get_provisioning_intent(TEXT)
     OWNER TO sandbox_broker_resource_owner;
+ALTER FUNCTION public.sandbox_broker_mark_create_requested(
+    TEXT, TEXT, BIGINT
+) OWNER TO sandbox_broker_resource_owner;
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_resource_owner;
 
 REVOKE ALL ON FUNCTION public.sandbox_broker_record_provisioning_intent(
@@ -188,8 +191,73 @@ REVOKE ALL ON FUNCTION public.sandbox_broker_record_provisioning_intent(
 REVOKE ALL ON FUNCTION public.sandbox_broker_get_provisioning_intent(TEXT)
     FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
          sandbox_broker_supervisor;
+REVOKE ALL ON FUNCTION public.sandbox_broker_mark_create_requested(
+    TEXT, TEXT, BIGINT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_supervisor;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_provisioning_intent(
     TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
 ) TO sandbox_broker_provisioner;
+CREATE OR REPLACE FUNCTION public.sandbox_broker_mark_create_requested(
+    p_job_id TEXT,
+    p_intent_key TEXT,
+    p_expected_revision BIGINT
+)
+RETURNS BIGINT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $mark_create_requested$
+DECLARE
+    job_state TEXT;
+    next_revision BIGINT;
+BEGIN
+    IF NOT pg_catalog.pg_has_role(
+        session_user, 'sandbox_broker_provisioner', 'member'
+    ) THEN
+        RAISE EXCEPTION 'provisioner role required' USING ERRCODE = '42501';
+    END IF;
+
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
+       OR COALESCE(p_intent_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}
+       OR p_expected_revision IS NULL OR p_expected_revision < 0 THEN
+        RAISE EXCEPTION 'create-request transition arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- Keep the lock order consistent with intent recording and resource
+    -- registration: broker job first, then its provisioning intent.
+    SELECT state INTO job_state
+    FROM public.sandbox_broker_jobs
+    WHERE job_id = p_job_id
+    FOR UPDATE;
+
+    IF NOT FOUND OR job_state <> 'STARTING' THEN
+        RAISE EXCEPTION 'create request requires a STARTING job'
+            USING ERRCODE = '22023';
+    END IF;
+
+    UPDATE public.sandbox_broker_provisioning_intents
+    SET lifecycle_state = 'CREATE_REQUESTED',
+        revision = revision + 1,
+        updated_at = clock_timestamp()
+    WHERE job_id = p_job_id
+      AND intent_key = p_intent_key
+      AND lifecycle_state = 'INTENT_RECORDED'
+      AND revision = p_expected_revision
+    RETURNING revision INTO next_revision;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'provisioning intent state or revision is stale'
+            USING ERRCODE = '22023';
+    END IF;
+
+    RETURN next_revision;
+END;
+$mark_create_requested$;
+
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_provisioning_intent(TEXT)
     TO sandbox_broker_provisioner;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_mark_create_requested(
+    TEXT, TEXT, BIGINT
+) TO sandbox_broker_provisioner;
