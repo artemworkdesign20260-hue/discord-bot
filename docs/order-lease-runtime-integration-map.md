@@ -248,3 +248,31 @@ Input validation also rejects non-finite, non-positive, and excessively large
 interval values cleanly. Added focused tests cover a stalled renewal, timeout
 validation, and huge integer intervals. These changes remain a prototype and
 must pass the latest full repository CI before runtime integration.
+
+
+## Strict Order snapshot adapter (not yet wired into runtime)
+
+`order_lease_persistence.persist_active_order_snapshot(connection, order,
+owner_id, generation)` is a narrow adapter for the existing dataclass
+`Order`. It serializes the complete dataclass snapshot (including Unicode),
+then delegates to the existing PostgreSQL fenced UPDATE primitive.
+
+Safety properties:
+- requires a dataclass instance and a UUID owner plus positive generation;
+- rejects snapshots that cannot be represented as strict JSON (NaN/Infinity
+  and non-JSON values are not silently emitted);
+- passes the four persisted identity/state fields plus the complete payload
+  to the SQL primitive;
+- raises `OrderLeaseOwnershipLost` when the conditional UPDATE affects no row;
+- never falls back to legacy `save_order()` after a rejected fence;
+- terminal statuses are rejected by the lower-level active-only SQL primitive.
+
+The adapter intentionally accepts an already-acquired connection rather than
+owning the pool. This keeps transaction/connection lifetime explicit at each
+call site and avoids hiding retries or swallowing lease conflicts.
+
+Tests use a fake connection boundary and a patched SQL primitive; the separate
+PostgreSQL integration suite continues to verify the real SQL fencing. The
+adapter is not imported by `main.py` and no production call site is migrated
+in this change. Before wiring, every active and terminal `save_order()`
+call site must be assigned the correct lease context and terminal CAS path.
