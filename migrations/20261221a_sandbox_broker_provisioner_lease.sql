@@ -83,6 +83,7 @@ SET search_path = pg_catalog
 AS $claim_provisioning$
 DECLARE
     selected_intent TEXT;
+    exhausted_job RECORD;
     claimed JSONB;
 BEGIN
     IF NOT pg_catalog.pg_has_role(
@@ -98,19 +99,36 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    UPDATE public.sandbox_broker_provisioning_intents
-    SET manual_review_required = TRUE,
-        lease_owner = NULL,
-        lease_token_hash = NULL,
-        lease_expires_at = NULL,
-        lease_deadline_at = NULL,
-        last_error_code = COALESCE(last_error_code, 'ATTEMPTS_EXHAUSTED'),
-        revision = revision + 1,
-        updated_at = clock_timestamp()
-    WHERE lifecycle_state IN ('INTENT_RECORDED', 'CREATE_REQUESTED')
-      AND attempt_count >= attempt_limit
-      AND manual_review_required = FALSE
-      AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp());
+    -- Quarantine exhausted attempts using the same job-first lock order
+    -- as every other Provisioner operation to avoid lock-order deadlocks.
+    FOR exhausted_job IN
+        SELECT j.job_id
+        FROM public.sandbox_broker_jobs AS j
+        JOIN public.sandbox_broker_provisioning_intents AS i
+          ON i.job_id = j.job_id
+        WHERE i.lifecycle_state IN ('INTENT_RECORDED', 'CREATE_REQUESTED')
+          AND i.attempt_count >= i.attempt_limit
+          AND i.manual_review_required = FALSE
+          AND (i.lease_expires_at IS NULL
+               OR i.lease_expires_at <= clock_timestamp())
+        ORDER BY j.job_id ASC
+        FOR UPDATE OF j SKIP LOCKED
+    LOOP
+        UPDATE public.sandbox_broker_provisioning_intents AS i
+        SET manual_review_required = TRUE,
+            lease_owner = NULL,
+            lease_token_hash = NULL,
+            lease_expires_at = NULL,
+            lease_deadline_at = NULL,
+            last_error_code = COALESCE(i.last_error_code, 'ATTEMPTS_EXHAUSTED'),
+            revision = i.revision + 1,
+            updated_at = clock_timestamp()
+        WHERE i.job_id = exhausted_job.job_id
+          AND i.attempt_count >= i.attempt_limit
+          AND i.manual_review_required = FALSE
+          AND (i.lease_expires_at IS NULL
+               OR i.lease_expires_at <= clock_timestamp());
+    END LOOP;
 
     SELECT i.intent_key
       INTO selected_intent
