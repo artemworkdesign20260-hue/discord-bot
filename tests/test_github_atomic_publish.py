@@ -354,6 +354,36 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
 
+    async def test_cancellation_during_ref_write_propagates_without_readback(self):
+        import asyncio
+        from github_atomic_publish import publish_files_atomically
+
+        # The provider may have accepted the ref write before the client task
+        # is cancelled. Cancellation is not proof that the write had no effect.
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            asyncio.CancelledError(),
+        ])
+
+        with self.assertRaises(asyncio.CancelledError):
+            await publish_files_atomically(
+                session, "https://api.github.com",
+                {"Authorization": "Bearer test"}, "owner/repo", "main",
+                "generated/order_cancelled",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+
+        # No read-back is attempted after cancellation; recovery must be owned
+        # by a successor/reconciler, not by assuming the cancelled sender stopped.
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH"],
+        )
+
+
     async def test_does_not_claim_success_when_ref_still_points_elsewhere(self):
         from github_atomic_publish import publish_files_atomically
 
