@@ -149,3 +149,24 @@ tested independently but are not called from `main.py`. The blanket startup
 interruption remains active. No maintenance gate or multi-instance drain
 procedure is implemented. Therefore this runbook is currently **NO-GO** and
 must not be treated as permission to perform a live migration or deployment.
+
+
+## Implemented maintenance admission gate (branch-only)
+
+The current branch now includes a small gate in `on_message()`, after
+`is_order_message()` and before duplicate suppression, reservation, and task
+creation. `bot.process_commands()` still runs first, so owner commands remain
+available while new order prompts are blocked.
+
+Configuration is read from `GROX_MAINTENANCE_MODE` for each candidate order:
+- Unset: preserve existing admission behavior (open).
+- `1`, `true`, `yes`, `on`, `enabled`: block new orders.
+- `0`, `false`, `no`, `off`, `disabled`: allow new orders.
+- Empty or any other value: fail closed and block new orders.
+
+The pure parser is in `order_admission.py`; focused tests are in
+`tests/test_order_admission.py`. This gate is only a local admission control:
+it does not drain existing workers, prove all Render instances stopped, or
+make startup recovery lease-aware. It is not enabled in the live Render
+environment by this code change and must not be treated as a completed
+maintenance/drain procedure.
