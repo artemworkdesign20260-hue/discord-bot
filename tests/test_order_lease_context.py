@@ -248,6 +248,55 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_finalize_waits_for_concurrent_heartbeat_shutdown(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=0.005,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        renew_started = asyncio.Event()
+        renew_cancelled = asyncio.Event()
+        allow_renew_exit = asyncio.Event()
+
+        async def blocked_renew():
+            renew_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                renew_cancelled.set()
+                await allow_renew_exit.wait()
+                raise
+
+        with patch.object(context, "renew", new=AsyncMock(side_effect=blocked_renew)):
+            context.start_heartbeat(worker)
+            await asyncio.wait_for(renew_started.wait(), timeout=1)
+            stop_task = asyncio.create_task(context.stop_heartbeat())
+            await asyncio.wait_for(renew_cancelled.wait(), timeout=1)
+            with patch.object(
+                order_lease_context,
+                "finalize_order_lease",
+                new=AsyncMock(return_value=True),
+            ) as finalize:
+                terminal_task = asyncio.create_task(
+                    context.finalize(FakeOrder(status="COMPLETED"))
+                )
+                for _ in range(100):
+                    if context._finalization_started:
+                        break
+                    await asyncio.sleep(0)
+                self.assertTrue(context._finalization_started)
+                self.assertFalse(finalize.await_count)
+                allow_renew_exit.set()
+                await asyncio.wait_for(stop_task, timeout=1)
+                await asyncio.wait_for(terminal_task, timeout=1)
+                finalize.assert_awaited_once()
+
+        self.assertFalse(context._heartbeat_active)
+        self.assertTrue(context._finalized)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_finalize_rejects_nonterminal_order(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
