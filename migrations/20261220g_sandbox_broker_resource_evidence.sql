@@ -328,7 +328,10 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_provider_observation(
 -- Read-only identity lookup for the supervisor. No provider credentials or
 -- arbitrary resource lookup are exposed; the job must still be cleanup-pending.
 CREATE OR REPLACE FUNCTION public.sandbox_broker_get_cleanup_resource(
-    p_job_id TEXT
+    p_job_id TEXT,
+    p_supervisor_id TEXT,
+    p_lease_token_hash TEXT,
+    p_expected_cleanup_revision BIGINT
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -338,10 +341,37 @@ AS $get_cleanup_resource$
 DECLARE
     resource_record JSONB;
 BEGIN
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
+       OR p_expected_cleanup_revision IS NULL
+       OR p_expected_cleanup_revision < 1 THEN
+        RAISE EXCEPTION 'cleanup resource lease arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
     IF NOT pg_catalog.pg_has_role(
         session_user, 'sandbox_broker_supervisor', 'member'
     ) THEN
         RAISE EXCEPTION 'supervisor role required' USING ERRCODE = '42501';
+    END IF;
+
+    -- Lock job before resource, matching termination intent and observation
+    -- writes. Resource identity is visible only to the current lease owner.
+    PERFORM 1
+    FROM public.sandbox_broker_jobs AS j
+    WHERE j.job_id = p_job_id
+      AND j.state = 'CLEANUP_PENDING'
+      AND j.cleanup_lease_owner = p_supervisor_id
+      AND j.cleanup_lease_token_hash = p_lease_token_hash
+      AND j.cleanup_revision = p_expected_cleanup_revision
+      AND j.cleanup_lease_expires_at > clock_timestamp()
+      AND j.cleanup_lease_deadline_at > clock_timestamp()
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'live cleanup lease required'
+            USING ERRCODE = '22023';
     END IF;
 
     SELECT pg_catalog.jsonb_build_object(
@@ -358,14 +388,28 @@ BEGIN
         'last_verified_at', r.last_verified_at
     )
     INTO resource_record
-    FROM public.sandbox_broker_jobs AS j
-    JOIN public.sandbox_broker_resources AS r
-      ON r.job_id = j.job_id
-    WHERE j.job_id = p_job_id
-      AND j.state = 'CLEANUP_PENDING';
+    FROM public.sandbox_broker_resources AS r
+    WHERE r.job_id = p_job_id
+    FOR SHARE;
 
     IF resource_record IS NULL THEN
         RAISE EXCEPTION 'cleanup resource not found for pending job'
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- Recheck after the resource lock in case the lease expired while waiting.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.sandbox_broker_jobs AS j
+        WHERE j.job_id = p_job_id
+          AND j.state = 'CLEANUP_PENDING'
+          AND j.cleanup_lease_owner = p_supervisor_id
+          AND j.cleanup_lease_token_hash = p_lease_token_hash
+          AND j.cleanup_revision = p_expected_cleanup_revision
+          AND j.cleanup_lease_expires_at > clock_timestamp()
+          AND j.cleanup_lease_deadline_at > clock_timestamp()
+    ) THEN
+        RAISE EXCEPTION 'live cleanup lease required'
             USING ERRCODE = '22023';
     END IF;
 
@@ -374,14 +418,17 @@ END;
 $get_cleanup_resource$;
 
 GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
-ALTER FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
-    OWNER TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_get_cleanup_resource(
+    TEXT, TEXT, TEXT, BIGINT
+) OWNER TO sandbox_broker_cleanup_owner;
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
-REVOKE ALL ON FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
-    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
-         sandbox_broker_provisioner;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
-    TO sandbox_broker_supervisor;
+REVOKE ALL ON FUNCTION public.sandbox_broker_get_cleanup_resource(
+    TEXT, TEXT, TEXT, BIGINT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_provisioner;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_cleanup_resource(
+    TEXT, TEXT, TEXT, BIGINT
+) TO sandbox_broker_supervisor;
 
 -- Record intent before asking a provider to terminate a runtime. This is a
 -- compare-and-swap fenced by both resource revision and the supervisor's live
