@@ -59,13 +59,11 @@ class FakeConnection:
         self.executed = []
         self.fetch_calls = []
         self.fetchval_calls = []
-
-    def transaction(self):
-        return FakeTransaction()
+        self.unlock_calls = []
 
     async def fetchval(self, query, *args):
         self.fetchval_calls.append((query, args))
-        if "pg_try_advisory_xact_lock" in query:
+        if "pg_try_advisory_lock" in query:
             return self.advisory_claim
         if "SELECT status FROM grox_orders" in query:
             return self.current_status
@@ -82,6 +80,9 @@ class FakeConnection:
         return self.rows if len(self.fetch_calls) == 1 else []
 
     async def execute(self, query, order_id):
+        if "pg_advisory_unlock" in query:
+            self.unlock_calls.append((query, order_id))
+            return "SELECT 1"
         self.executed.append((query, order_id))
         return self.execute_result
 
@@ -245,7 +246,9 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][1]["expected_commit_sha"], "a" * 40)
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
-        self.assertIn("pg_try_advisory_xact_lock", pool.connection.fetchval_calls[0][0])
+        self.assertIn("pg_try_advisory_lock", pool.connection.fetchval_calls[0][0])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
+        self.assertEqual(pool.connection.unlock_calls[0][1], 3001)
         self.assertEqual(pool.connection.fetchval_calls[1][1], (3001,))
         self.assertEqual(pool.connection.executed[0][1], 3001)
         self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
@@ -286,6 +289,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(pool.connection.fetchval_calls), 1)
         self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(pool.connection.unlock_calls, [])
         self.assertEqual(notifications, [])
 
     async def test_changed_status_is_rechecked_after_advisory_lock(self):
@@ -297,6 +301,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(pool.connection.fetchval_calls), 2)
         self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
         self.assertEqual(notifications, [])
 
 
