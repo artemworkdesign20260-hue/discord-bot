@@ -29,6 +29,7 @@ from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
 from env_config import normalize_groq_tpm_settings, parse_int_setting
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
+from order_snapshot_persistence import persist_legacy_order_snapshot
 import asyncpg
 from aiohttp import web
 
@@ -1165,36 +1166,14 @@ async def save_order(order: Order):
     for attempt in range(1, 4):
         try:
             async with db_pool.acquire() as connection:
-                await connection.execute(
-                    """
-                    INSERT INTO grox_orders (
-                        order_id, discord_message_id, client_id, status, payload, updated_at
-                    )
-                    VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
-                    ON CONFLICT (order_id) DO UPDATE SET
-                        discord_message_id = EXCLUDED.discord_message_id,
-                        client_id = EXCLUDED.client_id,
-                        status = EXCLUDED.status,
-                        payload = EXCLUDED.payload,
-                        updated_at = NOW()
-                    WHERE grox_orders.status NOT IN (
-                        'INTERRUPTED',
-                        'DEPLOYMENT_RECOVERED',
-                        'COMPLETED',
-                        'ERROR',
-                        'EXPIRED',
-                        'CANCELLED',
-                        'QA_FAILED',
-                        'UNSUPPORTED'
-                    )
-                    """,
-                    order.order_id,
-                    order.discord_message_id,
-                    order.client_id,
-                    order.status,
-                    payload,
+                return await persist_legacy_order_snapshot(
+                    connection,
+                    order_id=order.order_id,
+                    discord_message_id=order.discord_message_id,
+                    client_id=order.client_id,
+                    status=order.status,
+                    payload=payload,
                 )
-            return
         except asyncio.CancelledError:
             raise
         except Exception as error:
