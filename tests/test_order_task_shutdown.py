@@ -15,7 +15,7 @@ def load_cancel_order_tasks():
     module = ast.fix_missing_locations(
         ast.Module(body=[function], type_ignores=[])
     )
-    namespace = {"asyncio": asyncio, "order_tasks": set()}
+    namespace = {"asyncio": asyncio, "order_tasks": set(), "shutdown_requested": False}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace
 
@@ -45,6 +45,69 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(all(task.cancelled() for task in tasks))
         self.assertCountEqual(finalized, ["first", "second"])
+        self.assertFalse(namespace["order_tasks"])
+
+
+    async def test_inflight_message_handler_does_not_schedule_after_shutdown_barrier(self):
+        namespace = load_cancel_order_tasks()
+        commands_started = asyncio.Event()
+        allow_commands_to_finish = asyncio.Event()
+
+        class BlockingBot:
+            async def process_commands(self, message):
+                commands_started.set()
+                await allow_commands_to_finish.wait()
+
+        namespace["bot"] = BlockingBot()
+        message = type("Message", (), {
+            "author": type("Author", (), {"bot": False, "id": 123})(),
+            "channel": type("Channel", (), {"id": 456})(),
+            "content": "build a Discord bot",
+            "id": 789,
+        })()
+        namespace.update({
+            "GROX_OWNER_ID": 123,
+            "CLIENT_CHANNEL_ID": 456,
+            "is_order_message": lambda content: True,
+            "reserve_order_slot": lambda *args, **kwargs: (_ for _ in ()).throw(
+                AssertionError("shutdown must prevent order-slot reservation")
+            ),
+        })
+
+        handler_source = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(handler_source.read_text(encoding="utf-8"))
+        handler = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "on_message"
+        )
+        handler = ast.fix_missing_locations(
+            ast.Module(body=[ast.AsyncFunctionDef(
+                name=handler.name,
+                args=handler.args,
+                body=handler.body,
+                decorator_list=[],
+                returns=None,
+                type_comment=None,
+            )], type_ignores=[])
+        )
+        handler_namespace = {
+            "asyncio": asyncio,
+            "discord": type("Discord", (), {"Message": object}),
+            "os": __import__("os"),
+            "bot": namespace["bot"],
+            "GROX_OWNER_ID": 123,
+            "CLIENT_CHANNEL_ID": 456,
+            "shutdown_requested": False,
+        }
+        exec(compile(handler, str(handler_source), "exec"), handler_namespace)
+        task = asyncio.create_task(handler_namespace["on_message"](message))
+
+        await asyncio.wait_for(commands_started.wait(), timeout=1)
+        handler_namespace["shutdown_requested"] = True
+        allow_commands_to_finish.set()
+        await asyncio.wait_for(task, timeout=1)
+
+        self.assertTrue(handler.done())
         self.assertFalse(namespace["order_tasks"])
 
     async def test_waits_for_cancellation_resistant_task_before_returning(self):
