@@ -445,3 +445,43 @@ The provider's idempotency retention period, lookup consistency window,
 account-scope semantics, and authoritative response definition must be
 verified against the selected provider's current documentation and tests.
 This repository intentionally supplies no generic duration or default.
+
+
+## Restricted Provisioner PostgreSQL client
+
+`sandbox_broker_provisioner.py` is a database client boundary, not a running
+Provisioner service. It connects through an asyncpg-compatible pool that must
+authenticate as a login inheriting `sandbox_broker_provisioner`. It calls only
+the Provisioner-granted SECURITY DEFINER procedures; it does not issue direct
+table SQL.
+
+The client exposes the current database foundation:
+
+- `record_intent`: persist the immutable intent before any external side
+  effect;
+- `claim_next`: atomically claim one due intent and return a one-time lease
+  token to the process while only its SHA-256 hash is sent to PostgreSQL;
+- `get_owned_intent`: read the live cancellation snapshot and immutable
+  identity, checking owner, token hash, and revision, then remove the token
+  hash from the returned object;
+- `heartbeat`: renew only the exact fenced lease;
+- `mark_create_requested`: perform the cancellation-aware, fenced transition
+  immediately before a provider create call;
+- `register_resource`: register the exact returned provider identity under
+  the same lease and revision;
+- `schedule_retry`: persist a bounded retry or manual-review decision under
+  the same fence.
+
+All JSON responses are shape- and type-validated. The client rejects
+unexpected fields, mismatched identities, stale revisions, malformed
+timestamps, and unexpected state transitions. It never logs or returns the
+stored lease-token hash.
+
+This is still not an operational Provisioner loop: no scheduler, provider
+adapter, provider credentials, external lookup/create call, process lifecycle,
+or Worker handoff is implemented. In particular, a caller must reconcile
+ambiguous provider outcomes with the pure policy helper and the selected
+provider's documented guarantees before it can decide whether to create,
+register, retry lookup, or stop. No production service should use this client
+until the provider adapter, account isolation, lifecycle supervisor, and
+end-to-end tests exist.
