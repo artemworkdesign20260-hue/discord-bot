@@ -73,6 +73,7 @@ class OrderLeaseContext:
         self._heartbeat_interval_seconds = float(heartbeat_interval_seconds)
         self._renew_timeout_seconds = float(renew_timeout_seconds)
         self._heartbeat: OrderLeaseHeartbeat | None = None
+        self._heartbeat_active = False
         self._finalized = False
 
     @classmethod
@@ -130,6 +131,7 @@ class OrderLeaseContext:
             renew_timeout_seconds=self._renew_timeout_seconds,
         )
         self._heartbeat.start()
+        self._heartbeat_active = True
 
     async def renew(self) -> bool:
         if self._finalized:
@@ -146,8 +148,8 @@ class OrderLeaseContext:
     async def save_active(self, order) -> None:
         if self._finalized:
             raise RuntimeError("cannot save through a finalized lease context")
-        if self._heartbeat is None:
-            raise RuntimeError("heartbeat must be started before active-order work")
+        if self._heartbeat is None or not self._heartbeat_active:
+            raise RuntimeError("active-order writes require a running heartbeat")
         if self.lost:
             raise OrderLeaseOwnershipLost("lease heartbeat has lost ownership")
         if getattr(order, "order_id", None) != self.order_id:
