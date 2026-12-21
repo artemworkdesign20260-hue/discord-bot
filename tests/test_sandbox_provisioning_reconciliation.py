@@ -16,6 +16,7 @@ class CreateReconciliationPolicyTests(unittest.TestCase):
             "identity_matches_intent": True,
             "absence_is_authoritative": False,
             "consistency_window_elapsed": False,
+            "idempotency_replay_safe": False,
         }
         values.update(overrides)
         return decide_create_reconciliation(**values)
@@ -52,8 +53,12 @@ class CreateReconciliationPolicyTests(unittest.TestCase):
         result = self.decide(lookup_state=ProviderLookupState.CONFIRMED_ABSENT, lookup_authoritative=True, absence_is_authoritative=True, consistency_window_elapsed=False)
         self.assertEqual(result.action, ReconciliationAction.RETRY_LOOKUP)
 
-    def test_confirmed_absence_after_window_allows_same_key_create(self):
-        result = self.decide(lookup_state=ProviderLookupState.CONFIRMED_ABSENT, lookup_authoritative=True, absence_is_authoritative=True, consistency_window_elapsed=True)
+    def test_confirmed_absence_after_window_without_replay_guarantee_requires_review(self):
+        result = self.decide(lookup_state=ProviderLookupState.CONFIRMED_ABSENT, lookup_authoritative=True, absence_is_authoritative=True, consistency_window_elapsed=True, idempotency_replay_safe=False)
+        self.assertEqual(result.action, ReconciliationAction.MANUAL_REVIEW)
+
+    def test_confirmed_absence_after_window_with_replay_guarantee_allows_same_key_create(self):
+        result = self.decide(lookup_state=ProviderLookupState.CONFIRMED_ABSENT, lookup_authoritative=True, absence_is_authoritative=True, consistency_window_elapsed=True, idempotency_replay_safe=True)
         self.assertEqual(result.action, ReconciliationAction.CREATE_WITH_SAME_IDEMPOTENCY_KEY)
 
     def test_cancelled_and_confirmed_absent_stops_without_create(self):
@@ -63,6 +68,8 @@ class CreateReconciliationPolicyTests(unittest.TestCase):
     def test_invalid_boolean_inputs_are_rejected(self):
         with self.assertRaises(ValueError):
             self.decide(cancel_requested=1)
+        with self.assertRaises(ValueError):
+            self.decide(idempotency_replay_safe=1)
 
     def test_invalid_lookup_state_is_rejected(self):
         with self.assertRaises(ValueError):
