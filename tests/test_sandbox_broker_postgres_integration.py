@@ -418,6 +418,35 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(resource_after_request["revision"], 1)
 
+                with self.assertRaises(Exception) as invalid_observation_status:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                            $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "TERMINATING_SOON", NOW,
+                         False, "request-invalid-status", "2" * 64, "adapter-1",
+                         "policy-1", "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(invalid_observation_status.exception, "sqlstate", None),
+                    "22023",
+                )
+
+                with self.assertRaises(Exception) as future_observation:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7 + INTERVAL '1 hour',
+                            $8, $9, $10, $11, $12, $13, $14, $15
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-1", "runtime-123", "RUNNING", NOW, False,
+                         "request-future-timestamp", "3" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(future_observation.exception, "sqlstate", None), "22023"
+                )
+
                 observation_id = await connection.fetchval("""
                     SELECT public.sandbox_broker_record_provider_observation(
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
