@@ -511,7 +511,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             count = await connection.fetchval(
                 "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
             )
-            self.assertEqual(count, 1)
+            self.assertEqual(count, 2)
+            resource_count = await connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_resources"
+            )
+            self.assertEqual(resource_count, 1)
+            client_lifecycle = await connection.fetchval(
+                "SELECT lifecycle_state FROM public.sandbox_broker_provisioning_intents WHERE job_id = $1",
+                jobs[1][0],
+            )
+            self.assertEqual(client_lifecycle, "RESOURCE_IDENTIFIED")
 
     async def test_provisioner_retry_is_fenced_bounded_and_durable(self):
         await self.store.accept_request(validated_request(
