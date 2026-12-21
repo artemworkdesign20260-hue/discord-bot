@@ -2235,6 +2235,29 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reclaimed["cleanup_revision"], 2)
 
         async with self.pool.acquire() as connection:
+            # A retry timestamp that was in the future at transaction start
+            # must be rejected if it has expired before the procedure runs.
+            async with connection.transaction():
+                stale_retry_at = await connection.fetchval(
+                    "SELECT transaction_timestamp() + interval '1 second'"
+                )
+                await asyncio.sleep(1.25)
+                with self.assertRaises(Exception) as rejected:
+                    async with connection.transaction():
+                        await connection.fetchval(
+                            "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                            "$1, $2, $3, $4, $5, $6)",
+                            "integration-job-1",
+                            "supervisor-reclaimed",
+                            reclaimed_hash,
+                            reclaimed["cleanup_revision"],
+                            stale_retry_at,
+                            "PROVIDER_TIMEOUT",
+                        )
+                self.assertEqual(
+                    getattr(rejected.exception, "sqlstate", None), "22023"
+                )
+
             scheduled = await connection.fetchval(
                 "SELECT public.sandbox_broker_schedule_cleanup_retry("
                 "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
