@@ -72,7 +72,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
     async def save_order(order):
         state["save_calls"] = state.get("save_calls", 0) + 1
         state["events"].append(("save", order.project_repo_path,
-                                order.render_service_name,
+                                order.project_branch, order.render_service_name,
                                 order.render_service_id,
                                 getattr(order, "project_commit_sha", None)))
         if state["save_calls"] == persist_error_on_call:
@@ -141,7 +141,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "wait_for_generated_service_ready": wait_ready,
         "requires_groq_api_key": lambda _files: False,
         "validate_github_repo": lambda _repo: "owner/projects",
-        "generated_project_branch": lambda _root, _prefix: "generated-projects/order_test",
+        "generated_project_branch": lambda root, prefix: f"{prefix}/{root.rsplit('/', 1)[-1]}",
         "is_bot2_project": lambda _task: False,
         "detect_bot_platform": lambda _task: "Discord",
         "validate_bot2_storage": lambda *_args: None,
@@ -179,12 +179,18 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "request_token", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
+            ["generate", "request_token", "reserve_token", "save", "publish", "save", "save", "deploy", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
         first_save = next(event for event in state["events"] if event[0] == "save")
-        self.assertEqual(first_save[4], "a" * 40)
+        self.assertTrue(first_save[1].startswith("generated_projects/order_2001_"))
+        self.assertTrue(first_save[2].startswith("generated-projects/order_2001_"))
+        self.assertIsNone(first_save[3])
+        commit_save = [event for event in state["events"] if event[0] == "save"][1]
+        self.assertEqual(commit_save[5], "a" * 40)
+        render_identity_save = [event for event in state["events"] if event[0] == "save"][2]
+        self.assertTrue(render_identity_save[3].startswith("grox-order-2001-"))
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))
@@ -224,14 +230,48 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
-        self.assertIn("publish", names)
+        self.assertNotIn("publish", names)
         self.assertNotIn("deploy", names)
         self.assertIn("release_token", names)
+        self.assertEqual(names.count("save"), 1)
         self.assertNotIn("readiness", names)
+
+    async def test_neon_failure_after_github_publish_keeps_persisted_retry_identity(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, persist_error_on_call=2)
+
+        with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
+            await function(self.make_order(), FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertEqual(names[:5], ["generate", "request_token", "reserve_token", "save", "publish"])
+        self.assertNotIn("deploy", names)
+        self.assertIn("release_token", names)
+        first_save = next(event for event in state["events"] if event[0] == "save")
+        self.assertTrue(first_save[1].startswith("generated_projects/order_2001_"))
+        self.assertIsNone(first_save[5])
+
+    async def test_retry_reuses_persisted_project_identity(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state)
+        order = self.make_order()
+        order.project_repo_path = "generated_projects/order_2001_abcdef"
+        order.project_branch = "generated-projects/order_2001_abcdef"
+        order.render_service_name = "grox-order-2001-abcdef"
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        first_save = next(event for event in state["events"] if event[0] == "save")
+        self.assertEqual(first_save[1:4], (
+            "generated_projects/order_2001_abcdef",
+            "generated-projects/order_2001_abcdef",
+            "grox-order-2001-abcdef",
+        ))
 
     async def test_neon_failure_after_render_preserves_token_and_skips_readiness(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state, persist_error_on_call=2)
+        function = load_build_function(state, persist_error_on_call=4)
 
         with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
             await function(self.make_order(), FakeThread())
@@ -240,7 +280,20 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("readiness", names)
         self.assertNotIn("release_token", names)
-        self.assertEqual(names.count("save"), 2)
+        self.assertEqual(names.count("save"), 4)
+
+    async def test_neon_failure_before_render_name_persist_skips_render_and_releases_token(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(state, persist_error_on_call=3)
+
+        with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
+            await function(self.make_order(), FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertEqual(names.count("save"), 3)
+        self.assertNotIn("deploy", names)
+        self.assertIn("release_token", names)
+        self.assertNotIn("readiness", names)
 
     async def test_ambiguous_render_create_failure_retains_token_reservation(self):
         state = {"events": [], "notifications": []}

@@ -532,22 +532,65 @@ async def initialize_database():
         f"marked {interrupted} interrupted order(s)."
     )
 
-    try:
-        await recover_unlinked_render_services()
-    except asyncio.CancelledError:
-        raise
-    except Exception as error:
-        print(
-            f"[RENDER RECOVERY] Startup reconciliation unavailable "
-            f"({type(error).__name__}); Grox will continue without creating services."
+    schedule_render_startup_recovery()
+
+
+RENDER_STARTUP_RECOVERY_MAX_ATTEMPTS = 3
+RENDER_STARTUP_RECOVERY_RETRY_DELAYS = (60, 300)
+render_startup_recovery_task: asyncio.Task | None = None
+
+
+def schedule_render_startup_recovery():
+    """Run bounded Render reconciliation in the background without blocking bot startup."""
+    global render_startup_recovery_task
+    if (
+        render_startup_recovery_task is None
+        or render_startup_recovery_task.done()
+    ):
+        render_startup_recovery_task = asyncio.create_task(
+            run_render_startup_recovery_with_retries(),
+            name="recover-unlinked-render-services",
         )
+        order_tasks.add(render_startup_recovery_task)
+        render_startup_recovery_task.add_done_callback(order_tasks.discard)
+        print("[RENDER RECOVERY] Scheduled bounded startup reconciliation.")
+
+
+async def run_render_startup_recovery_with_retries():
+    """Retry transient startup reconciliation failures without ever creating services."""
+    for attempt in range(RENDER_STARTUP_RECOVERY_MAX_ATTEMPTS):
+        try:
+            needs_retry = await recover_unlinked_render_services()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            needs_retry = True
+            print(
+                f"[RENDER RECOVERY] Attempt {attempt + 1} failed "
+                f"({type(error).__name__}); unresolved services remain untouched."
+            )
+
+        if not needs_retry:
+            return
+
+        if attempt >= RENDER_STARTUP_RECOVERY_MAX_ATTEMPTS - 1:
+            break
+
+        delay = RENDER_STARTUP_RECOVERY_RETRY_DELAYS[attempt]
+        print(
+            f"[RENDER RECOVERY] Unresolved services remain; "
+            f"retry {attempt + 2}/{RENDER_STARTUP_RECOVERY_MAX_ATTEMPTS} "
+            f"in {delay}s."
+        )
+        await asyncio.sleep(delay)
 
 
 async def recover_unlinked_render_services():
     """Link already-created Render services to orders after a lost Neon write."""
     if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
-        return
+        return False
 
+    last_order_id = 0
     async with db_pool.acquire() as connection:
         rows = await connection.fetch(
             """
@@ -557,13 +600,16 @@ async def recover_unlinked_render_services():
               AND COALESCE(payload->>'render_service_name', '') <> ''
               AND COALESCE(payload->>'project_repo_path', '') <> ''
               AND COALESCE(payload->>'project_branch', '') <> ''
-            ORDER BY updated_at DESC
+              AND order_id > $1
+            ORDER BY order_id ASC
             LIMIT 100
-            """
+            """,
+            last_order_id,
         )
 
     if not rows:
-        return
+        return False
+    checked_count = 0
 
     headers = {
         "Authorization": f"Bearer {RENDER_API_KEY}",
@@ -589,80 +635,103 @@ async def recover_unlinked_render_services():
         if owner_id is None:
             raise RuntimeError("Render owner lookup returned no usable workspace ID.")
 
-        for row in rows:
-            payload = row["payload"]
-            if isinstance(payload, str):
+        while rows:
+            batch_last_order_id = rows[-1]["order_id"]
+            checked_count += len(rows)
+            for row in rows:
+                payload = row["payload"]
+                if isinstance(payload, str):
+                    try:
+                        payload = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+
+                identity = render_recovery_identity_from_order(payload)
+                if identity is None:
+                    continue
+
                 try:
-                    payload = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
+                    recovered = await reconcile_render_service(
+                        session,
+                        api_url,
+                        headers,
+                        service_name=identity["service_name"],
+                        owner_id=owner_id,
+                        repo=repo,
+                        branch=identity["branch"],
+                        root_dir=identity["root_dir"],
+                    )
+                    if recovered is None:
+                        continue
 
-            identity = render_recovery_identity_from_order(payload)
-            if identity is None:
-                continue
+                    persisted_service_id = str(payload.get("render_service_id") or "").strip()
+                    recovered_service_id = str(recovered.get("id") or "").strip()
+                    if not recovered_service_id:
+                        raise RuntimeError("Render reconciliation returned no service ID.")
+                    if persisted_service_id and persisted_service_id != recovered_service_id:
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
+                            "persisted service ID was not overwritten."
+                        )
+                        continue
 
-            try:
-                recovered = await reconcile_render_service(
-                    session,
-                    api_url,
-                    headers,
-                    service_name=identity["service_name"],
-                    owner_id=owner_id,
-                    repo=repo,
-                    branch=identity["branch"],
-                    root_dir=identity["root_dir"],
-                )
-                if recovered is None:
-                    continue
-
-                persisted_service_id = str(payload.get("render_service_id") or "").strip()
-                recovered_service_id = str(recovered.get("id") or "").strip()
-                if not recovered_service_id:
-                    raise RuntimeError("Render reconciliation returned no service ID.")
-                if persisted_service_id and persisted_service_id != recovered_service_id:
+                    async with db_pool.acquire() as connection:
+                        result = await connection.execute(
+                            """
+                            UPDATE grox_orders
+                            SET status = 'DEPLOYMENT_RECOVERED',
+                                payload = payload || $2::jsonb,
+                                updated_at = NOW()
+                            WHERE order_id = $1
+                              AND status = 'INTERRUPTED'
+                              AND (
+                                    COALESCE(payload->>'render_service_id', '') = ''
+                                    OR payload->>'render_service_id' = $3
+                              )
+                            """,
+                            row["order_id"],
+                            json.dumps(render_recovery_payload_updates(
+                                recovered_service_id, recovered.get("url")
+                            )),
+                            persisted_service_id,
+                        )
+                    if result.endswith(" 1"):
+                        recovered_count += 1
+                        print(
+                            f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
                     print(
-                        f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
-                        "persisted service ID was not overwritten."
+                        f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
+                        f"({type(error).__name__}); no service was created."
                     )
-                    continue
 
-                async with db_pool.acquire() as connection:
-                    result = await connection.execute(
-                        """
-                        UPDATE grox_orders
-                        SET status = 'DEPLOYMENT_RECOVERED',
-                            payload = payload || $2::jsonb,
-                            updated_at = NOW()
-                        WHERE order_id = $1
-                          AND status = 'INTERRUPTED'
-                          AND (
-                                COALESCE(payload->>'render_service_id', '') = ''
-                                OR payload->>'render_service_id' = $3
-                          )
-                        """,
-                        row["order_id"],
-                        json.dumps(render_recovery_payload_updates(
-                            recovered_service_id, recovered.get("url")
-                        )),
-                        persisted_service_id,
-                    )
-                if result.endswith(" 1"):
-                    recovered_count += 1
-                    print(
-                        f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                print(
-                    f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
-                    f"({type(error).__name__}); no service was created."
+            last_order_id = batch_last_order_id
+            async with db_pool.acquire() as connection:
+                rows = await connection.fetch(
+                    """
+                    SELECT order_id, payload
+                    FROM grox_orders
+                    WHERE status = 'INTERRUPTED'
+                      AND COALESCE(payload->>'render_service_name', '') <> ''
+                      AND COALESCE(payload->>'project_repo_path', '') <> ''
+                      AND COALESCE(payload->>'project_branch', '') <> ''
+                      AND order_id > $1
+                    ORDER BY order_id ASC
+                    LIMIT 100
+                    """,
+                    last_order_id,
                 )
 
     print(
-        f"[RENDER RECOVERY] Checked {len(rows)} unlinked order(s); "
+        f"[RENDER RECOVERY] Checked {checked_count} unlinked order(s); "
         f"recovered {recovered_count}."
     )
+    # A missing service can be temporary immediately after an ambiguous POST.
+    # Retry only reconciliation (read-only); never issue another create request.
+    return recovered_count < checked_count
 
 
 RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 3
@@ -6376,12 +6445,41 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    # Prepare the isolated project branch before reserving a token. A bad
-    # branch prefix must never consume a one-time token reservation.
-    suffix = uuid.uuid4().hex[:6]
-    root_dir = f"generated_projects/order_{order.order_id}_{suffix}"
-    service_name = f"grox-order-{order.order_id}-{suffix}"
-    project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
+    # Reuse a previously persisted GitHub identity after an interrupted
+    # publication. The Render name is derived from the same suffix but is not
+    # persisted until immediately before the Render create request; this keeps
+    # startup cleanup able to release tokens for attempts that never reached
+    # Render.
+    existing_identity = (
+        getattr(order, "project_repo_path", None),
+        getattr(order, "project_branch", None),
+        getattr(order, "render_service_name", None),
+    )
+    if any(existing_identity):
+        root_dir, project_branch, persisted_service_name = existing_identity
+        expected_root = re.fullmatch(
+            rf"generated_projects/order_{order.order_id}_([0-9a-f]{{6}})",
+            root_dir if isinstance(root_dir, str) else "",
+        )
+        if not expected_root or (
+            generated_project_branch(root_dir, GROX_PROJECTS_BRANCH) != project_branch
+        ):
+            raise RuntimeError(
+                "Збережена ідентичність GitHub-проєкту неповна або некоректна; "
+                "повторну публікацію зупинено."
+            )
+        suffix = expected_root.group(1)
+        service_name = f"grox-order-{order.order_id}-{suffix}"
+        if persisted_service_name not in (None, service_name):
+            raise RuntimeError(
+                "Збережена назва Render-сервісу не відповідає GitHub-проєкту; "
+                "повторну публікацію зупинено."
+            )
+    else:
+        suffix = uuid.uuid4().hex[:6]
+        root_dir = f"generated_projects/order_{order.order_id}_{suffix}"
+        service_name = f"grox-order-{order.order_id}-{suffix}"
+        project_branch = generated_project_branch(root_dir, GROX_PROJECTS_BRANCH)
 
     # The per-order token was supplied through a private modal and is held only
     # in memory here. Reserve its fingerprint before publishing or deploying.
@@ -6396,6 +6494,35 @@ async def build_and_deploy_software_bot(
             "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
         )
         return False
+
+    # Persist the deterministic retry identity BEFORE GitHub publication.
+    # If Neon is unavailable, no external project is published. If the
+    # subsequent commit-SHA write fails, a retry reuses this same identity.
+    order.project_repo_path = root_dir
+    order.project_branch = project_branch
+    # Do not persist render_service_name yet. Startup cleanup uses its absence
+    # to prove that no Render create request could have been issued.
+    if not getattr(order, "render_service_name", None):
+        order.render_service_name = None
+    # The next publication may produce a different commit on this same branch.
+    # Clear any older SHA before the publish so recovery cannot pair new code
+    # with a stale commit identifier.
+    order.project_commit_sha = None
+    try:
+        await save_order(order)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_project_identity"
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
 
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
@@ -6464,18 +6591,14 @@ async def build_and_deploy_software_bot(
         f"SHA: `{published_commit_sha}`"
     )
 
-    order.project_repo_path = root_dir
-    order.project_branch = project_branch
     order.project_commit_sha = published_commit_sha
-    # Persist this attempt's stable Render identity before the create request. If
-    # Render succeeds but the following Neon write fails, startup recovery can
-    # still locate the exact service without creating a duplicate.
-    order.render_service_name = service_name
+    # The identity was already persisted before publication. This second
+    # snapshot binds it to the exact Git commit before Render is contacted.
     try:
         await save_order(order)
     except Exception as error:
         order.error_type = type(error).__name__
-        order.error_stage = "persist_deployment_identity"
+        order.error_stage = "persist_published_commit"
         try:
             await release_generated_discord_token(
                 order.order_id, generated_discord_token
@@ -6486,6 +6609,26 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
+    # Persist the deterministic Render identity immediately before the
+    # create request. From this point onward, recovery must conservatively
+    # assume Render may have accepted the request even if the process stops.
+    order.render_service_name = service_name
+    try:
+        await save_order(order)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_render_service_name"
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
     await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
