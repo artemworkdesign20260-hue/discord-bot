@@ -261,11 +261,18 @@ introduced by this design section.
 4. The selected row must be the newest observation, not merely the newest
    terminal observation. A newer `RUNNING`, `STOPPING`, `UNKNOWN`, or
    `ERROR` observation invalidates an older terminal observation.
-5. The adapter must guarantee that `authoritative` means a provider-authenticated
-   read for the exact account and resource, with a documented consistency
-   model. A Boolean supplied by an untrusted caller is not proof. Persisted
-   adapter/policy versions and response digest aid audit but do not alone
-   authenticate provider evidence.
+5. The current observation procedure accepts `p_authoritative`,
+   `response_digest`, adapter version, and policy version as caller arguments.
+   Its supervisor-role check proves which database principal may append an
+   observation; it does not prove that the provider response was authentic or
+   that the Boolean is true. Therefore the supervisor runtime must call a
+   separately reviewed adapter verifier which authenticates the provider
+   response, binds it to the exact provider/account/resource, validates the
+   provider request/response relationship, and enforces the versioned
+   verification policy before it may submit `authoritative = TRUE`. The
+   adapter must document its consistency model. Persisted adapter/policy
+   versions and response digest aid audit but do not alone authenticate
+   provider evidence.
 6. If any check fails, return a non-final result or raise a controlled
    error; do not alter job state, resource terminal state, lease, or quota.
    Unknown, stale, contradictory, mismatched, or unverifiable evidence fails
@@ -328,7 +335,9 @@ the job and resource row locks:
 ### Explicit implementation blockers
 
 - No production provider adapter or authenticated provider observation
-  verifier is selected or running.
+  verifier is selected or running. The current SQL procedure accepts the
+  authoritative flag and digest as supervisor-supplied values; it does not
+  independently authenticate provider evidence.
 - No supervisor runtime invokes the existing cleanup lease/evidence APIs.
 - The current worker transition accepts only non-PASS cleanup candidates;
   there is no verified successful-PASS terminal path in this handoff.
