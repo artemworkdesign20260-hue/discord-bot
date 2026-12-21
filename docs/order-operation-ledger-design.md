@@ -244,3 +244,96 @@ fake-provider tests, real PostgreSQL concurrency tests, startup rollout
 barrier, and token-cleanup integration tests are all complete. Do not run a
 Neon migration, change Render, or merge the draft PR as part of this design
 pass.
+
+
+## 10. Transaction implementation details and invariants
+
+The following details are required before translating this design into SQL
+helpers. They close gaps that a state CHECK constraint alone cannot close.
+
+### Lock order and fenced creation
+
+Use one lock order everywhere that touches an operation:
+
+1. Lock the parent `grox_orders` row with `SELECT ... FOR UPDATE`.
+2. Verify active status, exact owner UUID, exact generation, and live expiry
+   using PostgreSQL `NOW()`.
+3. Lock or insert the matching operation row.
+4. Compare immutable operation identity and expected state.
+5. Apply exactly one transition and commit.
+
+Never acquire an operation-row lock and then attempt to lock its parent order;
+that inverse order can deadlock against a worker that already holds the order
+row. The initial `PLANNED` insert is also a fenced mutation and must occur
+inside this transaction, not as an unfenced convenience insert.
+
+For a uniqueness conflict on `(order_id, operation_key)`, load the existing
+row under lock and compare provider, operation kind, canonical provider
+identity, and request fingerprint. Reuse it only if all immutable fields
+match. A mismatch is a hard conflict requiring investigation; do not replace
+the row or silently generate another key.
+
+### Immutable identity and required fingerprint
+
+The request fingerprint should be NOT NULL for dispatchable operations.
+Compute it from a canonical serialization of the complete non-secret request
+identity and relevant content digest. Do not include credentials or
+ephemeral transport fields. Persist the canonicalization version alongside
+the fingerprint (or encode it in a versioned fingerprint prefix) so a future
+code change cannot reinterpret an old digest.
+
+After insertion, these fields are immutable:
+- `order_id` and `operation_key`;
+- `provider` and `operation_kind`;
+- `provider_identity`;
+- request fingerprint and its canonicalization version.
+
+Enforce immutability in the SQL transition helper and, where practical, with
+database constraints/triggers. A Python-only convention is insufficient.
+A confirmed operation is immutable in all fields, including its result and
+confirmation timestamp. Corrections should be separate audited observations,
+not edits that rewrite the original evidence.
+
+### Attempts and retry semantics
+
+`attempt_count` counts provider submissions that were durably authorized by
+the `PLANNED -> SUBMISSION_POSSIBLE` transition; it does not count
+reconciliation reads. Increment it atomically with that transition, after
+validating the current live lease. Set `submission_possible_at` on every
+authorized submission attempt, and preserve the prior attempt timestamps in
+an append-only attempt/history table before allowing a retry.
+
+A retry is permitted only after `REJECTED_NO_EFFECT` has been established
+with provider-specific evidence and the old sender is known to be quiesced or
+the provider guarantees idempotency/uniqueness for the same key. Transition
+back to `PLANNED` without changing the logical operation identity or request
+fingerprint. Never interpret a local timeout, task cancellation, connection
+reset, or a negative lookup by itself as proof of no effect.
+
+### Data integrity and retention
+
+Before migration, decide whether operation history must survive deletion or
+archival of the parent order. The proposed `ON DELETE CASCADE` conflicts with
+an audit-retention requirement if order rows can be deleted. If operational
+history must be retained, use a retention policy or archival relationship
+that does not silently cascade away unresolved/confirmed provider evidence.
+
+Add database checks for non-empty operation keys, allowed provider/kind
+values, non-negative attempts, and valid state/timestamp combinations. Keep
+the state-transition graph in one SQL helper/transaction path; a CHECK
+constraint validates a row shape, not the history of transitions.
+
+### Required additional tests
+
+13. Concurrent first insert for the same `(order_id, operation_key)` returns
+    one logical row; the loser verifies identical immutable fields and does
+    not create a second operation.
+14. Same key with a different provider identity or fingerprint fails closed.
+15. A stale generation cannot insert `PLANNED`, increment attempts, or
+    mutate immutable identity.
+16. Every transaction path uses the same parent-order-then-operation lock
+    order; add a bounded concurrent test to detect deadlocks.
+17. Confirmed rows cannot be changed or deleted by ordinary worker helpers.
+18. A retry preserves the logical key and fingerprint, increments the
+    attempt count only at the next dispatch authorization, and retains the
+    earlier attempt evidence.
