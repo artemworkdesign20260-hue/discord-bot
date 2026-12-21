@@ -276,9 +276,11 @@ BEGIN
         RAISE EXCEPTION 'worker cannot alter immutable broker request identity';
     END IF;
 
+    -- Terminal states are immutable even for the cleanup supervisor.
+    -- The supervisor may finalize CLEANUP_PENDING exactly once, but must not
+    -- reopen or rewrite an already terminal job.
     IF OLD.state IN ('PASS', 'FAIL', 'CANNOT_VERIFY', 'INFRA_ERROR', 'TIMEOUT', 'CANCELLED')
-       AND NEW.state IS DISTINCT FROM OLD.state
-       AND NOT is_cleanup_supervisor THEN
+       AND NEW.state IS DISTINCT FROM OLD.state THEN
         RAISE EXCEPTION 'terminal broker states are immutable';
     END IF;
 
