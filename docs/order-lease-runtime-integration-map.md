@@ -541,3 +541,118 @@ typed outcomes, one terminal coordinator, fenced active saves, pre-side-effect
 ownership checks, and explicit shutdown/recovery semantics. Keep the existing
 runtime behavior intact until those changes and their integration tests are
 reviewed together.
+
+## Focused second-pass: GitHub and Render side-effect boundaries
+
+The bot-builder path was inspected from credential reservation through GitHub
+publication, Render creation, and readiness verification. This is a static
+source audit; no provider API was called and no runtime code was changed.
+
+### Existing safeguards worth preserving
+
+- Generated Discord token fingerprints are reserved before publication.
+- A deterministic GitHub repository/root/branch identity is persisted before
+  GitHub publication, allowing an interrupted attempt to reuse the identity.
+- The published Git commit SHA is validated and persisted before Render is
+  contacted.
+- The deterministic Render service name is persisted immediately before the
+  create request.
+- Ambiguous Render create outcomes trigger read-only reconciliation by exact
+  service identity; the reconciliation path does not create a second service.
+- A returned Render service ID and URL are persisted before readiness checks.
+- Readiness verification checks the expected commit SHA, not merely an HTTP
+  response or service record.
+
+### Lease integration gaps
+
+These safeguards currently use legacy `save_order()`, not
+`OrderLeaseContext.save_active()`. The lease context is not connected to the
+builder. Consequently, none of these writes proves that the worker still owns
+the current generation.
+
+The current sequence has the following ownership gaps:
+
+1. Token reservation and project generation can occur before any lease-aware
+   worker ownership check.
+2. The GitHub identity snapshot is saved before publication, but there is no
+   fresh lease check immediately before the GitHub publish request.
+3. The published commit SHA is saved after publication, but a worker whose
+   lease expired during the provider request could still attempt this legacy
+   save.
+4. The Render service name is saved before create, but no lease check is
+   performed immediately before the Render create request.
+5. The Render service ID/URL snapshot is saved after the create response. If
+   ownership was lost while the request was in flight, the stale worker still
+   attempts the legacy save.
+6. Readiness polling and the final success notification can continue after
+   ownership changes unless the worker supervisor cancels the task. The
+   prototype heartbeat can cancel its worker, but no builder currently starts
+   that heartbeat or checks ownership at these boundaries.
+
+### Required side-effect protocol
+
+For each provider mutation, the integrated worker should:
+
+1. Persist the deterministic identity with a fenced active snapshot.
+2. Verify the heartbeat is still healthy immediately before the request.
+3. Issue the provider request once.
+4. If the response is definitive, persist its returned identity with another
+   fenced active snapshot.
+5. If the response is ambiguous, do not repeat the mutation. Stop new side
+   effects and run a read-only reconciliation path under a recovery policy
+   that does not let the stale worker write active state.
+6. If ownership is lost while the request is in flight, preserve the
+   deterministic identity and let a successor/recovery coordinator reconcile
+   the provider state. The old worker must not retry, create again, or write
+   snapshots.
+7. Only a worker that still owns the lease may proceed to the next provider
+   mutation or readiness stage.
+
+A database check immediately before an external request narrows the race but
+cannot eliminate it: lease loss can occur after the check and before provider
+acceptance. Deterministic identity plus read-only reconciliation is therefore
+still required. The protocol is at-least-once recovery with duplicate
+suppression, not an exactly-once guarantee.
+
+### Recovery ownership must be explicit
+
+The existing Render reconciliation helper is read-only, but the caller's
+ability to update the order after reconciliation must be separately fenced.
+Do not allow a stale worker to adopt a discovered service ID into the order
+snapshot. A successor with a new generation (or a dedicated recovery
+coordinator with its own audited authority) must perform that persistence.
+
+GitHub publication has a similar boundary: a stale worker must not blindly
+repeat a multi-file publish. The next worker should inspect the persisted
+repository identity and provider state, verify the expected commit/tree, and
+only then decide whether a publish is needed. A commit SHA that was not
+persisted because the worker lost ownership is an ambiguous outcome and must
+be reconciled read-only before another write.
+
+### Integration test matrix
+
+- Lease loss before GitHub publication: no GitHub mutation is issued.
+- Lease loss during GitHub publication: no second publish; successor performs
+  read-only reconciliation before any retry.
+- GitHub publish succeeds but fenced SHA snapshot is rejected: stale worker
+  stops; recovery identifies the published commit without overwriting state.
+- Lease loss before Render create: no create request is issued.
+- Render create response is lost: exactly one create attempt; reconciliation
+  finds the exact matching service or leaves the outcome unresolved.
+- Lease loss during Render create: stale worker does not persist service ID,
+  retry create, or proceed to readiness; successor reconciles.
+- Reconciliation finds a service but stale generation cannot adopt it.
+- Readiness polling stops on heartbeat loss and cannot emit a success
+  terminal status.
+- Token reservation is retained or released only by an explicit, safe
+  recovery decision; generic stale-worker cleanup must not release a token
+  that a successfully created service may already use.
+
+### Decision
+
+Do not add isolated heartbeat checks around only the GitHub and Render calls.
+The safe integration unit includes the worker lifecycle, fenced snapshots,
+provider-side-effect boundaries, ambiguous-outcome reconciliation, and
+single terminal coordinator. Preserve the current deterministic identity and
+readiness checks, but keep the lease prototype disconnected from production
+until this complete path is covered by deterministic integration tests.
