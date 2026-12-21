@@ -2570,5 +2570,72 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(delayed_result)
 
 
+    async def test_cleanup_retry_rejects_timestamp_that_expires_inside_long_transaction(self):
+        await self.store.accept_request(validated_request(
+            job_id="integration-retry-clock-job",
+            tenant_id="integration-retry-clock-tenant",
+            idempotency_key="integration-retry-clock-idem",
+            request_nonce="integration-retry-clock-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="cleanup-retry-clock-worker", lease_seconds=60,
+        )
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            await self.store.transition_with_lease(
+                tenant_id="integration-retry-clock-tenant",
+                job_id="integration-retry-clock-job",
+                worker_id="cleanup-retry-clock-worker",
+                lease_token=worker_claim["lease_token"],
+                next_state=state,
+                expected_revision=revision,
+            )
+            revision += 1
+        await self.store.transition_with_lease(
+            tenant_id="integration-retry-clock-tenant",
+            job_id="integration-retry-clock-job",
+            worker_id="cleanup-retry-clock-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=revision,
+            outcome_candidate="FAIL",
+        )
+
+        supervisor_id = "supervisor-retry-clock-test"
+        token_hash = hashlib.sha256(b"retry-clock-token").hexdigest()
+        async with self.pool.acquire() as connection:
+            raw = await connection.fetchval(
+                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                supervisor_id, token_hash, 60,
+            )
+            claim = json.loads(raw) if isinstance(raw, str) else raw
+            async with connection.transaction():
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_expires_at = clock_timestamp() + interval '5 minutes', "
+                    "cleanup_lease_deadline_at = clock_timestamp() + interval '10 minutes' "
+                    "WHERE job_id = $1",
+                    "integration-retry-clock-job",
+                )
+                # transaction_timestamp() remains at transaction start. This
+                # requested retry time is already past after the deliberate wait.
+                await asyncio.sleep(1.25)
+                with self.assertRaises(Exception) as rejected:
+                    async with connection.transaction():
+                        await connection.fetchval(
+                            "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                            "$1, $2, $3, $4, transaction_timestamp() + interval '1 second', $5)",
+                            "integration-retry-clock-job",
+                            supervisor_id,
+                            token_hash,
+                            claim["cleanup_revision"],
+                            "PROVIDER_TIMEOUT",
+                        )
+                self.assertEqual(
+                    getattr(rejected.exception, "sqlstate", None),
+                    "22023",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
