@@ -173,31 +173,6 @@ BEGIN
 END;
 $get_intent$;
 
-GRANT CREATE ON SCHEMA public TO sandbox_broker_resource_owner;
-ALTER FUNCTION public.sandbox_broker_record_provisioning_intent(
-    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
-) OWNER TO sandbox_broker_resource_owner;
-ALTER FUNCTION public.sandbox_broker_get_provisioning_intent(TEXT)
-    OWNER TO sandbox_broker_resource_owner;
-ALTER FUNCTION public.sandbox_broker_mark_create_requested(
-    TEXT, TEXT, BIGINT
-) OWNER TO sandbox_broker_resource_owner;
-REVOKE CREATE ON SCHEMA public FROM sandbox_broker_resource_owner;
-
-REVOKE ALL ON FUNCTION public.sandbox_broker_record_provisioning_intent(
-    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
-     sandbox_broker_supervisor;
-REVOKE ALL ON FUNCTION public.sandbox_broker_get_provisioning_intent(TEXT)
-    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
-         sandbox_broker_supervisor;
-REVOKE ALL ON FUNCTION public.sandbox_broker_mark_create_requested(
-    TEXT, TEXT, BIGINT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
-     sandbox_broker_supervisor;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_provisioning_intent(
-    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
-) TO sandbox_broker_provisioner;
 CREATE OR REPLACE FUNCTION public.sandbox_broker_mark_create_requested(
     p_job_id TEXT,
     p_intent_key TEXT,
@@ -218,8 +193,8 @@ BEGIN
         RAISE EXCEPTION 'provisioner role required' USING ERRCODE = '42501';
     END IF;
 
-    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
-       OR COALESCE(p_intent_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_intent_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$'
        OR p_expected_revision IS NULL OR p_expected_revision < 0 THEN
         RAISE EXCEPTION 'create-request transition arguments are invalid'
             USING ERRCODE = '22023';
@@ -256,6 +231,32 @@ BEGIN
 END;
 $mark_create_requested$;
 
+GRANT CREATE ON SCHEMA public TO sandbox_broker_resource_owner;
+ALTER FUNCTION public.sandbox_broker_record_provisioning_intent(
+    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
+) OWNER TO sandbox_broker_resource_owner;
+ALTER FUNCTION public.sandbox_broker_get_provisioning_intent(TEXT)
+    OWNER TO sandbox_broker_resource_owner;
+ALTER FUNCTION public.sandbox_broker_mark_create_requested(
+    TEXT, TEXT, BIGINT
+) OWNER TO sandbox_broker_resource_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_resource_owner;
+
+REVOKE ALL ON FUNCTION public.sandbox_broker_record_provisioning_intent(
+    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_supervisor;
+REVOKE ALL ON FUNCTION public.sandbox_broker_get_provisioning_intent(TEXT)
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+         sandbox_broker_supervisor;
+REVOKE ALL ON FUNCTION public.sandbox_broker_mark_create_requested(
+    TEXT, TEXT, BIGINT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_supervisor;
+
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_provisioning_intent(
+    TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
+) TO sandbox_broker_provisioner;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_provisioning_intent(TEXT)
     TO sandbox_broker_provisioner;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_mark_create_requested(
