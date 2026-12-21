@@ -234,6 +234,105 @@ BEGIN
 END;
 $mark_create_requested$;
 
+-- Resource registration must consume the durable intent. This replaces the
+-- earlier six-argument registration body so no provisioner can bypass the
+-- pre-create intent by writing a resource identity directly.
+CREATE OR REPLACE FUNCTION public.sandbox_broker_register_resource(
+    p_resource_key TEXT,
+    p_job_id TEXT,
+    p_provider TEXT,
+    p_account_scope TEXT,
+    p_resource_id TEXT,
+    p_idempotency_key TEXT
+)
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $register_resource_with_intent$
+DECLARE
+    job_state TEXT;
+    intent_row public.sandbox_broker_provisioning_intents%ROWTYPE;
+    existing public.sandbox_broker_resources%ROWTYPE;
+BEGIN
+    IF NOT pg_catalog.pg_has_role(
+        session_user, 'sandbox_broker_provisioner', 'member'
+    ) THEN
+        RAISE EXCEPTION 'provisioner role required' USING ERRCODE = '42501';
+    END IF;
+
+    SELECT state INTO job_state
+    FROM public.sandbox_broker_jobs
+    WHERE job_id = p_job_id
+    FOR UPDATE;
+
+    IF job_state IS NULL OR job_state NOT IN ('STARTING', 'RUNNING') THEN
+        RAISE EXCEPTION 'resource can only be registered for a starting or running job'
+            USING ERRCODE = '22023';
+    END IF;
+
+    SELECT * INTO intent_row
+    FROM public.sandbox_broker_provisioning_intents
+    WHERE job_id = p_job_id
+    FOR UPDATE;
+
+    IF NOT FOUND
+       OR intent_row.lifecycle_state NOT IN ('CREATE_REQUESTED', 'RESOURCE_IDENTIFIED')
+       OR intent_row.provider IS DISTINCT FROM p_provider
+       OR intent_row.account_scope IS DISTINCT FROM p_account_scope
+       OR intent_row.idempotency_key IS DISTINCT FROM p_idempotency_key THEN
+        RAISE EXCEPTION 'matching create-requested provisioning intent is required'
+            USING ERRCODE = '22023';
+    END IF;
+
+    INSERT INTO public.sandbox_broker_resources (
+        resource_key, job_id, provider, account_scope, resource_id, idempotency_key
+    )
+    VALUES (
+        p_resource_key, p_job_id, p_provider, p_account_scope,
+        p_resource_id, p_idempotency_key
+    )
+    ON CONFLICT (job_id) DO NOTHING;
+
+    SELECT * INTO existing
+    FROM public.sandbox_broker_resources
+    WHERE job_id = p_job_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'resource identity conflicts with another job or key'
+            USING ERRCODE = '23505';
+    END IF;
+
+    IF existing.resource_key IS DISTINCT FROM p_resource_key
+       OR existing.provider IS DISTINCT FROM p_provider
+       OR existing.account_scope IS DISTINCT FROM p_account_scope
+       OR existing.resource_id IS DISTINCT FROM p_resource_id
+       OR existing.idempotency_key IS DISTINCT FROM p_idempotency_key THEN
+        RAISE EXCEPTION 'resource registration replay changed identity'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF intent_row.lifecycle_state = 'CREATE_REQUESTED' THEN
+        UPDATE public.sandbox_broker_provisioning_intents
+        SET lifecycle_state = 'RESOURCE_IDENTIFIED',
+            revision = revision + 1,
+            updated_at = clock_timestamp()
+        WHERE job_id = p_job_id
+          AND intent_key = intent_row.intent_key
+          AND lifecycle_state = 'CREATE_REQUESTED'
+          AND revision = intent_row.revision;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'provisioning intent changed during resource registration'
+                USING ERRCODE = '22023';
+        END IF;
+    END IF;
+
+    RETURN existing.resource_key;
+END;
+$register_resource_with_intent$;
+
 GRANT CREATE ON SCHEMA public TO sandbox_broker_resource_owner;
 ALTER FUNCTION public.sandbox_broker_record_provisioning_intent(
     TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT
