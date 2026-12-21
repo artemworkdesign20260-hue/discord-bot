@@ -7580,10 +7580,19 @@ async def start_health_server():
     app.router.add_get("/readyz", readiness_handler)
 
     runner = web.AppRunner(app)
-    await runner.setup()
-
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
-    await site.start()
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, "0.0.0.0", PORT)
+        await site.start()
+    except BaseException:
+        try:
+            await runner.cleanup()
+        except Exception as cleanup_error:
+            print(
+                f"[HEALTH] Partial-start cleanup failed "
+                f"({type(cleanup_error).__name__}); preserving startup error."
+            )
+        raise
 
     print(f"[HEALTH] Server listening on 0.0.0.0:{PORT}")
     print("[HEALTH] Liveness: / and /healthz; readiness: /readyz")
