@@ -76,6 +76,42 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_stop_propagates_cancellation_of_its_caller(self):
+        started = asyncio.Event()
+        renewal_cancelled = asyncio.Event()
+        allow_renewal_exit = asyncio.Event()
+
+        async def renew():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                renewal_cancelled.set()
+                await allow_renewal_exit.wait()
+                raise
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(
+            renew, worker, interval_seconds=0.001, renew_timeout_seconds=10
+        )
+        heartbeat.start()
+        heartbeat_task = heartbeat._heartbeat_task
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        stopping = asyncio.create_task(heartbeat.stop())
+        await asyncio.wait_for(renewal_cancelled.wait(), timeout=1)
+        stopping.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await stopping
+
+        allow_renewal_exit.set()
+        await asyncio.wait_for(
+            asyncio.gather(heartbeat_task, return_exceptions=True), timeout=1
+        )
+        self.assertFalse(worker.done())
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_start_is_single_use(self):
         async def renew():
             return True
