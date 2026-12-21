@@ -232,7 +232,7 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
         namespace["schedule_render_startup_recovery"]()
         self.assertIsNone(namespace["render_startup_recovery_task"])
         self.assertFalse(namespace["order_tasks"])
-    async def test_signal_close_task_is_awaited_before_resource_cleanup(self):
+    async def test_signal_close_task_is_passed_to_cleanup_coordinator(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         main = next(
@@ -262,46 +262,19 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             for node in ast.walk(main)
         ))
 
-        finalbody = next(
-            node.finalbody for node in ast.walk(main)
-            if isinstance(node, ast.Try) and node.finalbody
-            and any(
-                isinstance(child, ast.Expr)
-                and isinstance(child.value, ast.Await)
-                and isinstance(child.value.value, ast.Call)
-                and isinstance(child.value.value.func, ast.Name)
-                and child.value.value.func.id == "cancel_order_tasks"
-                for child in node.finalbody
-            )
-        )
-        awaited_calls = [
-            child.value.value.func.id
-            for child in finalbody
-            if isinstance(child, ast.Expr)
-            and isinstance(child.value, ast.Await)
-            and isinstance(child.value.value, ast.Call)
-            and isinstance(child.value.value.func, ast.Name)
-        ]
-        gather_nodes = [
-            node for node in ast.walk(ast.Module(body=finalbody, type_ignores=[]))
-            if isinstance(node, ast.Await)
-            and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Attribute)
-            and node.value.func.attr == "gather"
-        ]
-        close_database_lines = [
-            node.lineno for node in ast.walk(ast.Module(body=finalbody, type_ignores=[]))
+        cleanup_calls = [
+            node for node in ast.walk(main)
             if isinstance(node, ast.Await)
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Name)
-            and node.value.func.id == "close_database"
+            and node.value.func.id == "cleanup_runtime_resources"
         ]
-        self.assertEqual(len(gather_nodes), 1)
-        self.assertEqual(len(close_database_lines), 1)
-        self.assertEqual(len(gather_nodes[0].value.args), 1)
-        self.assertIsInstance(gather_nodes[0].value.args[0], ast.Name)
-        self.assertEqual(gather_nodes[0].value.args[0].id, "bot_close_task")
-        self.assertLess(gather_nodes[0].lineno, close_database_lines[0])
+        self.assertEqual(len(cleanup_calls), 1)
+        self.assertEqual(len(cleanup_calls[0].value.args), 2)
+        self.assertEqual(
+            [arg.id for arg in cleanup_calls[0].value.args if isinstance(arg, ast.Name)],
+            ["bot_close_task", "health_runner"],
+        )
 
     async def test_waits_for_cancellation_resistant_task_before_returning(self):
         namespace = load_cancel_order_tasks()
