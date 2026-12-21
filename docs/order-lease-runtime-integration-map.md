@@ -178,3 +178,20 @@ UPDATE to `grox_runtime`, but live Neon grants have not been inspected.
 - No Render settings, environment, secret, or deployment changes.
 - No removal of startup interruption behavior in this design-only step.
 - No claim that a passing lease SQL test proves worker-lifecycle safety.
+
+
+## Heartbeat supervisor prototype (not wired into runtime)
+
+A standalone `order_lease_heartbeat.py` supervisor now renews through an
+injected async callback at a caller-selected interval. A renewal result other
+than the literal `True`, or any ordinary renewal exception, marks ownership
+as lost and cancels the supervised worker. The original exception is retained
+for safe caller-side classification. `stop()` cancels and awaits the heartbeat
+task; the supervisor is single-use and rejects non-finite/non-positive
+intervals.
+
+Focused tests cover repeated successful renewals, false renewal, database
+failure, awaited cleanup, single-use startup, and invalid intervals. This is
+still only a lifecycle primitive: no production worker calls it, and it does
+not itself prevent external side effects. Integration still requires the
+ownership checks and fenced writes described above.
