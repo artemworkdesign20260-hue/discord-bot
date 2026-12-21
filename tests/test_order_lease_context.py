@@ -161,6 +161,42 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_lost_heartbeat_prevents_terminal_cas(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        context._heartbeat._lost.set()
+        with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock()) as finalize:
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await context.finalize(FakeOrder(status="ERROR"))
+        finalize.assert_not_awaited()
+        self.assertEqual(self.pool.acquisitions, 0)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_active_save_propagates_database_ownership_conflict(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        with patch.object(
+            order_lease_context,
+            "persist_active_order_snapshot",
+            new=AsyncMock(side_effect=OrderLeaseOwnershipLost("stale fence")),
+        ):
+            with self.assertRaisesRegex(OrderLeaseOwnershipLost, "stale fence"):
+                await context.save_active(FakeOrder())
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_stopped_heartbeat_blocks_active_writes(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
