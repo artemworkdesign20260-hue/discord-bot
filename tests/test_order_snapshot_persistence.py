@@ -1,11 +1,16 @@
 """Unit tests for the production legacy order snapshot persistence adapter."""
 from __future__ import annotations
 
+import ast
 import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
 from order_snapshot_persistence import (
     LegacySnapshotWriteResult,
+    UnexpectedOrderSnapshotCommandTag,
     LEGACY_ORDER_SNAPSHOT_UPSERT_SQL,
     persist_legacy_order_snapshot,
     OrderSnapshotWriteRejected,
@@ -59,7 +64,7 @@ class LegacyOrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unexpected_command_tag_fails_closed(self):
         connection = FakeConnection(command_tag="UPDATE 1")
-        with self.assertRaisesRegex(RuntimeError, "Unexpected PostgreSQL command tag"):
+        with self.assertRaisesRegex(UnexpectedOrderSnapshotCommandTag, "Unexpected PostgreSQL command tag"):
             await persist_legacy_order_snapshot(
                 connection,
                 order_id=12,
@@ -94,6 +99,53 @@ class LegacyOrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 status="IN_PROGRESS",
                 payload="{}",
             )
+
+
+    async def test_save_order_does_not_retry_unknown_command_tag(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "save_order"
+        )
+        module = ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[]))
+        calls = []
+
+        class FakeConnectionContext:
+            async def __aenter__(self):
+                return object()
+
+            async def __aexit__(self, *args):
+                return False
+
+        class FakePool:
+            def acquire(self):
+                return FakeConnectionContext()
+
+        async def persist(*args, **kwargs):
+            calls.append((args, kwargs))
+            raise UnexpectedOrderSnapshotCommandTag("unknown command tag")
+
+        namespace = {
+            "asyncio": asyncio,
+            "db_pool": FakePool(),
+            "json": json,
+            "asdict": lambda order: {"order_id": order.order_id},
+            "persist_legacy_order_snapshot": persist,
+            "UnexpectedOrderSnapshotCommandTag": UnexpectedOrderSnapshotCommandTag,
+        }
+        exec(compile(module, str(source_path), "exec"), namespace)
+        order = SimpleNamespace(
+            order_id=12,
+            discord_message_id=34,
+            client_id=56,
+            status="IN_PROGRESS",
+        )
+
+        with self.assertRaises(UnexpectedOrderSnapshotCommandTag):
+            await namespace["save_order"](order)
+
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":
