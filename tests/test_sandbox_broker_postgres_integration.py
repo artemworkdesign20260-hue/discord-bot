@@ -1493,4 +1493,1731 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     ORDER BY proname
                 """)
-                worker_can_admit = await connection.fetchval("""
+                worker_can_admit = await connection.fetchval("""                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_accept_own_job(jsonb)',
+                        'EXECUTE'
+                    )
+                """)
+                worker_can_read_own_job = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_get_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_read_own_job = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_get_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_read_own_job = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_get_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_list_cleanup = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)',
+                        'EXECUTE'
+                    )
+                """)
+                worker_can_list_cleanup = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_list_cleanup = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_admit = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_accept_own_job(jsonb)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_transition = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)',
+                        'EXECUTE'
+                    )
+                """)
+                supervisor_can_cancel = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_supervisor',
+                        'public.sandbox_broker_cancel_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_admit = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_accept_own_job(jsonb)',
+                        'EXECUTE'
+                    )
+                """)
+                worker_can_claim = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_claim_next(text,text,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_claim = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_claim_next(text,text,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                worker_can_transition = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_transition = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)',
+                        'EXECUTE'
+                    )
+                """)
+                api_can_cancel = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_api',
+                        'public.sandbox_broker_cancel_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                worker_can_cancel = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        'sandbox_broker_worker',
+                        'public.sandbox_broker_cancel_own_job(text)',
+                        'EXECUTE'
+                    )
+                """)
+                api_role_direct_table_access = await connection.fetchval("""
+                    SELECT has_table_privilege(
+                        'sandbox_broker_api', 'public.sandbox_broker_jobs', 'SELECT'
+                    ) OR has_table_privilege(
+                        'sandbox_broker_api', 'public.sandbox_broker_jobs', 'INSERT'
+                    ) OR has_table_privilege(
+                        'sandbox_broker_api', 'public.sandbox_broker_jobs', 'UPDATE'
+                    ) OR has_table_privilege(
+                        'sandbox_broker_api', 'public.sandbox_broker_jobs', 'DELETE'
+                    )
+                """)
+                api_role_schema_usage = await connection.fetchval("""
+                    SELECT has_schema_privilege('sandbox_broker_api', 'public', 'USAGE')
+                """)
+                privileged_broker_roles = await connection.fetchval("""
+                    SELECT count(*)
+                    FROM pg_roles
+                    WHERE rolname = ANY(ARRAY[
+                        'sandbox_broker_worker', 'sandbox_broker_supervisor',
+                        'sandbox_broker_api', 'sandbox_broker_api_owner'
+                    ])
+                      AND (
+                        rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole
+                        OR rolreplication OR rolbypassrls
+                      )
+                """)
+                api_owner_memberships = await connection.fetchval("""
+                    SELECT count(*)
+                    FROM pg_auth_members
+                    WHERE roleid = 'sandbox_broker_api_owner'::regrole
+                       OR member = 'sandbox_broker_api_owner'::regrole
+                """)
+                public_execute_grants = await connection.fetchval("""
+                    SELECT count(*)
+                    FROM pg_proc AS p
+                    CROSS JOIN LATERAL aclexplode(
+                        COALESCE(p.proacl, acldefault('f', p.proowner))
+                    ) AS privilege
+                    WHERE p.oid IN (
+                        'public.sandbox_broker_get_own_job(text)'::regprocedure,
+                        'public.sandbox_broker_accept_own_job(jsonb)'::regprocedure,
+                        'public.sandbox_broker_claim_next(text,text,integer)'::regprocedure,
+                        'public.sandbox_broker_heartbeat(text,text,text,integer)'::regprocedure,
+                        'public.sandbox_broker_worker_transition(text,text,text,bigint,text,text)'::regprocedure,
+                        'public.sandbox_broker_cancel_own_job(text)'::regprocedure,
+                        'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)'::regprocedure
+                    )
+                      AND privilege.grantee = 0
+                      AND privilege.privilege_type = 'EXECUTE'
+                """)
+                api_owner_privileges = await connection.fetchrow("""
+                    SELECT
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'SELECT') AS can_select,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'INSERT') AS can_insert,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'UPDATE') AS can_update,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_jobs', 'DELETE') AS can_delete,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'SELECT') AS can_select_scheduler,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'INSERT') AS can_insert_scheduler,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'UPDATE') AS can_update_scheduler,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_scheduler', 'DELETE') AS can_delete_scheduler,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_principals', 'INSERT') AS can_insert_principal_map,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_principals', 'UPDATE') AS can_update_principal_map,
+                        has_table_privilege('sandbox_broker_api_owner', 'public.sandbox_broker_tenant_principals', 'DELETE') AS can_delete_principal_map,
+                        has_schema_privilege('sandbox_broker_api_owner', 'public', 'CREATE') AS can_create_in_public,
+                        (SELECT NOT rolcanlogin FROM pg_roles WHERE rolname = 'sandbox_broker_api_owner') AS is_no_login
+                """)
+                if isinstance(own, str):
+                    own = json.loads(own)
+                if isinstance(after_forged_guc, str):
+                    after_forged_guc = json.loads(after_forged_guc)
+                self.assertEqual(own["tenant_id"], "tenant-a")
+                self.assertIsNone(other)
+                self.assertEqual(after_forged_guc["tenant_id"], "tenant-a")
+                self.assertFalse(can_read_table)
+                self.assertFalse(can_read_principal_map)
+                self.assertEqual(function_owner, "sandbox_broker_api_owner")
+                self.assertEqual(len(secured_functions), 7)
+                self.assertEqual(public_execute_grants, 0)
+                cleanup_queue_function = next(
+                    item for item in secured_functions
+                    if item["proname"] == "sandbox_broker_list_cleanup_pending"
+                )
+                self.assertEqual(cleanup_queue_function["provolatile"], "s")
+                self.assertFalse(worker_can_admit)
+                self.assertTrue(api_can_admit)
+                self.assertTrue(worker_can_read_own_job)
+                self.assertFalse(api_can_read_own_job)
+                self.assertFalse(supervisor_can_read_own_job)
+                self.assertTrue(supervisor_can_list_cleanup)
+                self.assertFalse(worker_can_list_cleanup)
+                self.assertFalse(api_can_list_cleanup)
+                self.assertFalse(supervisor_can_admit)
+                self.assertFalse(supervisor_can_transition)
+                self.assertFalse(supervisor_can_cancel)
+                self.assertTrue(worker_can_claim)
+                self.assertFalse(api_can_claim)
+                self.assertTrue(worker_can_transition)
+                self.assertFalse(api_can_transition)
+                self.assertTrue(api_can_cancel)
+                self.assertFalse(worker_can_cancel)
+                self.assertFalse(api_role_direct_table_access)
+                self.assertTrue(api_role_schema_usage)
+                self.assertEqual(privileged_broker_roles, 0)
+                self.assertEqual(api_owner_memberships, 0)
+                for secured_function in secured_functions:
+                    self.assertEqual(secured_function["owner"], "sandbox_broker_api_owner")
+                    self.assertTrue(secured_function["prosecdef"])
+                    self.assertIn("search_path=pg_catalog", secured_function["proconfig"])
+                self.assertEqual(
+                    dict(api_owner_privileges),
+                    {
+                        "can_select": True,
+                        "can_insert": True,
+                        "can_update": True,
+                        "can_delete": False,
+                        "can_select_scheduler": True,
+                        "can_insert_scheduler": True,
+                        "can_update_scheduler": True,
+                        "can_delete_scheduler": False,
+                        "can_insert_principal_map": False,
+                        "can_update_principal_map": False,
+                        "can_delete_principal_map": False,
+                        "can_create_in_public": False,
+                        "is_no_login": True,
+                    },
+                )
+
+                await connection.execute("RESET app.tenant_id")
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                self.assertEqual(
+                    await connection.fetchval("SELECT session_user"),
+                    original_session_user,
+                )
+                self.assertIn(
+                    await connection.fetchval("SELECT current_setting('app.tenant_id', true)"),
+                    (None, ""),
+                )
+
+                await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_b")
+                own_b = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_own_job($1)",
+                    "tenant-b-private-job",
+                )
+                hidden_a = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_own_job($1)",
+                    "tenant-a-private-job",
+                )
+                if isinstance(own_b, str):
+                    own_b = json.loads(own_b)
+                self.assertEqual(own_b["tenant_id"], "tenant-b")
+                self.assertIsNone(hidden_a)
+            finally:
+                await connection.execute("RESET app.tenant_id")
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+
+    async def test_worker_claim_procedure_is_scoped_and_hides_plaintext_lease(self):
+        await self.store.accept_request(validated_request(
+            job_id="claim-api-job", tenant_id="claim-api-tenant",
+            idempotency_key="claim-api-idem", request_nonce="claim-api-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_worker_claim'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_claim LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_claim;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            try:
+                await connection.execute("SET SESSION AUTHORIZATION sandbox_test_worker_claim")
+                can_read_jobs = await connection.fetchval("""
+                    SELECT has_table_privilege(
+                        session_user, 'public.sandbox_broker_jobs', 'SELECT'
+                    )
+                """)                can_write_jobs = await connection.fetchval("""
+                    SELECT
+                        has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'INSERT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'UPDATE'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'DELETE'
+                        )
+                """)
+                self.assertFalse(can_read_jobs)
+                self.assertFalse(can_write_jobs)
+                claimed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-claim-1", "d" * 64,
+                )
+                if isinstance(claimed, str):
+                    claimed = json.loads(claimed)
+                self.assertEqual(claimed["record"]["job_id"], "claim-api-job")
+                self.assertEqual(claimed["record"]["tenant_id"], "claim-api-tenant")
+                self.assertEqual(claimed["attempt_count"], 1)
+                self.assertFalse(claimed["cancel_requested"])
+                self.assertNotIn("lease_token", claimed)
+                self.assertNotIn("lease_token_hash", claimed)
+                with self.assertRaises(Exception) as null_claim_lease:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_claim_next($1, $2, $3)",
+                        "worker-claim-1", "d" * 64, None,
+                    )
+                self.assertEqual(
+                    getattr(null_claim_lease.exception, "sqlstate", None), "22023"
+                )
+                self.assertIsNotNone(claimed["lease_expires_at"])
+                self.assertIsNotNone(claimed["lease_deadline_at"])
+                for attempt in (2, 3):
+                    await connection.execute("RESET SESSION AUTHORIZATION")
+                    await connection.execute("""
+                        UPDATE sandbox_broker_jobs
+                        SET lease_expires_at = now() - interval '1 second'
+                        WHERE job_id = 'claim-api-job'
+                    """)
+                    await connection.execute(
+                        "SET SESSION AUTHORIZATION sandbox_test_worker_claim"
+                    )
+                    claimed = await connection.fetchval(
+                        "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                        "worker-claim-1", "d" * 64,
+                    )
+                    if isinstance(claimed, str):
+                        claimed = json.loads(claimed)
+                    self.assertEqual(claimed["attempt_count"], attempt)
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE sandbox_broker_jobs
+                    SET lease_expires_at = now() - interval '1 second'
+                    WHERE job_id = 'claim-api-job'
+                """)
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_worker_claim"
+                )
+                exhausted = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-claim-1", "e" * 64,
+                )
+                self.assertIsNone(exhausted)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            self.assertEqual(await connection.fetchval("SELECT session_user"), original_session_user)
+            row = await connection.fetchrow("""
+                SELECT lease_owner, lease_token_hash, attempt_count
+                FROM sandbox_broker_jobs WHERE job_id = 'claim-api-job'
+            """)
+            scheduler = await connection.fetchrow("""
+                SELECT total_claims FROM sandbox_broker_tenant_scheduler
+                WHERE tenant_id = 'claim-api-tenant'
+            """)
+        self.assertEqual(row["lease_owner"], "worker-claim-1")
+        self.assertEqual(row["lease_token_hash"], "d" * 64)
+        self.assertEqual(row["attempt_count"], 3)
+        self.assertEqual(scheduler["total_claims"], 3)
+
+    async def test_tenant_cancel_is_scoped_and_claimed_job_requires_worker_ack(self):
+        await self.store.accept_request(validated_request(
+            job_id="tenant-cancel-claimed", tenant_id="tenant-cancel-a",
+            idempotency_key="tenant-cancel-claimed-idem",
+            request_nonce="tenant-cancel-claimed-nonce",
+        ))
+        claimed = await self.store.claim_next(
+            worker_id="worker-cancel-ack", lease_seconds=60
+        )
+        self.assertIsNotNone(claimed)
+        await self.store.accept_request(validated_request(
+            job_id="tenant-cancel-queued", tenant_id="tenant-cancel-a",
+            idempotency_key="tenant-cancel-queued-idem",
+            request_nonce="tenant-cancel-queued-nonce",
+        ))
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_api_cancel_a'
+                    ) THEN
+                        CREATE ROLE sandbox_test_api_cancel_a LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_api_cancel_b'
+                    ) THEN
+                        CREATE ROLE sandbox_test_api_cancel_b LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_worker_cancel'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_cancel LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_api TO sandbox_test_api_cancel_a, sandbox_test_api_cancel_b;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_cancel;
+            """)
+            await connection.execute("""
+                INSERT INTO sandbox_broker_tenant_principals(database_role, tenant_id)
+                VALUES ('sandbox_test_api_cancel_a', 'tenant-cancel-a'),
+                       ('sandbox_test_api_cancel_b', 'tenant-cancel-b')
+                ON CONFLICT (database_role) DO UPDATE SET tenant_id = EXCLUDED.tenant_id
+            """)
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_api_cancel_b"
+            )
+            try:
+                wrong_tenant = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    "tenant-cancel-queued",
+                )
+                self.assertFalse(wrong_tenant)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_api_cancel_a"
+            )
+            try:
+                queued_cancelled = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    "tenant-cancel-queued",
+                )
+                self.assertTrue(queued_cancelled)
+                repeated_terminal_cancel = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    "tenant-cancel-queued",
+                )
+                self.assertFalse(repeated_terminal_cancel)
+                active_cancelled = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    claimed["record"]["job_id"],
+                )
+                self.assertTrue(active_cancelled)
+                repeated_active_cancel = await connection.fetchval(
+                    "SELECT public.sandbox_broker_cancel_own_job($1)",
+                    claimed["record"]["job_id"],
+                )
+                self.assertTrue(repeated_active_cancel)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            queued = await connection.fetchrow("""
+                SELECT state, revision, cancel_requested, cancel_requested_at,
+                       cancellation_deadline_at
+                FROM sandbox_broker_jobs WHERE job_id = 'tenant-cancel-queued'
+            """)
+            self.assertEqual((queued["state"], queued["revision"]), ("CANCELLED", 1))
+            self.assertTrue(queued["cancel_requested"])
+            self.assertIsNotNone(queued["cancel_requested_at"])
+            self.assertIsNotNone(queued["cancellation_deadline_at"])
+
+            active = await connection.fetchrow("""
+                SELECT state, revision, cancel_requested
+                FROM sandbox_broker_jobs WHERE job_id = $1
+            """, claimed["record"]["job_id"])
+            self.assertEqual((active["state"], active["revision"]), ("QUEUED", 0))
+            self.assertTrue(active["cancel_requested"])
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_cancel"
+            )
+            try:
+                handed_off = await connection.fetchval(
+                    "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                    claimed["record"]["job_id"],
+                    "worker-cancel-ack",
+                    hashlib.sha256(claimed["lease_token"].encode("utf-8")).hexdigest(),
+                    0,
+                    "CLEANUP_PENDING",
+                    "CANCELLED",
+                )
+                if isinstance(handed_off, str):
+                    handed_off = json.loads(handed_off)
+                self.assertEqual(handed_off["state"], "CLEANUP_PENDING")
+                self.assertEqual(handed_off["revision"], 1)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+    async def test_worker_transition_is_lease_fenced_and_hands_off_cleanup(self):
+        await self.store.accept_request(validated_request(
+            job_id="transition-api-job", tenant_id="transition-api-tenant",
+            idempotency_key="transition-api-idem", request_nonce="transition-api-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_worker_transition'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_transition LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_transition;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_transition"
+            )
+            try:
+                claimed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-transition-1", "a" * 64,
+                )
+                if isinstance(claimed, str):
+                    claimed = json.loads(claimed)
+                self.assertEqual(claimed["attempt_count"], 1)
+
+                progressed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                    "transition-api-job", "worker-transition-1", "a" * 64,
+                    0, "VALIDATING", None,
+                )
+                if isinstance(progressed, str):
+                    progressed = json.loads(progressed)
+                self.assertEqual(progressed["state"], "VALIDATING")
+                self.assertEqual(progressed["revision"], 1)
+
+                with self.assertRaises(Exception) as stale_revision:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                        "transition-api-job", "worker-transition-1", "a" * 64,
+                        0, "STARTING", None,
+                    )
+                self.assertEqual(
+                    getattr(stale_revision.exception, "sqlstate", None), "40001"
+                )
+
+                with self.assertRaises(Exception) as forged_pass:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                        "transition-api-job", "worker-transition-1", "a" * 64,
+                        1, "CLEANUP_PENDING", "PASS",
+                    )
+                self.assertEqual(
+                    getattr(forged_pass.exception, "sqlstate", None), "22023"
+                )
+
+                for revision, state in (
+                    (1, "STARTING"), (2, "RUNNING"), (3, "COLLECTING")
+                ):
+                    progressed = await connection.fetchval(
+                        "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                        "transition-api-job", "worker-transition-1", "a" * 64,
+                        revision, state, None,
+                    )
+                    if isinstance(progressed, str):
+                        progressed = json.loads(progressed)
+                    self.assertEqual(progressed["revision"], revision + 1)
+
+                handed_off = await connection.fetchval(
+                    "SELECT public.sandbox_broker_worker_transition($1, $2, $3, $4, $5, $6)",
+                    "transition-api-job", "worker-transition-1", "a" * 64,
+                    4, "CLEANUP_PENDING", "FAIL",
+                )
+                if isinstance(handed_off, str):
+                    handed_off = json.loads(handed_off)
+                self.assertEqual(handed_off["state"], "CLEANUP_PENDING")
+                self.assertEqual(handed_off["revision"], 5)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            stored = await connection.fetchrow("""
+                SELECT state, revision, outcome_candidate, lease_owner,
+                       lease_token_hash, lease_expires_at, lease_deadline_at
+                FROM sandbox_broker_jobs WHERE job_id = 'transition-api-job'
+            """)
+            self.assertEqual(stored["state"], "CLEANUP_PENDING")
+            self.assertEqual(stored["revision"], 5)
+            self.assertEqual(stored["outcome_candidate"], "FAIL")
+            self.assertIsNone(stored["lease_owner"])
+            self.assertIsNone(stored["lease_token_hash"])
+            self.assertIsNone(stored["lease_expires_at"])
+            self.assertIsNone(stored["lease_deadline_at"])
+    async def test_worker_heartbeat_requires_live_matching_lease(self):
+        await self.store.accept_request(validated_request(
+            job_id="heartbeat-api-job", tenant_id="heartbeat-api-tenant",
+            idempotency_key="heartbeat-api-idem", request_nonce="heartbeat-api-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_worker_heartbeat'
+                    ) THEN
+                        CREATE ROLE sandbox_test_worker_heartbeat LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_worker_heartbeat;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_heartbeat"
+            )
+            try:
+                claimed = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_next($1, $2, 60)",
+                    "worker-heartbeat-1", "f" * 64,
+                )
+                if isinstance(claimed, str):
+                    claimed = json.loads(claimed)
+                heartbeat = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
+                    "heartbeat-api-job", "worker-heartbeat-1", "f" * 64,
+                )
+                if isinstance(heartbeat, str):
+                    heartbeat = json.loads(heartbeat)
+                self.assertIsNotNone(heartbeat)
+                self.assertFalse(heartbeat["cancel_requested"])
+                with self.assertRaises(Exception) as null_heartbeat_lease:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_heartbeat($1, $2, $3, $4)",
+                        "heartbeat-api-job", "worker-heartbeat-1", "f" * 64, None,
+                    )
+                self.assertEqual(
+                    getattr(null_heartbeat_lease.exception, "sqlstate", None), "22023"
+                )
+                wrong_worker = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
+                    "heartbeat-api-job", "worker-impostor", "f" * 64,
+                )
+                wrong_token = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
+                    "heartbeat-api-job", "worker-heartbeat-1", "0" * 64,
+                )
+                self.assertIsNone(wrong_worker)
+                self.assertIsNone(wrong_token)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            await connection.execute("""
+                UPDATE sandbox_broker_jobs
+                SET lease_expires_at = now() - interval '1 second'
+                WHERE job_id = 'heartbeat-api-job'
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_worker_heartbeat"
+            )
+            try:
+                expired = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat($1, $2, $3, 120)",
+                    "heartbeat-api-job", "worker-heartbeat-1", "f" * 64,
+                )
+                self.assertIsNone(expired)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+    async def test_unmapped_principal_and_direct_writes_are_denied(self):
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_unmapped') THEN
+                        CREATE ROLE sandbox_test_unmapped LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_worker TO sandbox_test_unmapped;
+            """)
+            await connection.execute("SET SESSION AUTHORIZATION sandbox_test_unmapped")
+            try:
+                with self.assertRaises(Exception) as denied:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_get_own_job($1)",
+                        "does-not-matter",
+                    )
+                self.assertEqual(getattr(denied.exception, "sqlstate", None), "42501")
+                with self.assertRaises(Exception) as admission_denied:
+                    await connection.fetchval(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(create_job_record(validated_request(
+                            job_id="worker-forged-admission",
+                            tenant_id="tenant-forged",
+                            idempotency_key="worker-forged-idem",
+                            request_nonce="worker-forged-nonce",
+                        ))),
+                    )
+                self.assertEqual(
+                    getattr(admission_denied.exception, "sqlstate", None),
+                    "42501",
+                )
+                for statement in (
+                    "INSERT INTO public.sandbox_broker_tenant_principals(database_role, tenant_id) VALUES ('sandbox_test_unmapped', 'tenant-forged')",
+                    "UPDATE public.sandbox_broker_tenant_principals SET tenant_id = 'tenant-forged' WHERE database_role = 'sandbox_test_tenant_a'",
+                    "DELETE FROM public.sandbox_broker_tenant_principals WHERE database_role = 'sandbox_test_tenant_a'",
+                    "INSERT INTO public.sandbox_broker_jobs(job_id, tenant_id, idempotency_key, request_nonce, request_fingerprint, state, revision, record) VALUES ('forged', 'tenant-forged', 'forged', 'forged', 'forged', 'QUEUED', 0, '{}'::jsonb)",
+                ):
+                    with self.assertRaises(Exception) as write_denied:
+                        await connection.execute(statement)
+                    self.assertEqual(
+                        getattr(write_denied.exception, "sqlstate", None),
+                        "42501",
+                    )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+
+    async def test_tenant_bound_admission_api_creates_idempotently_and_rejects_spoofing(self):
+        record = create_job_record(validated_request(
+            job_id="tenant-a-api-job",
+            tenant_id="tenant-a",
+            idempotency_key="tenant-a-api-idem",
+            request_nonce="tenant-a-api-nonce",
+        ))
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_tenant_a') THEN
+                        CREATE ROLE sandbox_test_tenant_a LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                REVOKE sandbox_broker_worker FROM sandbox_test_tenant_a;
+                GRANT sandbox_broker_api TO sandbox_test_tenant_a;
+            """)
+            await connection.execute("""
+                INSERT INTO sandbox_broker_tenant_principals(database_role, tenant_id)
+                VALUES ('sandbox_test_tenant_a', 'tenant-a')
+                ON CONFLICT (database_role) DO UPDATE SET tenant_id = EXCLUDED.tenant_id
+            """)
+            await connection.execute("SET SESSION AUTHORIZATION sandbox_test_tenant_a")
+            try:
+                direct_table_access = await connection.fetchval("""
+                    SELECT
+                        has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'SELECT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'INSERT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'UPDATE'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_tenant_scheduler', 'SELECT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_tenant_scheduler', 'INSERT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_tenant_principals', 'SELECT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_tenant_principals', 'UPDATE'
+                        )
+                """)
+                self.assertFalse(direct_table_access)
+                with self.assertRaises(Exception) as mapping_write_denied:
+                    await connection.execute(
+                        "UPDATE public.sandbox_broker_tenant_principals "
+                        "SET tenant_id = 'tenant-forged' "
+                        "WHERE database_role = 'sandbox_test_tenant_a'"
+                    )
+                self.assertEqual(
+                    getattr(mapping_write_denied.exception, "sqlstate", None),
+                    "42501",
+                )
+                first = await connection.fetchrow(
+                    "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                    json.dumps(record),
+                )
+                second = await connection.fetchrow(
+                    "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                    json.dumps(record),
+                )
+                first_record = json.loads(first["job_record"]) if isinstance(first["job_record"], str) else first["job_record"]
+                second_record = json.loads(second["job_record"]) if isinstance(second["job_record"], str) else second["job_record"]
+                self.assertTrue(first["created"])
+                self.assertFalse(second["created"])
+                self.assertEqual(first_record, record)
+                self.assertEqual(second_record, record)
+
+                changed = create_job_record(validated_request(
+                    job_id="tenant-a-api-job-changed",
+                    tenant_id="tenant-a",
+                    idempotency_key="tenant-a-api-idem",
+                    request_nonce="tenant-a-api-nonce-changed",
+                    project_digest="d" * 64,
+                ))
+                with self.assertRaises(Exception) as conflict:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(changed),
+                    )
+                self.assertEqual(getattr(conflict.exception, "sqlstate", None), "23505")
+
+                forged = create_job_record(validated_request(
+                    job_id="tenant-b-forged-job",
+                    tenant_id="tenant-b",
+                    idempotency_key="tenant-b-forged-idem",
+                    request_nonce="tenant-b-forged-nonce",
+                ))
+                with self.assertRaises(Exception) as denied:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(forged),
+                    )
+                self.assertEqual(getattr(denied.exception, "sqlstate", None), "42501")
+
+                missing_field = dict(record)
+                missing_field.pop("harness_version")
+                with self.assertRaises(Exception) as malformed:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(missing_field),
+                    )
+                self.assertEqual(getattr(malformed.exception, "sqlstate", None), "22023")
+
+                wrong_type = dict(record)
+                wrong_type["bundle_size_bytes"] = "1024"
+                with self.assertRaises(Exception) as wrong_typed:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(wrong_type),
+                    )
+                self.assertEqual(getattr(wrong_typed.exception, "sqlstate", None), "22023")
+
+                for index in (2, 3):
+                    extra = create_job_record(validated_request(
+                        job_id=f"tenant-a-api-job-{index}",
+                        tenant_id="tenant-a",
+                        idempotency_key=f"tenant-a-api-idem-{index}",
+                        request_nonce=f"tenant-a-api-nonce-{index}",
+                    ))
+                    accepted = await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(extra),
+                    )
+                    self.assertTrue(accepted["created"])
+
+                over_quota = create_job_record(validated_request(
+                    job_id="tenant-a-api-job-over",
+                    tenant_id="tenant-a",
+                    idempotency_key="tenant-a-api-idem-over",
+                    request_nonce="tenant-a-api-nonce-over",
+                ))
+                with self.assertRaises(Exception) as quota:
+                    await connection.fetchrow(
+                        "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                        json.dumps(over_quota),
+                    )
+                self.assertEqual(getattr(quota.exception, "sqlstate", None), "54000")
+                retry_when_full = await connection.fetchrow(
+                    "SELECT * FROM public.sandbox_broker_accept_own_job($1::jsonb)",
+                    json.dumps(record),
+                )
+                self.assertFalse(retry_when_full["created"])
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+        stored = await self.store.get_job(
+            tenant_id="tenant-a", job_id="tenant-a-api-job"
+        )
+        self.assertEqual(stored, record)
+        async with self.pool.acquire() as connection:
+            scheduler_rows = await connection.fetchval(
+                "SELECT count(*) FROM sandbox_broker_tenant_scheduler WHERE tenant_id = $1",
+                "tenant-a",
+            )
+        self.assertEqual(scheduler_rows, 1)
+
+
+    async def test_cleanup_finalization_trigger_recognizes_definer_session_supervisor(self):
+        # Build two cleanup-pending jobs using the ordinary worker lease path.
+        for index in range(2):
+            job_id = f"definer-finalize-{index}"
+            tenant_id = f"definer-tenant-{index}"
+            await self.store.accept_request(validated_request(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                idempotency_key=f"definer-idem-{index}",
+                request_nonce=f"definer-nonce-{index}",
+            ))
+            claim = await self.store.claim_next(
+                worker_id=f"definer-worker-{index}", lease_seconds=60,
+            )
+            await self.store.transition_with_lease(
+                tenant_id=tenant_id,                job_id=job_id,
+                worker_id=f"definer-worker-{index}",
+                lease_token=claim["lease_token"],
+                next_state="CLEANUP_PENDING",
+                expected_revision=0,
+                outcome_candidate="FAIL",
+            )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_definer_supervisor'
+                    ) THEN
+                        CREATE ROLE sandbox_test_definer_supervisor LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_definer_worker'
+                    ) THEN
+                        CREATE ROLE sandbox_test_definer_worker LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_supervisor TO sandbox_test_definer_supervisor;
+                GRANT sandbox_broker_worker TO sandbox_test_definer_worker;
+            """)
+            await connection.execute("""
+                CREATE OR REPLACE FUNCTION public.sandbox_test_definer_finalize(
+                    p_job_id TEXT
+                )
+                RETURNS BOOLEAN
+                LANGUAGE plpgsql
+                SECURITY DEFINER
+                SET search_path = pg_catalog
+                AS $test_finalize$
+                BEGIN
+                    UPDATE public.sandbox_broker_jobs
+                    SET state = 'FAIL',
+                        outcome_candidate = NULL,
+                        revision = revision + 1,
+                        record = jsonb_set(
+                            jsonb_set(record, '{state}', to_jsonb('FAIL'::text)),
+                            '{revision}', to_jsonb(revision + 1)
+                        ),
+                        updated_at = clock_timestamp()
+                    WHERE job_id = p_job_id
+                      AND state = 'CLEANUP_PENDING';
+                    RETURN FOUND;
+                END;
+                $test_finalize$;
+                GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+                ALTER FUNCTION public.sandbox_test_definer_finalize(TEXT)
+                    OWNER TO sandbox_broker_cleanup_owner;
+                REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+                REVOKE ALL ON FUNCTION public.sandbox_test_definer_finalize(TEXT)
+                    FROM PUBLIC;
+                GRANT EXECUTE ON FUNCTION public.sandbox_test_definer_finalize(TEXT)
+                    TO sandbox_test_definer_supervisor, sandbox_test_definer_worker;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            try:
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_definer_supervisor"
+                )
+                self.assertTrue(await connection.fetchval(
+                    "SELECT public.sandbox_test_definer_finalize($1)",
+                    "definer-finalize-0",
+                ))
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_definer_worker"
+                )
+                with self.assertRaises(Exception) as denied:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_test_definer_finalize($1)",
+                        "definer-finalize-1",
+                    )
+                self.assertEqual(
+                    getattr(denied.exception, "sqlstate", None), "P0001"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                self.assertEqual(
+                    await connection.fetchval("SELECT session_user"),
+                    original_session_user,
+                )
+                await connection.execute(
+                    "DROP FUNCTION IF EXISTS public.sandbox_test_definer_finalize(TEXT)"
+                )
+
+            states = await connection.fetch(
+                "SELECT job_id, state FROM public.sandbox_broker_jobs "
+                "WHERE job_id = ANY($1::text[]) ORDER BY job_id",
+                ["definer-finalize-0", "definer-finalize-1"],
+            )
+            self.assertEqual(
+                [(row["job_id"], row["state"]) for row in states],
+                [
+                    ("definer-finalize-0", "FAIL"),
+                    ("definer-finalize-1", "CLEANUP_PENDING"),
+                ],
+            )
+
+
+    async def test_supervisor_cleanup_queue_is_read_only_scoped_and_bounded(self):
+        for index in range(3):
+            job_id = f"supervisor-cleanup-{index}"
+            tenant_id = f"supervisor-tenant-{index}"
+            await self.store.accept_request(validated_request(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                idempotency_key=f"supervisor-idem-{index}",
+                request_nonce=f"supervisor-nonce-{index}",
+            ))
+            claim = await self.store.claim_next(
+                worker_id=f"supervisor-worker-{index}", lease_seconds=60,
+            )
+            pending = await self.store.transition_with_lease(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                worker_id=f"supervisor-worker-{index}",
+                lease_token=claim["lease_token"],
+                next_state="CLEANUP_PENDING",
+                expected_revision=0,
+                outcome_candidate="FAIL",
+            )
+            self.assertEqual(pending["state"], "CLEANUP_PENDING")
+
+        async with self.pool.acquire() as connection:
+            cleanup_index = await connection.fetchval(
+                "SELECT to_regclass('public.sandbox_broker_jobs_cleanup_pending_global_idx')"
+            )
+            self.assertEqual(
+                cleanup_index,
+                "sandbox_broker_jobs_cleanup_pending_global_idx",
+            )
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_supervisor_queue'
+                    ) THEN
+                        CREATE ROLE sandbox_test_supervisor_queue LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_supervisor TO sandbox_test_supervisor_queue;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            try:
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_supervisor_queue"
+                )
+                can_read_jobs = await connection.fetchval("""
+                    SELECT has_table_privilege(
+                        session_user, 'public.sandbox_broker_jobs', 'SELECT'
+                    )
+                """)
+                can_write_jobs = await connection.fetchval("""
+                    SELECT
+                        has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'INSERT'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'UPDATE'
+                        ) OR has_table_privilege(
+                            session_user, 'public.sandbox_broker_jobs', 'DELETE'
+                        )
+                """)
+                self.assertFalse(can_read_jobs)
+                self.assertFalse(can_write_jobs)
+                can_heartbeat = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_heartbeat_cleanup(text,text,text,bigint,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                self.assertTrue(can_heartbeat)
+                can_claim = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_claim_cleanup(text,text,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                can_schedule_retry = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_schedule_cleanup_retry(text,text,text,bigint,timestamptz,text)',
+                        'EXECUTE'
+                    )
+                """)
+                self.assertTrue(can_claim)
+                self.assertTrue(can_schedule_retry)
+                # A valid call for a nonexistent job is authorized but changes nothing.
+                heartbeat_noop = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                    "missing-job", "supervisor-check", "a" * 64, 1, 60,
+                )
+                self.assertFalse(heartbeat_noop)
+                rows = await connection.fetchval(
+                    "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                    2, None, None,
+                )
+                if isinstance(rows, str):
+                    rows = json.loads(rows)
+                self.assertEqual(len(rows), 2)
+                self.assertEqual(
+                    [row["job_id"] for row in rows],
+                    ["supervisor-cleanup-0", "supervisor-cleanup-1"],
+                )
+                self.assertTrue(all(row["outcome_candidate"] == "FAIL" for row in rows))
+                self.assertTrue(all("record" not in row for row in rows))
+                self.assertTrue(all("resource_id" not in row for row in rows))
+                next_page = await connection.fetchval(
+                    "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                    2, datetime.fromisoformat(rows[-1]["updated_at"]), rows[-1]["job_id"],
+                )
+                if isinstance(next_page, str):
+                    next_page = json.loads(next_page)
+                self.assertEqual(
+                    [row["job_id"] for row in next_page],
+                    ["supervisor-cleanup-2"],
+                )
+                final_page = await connection.fetchval(
+                    "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                    2, datetime.fromisoformat(next_page[-1]["updated_at"]), next_page[-1]["job_id"],
+                )
+                if isinstance(final_page, str):
+                    final_page = json.loads(final_page)
+                self.assertEqual(final_page, [])
+                with self.assertRaises(Exception) as bad_limit:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                        101, None, None,
+                    )
+                self.assertEqual(
+                    getattr(bad_limit.exception, "sqlstate", None), "22023"
+                )
+                with self.assertRaises(Exception) as no_unbounded_default:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_list_cleanup_pending(NULL, NULL, NULL)"
+                    )
+                self.assertEqual(
+                    getattr(no_unbounded_default.exception, "sqlstate", None),
+                    "22023",
+                )
+                with self.assertRaises(Exception) as partial_cursor:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                        10, None, "supervisor-cleanup-0",
+                    )
+                self.assertEqual(
+                    getattr(partial_cursor.exception, "sqlstate", None), "22023"
+                )
+                with self.assertRaises(Exception) as unsafe_cursor:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                        10, NOW, "../other-tenant",
+                    )
+                self.assertEqual(
+                    getattr(unsafe_cursor.exception, "sqlstate", None), "22023"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            self.assertEqual(
+                await connection.fetchval("SELECT session_user"),
+                original_session_user,
+            )
+            remaining = await connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_jobs "
+                "WHERE state = 'CLEANUP_PENDING'"
+            )
+            self.assertEqual(remaining, 3)
+
+
+    async def test_worker_read_procedure_rejects_malformed_job_ids(self):
+        import asyncpg
+
+        async with self.pool.acquire() as connection:
+            for invalid_job_id in ("", "bad id", "../tenant-b/job", "x" * 129):
+                with self.subTest(job_id=invalid_job_id):
+                    with self.assertRaises(asyncpg.PostgresError) as raised:
+                        await connection.fetchval(
+                            "SELECT public.sandbox_broker_get_own_job($1)",
+                            invalid_job_id,
+                        )
+                    self.assertEqual(raised.exception.sqlstate, "22023")
+
+
+    async def test_api_and_worker_cannot_execute_supervisor_cleanup_queue(self):
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_supervisor_denied_api'
+                    ) THEN
+                        CREATE ROLE sandbox_test_supervisor_denied_api LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_supervisor_denied_worker'
+                    ) THEN
+                        CREATE ROLE sandbox_test_supervisor_denied_worker LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_api TO sandbox_test_supervisor_denied_api;
+                GRANT sandbox_broker_worker TO sandbox_test_supervisor_denied_worker;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            try:
+                for login in (
+                    "sandbox_test_supervisor_denied_api",
+                    "sandbox_test_supervisor_denied_worker",
+                ):
+                    with self.subTest(login=login):
+                        await connection.execute(
+                            f"SET SESSION AUTHORIZATION {login}"
+                        )
+                        can_execute = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)',
+                                'EXECUTE'
+                            )
+                        """)
+                        self.assertFalse(can_execute)
+                        can_heartbeat = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_heartbeat_cleanup(text,text,text,bigint,integer)',
+                                'EXECUTE'
+                            )
+                        """)
+                        self.assertFalse(can_heartbeat)
+                        can_claim = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_claim_cleanup(text,text,integer)',
+                                'EXECUTE'
+                            )
+                        """)
+                        can_schedule_retry = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_schedule_cleanup_retry(text,text,text,bigint,timestamptz,text)',
+                                'EXECUTE'
+                            )
+                        """)
+                        self.assertFalse(can_claim)
+                        self.assertFalse(can_schedule_retry)
+                        with self.assertRaises(Exception) as denied_claim:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                                "denied-supervisor", "a" * 64, 60,
+                            )
+                        self.assertEqual(
+                            getattr(denied_claim.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        with self.assertRaises(Exception) as denied_retry:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_schedule_cleanup_retry($1, $2, $3, $4, $5, $6)",
+                                "missing-job", "denied-supervisor", "a" * 64, 1,
+                                datetime.now(timezone.utc) + timedelta(seconds=30),
+                                "TEST_RETRY",
+                            )
+                        self.assertEqual(
+                            getattr(denied_retry.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        with self.assertRaises(Exception) as denied:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                                10, None, None,
+                            )
+                        self.assertEqual(
+                            getattr(denied.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        with self.assertRaises(Exception) as heartbeat_denied:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                                "missing-job", "denied-supervisor", "a" * 64, 1, 60,
+                            )
+                        self.assertEqual(
+                            getattr(heartbeat_denied.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        await connection.execute("RESET SESSION AUTHORIZATION")
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            self.assertEqual(
+                await connection.fetchval("SELECT session_user"),
+                original_session_user,
+            )
+
+
+    async def test_supervisor_cleanup_claim_is_atomic_and_expired_lease_is_reclaimable(self):
+        await self.store.accept_request(validated_request())
+        worker_claim = await self.store.claim_next(
+            worker_id="cleanup-worker", lease_seconds=60,
+        )
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            await self.store.transition_with_lease(
+                tenant_id="integration-tenant",
+                job_id="integration-job-1",
+                worker_id="cleanup-worker",
+                lease_token=worker_claim["lease_token"],
+                next_state=state,
+                expected_revision=revision,
+            )
+            revision += 1
+        await self.store.transition_with_lease(
+            tenant_id="integration-tenant",
+            job_id="integration-job-1",
+            worker_id="cleanup-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=revision,
+            outcome_candidate="FAIL",
+        )
+
+        async def claim(supervisor_id, token_hash):
+            async with self.pool.acquire() as connection:
+                return await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                    supervisor_id, token_hash, 60,
+                )
+
+        hashes = [
+            hashlib.sha256(b"supervisor-claim-a").hexdigest(),
+            hashlib.sha256(b"supervisor-claim-b").hexdigest(),
+        ]
+        first, second = await asyncio.gather(
+            claim("supervisor-a", hashes[0]),
+            claim("supervisor-b", hashes[1]),
+        )
+        winners = [item for item in (first, second) if item is not None]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        if isinstance(winner, str):
+            winner = json.loads(winner)
+        self.assertEqual(winner["cleanup_attempt_count"], 1)
+        self.assertEqual(winner["cleanup_revision"], 1)
+
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-job-1",
+            )
+        reclaimed_hash = hashlib.sha256(
+            b"supervisor-claim-reclaimed"
+        ).hexdigest()
+        reclaimed = await claim("supervisor-reclaimed", reclaimed_hash)
+        self.assertIsNotNone(reclaimed)
+        if isinstance(reclaimed, str):
+            reclaimed = json.loads(reclaimed)
+        self.assertEqual(reclaimed["cleanup_attempt_count"], 2)
+        self.assertEqual(reclaimed["cleanup_revision"], 2)
+
+        async with self.pool.acquire() as connection:
+            # A retry timestamp that was in the future at transaction start
+            # must be rejected if it has expired before the procedure runs.
+            async with connection.transaction():
+                stale_retry_at = await connection.fetchval(
+                    "SELECT transaction_timestamp() + interval '1 second'"
+                )
+                await asyncio.sleep(1.25)
+                with self.assertRaises(Exception) as rejected:
+                    async with connection.transaction():
+                        await connection.fetchval(
+                            "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                            "$1, $2, $3, $4, $5, $6)",
+                            "integration-job-1",
+                            "supervisor-reclaimed",
+                            reclaimed_hash,
+                            reclaimed["cleanup_revision"],
+                            stale_retry_at,
+                            "PROVIDER_TIMEOUT",
+                        )
+                self.assertEqual(
+                    getattr(rejected.exception, "sqlstate", None), "22023"
+                )
+
+            scheduled = await connection.fetchval(
+                "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
+                "integration-job-1",
+                "supervisor-reclaimed",
+                reclaimed_hash,
+                reclaimed["cleanup_revision"],
+                "PROVIDER_TIMEOUT",
+            )
+            self.assertTrue(scheduled)
+
+            # A replay with the consumed lease/revision must not mutate state.
+            replayed = await connection.fetchval(
+                "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
+                "integration-job-1",
+                "supervisor-reclaimed",
+                reclaimed_hash,
+                reclaimed["cleanup_revision"],
+                "PROVIDER_TIMEOUT",
+            )
+            self.assertFalse(replayed)
+
+        # The scheduled retry is not eligible before its persisted due time.
+        self.assertIsNone(
+            await claim(
+                "supervisor-too-early",
+                hashlib.sha256(b"supervisor-claim-early").hexdigest(),
+            )
+        )
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_next_attempt_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-job-1",
+            )
+        after_retry_hash = hashlib.sha256(b"supervisor-claim-after-retry").hexdigest()
+        after_retry = await claim("supervisor-after-retry", after_retry_hash)
+        self.assertIsNotNone(after_retry)
+        if isinstance(after_retry, str):
+            after_retry = json.loads(after_retry)
+        self.assertEqual(after_retry["cleanup_attempt_count"], 3)
+        self.assertEqual(after_retry["cleanup_revision"], 4)
+
+        # Raise the cap before claiming attempt four; otherwise the broker
+        # correctly refuses the claim before the clock regression is exercised.
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_attempt_limit = 4 WHERE job_id = $1",
+                "integration-job-1",
+            )
+
+        # A long-lived transaction must evaluate retry eligibility using the
+        # actual clock, not the transaction-start timestamp returned by now().
+        clock_claim_hash = hashlib.sha256(b"supervisor-claim-clock").hexdigest()
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_owner = NULL, cleanup_lease_token_hash = NULL, "
+                    "cleanup_lease_expires_at = NULL, cleanup_lease_deadline_at = NULL, "
+                    "cleanup_next_attempt_at = clock_timestamp() + interval '1 second' "
+                    "WHERE job_id = $1",
+                    "integration-job-1",
+                )
+                await asyncio.sleep(1.25)
+                clock_claim_raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                    "supervisor-clock-check", clock_claim_hash, 60,
+                )
+                clock_claim = (
+                    json.loads(clock_claim_raw)
+                    if isinstance(clock_claim_raw, str) else clock_claim_raw
+                )
+                self.assertIsNotNone(clock_claim)
+                self.assertEqual(clock_claim["cleanup_attempt_count"], 4)
+                self.assertEqual(clock_claim["cleanup_revision"], 5)
+
+        # The final permitted attempt is quarantined after its failed retry.
+        async with self.pool.acquire() as connection:
+            quarantined = await connection.fetchval(
+                "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
+                "integration-job-1",
+                "supervisor-clock-check",
+                clock_claim_hash,
+                clock_claim["cleanup_revision"],
+                "PROVIDER_TIMEOUT",
+            )
+            self.assertTrue(quarantined)
+            review_state = await connection.fetchrow(
+                "SELECT state, cleanup_manual_review_required, "
+                "cleanup_attempt_count, cleanup_attempt_limit "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-job-1",
+            )
+            self.assertEqual(review_state["state"], "CLEANUP_PENDING")
+            self.assertTrue(review_state["cleanup_manual_review_required"])
+            self.assertEqual(review_state["cleanup_attempt_count"], 4)
+            self.assertEqual(review_state["cleanup_attempt_limit"], 4)
+            active_count = await connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_jobs "                "WHERE tenant_id = $1 AND state IN "
+                "('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', "
+                "'COLLECTING', 'CLEANUP_PENDING')",
+                "integration-tenant",
+            )
+            self.assertEqual(active_count, 1)
+
+        # Exhausted work is not automatically retried and remains quarantined.
+        self.assertIsNone(
+            await claim(
+                "supervisor-after-exhaustion",
+                hashlib.sha256(b"supervisor-claim-exhausted").hexdigest(),
+            )
+        )
+
+
+    async def test_crashed_final_cleanup_attempt_is_quarantined_after_lease_expiry(self):
+        await self.store.accept_request(validated_request(
+            job_id="integration-crash-job",
+            tenant_id="integration-crash-tenant",
+            idempotency_key="integration-crash-idem",
+            request_nonce="integration-crash-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="cleanup-crash-worker", lease_seconds=60,
+        )
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            await self.store.transition_with_lease(
+                tenant_id="integration-crash-tenant",
+                job_id="integration-crash-job",
+                worker_id="cleanup-crash-worker",
+                lease_token=worker_claim["lease_token"],
+                next_state=state,
+                expected_revision=revision,
+            )
+            revision += 1
+        await self.store.transition_with_lease(
+            tenant_id="integration-crash-tenant",
+            job_id="integration-crash-job",
+            worker_id="cleanup-crash-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=revision,
+            outcome_candidate="FAIL",
+        )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_attempt_limit = 1 WHERE job_id = $1",
+                "integration-crash-job",
+            )
+            final_claim_raw = await connection.fetchval(
+                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                "supervisor-crash-test",
+                hashlib.sha256(b"final-attempt-crash-token").hexdigest(),
+                60,
+            )
+        final_claim = (
+            json.loads(final_claim_raw)
+            if isinstance(final_claim_raw, str) else final_claim_raw
+        )
+        self.assertEqual(final_claim["cleanup_attempt_count"], 1)
+
+        async with self.pool.acquire() as connection:
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-crash-job",
+            )
+            # The next claim call performs the expired-final-attempt quarantine.
+            next_claim = await connection.fetchval(
+                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                "supervisor-after-crash",
+                hashlib.sha256(b"post-crash-token").hexdigest(),
+                60,
+            )
+            self.assertIsNone(next_claim)
+            state = await connection.fetchrow(
+                "SELECT state, cleanup_manual_review_required, "
+                "cleanup_last_error_code, cleanup_lease_owner "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-crash-job",
+            )
+        self.assertEqual(state["state"], "CLEANUP_PENDING")
+        self.assertTrue(state["cleanup_manual_review_required"])
+        self.assertEqual(state["cleanup_last_error_code"], "ATTEMPTS_EXHAUSTED")
+        self.assertIsNone(state["cleanup_lease_owner"])
+
+    async def test_cleanup_heartbeat_is_token_fenced_and_capped_by_attempt_deadline(self):
+        await self.store.accept_request(validated_request(
+            job_id="integration-heartbeat-job",
+            tenant_id="integration-heartbeat-tenant",
+            idempotency_key="integration-heartbeat-idem",
+            request_nonce="integration-heartbeat-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="cleanup-heartbeat-worker", lease_seconds=60,
+        )
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            await self.store.transition_with_lease(
+                tenant_id="integration-heartbeat-tenant",
+                job_id="integration-heartbeat-job",
+                worker_id="cleanup-heartbeat-worker",
+                lease_token=worker_claim["lease_token"],
+                next_state=state,
+                expected_revision=revision,
+            )
+            revision += 1
+        await self.store.transition_with_lease(
+            tenant_id="integration-heartbeat-tenant",
+            job_id="integration-heartbeat-job",
+            worker_id="cleanup-heartbeat-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=revision,
+            outcome_candidate="FAIL",
+        )
+        supervisor_id = "supervisor-heartbeat-test"
+        token_hash = hashlib.sha256(b"heartbeat-token").hexdigest()
+        async with self.pool.acquire() as connection:
+            raw = await connection.fetchval(
+                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                supervisor_id, token_hash, 60,
+            )
+            claim = json.loads(raw) if isinstance(raw, str) else raw
+            original_expiry = datetime.fromisoformat(
+                claim["cleanup_lease_expires_at"].replace("Z", "+00:00")
+            )
+            extended = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 120,
+            )
+            self.assertTrue(extended)
+            stale = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id,
+                hashlib.sha256(b"wrong-token").hexdigest(),
+                claim["cleanup_revision"], 120,
+            )
+            self.assertFalse(stale)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertGreater(row["cleanup_lease_expires_at"], original_expiry)
+            self.assertLessEqual(
+                row["cleanup_lease_expires_at"], row["cleanup_lease_deadline_at"]
+            )
+
+            # A shorter heartbeat request must never shorten an existing lease.
+            expiry_before_short_heartbeat = row["cleanup_lease_expires_at"]
+            shorter_heartbeat = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 10,
+            )
+            self.assertTrue(shorter_heartbeat)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertGreaterEqual(
+                row["cleanup_lease_expires_at"], expiry_before_short_heartbeat
+            )
+
+            # Even a valid owner cannot extend beyond the fixed 10-minute cap.
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() + interval '4 seconds', "
+                "cleanup_lease_deadline_at = now() + interval '5 seconds' "
+                "WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            capped = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 300,
+            )
+            self.assertTrue(capped)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertLessEqual(
+                row["cleanup_lease_expires_at"], row["cleanup_lease_deadline_at"]
+            )
+
+            # An expired lease cannot be revived by a delayed heartbeat.
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            expired = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 120,
+            )
+            self.assertFalse(expired)
+
+        # Keep one transaction open across the lease expiry. PostgreSQL now()
+        # remains fixed at transaction start, while clock_timestamp() advances.
+        # A heartbeat issued after expiry must therefore fail even in this
+        # long-lived transaction; this deterministically catches stale now().
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_expires_at = clock_timestamp() + interval '1 second', "
+                    "cleanup_lease_deadline_at = clock_timestamp() + interval '5 minutes' "
+                    "WHERE job_id = $1",
+                    "integration-heartbeat-job",
+                )
+                await asyncio.sleep(1.25)
+                delayed_result = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                    "integration-heartbeat-job", supervisor_id, token_hash,
+                    claim["cleanup_revision"], 120,
+                )
+                self.assertFalse(delayed_result)
+
+
+if __name__ == "__main__":
+    unittest.main()
