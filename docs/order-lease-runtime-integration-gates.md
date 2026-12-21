@@ -290,3 +290,38 @@ harness rather than production ownership logic. Required follow-up remains a
 shared fake provider plus two worker lifecycles: successor must be held from
 resubmitting while the old sender may still complete, unless provider
 idempotency/uniqueness or a verified sender-drain barrier makes the retry safe.
+
+
+### Heartbeat timeout does not prove a pending database renewal had no effect
+
+The heartbeat timeout is a supervision deadline, not a PostgreSQL transaction
+rollback guarantee. `OrderLeaseHeartbeat` marks ownership lost, requests
+cancellation of the renewal task, detaches a cancellation-resistant task, and
+cancels the worker. `OrderLeaseContext` keeps the lost state sticky, so a
+late renewal result cannot restore permission to save or finalize through that
+context.
+
+However, `OrderLeaseContext.renew()` acquires a pool connection and then
+runs `renew_order_lease()`. The current `main.py` pool sets
+`command_timeout=30`, but the context does not pass an explicit timeout
+to `pool.acquire()` or to the individual renewal call. If a renewal is
+delayed while acquiring a connection and resumes after the heartbeat's
+10-second renewal deadline, its SQL can still extend the lease if the original
+owner/generation remains live at the instant PostgreSQL evaluates the guarded
+UPDATE. The worker context remains fenced locally, but the delayed renewal may
+extend the orphaned lease and postpone successor takeover.
+
+This is an availability/recovery concern rather than permission for the stale
+context to write: the heartbeat's lost flag remains set, and active saves and
+finalization still use exact owner/generation/live-expiry database predicates.
+
+**Required test before runtime integration:** on disposable PostgreSQL, hold
+the renewal before its SQL UPDATE (for example, by exhausting the pool), let
+the heartbeat timeout and cancel its worker, then release the blocked acquire
+while the original lease is still live. Verify whether the late renewal can
+extend expiry; verify the old context remains permanently lost and cannot save
+or finalize; verify a successor cannot claim until the resulting expiry. Repeat
+with the acquire released after expiry and prove that the SQL renewal is
+rejected. Record the chosen acquire/command timeout policy and ensure any
+detached renewal has a bounded lifetime. Do not treat cancellation of the
+client task as proof the SQL had no effect.
