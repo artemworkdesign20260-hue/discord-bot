@@ -25,10 +25,13 @@ work from entering the queue. The gate returns before reserving an active-client
 slot or adding a recent-prompt entry. If maintenance is active, it attempts to
 send one clear maintenance response and does not create a database order row.
 The pure parser has focused unit tests for enabled/disabled states and malformed
-configuration. **The handler placement and command-preservation behavior do
-not yet have an end-to-end lifecycle test**; add that test before rollout.
-An invalid or unreadable maintenance setting must fail closed (block new
-orders), not silently reopen admission.
+configuration. A handler-level regression test now executes the actual
+`on_message()` AST with controlled Discord stubs and verifies command
+processing, maintenance reply, fail-closed malformed configuration, and return
+before order-slot reservation. This is not a full Discord Gateway, database, or
+multi-instance lifecycle test; those remain rollout gates. An invalid or
+unreadable maintenance setting must fail closed (block new orders), not silently
+reopen admission.
 
 The existing shutdown helper cancels and awaits tasks in `order_tasks`, and
 the application shutdown path invokes it before closing the database pool.
@@ -39,11 +42,11 @@ exercise success, exception, cancellation, and shutdown.
 
 ## Phase 0 — prerequisites (must be implemented and tested first)
 
-- The branch-only maintenance/admission gate is implemented and has focused
-  parser tests. Before rollout, add lifecycle tests proving the configured
-  gate actually closes admission while preserving operator commands, and
-  verify the setting is present on every instance. The gate alone does not
-  drain existing workers.
+- The branch-only maintenance/admission gate is implemented, with parser tests
+  and a handler-level regression test for command processing, fail-closed
+  configuration, and pre-reservation return. Before rollout, add full lifecycle
+  tests and verify the setting is present on every instance. The gate alone
+  does not drain existing workers.
 - Make shutdown stop admission, cancel and await every tracked order worker,
   stop/await heartbeats, and only then close the Neon pool.
 - Ensure all normal active snapshots, terminal transitions, and recovery
