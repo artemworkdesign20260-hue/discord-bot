@@ -23,6 +23,7 @@ class OrderLeaseHeartbeat:
         worker_task: asyncio.Task,
         *,
         interval_seconds: float,
+        renew_timeout_seconds: float = 10.0,
     ) -> None:
         if not callable(renew):
             raise TypeError("renew must be callable")
@@ -32,12 +33,22 @@ class OrderLeaseHeartbeat:
             raise ValueError("worker_task must still be running")
         if isinstance(interval_seconds, bool) or not isinstance(interval_seconds, (int, float)):
             raise TypeError("interval_seconds must be a number")
-        if not math.isfinite(interval_seconds) or interval_seconds <= 0:
+        try:
+            interval_value = float(interval_seconds)
+            timeout_value = float(renew_timeout_seconds)
+        except OverflowError as error:
+            raise ValueError("heartbeat intervals must be finite and positive") from error
+        if not math.isfinite(interval_value) or interval_value <= 0:
             raise ValueError("interval_seconds must be finite and positive")
+        if isinstance(renew_timeout_seconds, bool) or not isinstance(renew_timeout_seconds, (int, float)):
+            raise TypeError("renew_timeout_seconds must be a number")
+        if not math.isfinite(timeout_value) or timeout_value <= 0:
+            raise ValueError("renew_timeout_seconds must be finite and positive")
 
         self._renew = renew
         self._worker_task = worker_task
-        self._interval_seconds = float(interval_seconds)
+        self._interval_seconds = interval_value
+        self._renew_timeout_seconds = timeout_value
         self._heartbeat_task: asyncio.Task | None = None
         self._started = False
         self._lost = asyncio.Event()
@@ -77,7 +88,10 @@ class OrderLeaseHeartbeat:
                 if done:
                     return
                 try:
-                    renewed = await self._renew()
+                    renewed = await asyncio.wait_for(
+                        self._renew(),
+                        timeout=self._renew_timeout_seconds,
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
