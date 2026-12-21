@@ -24,6 +24,8 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(heartbeat.lost)
         self.assertFalse(worker.done())
         await heartbeat.stop()
+        with self.assertRaisesRegex(RuntimeError, "already been started"):
+            heartbeat.start()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
@@ -86,6 +88,20 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         await heartbeat.stop()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_non_finite_interval_is_rejected(self):
+        async def renew():
+            return True
+
+        worker = asyncio.create_task(self._worker())
+        try:
+            for interval in (float("nan"), float("inf")):
+                with self.subTest(interval=interval):
+                    with self.assertRaises(ValueError):
+                        OrderLeaseHeartbeat(renew, worker, interval_seconds=interval)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
 
     async def test_invalid_interval_is_rejected(self):
         async def renew():
