@@ -258,3 +258,15 @@ regression test: its fake request raises cancellation at the request boundary;
 it does **not** simulate a provider accepting the request and a delayed response.
 The accepted-but-unacknowledged late-sender barrier scenario remains a required
 higher-level test with a controllable fake provider and successor worker.
+
+
+### Render create cancellation regression test
+
+`tests/test_render_create_recovery.py::test_cancellation_during_create_propagates_without_reconciliation_or_retry`
+now verifies that `CancelledError` at the Render create request boundary
+propagates, does not trigger a second create, and does not misclassify the
+outcome as a definitive no-effect response. The durable deterministic service
+name and token reservation remain the recovery evidence for the successor.
+As with the GitHub adapter test, this is a narrow cancellation-path regression,
+not proof of the provider-accepted/delayed-response race. A controllable fake
+provider plus successor/late-sender orchestration test is still required.
