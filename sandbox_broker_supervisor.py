@@ -256,25 +256,38 @@ class PostgresBrokerSupervisorClient:
         *,
         job_id: str,
         resource_key: str,
-        expected_revision: int,
+        expected_resource_revision: int,
+        supervisor_id: str,
+        lease_token: str,
+        cleanup_revision: int,
     ) -> bool:
-        """Record a revision-fenced termination intent; this is not provider proof."""
+        """Record termination intent only while this supervisor owns a live cleanup lease."""
         if type(job_id) is not str or not _SAFE_ID.fullmatch(job_id):
             raise ValueError("job_id must be a safe bounded identifier")
         if type(resource_key) is not str or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", resource_key
         ):
             raise ValueError("resource_key must be a safe bounded identifier")
-        if type(expected_revision) is not int or expected_revision < 0:
-            raise ValueError("expected_revision must be a non-negative integer")
+        if type(expected_resource_revision) is not int or expected_resource_revision < 0:
+            raise ValueError("expected_resource_revision must be a non-negative integer")
+        if type(supervisor_id) is not str or not _SAFE_ID.fullmatch(supervisor_id):
+            raise ValueError("supervisor_id must be a safe bounded identifier")
+        if type(lease_token) is not str or not 32 <= len(lease_token) <= 128:
+            raise ValueError("lease_token must be a bounded one-time token")
+        if type(cleanup_revision) is not int or cleanup_revision < 1:
+            raise ValueError("cleanup_revision must be a positive integer")
 
+        token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
         try:
             async with self._pool.acquire() as connection:
                 raw = await connection.fetchval(
-                    "SELECT public.sandbox_broker_request_resource_termination($1, $2, $3)",
+                    "SELECT public.sandbox_broker_request_resource_termination($1, $2, $3, $4, $5, $6)",
                     job_id,
                     resource_key,
-                    expected_revision,
+                    expected_resource_revision,
+                    supervisor_id,
+                    token_hash,
+                    cleanup_revision,
                 )
         except Exception as exc:
             if getattr(exc, "sqlstate", None) == "42501":
