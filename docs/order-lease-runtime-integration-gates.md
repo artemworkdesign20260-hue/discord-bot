@@ -393,3 +393,28 @@ late-commit fencing behavior documented above.
 
 No runtime code, Neon schema, Render service, secret, or deployment was changed
 by this follow-up audit.
+
+
+### Resolution attempt — cancellation-resistant renewal no longer blocks stop
+
+**PR-only change (2026-12-21):** `OrderLeaseHeartbeat._run()` now cancels and
+detaches an in-flight renewal during explicit shutdown instead of awaiting its
+cancellation cleanup without a deadline. The detached task remains strongly
+referenced until its done callback consumes the result. The terminal
+compare-and-set still runs with the same owner/generation/live-expiry predicate;
+therefore a late renewal and terminal transition are serialized by PostgreSQL,
+and a late renewal cannot restore the stopped context or write an order
+snapshot. The context disables active writes once finalization begins.
+
+Regression coverage was updated in `tests/test_order_lease_heartbeat.py` and
+`tests/test_order_lease_context.py` to assert that explicit stop and terminal
+finalization complete while a renewal coroutine temporarily suppresses
+cancellation, then verify the detached coroutine can finish and be collected.
+
+**Not yet proven:** this bounds the caller's wait, not the detached task's total
+lifetime. The real database driver's command timeout and pool shutdown behavior
+must be verified under a deliberately stalled PostgreSQL operation. A
+cancellation-resistant coroutine can otherwise remain detached; do not treat
+this patch as proof of a universal task-lifetime bound or as authorization for
+runtime integration. CI for the updated code must pass before this change is
+considered verified.
