@@ -99,6 +99,9 @@ GRANT UPDATE (job_id) ON public.sandbox_broker_jobs
     TO sandbox_broker_resource_owner;
 GRANT SELECT, INSERT ON public.sandbox_broker_resources
     TO sandbox_broker_resource_owner;
+-- Idempotent registration locks an existing row before comparing identity.
+GRANT UPDATE (resource_key) ON public.sandbox_broker_resources
+    TO sandbox_broker_resource_owner;
 GRANT SELECT ON public.sandbox_broker_resources TO sandbox_broker_cleanup_owner;
 -- The cleanup owner locks the exact resource row while validating job state.
 GRANT UPDATE (resource_key) ON public.sandbox_broker_resources
