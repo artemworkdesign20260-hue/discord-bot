@@ -23,6 +23,7 @@ from sandbox_broker_postgres import (
     PostgresBrokerStore,
 )
 from sandbox_broker_protocol import create_job_record, validate_job_request
+from sandbox_broker_provisioner import PostgresBrokerProvisionerClient
 
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -387,6 +388,71 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                          "discord-small-v1", "policy-v1")
                 self.assertEqual(
                     getattr(queued_job.exception, "sqlstate", None), "22023"
+                )
+
+                # Exercise the production client against real PostgreSQL while
+                # retaining the restricted Provisioner session principal.
+                class FixedAcquire:
+                    async def __aenter__(self):
+                        return connection
+
+                    async def __aexit__(self, exc_type, exc, tb):
+                        return False
+
+                class FixedPool:
+                    def acquire(self):
+                        return FixedAcquire()
+
+                client = PostgresBrokerProvisionerClient(
+                    FixedPool(), provisioner_id="provisioner-client"
+                )
+                client_intent_key = "provision-client-intent-1"
+                await client.record_intent(
+                    intent_key=client_intent_key,
+                    job_id=jobs[1][0],
+                    provider="provider-client",
+                    account_scope="account-client",
+                    idempotency_key="external-idempotency-client",
+                    resource_profile_version="discord-small-v1",
+                    policy_version="policy-v1",
+                )
+                client_claim = await client.claim_next(lease_seconds=60)
+                self.assertIsNotNone(client_claim)
+                self.assertEqual(client_claim["job_id"], jobs[1][0])
+                self.assertFalse(client_claim["reconciliation_required"])
+                client_intent = await client.get_owned_intent(
+                    job_id=jobs[1][0],
+                    lease_token=client_claim["lease_token"],
+                    expected_revision=client_claim["revision"],
+                )
+                self.assertFalse(client_intent["cancel_requested"])
+                self.assertNotIn("lease_token_hash", client_intent)
+                self.assertTrue(await client.heartbeat(
+                    job_id=jobs[1][0],
+                    lease_token=client_claim["lease_token"],
+                    expected_revision=client_claim["revision"],
+                    lease_seconds=60,
+                ))
+                client_revision = await client.mark_create_requested(
+                    job_id=jobs[1][0],
+                    intent_key=client_intent_key,
+                    lease_token=client_claim["lease_token"],
+                    expected_revision=client_claim["revision"],
+                )
+                self.assertEqual(client_revision, client_claim["revision"] + 1)
+                registered_key = await client.register_resource(
+                    resource_key="provider-client/account-client/runtime-client-1",
+                    job_id=jobs[1][0],
+                    provider="provider-client",
+                    account_scope="account-client",
+                    resource_id="runtime-client-1",
+                    idempotency_key="external-idempotency-client",
+                    lease_token=client_claim["lease_token"],
+                    expected_revision=client_revision,
+                )
+                self.assertEqual(
+                    registered_key,
+                    "provider-client/account-client/runtime-client-1",
                 )
 
                 with self.assertRaises(Exception) as provisioner_direct_read:
