@@ -179,3 +179,71 @@ protocol. Keep them out of `main.py` until the gates above are closed.
 
 No Neon, Render, production, secret, or deployment changes were made while
 producing this audit.
+
+
+## Provider-call audit — concrete cancellation windows
+
+The current provider adapters were re-read on the PR head after the generic
+late-sender rule above was added. These observations are about the legacy
+runtime; none of these calls currently uses `OrderLeaseContext`.
+
+### GitHub publication
+
+`github_atomic_publish.publish_files_atomically()` builds a complete Git tree
+and commit, then exposes it by creating or compare-and-swap updating the
+project branch ref. If the final ref write raises an ordinary exception, the
+adapter reads the ref back and checks for the exact expected commit SHA. This
+is useful reconciliation for a lost HTTP response. However, asyncio
+`CancelledError` is not caught by its `except Exception` handler. Cancellation
+while the final POST/PATCH is in flight therefore skips that read-back even
+though GitHub may still accept the request. The caller must not interpret task
+cancellation as proof that publication had no effect.
+
+Required fake-provider test: pause the final ref POST/PATCH after the fake
+provider has accepted it but before the client receives the response; cancel
+the worker; let a successor reconcile the exact branch and expected commit;
+then release the old sender. Assert that the successor does not publish a
+second logical operation based only on an earlier negative read.
+
+### Render service creation
+
+`deploy_project_to_render()` persists a deterministic service name before
+calling Render's service-create POST. For timeouts and ambiguous HTTP
+responses it performs read-only reconciliation by exact service name and
+validates owner, service type, repository, branch, and root directory. It
+explicitly re-raises `CancelledError` from the create/reconciliation path.
+Thus cancellation can leave the create outcome unknown without running the
+read-only reconciliation. The persisted service name and retained token
+reservation are important recovery evidence, but they do not prove that the
+old sender is quiescent or make a later POST safe.
+
+Required fake-provider test: pause after Render accepts POST but before the
+response; cancel the worker; let a successor observe no service yet; resume the
+old sender. The successor must not issue another create unless a documented
+Render idempotency/uniqueness guarantee or verified old-worker quiescence
+closes the late-sender window. Keep the token reservation while outcome is
+unknown.
+
+### Discord notifications
+
+Progress and completion notices are sent through retry helpers outside any
+lease context. Recovered-order verification uses a session advisory lock and
+history/nonce deduplication, but its final status CAS happens after the send.
+That reduces duplicate notices; it does not prevent an ordinary worker or a
+stale process from sending after losing authority. Notification must be treated
+as a separately recorded, recoverable operation, not as proof of deployment
+state.
+
+Required fake-provider test: pause a Discord send after acceptance, invalidate
+the worker's lease, and resume the sender while a successor is reconciling.
+Assert that the successor does not infer send ownership from the advisory lock
+or database status check alone, and that duplicate-notice handling is explicit.
+
+### Consequence
+
+These are not isolated adapter bugs that can be fixed by adding a heartbeat
+check immediately before each HTTP call: the lease can expire after that check
+and before provider acceptance. The operation ledger needs durable submission
+intent plus provider-specific idempotency/uniqueness or a proven sender-drain
+barrier. Until those guarantees and fake-provider barrier tests exist, do not
+wire the lease context into `main.py` or retry an ambiguous create.
