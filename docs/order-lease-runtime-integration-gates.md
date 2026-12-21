@@ -910,12 +910,17 @@ When enforcement is enabled, Discord checks nonce uniqueness only over the
 past few minutes and returns the existing message instead of creating another
 message for the same author and nonce. This is a short-window duplicate
 reduction mechanism, not a durable operation ledger or a long-term sender
-fence. The current Grox send paths do not yet persist a stable per-operation
-nonce and confirmed message ID as a durable notification record.
+fence. The current recovery-completion path already passes the stable
+order ID as the Discord nonce. The pinned `discord.py==2.7.1` implementation
+serializes a supplied nonce and sets `enforce_nonce: true` automatically.
+This is useful short-window deduplication for that notification path; the
+ordinary progress-notification helper does not supply a nonce, and the order
+ID nonce is not a durable operation record containing the confirmed message
+ID and submission state.
 
 Do not rely on message history or this short nonce window as proof that an
-older sender cannot still deliver later. A future notification protocol may
-use a deterministic nonce as an additional guard, but must still retain the
+older sender cannot still deliver later. Keep the existing nonce as an
+additional guard for the recovery-completion notice, but still require the
 durable intent, unknown-outcome state, and reconciliation rules described
 above.
 
