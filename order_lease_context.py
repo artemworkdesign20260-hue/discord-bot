@@ -78,6 +78,7 @@ class OrderLeaseContext:
         self._finalized = False
         self._finalization_started = False
         self._write_lock = asyncio.Lock()
+        self._heartbeat_stop_lock = asyncio.Lock()
 
     @classmethod
     async def claim(
@@ -185,11 +186,9 @@ class OrderLeaseContext:
         # serializes concurrent finalize() calls and prevents retries after an
         # ambiguous database exception or a rejected compare-and-set.
         self._finalization_started = True
-        if self._heartbeat is not None:
-            await self._heartbeat.stop()
-            self._heartbeat_active = False
-            if self._heartbeat.lost:
-                raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
+        await self.stop_heartbeat()
+        if self._heartbeat is not None and self._heartbeat.lost:
+            raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
 
         payload = json.dumps(asdict(order), ensure_ascii=False, allow_nan=False)
         async with self._write_lock:
@@ -210,6 +209,7 @@ class OrderLeaseContext:
 
     async def stop_heartbeat(self) -> None:
         """Await heartbeat cleanup without releasing or changing the lease."""
-        if self._heartbeat is not None:
-            await self._heartbeat.stop()
-            self._heartbeat_active = False
+        async with self._heartbeat_stop_lock:
+            if self._heartbeat is not None and self._heartbeat_active:
+                await self._heartbeat.stop()
+                self._heartbeat_active = False
