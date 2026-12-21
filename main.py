@@ -1153,6 +1153,16 @@ async def save_order(order: Order):
                         status = EXCLUDED.status,
                         payload = EXCLUDED.payload,
                         updated_at = NOW()
+                    WHERE grox_orders.status NOT IN (
+                        'INTERRUPTED',
+                        'DEPLOYMENT_RECOVERED',
+                        'COMPLETED',
+                        'ERROR',
+                        'EXPIRED',
+                        'CANCELLED',
+                        'QA_FAILED',
+                        'UNSUPPORTED'
+                    )
                     """,
                     order.order_id,
                     order.discord_message_id,
