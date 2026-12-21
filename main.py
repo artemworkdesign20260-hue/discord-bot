@@ -547,6 +547,8 @@ render_startup_recovery_task: asyncio.Task | None = None
 def schedule_render_startup_recovery():
     """Run bounded Render reconciliation in the background without blocking bot startup."""
     global render_startup_recovery_task
+    if shutdown_requested:
+        return
     if (
         render_startup_recovery_task is None
         or render_startup_recovery_task.done()
