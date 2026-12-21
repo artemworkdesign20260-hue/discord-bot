@@ -229,12 +229,20 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_after_fake_provider_acceptance_keeps_outcome_unknown(self):
         accepted = asyncio.Event()
         response_gate = asyncio.Event()
+        provider_created = asyncio.Event()
+        provider_tasks = []
 
         class AcceptedButUnacknowledgedResponse(FakeResponse):
             async def __aenter__(self):
-                # Model the provider durably accepting the create before the
-                # client receives any response bytes.
-                accepted.set()
+                # The provider's server-side work is independent of the
+                # client coroutine and can finish after client cancellation.
+                async def finish_provider_create():
+                    accepted.set()
+                    await response_gate.wait()
+                    provider_created.set()
+
+                provider_tasks.append(asyncio.create_task(finish_provider_create()))
+                await accepted.wait()
                 await response_gate.wait()
                 return self
 
@@ -261,9 +269,15 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         # Provider acceptance survives client cancellation. No read-back or
         # second POST is attempted by this cancelled adapter invocation.
         self.assertTrue(accepted.is_set())
+        self.assertFalse(provider_created.is_set())
         self.assertEqual(len(state["session"].post_calls), 1)
         self.assertEqual(state["reconcile_calls"], [])
+
+        # The provider continues its already-accepted operation even though
+        # the client task is gone; its resource appears after the delay.
         response_gate.set()
+        await asyncio.gather(*provider_tasks)
+        self.assertTrue(provider_created.is_set())
 
 
     async def test_definitive_http_rejection_does_not_run_reconciliation(self):
