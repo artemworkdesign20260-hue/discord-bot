@@ -174,7 +174,6 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
 
         worker = asyncio.create_task(finished())
         await worker
-        heartbeat = OrderLeaseHeartbeat.__new__(OrderLeaseHeartbeat)
         with self.assertRaises((TypeError, ValueError)):
             OrderLeaseHeartbeat(renew, worker, interval_seconds=1)
 
