@@ -6606,8 +6606,9 @@ async def build_and_deploy_software_bot(
     # subsequent commit-SHA write fails, a retry reuses this same identity.
     order.project_repo_path = root_dir
     order.project_branch = project_branch
-    # Do not persist render_service_name yet. Startup cleanup uses its absence
-    # to prove that no Render create request could have been issued.
+    # Do not persist render_service_name yet. This is the deterministic
+    # pre-Render identity boundary; bulk startup token cleanup is currently
+    # disabled because missing identity alone does not fence a live worker.
     if not getattr(order, "render_service_name", None):
         order.render_service_name = None
     # The next publication may produce a different commit on this same branch.
