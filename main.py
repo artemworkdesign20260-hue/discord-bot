@@ -384,6 +384,7 @@ class Order:
     # Generated software-bot deployment information.
     project_repo_path: str | None = None
     project_branch: str | None = None
+    project_commit_sha: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
@@ -752,6 +753,17 @@ async def verify_recovered_render_orders():
                     )
                     continue
 
+                expected_commit_sha = order_data.get("project_commit_sha")
+                if (
+                    not isinstance(expected_commit_sha, str)
+                    or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
+                ):
+                    print(
+                        f"[RENDER RECOVERY VERIFY] Order #{order_id} has no valid "
+                        "published Git commit SHA; left incomplete."
+                    )
+                    continue
+
                 order = Order(**order_data)
                 try:
                     thread = await bot.fetch_channel(int(thread_id))
@@ -775,6 +787,7 @@ async def verify_recovered_render_orders():
                     service_id=service_id,
                     require_discord_ready=True,
                     expected_bot_id=bot_id,
+                    expected_commit_sha=expected_commit_sha,
                 )
                 if not ready:
                     print(
@@ -5579,8 +5592,9 @@ async def wait_for_generated_service_ready(
     health_path: str = "/",
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
+    expected_commit_sha: str | None = None,
 ) -> bool:
-    """Require a live Render deploy and a healthy application endpoint."""
+    """Require the exact published commit, a live deploy, and healthy application."""
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
@@ -5630,6 +5644,17 @@ async def wait_for_generated_service_ready(
                             "я не позначаю бота як готового. Сервіс автоматично не видаляю."
                         )
                         return False
+                    deploy_commit = deploy.get("commit") if isinstance(deploy, dict) else None
+                    actual_commit_sha = (
+                        deploy_commit.get("id") if isinstance(deploy_commit, dict) else None
+                    )
+                    if expected_commit_sha is not None and actual_commit_sha != expected_commit_sha:
+                        last_problem = (
+                            "Render ще не підтвердив точний Git commit Grox; "
+                            "готовність не підтверджена."
+                        )
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
                     if deploy_status != "live":
                         last_problem = (
                             f"Render deploy status: {deploy_status or 'невідомий'}."
@@ -6415,13 +6440,30 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    published_commit_sha = publish_result.get("commit")
+    if (
+        not isinstance(published_commit_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", published_commit_sha)
+    ):
+        order.error_type = "InvalidPublishedCommitSHA"
+        order.error_stage = "github_publish_verification"
+        await release_generated_discord_token(order.order_id, generated_discord_token)
+        await retry_discord_request(
+            thread.send,
+            "❌ GitHub не повернув коректний SHA опублікованого коміту. "
+            "Розгортання в Render зупинено.",
+        )
+        return False
+
     await notify_order_progress(
         thread,
-        f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
+        f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом. "
+        f"SHA: `{published_commit_sha}`"
     )
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
+    order.project_commit_sha = published_commit_sha
     # Persist this attempt's stable Render identity before the create request. If
     # Render succeeds but the following Neon write fails, startup recovery can
     # still locate the exact service without creating a duplicate.
@@ -6526,6 +6568,7 @@ async def build_and_deploy_software_bot(
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
         expected_bot_id=generated_bot_id,
+        expected_commit_sha=published_commit_sha,
     )
     if not ready:
         order.error_type = "RenderReadinessFailed"
