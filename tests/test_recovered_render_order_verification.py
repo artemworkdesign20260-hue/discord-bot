@@ -26,12 +26,15 @@ class FakeMessage:
 
 
 class FakeThread:
-    def __init__(self, send_error=None, history_messages=None):
+    def __init__(self, send_error=None, history_messages=None, history_error=None):
         self.send_error = send_error
         self.history_messages = list(history_messages or [])
+        self.history_error = history_error
         self.sent = []
 
     async def history(self, limit=100):
+        if self.history_error:
+            raise self.history_error
         for message in self.history_messages[:limit]:
             yield message
 
@@ -280,6 +283,19 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(notifications, [])
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertEqual(pool.connection.executed[0][1], 3001)
+
+    async def test_history_lookup_failure_does_not_send_or_complete(self):
+        thread = FakeThread(history_error=RuntimeError("History unavailable"))
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], channel=thread, readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(thread.sent, [])
+        self.assertEqual(notifications, [])
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
 
     async def test_similar_notice_from_another_author_does_not_suppress_send(self):
         other_author_notice = FakeMessage("completed 3001", 1234)
