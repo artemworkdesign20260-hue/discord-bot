@@ -333,6 +333,29 @@ This is a provider-neutral database guardrail only. It does not implement
 provider lookup or make the database itself capable of verifying that an
 external resource exists or is absent.
 
+## Cancellation fencing for Provisioner work
+
+The claim/transition/retry procedures also honor the broker job's
+`cancel_requested` flag:
+
+- a cancelled `INTENT_RECORDED` job is not newly claimed;
+- the fenced transition to `CREATE_REQUESTED` rejects a cancellation that
+  arrived after claim but before the create request was authorized;
+- a previously `CREATE_REQUESTED` job remains reclaimable after cancellation,
+  but the claim explicitly returns both `reconciliation_required=true` and
+  `cancel_requested=true`. The runtime must only look up the original
+  provider/account/idempotency identity; it must not issue a new create call;
+- if retry scheduling occurs after cancellation, the intent is quarantined
+  for manual review instead of being automatically retried;
+- resource registration remains permitted for an already-issued create request
+  so a resource returned by the provider can be durably recorded and handed to
+  cleanup. Rejecting that registration could orphan a resource.
+
+There is an unavoidable race between a database transition and an external
+provider call. A cancellation arriving after `CREATE_REQUESTED` is recorded
+cannot prove that no create call was sent. The adapter must reconcile the
+same idempotency key and register any discovered resource for cleanup.
+
 ## Required provider-specific acceptance tests
 
 Before enabling a provider, test at least:
