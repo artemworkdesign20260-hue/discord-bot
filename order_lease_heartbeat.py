@@ -7,6 +7,7 @@ the supervised worker is cancelled rather than allowed to continue.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Awaitable, Callable
 
 
@@ -31,13 +32,14 @@ class OrderLeaseHeartbeat:
             raise ValueError("worker_task must still be running")
         if isinstance(interval_seconds, bool) or not isinstance(interval_seconds, (int, float)):
             raise TypeError("interval_seconds must be a number")
-        if interval_seconds <= 0:
-            raise ValueError("interval_seconds must be positive")
+        if not math.isfinite(interval_seconds) or interval_seconds <= 0:
+            raise ValueError("interval_seconds must be finite and positive")
 
         self._renew = renew
         self._worker_task = worker_task
         self._interval_seconds = float(interval_seconds)
         self._heartbeat_task: asyncio.Task | None = None
+        self._started = False
         self._lost = asyncio.Event()
         self._failure: Exception | None = None
 
@@ -53,10 +55,11 @@ class OrderLeaseHeartbeat:
 
     def start(self) -> None:
         """Start the heartbeat exactly once."""
-        if self._heartbeat_task is not None:
+        if self._started:
             raise RuntimeError("heartbeat has already been started")
         if self._worker_task.done():
             raise RuntimeError("cannot supervise a completed worker task")
+        self._started = True
         self._heartbeat_task = asyncio.create_task(
             self._run(),
             name=f"order-lease-heartbeat-{id(self)}",
