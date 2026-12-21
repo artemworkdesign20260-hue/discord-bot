@@ -182,7 +182,7 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             lease_seconds=90, heartbeat_interval_seconds=25,
             renew_timeout_seconds=10,
         )
-        with self.assertRaisesRegex(RuntimeError, "heartbeat must be started"):
+        with self.assertRaisesRegex(RuntimeError, "running heartbeat"):
             await context.save_active(FakeOrder())
         self.assertEqual(self.pool.acquisitions, 0)
 
