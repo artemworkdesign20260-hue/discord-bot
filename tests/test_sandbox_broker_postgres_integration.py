@@ -670,7 +670,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "idempotency-resource-1",
-                     "resource-evidence-provisioner", reclaimed_hash,
+                     "resource-evidence-provisioner-2", reclaimed_hash,
                      reclaimed_claim["revision"])
                 self.assertEqual(resource_key, "resource-key-1")
                 intent_state = await connection.fetchval("""
