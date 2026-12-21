@@ -66,6 +66,9 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             router = Router()
 
         class FakeRunner:
+            def __init__(self, app):
+                self.app = app
+
             async def setup(self):
                 calls.append("setup")
 
@@ -103,6 +106,9 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             router = Router()
 
         class FakeRunner:
+            def __init__(self, app):
+                self.app = app
+
             async def setup(self):
                 calls.append("setup")
                 raise RuntimeError("runner setup failed")
