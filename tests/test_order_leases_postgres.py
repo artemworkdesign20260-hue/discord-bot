@@ -17,6 +17,7 @@ try:
 except ImportError:  # PostgreSQL integration dependency is optional for unit-test jobs.
     asyncpg = None
 
+from order_lease_context import OrderLeaseContext
 from order_leases import (
     claim_order_lease,
     finalize_order_lease,
@@ -461,6 +462,82 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["lease_generation"], 2)
         finally:
             await second.close()
+
+    async def test_cancelled_inflight_renewal_does_not_extend_lease(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        original_expiry = await self.connection.fetchval(
+            "SELECT lease_expires_at FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        blocker = await asyncpg.connect(DATABASE_URL)
+        pool = await asyncpg.create_pool(
+            DATABASE_URL, min_size=1, max_size=1, command_timeout=30
+        )
+        transaction = blocker.transaction()
+        worker = asyncio.create_task(asyncio.Event().wait())
+        context = OrderLeaseContext(
+            pool,
+            order_id=self.order_id,
+            owner_id=self.owner_a,
+            generation=generation,
+            lease_seconds=90,
+            heartbeat_interval_seconds=0.01,
+            renew_timeout_seconds=0.1,
+        )
+        try:
+            await transaction.start()
+            await blocker.fetchrow(
+                "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
+                self.order_id,
+            )
+            context.start_heartbeat(worker)
+
+            # Wait until the renewal UPDATE is demonstrably blocked by the row
+            # lock. This avoids treating a pool-acquire delay as an SQL race.
+            async def renewal_is_blocked():
+                while True:
+                    blocked = await self.connection.fetchval(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE datname = current_database()
+                              AND wait_event_type = 'Lock'
+                              AND query ILIKE 'UPDATE public.grox_orders%'
+                        )
+                        """
+                    )
+                    if blocked:
+                        return
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(renewal_is_blocked(), timeout=5)
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(worker, timeout=2)
+            self.assertTrue(context.lost)
+
+            # Releasing the blocker after heartbeat timeout must not allow the
+            # cancelled in-flight UPDATE to commit a late lease extension.
+            await transaction.commit()
+            async with asyncio.timeout(5):
+                async with pool.acquire():
+                    pass
+            observed_expiry = await self.connection.fetchval(
+                "SELECT lease_expires_at FROM public.grox_orders WHERE order_id=$1",
+                self.order_id,
+            )
+            self.assertEqual(observed_expiry, original_expiry)
+        finally:
+            if transaction.is_active:
+                await transaction.rollback()
+            await context.stop_heartbeat()
+            if not worker.done():
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            await pool.close()
+            await blocker.close()
 
     async def test_terminal_order_cannot_be_claimed(self):
         await self.connection.execute(
