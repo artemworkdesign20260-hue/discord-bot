@@ -628,3 +628,29 @@ changes shift line numbers. It confirms the semantic group counts total 27.
 callers in this isolated cycle. The test proves the command-tag distinction,
 but safe caller handling still requires separate active-snapshot versus
 terminal-finalization semantics and a runtime lease-owner/generation contract.
+
+
+## Startup recovery predicate characterization — 2026-12-21
+
+Commit `151fffe909ef8e970b4e0994d3e72422ae3173b1` adds a disposable
+PostgreSQL test for the fail-closed predicate proposed for a future
+lease-aware startup recovery path.
+
+The test confirms that the candidate transition changes only a structurally
+valid, explicitly-owned, expired active lease. It leaves all of the following
+untouched:
+- an active row with a live lease;
+- an unowned active row (legacy/unclassified);
+- an owned row with a missing expiry;
+- an unowned row with a non-null expiry.
+
+Observed CI result on PostgreSQL 16: **18 integration tests passed**. The
+Python syntax and generated-project validation matrices also passed on Python
+3.12 and 3.14.
+
+This is deliberately a contract/SQL characterization test, not a production
+startup fix. In particular, unowned active rows are not automatically
+interrupted: rollout must first establish a legacy-worker drain barrier and
+classify/backfill legacy rows. Malformed lease tuples remain fail-closed for
+separate integrity investigation. The current `initialize_database()`
+blanket update remains unchanged and remains a hard runtime rollout blocker.
