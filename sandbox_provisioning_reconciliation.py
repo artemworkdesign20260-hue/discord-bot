@@ -35,11 +35,13 @@ def decide_create_reconciliation(
     identity_matches_intent: bool,
     absence_is_authoritative: bool,
     consistency_window_elapsed: bool,
+    idempotency_replay_safe: bool,
 ) -> ReconciliationDecision:
     """Choose a safe next step after an ambiguous create request.
 
-    Absence guarantees and consistency-window status must come from the
-    selected provider's documented contract. No defaults are invented here.
+    Absence guarantees, consistency-window status, and idempotency-key replay
+    safety must come from the selected provider's documented contract. No
+    provider-specific defaults are invented here.
     """
     if not isinstance(lookup_state, ProviderLookupState):
         raise ValueError("lookup_state must be a ProviderLookupState")
@@ -49,6 +51,7 @@ def decide_create_reconciliation(
         ("identity_matches_intent", identity_matches_intent),
         ("absence_is_authoritative", absence_is_authoritative),
         ("consistency_window_elapsed", consistency_window_elapsed),
+        ("idempotency_replay_safe", idempotency_replay_safe),
     ):
         if not isinstance(value, bool):
             raise ValueError(f"{name} must be a boolean")
@@ -93,6 +96,11 @@ def decide_create_reconciliation(
         return ReconciliationDecision(
             ReconciliationAction.STOP_CANCELLED,
             "cancelled_and_provider_confirms_no_resource",
+        )
+    if not idempotency_replay_safe:
+        return ReconciliationDecision(
+            ReconciliationAction.MANUAL_REVIEW,
+            "provider_idempotency_replay_guarantee_not_confirmed",
         )
     return ReconciliationDecision(
         ReconciliationAction.CREATE_WITH_SAME_IDEMPOTENCY_KEY,

@@ -404,3 +404,44 @@ This contract and the stacked feature branches add provider-neutral
 database foundations only. They do not add a concrete provider SDK, a running
 Provisioner service, a scheduler/dispatcher, isolated guest execution, quota
 release, or production behavior.
+
+
+## Fail-closed decision policy for ambiguous create outcomes
+
+The pure helper `sandbox_provisioning_reconciliation.py` makes the provider
+lookup result explicit. It performs no network calls and is not a provider
+adapter. The adapter/runtime must supply these facts from the exact configured
+provider account and persisted intent:
+
+- `lookup_state`: `FOUND`, `CONFIRMED_ABSENT`, or `UNKNOWN`;
+- `lookup_authoritative`: whether the response is authoritative for that
+  account and idempotency key;
+- `identity_matches_intent`: whether every returned identity component
+  matches the immutable intent;
+- `absence_is_authoritative`: whether provider documentation guarantees that
+  this lookup can prove absence (rather than eventual or partial visibility);
+- `consistency_window_elapsed`: whether the provider-documented visibility
+  window has elapsed;
+- `idempotency_replay_safe`: whether replaying the exact same key and
+  immutable request is still guaranteed safe, including the provider's key
+  retention/expiration rules.
+
+The decision order is deliberately fail-closed:
+
+1. An authoritative exact match is registered, even if cancellation has
+   arrived, so the cleanup supervisor can find a resource that may already
+   exist. A mismatch requires manual review.
+2. An unknown or non-authoritative result retries lookup; it never authorizes
+   create.
+3. An absence result before the documented consistency window, or without a
+   provider guarantee that absence is authoritative, retries lookup.
+4. If cancellation is present after authoritative absence, stop without
+   creating.
+5. Otherwise, a new create attempt is allowed only when replaying the original
+   idempotency key is still guaranteed safe. If that guarantee is missing or
+   expired, require manual review; do not generate a replacement key.
+
+The provider's idempotency retention period, lookup consistency window,
+account-scope semantics, and authoritative response definition must be
+verified against the selected provider's current documentation and tests.
+This repository intentionally supplies no generic duration or default.
