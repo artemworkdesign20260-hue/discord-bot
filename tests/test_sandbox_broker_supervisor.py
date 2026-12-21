@@ -415,5 +415,65 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    async def test_resource_termination_request_uses_exact_revision_fenced_procedure(self):
+        connection = FakeConnection(True)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        result = await client.request_resource_termination(
+            job_id="cleanup-job-1",
+            resource_key="provider/account/runtime-123",
+            expected_revision=7,
+        )
+        self.assertIs(result, True)
+        self.assertEqual(
+            connection.calls,
+            [(
+                "SELECT public.sandbox_broker_request_resource_termination($1, $2, $3)",
+                ("cleanup-job-1", "provider/account/runtime-123", 7),
+            )],
+        )
+
+    async def test_resource_termination_request_returns_false_for_stale_revision(self):
+        client = PostgresBrokerSupervisorClient(FakePool(FakeConnection(False)))
+        self.assertIs(
+            await client.request_resource_termination(
+                job_id="cleanup-job-1",
+                resource_key="provider/account/runtime-123",
+                expected_revision=6,
+            ),
+            False,
+        )
+
+    async def test_resource_termination_request_rejects_invalid_arguments_before_database_call(self):
+        connection = FakeConnection(True)
+        client = PostgresBrokerSupervisorClient(FakePool(connection))
+        valid = {
+            "job_id": "cleanup-job-1",
+            "resource_key": "provider/account/runtime-123",
+            "expected_revision": 7,
+        }
+        for override in (
+            {"job_id": "../other"},
+            {"resource_key": "bad resource key"},
+            {"resource_key": ""},
+            {"expected_revision": -1},
+            {"expected_revision": True},
+        ):
+            args = dict(valid)
+            args.update(override)
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    await client.request_resource_termination(**args)
+        self.assertEqual(connection.calls, [])
+
+    async def test_resource_termination_request_rejects_non_boolean_database_response(self):
+        client = PostgresBrokerSupervisorClient(FakePool(FakeConnection("true")))
+        with self.assertRaises(BrokerSupervisorError):
+            await client.request_resource_termination(
+                job_id="cleanup-job-1",
+                resource_key="provider/account/runtime-123",
+                expected_revision=7,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
