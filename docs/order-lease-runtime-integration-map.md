@@ -50,6 +50,12 @@ The initial row is inserted in `create_order()` through
 and before thread creation or any other order processing. If claim fails,
 the worker must stop without processing.
 
+The lease module now also provides `finalize_order_lease()`: one atomic
+owner/generation/live-expiry CAS that writes a supported terminal snapshot and
+clears the lease. Its SQL contract and PostgreSQL behavior are tested, but no
+`main.py` caller uses it yet. Recovery-only `DEPLOYMENT_RECOVERED` remains
+outside this active-worker terminal helper.
+
 ## Direct SQL status mutations outside the 27 save calls
 
 The audit also found three direct `UPDATE grox_orders` statements in
