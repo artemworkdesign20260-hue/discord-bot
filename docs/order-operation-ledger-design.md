@@ -439,3 +439,13 @@ Before writing migration SQL, settle:
 
 Then implement one provider-neutral transaction layer and test it against a
 disposable PostgreSQL database before adding any calls to `main.py`.
+
+
+## 12. Verified runtime integration audit
+
+The current `main.py` lifecycle blockers and rollout gates were rechecked
+against the PR head on 2026-12-21. See
+[`docs/order-lease-runtime-integration-gates.md`](order-lease-runtime-integration-gates.md)
+for the verified startup interruption, token reservation cleanup, unfenced
+worker writes, recovery serialization, schema privilege, and required test
+sequence. This audit authorizes no runtime integration or production change.
