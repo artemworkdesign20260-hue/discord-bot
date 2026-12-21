@@ -155,3 +155,48 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_recovery_update_compares_all_persisted_render_identity_fields(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "recover_unlinked_render_services"
+        )
+        updates = [
+            node.value
+            for node in ast.walk(function)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "UPDATE grox_orders" in node.value
+        ]
+
+        self.assertEqual(len(updates), 1)
+        query = updates[0]
+        self.assertIn("AND COALESCE(payload->>'render_service_name', '') = $4", query)
+        self.assertIn("AND COALESCE(payload->>'project_repo_path', '') = $5", query)
+        self.assertIn("AND COALESCE(payload->>'project_branch', '') = $6", query)
+
+        execute_calls = [
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "execute"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and "UPDATE grox_orders" in node.args[0].value
+        ]
+        self.assertEqual(len(execute_calls), 1)
+        arguments = execute_calls[0].args[1:]
+        self.assertEqual(len(arguments), 6)
+        self.assertEqual(
+            [ast.unparse(argument) for argument in arguments[-3:]],
+            [
+                "identity['service_name']",
+                "identity['root_dir']",
+                "identity['branch']",
+            ],
+        )
