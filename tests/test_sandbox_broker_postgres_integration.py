@@ -233,10 +233,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     getattr(worker_denied.exception, "sqlstate", None), "42501"
                 )
                 with self.assertRaises(Exception) as worker_read_denied:
-                    await connection.fetchval(
-                        "SELECT public.sandbox_broker_get_cleanup_resource($1)",
-                        "resource-evidence-job",
-                    )
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                    """, "resource-evidence-job", "resource-supervisor", "a" * 64, 1)
                 self.assertEqual(
                     getattr(worker_read_denied.exception, "sqlstate", None), "42501"
                 )
@@ -283,10 +282,18 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
             )
             try:
-                resource_json = await connection.fetchval(
-                    "SELECT public.sandbox_broker_get_cleanup_resource($1)",
-                    "resource-evidence-job",
-                )
+                lease_hash = "b" * 64
+                claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)
+                """, "resource-supervisor", lease_hash, 60)
+                claim = json.loads(claim) if isinstance(claim, str) else claim
+                self.assertEqual(claim["job_id"], "resource-evidence-job")
+                cleanup_revision = claim["cleanup_revision"]
+
+                resource_json = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                """, "resource-evidence-job", "resource-supervisor",
+                     lease_hash, cleanup_revision)
                 resource_record = (
                     json.loads(resource_json)
                     if isinstance(resource_json, str)
@@ -316,15 +323,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 # A supervisor records intent with a revision-fenced CAS. Replaying
                 # the old revision cannot change the lifecycle a second time.
-                # Acquire a real supervisor lease; termination intent must be
-                # fenced by both the resource revision and this live lease token.
-                lease_hash = "b" * 64
-                claim = await connection.fetchval("""
-                    SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)
-                """, "resource-supervisor", lease_hash, 60)
-                claim = json.loads(claim) if isinstance(claim, str) else claim
-                self.assertEqual(claim["job_id"], "resource-evidence-job")
-                cleanup_revision = claim["cleanup_revision"]
+                # Termination intent is fenced by this live supervisor lease.
 
                 # Authoritative termination evidence is invalid until intent
                 # has been durably recorded for this exact resource.
@@ -370,10 +369,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(stale_token_replay, False)
                 self.assertIs(stale_lease_revision, False)
 
-                resource_after_request = await connection.fetchval(
-                    "SELECT public.sandbox_broker_get_cleanup_resource($1)",
-                    "resource-evidence-job",
-                )
+                resource_after_request = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                """, "resource-evidence-job", "resource-supervisor",
+                     lease_hash, cleanup_revision)
                 resource_after_request = (
                     json.loads(resource_after_request)
                     if isinstance(resource_after_request, str)
@@ -452,6 +451,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """, "resource-evidence-job", "resource-key-1", 1,
                      "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertIs(expired_termination_request, False)
+
+                with self.assertRaises(Exception) as expired_resource_read:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                    """, "resource-evidence-job", "resource-supervisor",
+                         lease_hash, cleanup_revision)
+                self.assertEqual(
+                    getattr(expired_resource_read.exception, "sqlstate", None),
+                    "22023",
+                )
 
                 with self.assertRaises(Exception) as expired_observation_lease:
                     await connection.fetchval("""
