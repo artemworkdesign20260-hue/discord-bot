@@ -459,8 +459,9 @@ The client exposes the current database foundation:
 
 - `record_intent`: persist the immutable intent before any external side
   effect;
-- `claim_next`: atomically claim one due intent and return a one-time lease
-  token to the process while only its SHA-256 hash is sent to PostgreSQL;
+- `claim_next`: atomically claim one due intent and return the live
+  cancellation snapshot plus a one-time lease token to the process while only
+  its SHA-256 hash is sent to PostgreSQL;
 - `get_owned_intent`: read the live cancellation snapshot and immutable
   identity, checking owner, token hash, and revision, then remove the token
   hash from the returned object;
