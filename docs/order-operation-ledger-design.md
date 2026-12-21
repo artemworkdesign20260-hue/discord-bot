@@ -1,0 +1,220 @@
+# Order operation ledger: design and transition rules
+
+Status: design only. This document does not authorize a migration or runtime
+integration. The current lease prototype protects PostgreSQL order snapshots;
+provider calls remain outside the database fence.
+
+## 1. Required invariant
+
+For each logical external operation, Grox must have one stable identity and
+one durable record describing whether submission may have happened. A worker
+must never issue a second create merely because its predecessor timed out,
+crashed, or lost its lease.
+
+The operation record is not a distributed transaction with GitHub, Render, or
+Discord. It records intent and evidence so a successor can recover
+conservatively.
+
+## 2. Logical operation identity
+
+Use one row per `(order_id, operation_key)`, not one row per attempt or lease
+generation. A lease takeover must resume the same logical operation instead
+of creating a fresh key.
+
+Initial operation keys for the current bot-only workflow:
+
+- `github_publish`: the generated repository path + branch; expected file
+  manifest/content digest; eventually the exact commit SHA.
+- `render_create`: the deterministic Render service name; repository path,
+  branch, and published commit SHA.
+- `discord_delivery_notice`: destination channel/thread and a stable
+  notification key or nonce; store the resulting Discord message ID.
+
+Never put raw Discord tokens, API keys, authorization headers, or other
+credentials in the operation ledger. Store only non-secret identity,
+fingerprints, and provider response metadata needed for reconciliation.
+
+## 3. Proposed ledger shape (not yet a migration)
+
+A future migration may add a table similar to:
+
+```sql
+CREATE TABLE public.grox_order_operations (
+    operation_id UUID PRIMARY KEY,
+    order_id BIGINT NOT NULL
+        REFERENCES public.grox_orders(order_id) ON DELETE CASCADE,
+    operation_key TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    operation_kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    provider_identity JSONB NOT NULL,
+    request_fingerprint TEXT,
+    result JSONB,
+    last_owner_generation BIGINT NOT NULL,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    intent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    submission_possible_at TIMESTAMPTZ,
+    confirmed_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (order_id, operation_key),
+    CHECK (state IN (
+        'PLANNED',
+        'SUBMISSION_POSSIBLE',
+        'OUTCOME_UNKNOWN',
+        'CONFIRMED',
+        'REJECTED_NO_EFFECT'
+    )),
+    CHECK (attempt_count >= 0),
+    CHECK (last_owner_generation > 0)
+);
+
+CREATE INDEX grox_order_operations_recovery_idx
+    ON public.grox_order_operations (state, updated_at)
+    WHERE state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN');
+```
+
+This is a conceptual starting point, not production-ready SQL. Before
+migration, verify actual foreign-key/delete behavior, role grants, existing
+schema conventions, JSON shape limits, retention needs, and how operation
+history should be preserved after order archival. Prefer a separate append-only
+attempt/history table if one logical operation needs multiple auditable
+reconciliation observations; do not overwrite evidence needed to diagnose an
+ambiguous provider response.
+
+## 4. State machine
+
+| State | Meaning | Permitted next action |
+|---|---|---|
+| PLANNED | Stable identity and request fingerprint persisted; no request is yet authorized to be sent | Current lease owner may CAS to SUBMISSION_POSSIBLE |
+| SUBMISSION_POSSIBLE | Durable marker committed before entering provider call; request may or may not have left the process | Reconcile only; do not blindly submit again |
+| OUTCOME_UNKNOWN | Provider response/worker outcome is ambiguous | Reconcile only; retain related token reservation |
+| CONFIRMED | Provider resource/message/commit was independently verified and result persisted | Proceed to the next workflow step |
+| REJECTED_NO_EFFECT | Provider definitively rejected the request before creating any effect | A new attempt may be planned under explicit policy; reuse the same logical identity |
+
+Important: a crash immediately after committing SUBMISSION_POSSIBLE but
+before sending the network request is indistinguishable from a crash after the
+provider accepted the request. Recovery must treat both as ambiguous.
+
+A provider timeout, connection reset, task cancellation, or lost heartbeat is
+not proof of REJECTED_NO_EFFECT. Only a provider-specific response or a
+reconciliation procedure with a documented definitive guarantee may establish
+that state.
+
+## 5. Fenced transition protocol
+
+Every ledger mutation must run in a short PostgreSQL transaction:
+
+1. Lock the matching `grox_orders` row with `SELECT ... FOR UPDATE`.
+2. Verify active status, exact `lease_owner`, exact
+   `lease_generation`, and `lease_expires_at > NOW()`.
+3. Verify the operation key, expected prior state, and immutable provider
+   identity.
+4. Update the operation row and set `last_owner_generation` to the current
+   generation.
+5. Commit before any provider request.
+
+The row lock serializes the ledger transition with a competing lease claim.
+Never hold a database transaction or row lock open across a network request.
+
+The sequence for a new operation is:
+
+1. Insert PLANNED with deterministic identity and non-secret request digest.
+2. Fenced transition PLANNED -> SUBMISSION_POSSIBLE; commit.
+3. Issue the provider request.
+4. Validate the response and reconcile the exact provider identity.
+5. Fenced transition to CONFIRMED with the minimal verified result.
+
+If step 3 or 4 is interrupted, leave the operation in
+SUBMISSION_POSSIBLE/OUTCOME_UNKNOWN. A later owner must recover it, not reset
+it to PLANNED.
+
+## 6. The late-sender problem (critical)
+
+A database lease cannot stop an already-running old process from sending a
+network request after its lease expires. This creates a subtle race:
+
+- A commits SUBMISSION_POSSIBLE and pauses before sending.
+- B takes over, looks up the deterministic provider identity, and sees no
+  resource yet.
+- A resumes and sends the old request after B's negative lookup.
+
+Therefore, a single negative lookup is not sufficient authorization for B to
+retry a non-idempotent create. Before retrying, at least one of these must be
+true:
+
+1. The provider supports a true idempotency key and the same key is reused;
+2. The provider enforces uniqueness on the deterministic identity in a way
+   that makes concurrent create safe, and the conflict path is reconciled;
+3. The old worker/process generation is conclusively quiesced so it cannot
+   send a delayed request, followed by provider reconciliation; or
+4. A provider-specific protocol supplies an equivalent hard guarantee.
+
+If none applies, leave the operation unresolved and retain reservations.
+Do not claim exactly-once behavior. This rule must be tested with a barrier
+that pauses A after SUBMISSION_POSSIBLE, lets B take over and perform a
+negative lookup, then resumes A. B must not create a second resource based
+only on that negative lookup.
+
+## 7. Provider-specific evidence
+
+### GitHub publication
+
+Persist repository path, branch, expected file manifest/content digest, and
+base commit before publication. After a response, verify the exact branch
+head and commit contents. If the response is ambiguous, inspect the exact
+branch and expected tree/commit before retrying. Record the verified commit
+SHA before Render creation. A changed branch head alone is not proof that this
+attempt's publication succeeded.
+
+### Render create
+
+Persist the deterministic service name and immutable repository/branch/commit
+identity before submission. After an ambiguous response, perform read-only
+lookup by that exact service name and verify owner, service type, repository,
+branch, and commit/deploy state. If no service is found, do not immediately
+retry unless the late-sender problem is closed by a provider guarantee or
+confirmed worker quiescence. Keep the generated Discord token reservation
+while outcome is unknown.
+
+### Discord delivery notice
+
+Persist destination and stable notification identity before sending. Store
+the returned message ID after verification. History/nonce deduplication can
+reduce duplicates but is not a lease fence; a stale process may still send.
+Do not make notification delivery a prerequisite for correctness of the
+already-completed deployment.
+
+## 8. Required tests before runtime adoption
+
+Use disposable PostgreSQL plus deterministic fake-provider barriers:
+
+1. PLANNED -> SUBMISSION_POSSIBLE is atomic and requires a live exact lease.
+2. A stale generation cannot change state, result, identity, or attempt count.
+3. A crash after SUBMISSION_POSSIBLE leaves the operation recoverable and
+   never auto-resets it to PLANNED.
+4. Provider accepts request, worker crashes before result persistence; B
+   reconciles the exact resource and does not create another.
+5. Provider rejects before effect; only a definitive provider result permits
+   REJECTED_NO_EFFECT.
+6. Timeout before acceptance and timeout after acceptance produce the same
+   conservative recovery entry point.
+7. Late-sender barrier: A pauses after SUBMISSION_POSSIBLE; B takes over and
+   sees absence; A resumes. B must not issue a duplicate create unless the
+   provider's idempotency/uniqueness guarantee makes it safe.
+8. Token reservation remains held in SUBMISSION_POSSIBLE and
+   OUTCOME_UNKNOWN. Release only after no-effect is proven and the old worker
+   is unable to continue.
+9. A confirmed GitHub commit is required before Render create can be planned.
+10. A confirmed Render identity is required before readiness verification or
+    completion notification is planned.
+11. Repeated recovery by multiple successors is serialized and idempotent.
+12. Terminal order finalization is rejected while any required operation is
+    unresolved.
+
+## 9. Adoption gate
+
+Do not wire this design into `main.py` until the schema, transaction helpers,
+fake-provider tests, real PostgreSQL concurrency tests, startup rollout
+barrier, and token-cleanup integration tests are all complete. Do not run a
+Neon migration, change Render, or merge the draft PR as part of this design
+pass.
