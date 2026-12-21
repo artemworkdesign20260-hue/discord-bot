@@ -283,14 +283,14 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             and isinstance(child.value.value.func, ast.Name)
         ]
         gather_nodes = [
-            node for node in ast.walk(finalbody)
+            node for node in ast.walk(ast.Module(body=finalbody, type_ignores=[]))
             if isinstance(node, ast.Await)
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Attribute)
             and node.value.func.attr == "gather"
         ]
         close_database_lines = [
-            node.lineno for node in ast.walk(finalbody)
+            node.lineno for node in ast.walk(ast.Module(body=finalbody, type_ignores=[]))
             if isinstance(node, ast.Await)
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Name)
