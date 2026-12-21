@@ -216,7 +216,7 @@ BEGIN
                 cleanup_lease_deadline_at
             )
         ),
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE job_id = p_job_id
       AND state = 'CLEANUP_PENDING'
       AND cleanup_lease_owner = p_supervisor_id
@@ -266,8 +266,8 @@ BEGIN
        OR p_expected_cleanup_revision IS NULL
        OR p_expected_cleanup_revision < 1
        OR p_retry_at IS NULL
-       OR p_retry_at <= now()
-       OR p_retry_at > now() + interval '15 minutes'
+       OR p_retry_at <= clock_timestamp()
+       OR p_retry_at > clock_timestamp() + interval '15 minutes'
        OR COALESCE(p_error_code, '') !~ '^[A-Z][A-Z0-9_]{0,63}$' THEN
         RAISE EXCEPTION 'cleanup retry arguments are invalid'
             USING ERRCODE = '22023';
@@ -283,7 +283,7 @@ BEGIN
         cleanup_lease_deadline_at = NULL,
         cleanup_last_error_code = p_error_code,
         cleanup_revision = cleanup_revision + 1,
-        updated_at = now()
+        updated_at = clock_timestamp()
     WHERE job_id = p_job_id
       AND state = 'CLEANUP_PENDING'
       AND cleanup_lease_owner = p_supervisor_id
