@@ -2496,6 +2496,37 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     FROM PUBLIC;
                 GRANT EXECUTE ON FUNCTION public.sandbox_test_definer_finalize(TEXT)
                     TO sandbox_test_definer_supervisor, sandbox_test_definer_worker;
+                CREATE OR REPLACE FUNCTION public.sandbox_test_definer_reopen(
+                    p_job_id TEXT
+                )
+                RETURNS BOOLEAN
+                LANGUAGE plpgsql
+                SECURITY DEFINER
+                SET search_path = pg_catalog
+                AS $test_reopen$
+                BEGIN
+                    UPDATE public.sandbox_broker_jobs
+                    SET state = 'CLEANUP_PENDING',
+                        revision = revision + 1,
+                        record = jsonb_set(
+                            jsonb_set(
+                                record,
+                                '{state}',
+                                to_jsonb('CLEANUP_PENDING'::text)
+                            ),
+                            '{revision}', to_jsonb(revision + 1)
+                        ),
+                        updated_at = clock_timestamp()
+                    WHERE job_id = p_job_id;
+                    RETURN FOUND;
+                END;
+                $test_reopen$;
+                ALTER FUNCTION public.sandbox_test_definer_reopen(TEXT)
+                    OWNER TO sandbox_broker_cleanup_owner;
+                REVOKE ALL ON FUNCTION public.sandbox_test_definer_reopen(TEXT)
+                    FROM PUBLIC;
+                GRANT EXECUTE ON FUNCTION public.sandbox_test_definer_reopen(TEXT)
+                    TO sandbox_test_definer_supervisor;
             """)
             original_session_user = await connection.fetchval("SELECT session_user")
             try:
@@ -2508,10 +2539,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 ))
                 # Even the authorized supervisor cannot reopen a terminal job.
                 with self.assertRaises(Exception) as immutable:
-                    await connection.execute(
-                        "UPDATE public.sandbox_broker_jobs "
-                        "SET state = 'CLEANUP_PENDING' "
-                        "WHERE job_id = $1",
+                    await connection.fetchval(
+                        "SELECT public.sandbox_test_definer_reopen($1)",
                         "definer-finalize-0",
                     )
                 self.assertEqual(
@@ -2535,6 +2564,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     await connection.fetchval("SELECT session_user"),
                     original_session_user,
+                )
+                await connection.execute(
+                    "DROP FUNCTION IF EXISTS public.sandbox_test_definer_reopen(TEXT)"
                 )
                 await connection.execute(
                     "DROP FUNCTION IF EXISTS public.sandbox_test_definer_finalize(TEXT)"
