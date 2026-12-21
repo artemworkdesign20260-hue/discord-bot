@@ -1535,3 +1535,58 @@ Required contract:
    second database write or another provider request.
 
 No runtime behavior or live reservation was changed.
+
+
+
+## Repeated cancellation during shutdown drain — 2026-12-21
+
+A deeper shutdown test-design review confirms a distinct failure mode beyond an
+ordinary task exception.
+
+`cancel_order_tasks()` awaits `asyncio.gather(*pending,
+return_exceptions=True)`. The existing test proves that a worker which
+suppresses its first `CancelledError` keeps the drain pending until it exits.
+It does not cover cancellation of the cleanup coordinator itself while that
+worker is still running.
+
+If `cleanup_runtime_resources()` is cancelled during that gather, its
+unconditional nested `finally` blocks still proceed to
+`close_database()`. Cancellation of the gather propagates cancellation to
+children, but a cancellation-resistant child may continue executing its
+cleanup/fenced persistence path while the coordinator has already advanced to
+pool closure. A second cancellation during later cleanup awaits is another
+path that can interrupt orderly shutdown.
+
+Task inventory review found the currently scheduled database-capable
+background tasks are registered in `order_tasks`:
+- per-order `process_order()` tasks;
+- bounded startup Render reconciliation;
+- recovered Render-order verification.
+
+Each uses `create_task()`, is added to `order_tasks`, and has a done callback
+that discards it. The SIGTERM-created `bot.close()` task is separately awaited
+by the cleanup coordinator. No additional untracked `create_task()` call was
+found in `main.py` during this pass.
+
+Required lease-aware shutdown contract:
+
+1. Treat successful drain completion as an explicit prerequisite for closing
+   Neon; a raised or interrupted drain is not success.
+2. If the cleanup coordinator is cancelled while workers remain, do not close
+   the pool underneath them. Preserve the failed/incomplete shutdown state and
+   let the platform's hard process termination leave leases to expire.
+3. Repeated cancellation must not advance resource closure past the drain
+   barrier. Any shielded drain must itself be awaited to completion or be
+   reported incomplete; do not silently detach it.
+4. Close/await heartbeat supervisors before closing the pool, and test that no
+   worker or heartbeat can still use the pool at the instant it is closed.
+5. Add a regression test with a cancellation-resistant worker: cancel the
+   cleanup coordinator during drain, assert the database pool remains open
+   while the worker is alive, then allow the worker to exit and assert the
+   pool closes only after a confirmed drain. Add a repeated-cancellation case.
+6. Keep bot/health cleanup errors observable without allowing them to override
+   the drain result or trigger premature database closure.
+
+No runtime patch was made: the correct barrier belongs with the complete
+lease-aware worker lifecycle and heartbeat shutdown, not as an isolated
+best-effort cleanup tweak.
