@@ -155,6 +155,13 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             and node.value.func.attr == "create_task"
             for node in ast.walk(callback)
         ))
+        self.assertTrue(any(
+            isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "bot_close_task" for target in node.targets)
+            and isinstance(node.value, ast.Constant)
+            and node.value.value is None
+            for node in ast.walk(main)
+        ))
 
         finalbody = next(
             node.finalbody for node in ast.walk(main)
@@ -176,8 +183,8 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             and isinstance(child.value.value, ast.Call)
             and isinstance(child.value.value.func, ast.Name)
         ]
-        gather_lines = [
-            node.lineno for node in ast.walk(finalbody)
+        gather_nodes = [
+            node for node in ast.walk(finalbody)
             if isinstance(node, ast.Await)
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Attribute)
@@ -190,9 +197,12 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             and isinstance(node.value.func, ast.Name)
             and node.value.func.id == "close_database"
         ]
-        self.assertEqual(len(gather_lines), 1)
+        self.assertEqual(len(gather_nodes), 1)
         self.assertEqual(len(close_database_lines), 1)
-        self.assertLess(gather_lines[0], close_database_lines[0])
+        self.assertEqual(len(gather_nodes[0].value.args), 1)
+        self.assertIsInstance(gather_nodes[0].value.args[0], ast.Name)
+        self.assertEqual(gather_nodes[0].value.args[0].id, "bot_close_task")
+        self.assertLess(gather_nodes[0].lineno, close_database_lines[0])
 
     async def test_waits_for_cancellation_resistant_task_before_returning(self):
         namespace = load_cancel_order_tasks()
