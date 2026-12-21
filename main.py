@@ -6376,32 +6376,34 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    # Reuse a previously persisted attempt identity. If GitHub publication
-    # succeeds but the later commit-SHA write to Neon fails, a retry of this
-    # same order must target the same project branch and Render service name.
+    # Reuse a previously persisted GitHub identity after an interrupted
+    # publication. The Render name is derived from the same suffix but is not
+    # persisted until immediately before the Render create request; this keeps
+    # startup cleanup able to release tokens for attempts that never reached
+    # Render.
     existing_identity = (
         getattr(order, "project_repo_path", None),
         getattr(order, "project_branch", None),
         getattr(order, "render_service_name", None),
     )
     if any(existing_identity):
-        root_dir, project_branch, service_name = existing_identity
+        root_dir, project_branch, persisted_service_name = existing_identity
         expected_root = re.fullmatch(
             rf"generated_projects/order_{order.order_id}_([0-9a-f]{{6}})",
             root_dir if isinstance(root_dir, str) else "",
         )
-        expected_service = re.fullmatch(
-            rf"grox-order-{order.order_id}-([0-9a-f]{{6}})",
-            service_name if isinstance(service_name, str) else "",
-        )
-        if (
-            not expected_root
-            or not expected_service
-            or expected_root.group(1) != expected_service.group(1)
-            or generated_project_branch(root_dir, GROX_PROJECTS_BRANCH) != project_branch
+        if not expected_root or (
+            generated_project_branch(root_dir, GROX_PROJECTS_BRANCH) != project_branch
         ):
             raise RuntimeError(
-                "Збережена ідентичність спроби проєкту неповна або некоректна; "
+                "Збережена ідентичність GitHub-проєкту неповна або некоректна; "
+                "повторну публікацію зупинено."
+            )
+        suffix = expected_root.group(1)
+        service_name = f"grox-order-{order.order_id}-{suffix}"
+        if persisted_service_name not in (None, service_name):
+            raise RuntimeError(
+                "Збережена назва Render-сервісу не відповідає GitHub-проєкту; "
                 "повторну публікацію зупинено."
             )
     else:
@@ -6429,7 +6431,10 @@ async def build_and_deploy_software_bot(
     # subsequent commit-SHA write fails, a retry reuses this same identity.
     order.project_repo_path = root_dir
     order.project_branch = project_branch
-    order.render_service_name = service_name
+    # Do not persist render_service_name yet. Startup cleanup uses its absence
+    # to prove that no Render create request could have been issued.
+    if not getattr(order, "render_service_name", None):
+        order.render_service_name = None
     # The next publication may produce a different commit on this same branch.
     # Clear any older SHA before the publish so recovery cannot pair new code
     # with a stale commit identifier.
@@ -6535,6 +6540,26 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
+    # Persist the deterministic Render identity immediately before the
+    # create request. From this point onward, recovery must conservatively
+    # assume Render may have accepted the request even if the process stops.
+    order.render_service_name = service_name
+    try:
+        await save_order(order)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_render_service_name"
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
     await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
     render_env: dict[str, str] = {}
