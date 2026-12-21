@@ -3418,7 +3418,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 RETURNING observation_id
             """, NOW, "a" * 64)
-            await connection.execute("""
+            insert_finalization = """
                 INSERT INTO public.sandbox_broker_cleanup_finalizations (
                     job_id, resource_key, provider, account_scope, resource_id,
                     observation_id, observed_status, authoritative,
@@ -3428,10 +3428,27 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 VALUES (
                     'cleanup-audit-job', 'cleanup-audit-resource',
                     'provider-audit', 'account-audit', 'runtime-audit',
-                    $1, 'TERMINATED', TRUE, 'FAIL', 'FAIL', 1, 1,
+                    $1, $2, TRUE, $3, $4, 1, 1,
                     'cleanup-audit-supervisor'
                 )
-            """, observation_id)
+            """
+            with self.assertRaises(Exception) as mismatched_observation:
+                await connection.execute(
+                    insert_finalization, observation_id, "ABSENT", "FAIL", "FAIL"
+                )
+            self.assertEqual(
+                getattr(mismatched_observation.exception, "sqlstate", None), "23503"
+            )
+            with self.assertRaises(Exception) as mismatched_candidate:
+                await connection.execute(
+                    insert_finalization, observation_id, "TERMINATED", "TIMEOUT", "FAIL"
+                )
+            self.assertEqual(
+                getattr(mismatched_candidate.exception, "sqlstate", None), "23514"
+            )
+            await connection.execute(
+                insert_finalization, observation_id, "TERMINATED", "FAIL", "FAIL"
+            )
 
             journal = await connection.fetchrow("""
                 SELECT f.job_id, f.final_state, f.outcome_candidate,
