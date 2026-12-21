@@ -516,6 +516,32 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_cancelled_heartbeat_stop_disables_active_writes(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+
+        with patch.object(
+            context._heartbeat,
+            "stop",
+            new=AsyncMock(side_effect=asyncio.CancelledError),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await context.stop_heartbeat()
+
+        self.assertFalse(context._heartbeat_active)
+        with self.assertRaisesRegex(RuntimeError, "running heartbeat"):
+            await context.save_active(FakeOrder())
+        self.assertEqual(self.pool.acquisitions, 0)
+
+        await context._heartbeat.stop()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_stopped_heartbeat_blocks_active_writes(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
