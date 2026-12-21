@@ -1451,3 +1451,43 @@ Required lease-aware shutdown contract:
 No runtime change was made. This is a lease-integration/shutdown prerequisite;
 the current PR remains documentation and independently tested lease primitives,
 not production-ready lease integration.
+
+
+
+## Nested deployment exception boundary — 2026-12-21
+
+A further line-by-line pass over `process_order()` found that the ownership
+loss hazard is not limited to its outer `except Exception` handler.
+
+Inside the `is_software_bot_project()` branch, the call to
+`build_and_deploy_software_bot()` is wrapped in its own broad
+`except Exception`. That handler sends a failure message to the order thread,
+sets the order status to `ERROR`, and returns. The outer `finally` then
+attempts legacy `save_order(order)`.
+
+Consequently, merely adding an `OrderLeaseOwnershipLost` branch to the outer
+handler would still be insufficient: a loss raised anywhere inside the
+deployment helper would be swallowed by this inner handler first. The worker
+could send a Discord message after losing ownership and then attempt an
+unfenced terminal write.
+
+The integration contract must therefore cover every exception boundary:
+
+1. Re-raise `OrderLeaseOwnershipLost` explicitly from the deployment helper's
+   inner handler before logging, sending a Discord message, changing status,
+   or returning.
+2. Audit all nested broad exception handlers inside
+   `build_and_deploy_software_bot()` and its provider helpers. Ownership loss
+   must propagate through each one without being converted to an ordinary
+   build/deploy failure.
+3. At every provider await boundary, distinguish an ordinary provider error
+   from ownership loss. Do not retry, notify, or continue to the next provider
+   after the latter.
+4. The worker-level finalizer must recognize the propagated ownership-loss
+   state and skip legacy persistence and all further external effects.
+5. Add a regression test that injects ownership loss from inside the deployment
+   helper and asserts zero Discord notifications, zero legacy saves, and no
+   later provider calls. Add separate cases for loss immediately before and
+   immediately after a provider returns.
+
+This finding is source-backed. No runtime code was changed.
