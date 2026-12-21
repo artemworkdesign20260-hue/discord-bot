@@ -431,14 +431,19 @@ class PostgresBrokerSupervisorClient:
         the concrete provider adapter that produced the observation.
         """
         safe_reference = r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}"
+        version_reference = r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}"
         for name, value in (
             ("resource_key", resource_key),
             ("provider_request_ref", provider_request_ref),
-            ("adapter_version", adapter_version),
-            ("verification_policy_version", verification_policy_version),
         ):
             if type(value) is not str or not re.fullmatch(safe_reference, value):
                 raise ValueError(f"{name} must be a safe bounded reference")
+        for name, value in (
+            ("adapter_version", adapter_version),
+            ("verification_policy_version", verification_policy_version),
+        ):
+            if type(value) is not str or not re.fullmatch(version_reference, value):
+                raise ValueError(f"{name} must be a valid bounded version")
         if not isinstance(observation, ProviderObservation):
             raise ValueError("observation must be a ProviderObservation")
         if type(response_digest) is not str or not re.fullmatch(
