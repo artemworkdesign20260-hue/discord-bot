@@ -117,6 +117,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261221b_sandbox_broker_provisioner_retry.sql"
         ).read_text(encoding="utf-8")
+        provisioner_reconciliation_flag_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261221c_sandbox_broker_claim_reconciliation_flag.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -134,6 +139,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(provisioning_intent_migration)
             await connection.execute(provisioner_lease_migration)
             await connection.execute(provisioner_retry_migration)
+            await connection.execute(provisioner_reconciliation_flag_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_provisioning_intents, "
                 "sandbox_broker_provider_observations, "
@@ -247,6 +253,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(claim["intent_key"], first)
                 self.assertEqual(claim["revision"], 1)
                 self.assertEqual(claim["attempt_count"], 1)
+                self.assertFalse(claim["reconciliation_required"])
 
                 competing_claim = await connection.fetchval("""
                     SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
@@ -483,6 +490,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """, "provision-retry-owner", token_hash, 60)
                 claim = json.loads(claim) if isinstance(claim, str) else claim
                 self.assertEqual(claim["revision"], 1)
+                self.assertFalse(claim["reconciliation_required"])
 
                 scheduled = await connection.fetchval("""
                     SELECT public.sandbox_broker_schedule_provisioning_retry(
@@ -646,6 +654,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
                 """, "provision-retry-unknown-owner", token_hash, 60)
                 claim = json.loads(claim) if isinstance(claim, str) else claim
+                self.assertFalse(claim["reconciliation_required"])
                 next_revision = await connection.fetchval("""
                     SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
                 """, "provision-retry-unknown-job", "provision-retry-unknown-intent",
@@ -912,6 +921,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(reclaimed_claim["lifecycle_state"], "CREATE_REQUESTED")
                 self.assertEqual(reclaimed_claim["attempt_count"], 2)
+                self.assertTrue(reclaimed_claim["reconciliation_required"])
 
                 with self.assertRaises(Exception) as old_attempt_registration:
                     await connection.fetchval("""
