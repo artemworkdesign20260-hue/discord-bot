@@ -449,3 +449,51 @@ against the PR head on 2026-12-21. See
 for the verified startup interruption, token reservation cleanup, unfenced
 worker writes, recovery serialization, schema privilege, and required test
 sequence. This audit authorizes no runtime integration or production change.
+
+
+## 13. Successor/late-sender test execution contract
+
+The late-sender test must exercise the production transaction helpers and
+worker dispatch/recovery decision code against disposable PostgreSQL. A fake
+provider is acceptable; a fake lease coordinator or a test-only rule that
+never calls the production recovery decision is not.
+
+Use two independently scheduled worker lifecycles, A and B, and one shared
+fake provider with explicit barriers:
+
+1. A obtains a real database lease and persists the deterministic operation
+   identity as PLANNED.
+2. A authorizes submission through the production helper. The transaction
+   commits SUBMISSION_POSSIBLE and the provider records that A's request has
+   been accepted for processing, but holds resource creation and the response
+   behind separate barriers.
+3. Expire or fence A's database lease using a second PostgreSQL connection.
+   Confirm that A can no longer renew, write an observation, or finalize the
+   order under its stale generation.
+4. B claims the order using the production lease helper. B reads the
+   unresolved operation and performs a provider lookup that deliberately
+   returns "not found" while A's accepted server-side task remains pending.
+5. B must stop in an unresolved/reconciliation state. Assert that it does not
+   authorize another submission and that the shared provider has observed
+   exactly one create request. A negative lookup is not permission to retry.
+6. Release A's provider-side completion barrier. The shared provider creates
+   exactly one resource for the immutable deterministic identity.
+7. B performs a fresh exact-identity reconciliation under its live lease,
+   records CONFIRMED using the production observation helper, and proceeds
+   without issuing another create.
+8. Assert final invariants: one provider resource, one create submission,
+   attempt_count remains one, the logical operation key and fingerprint are
+   unchanged, A's stale generation made no successful database mutation, and
+   B alone records the verified result.
+
+The test must use bounded waits and unconditional cleanup for every barrier
+and worker task. Include a companion case where A is conclusively quiesced
+before B's reconciliation; only then may a provider-specific no-effect
+guarantee permit a retry. Keep that case separate from the
+accepted-but-unacknowledged case so a passing retry test cannot mask the
+late-sender race.
+
+Until production lease helpers, operation-ledger helpers, and recovery
+dispatch logic exist, this contract is intentionally not executable. Do not
+create a green test by implementing a parallel fake coordinator that is
+disconnected from runtime code.
