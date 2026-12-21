@@ -349,9 +349,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(count, 1)
 
     async def test_provisioner_registration_rejects_wrong_job_state_and_reused_idempotency(self):
-        # Two jobs reach STARTING and one remains QUEUED. The provisioner may
-        # register only the starting jobs, and a provider/account idempotency
-        # key must never be attached to two different broker jobs.
+        # Two jobs reach STARTING and one remains QUEUED. Resource registration
+        # must consume a durable create-requested intent; a queued job or a
+        # second job without its own matching intent cannot register a resource.
         jobs = [
             ("resource-guard-job-1", "resource-guard-tenant-1"),
             ("resource-guard-job-2", "resource-guard-tenant-2"),
@@ -406,6 +406,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "SET SESSION AUTHORIZATION sandbox_test_resource_guard_provisioner"
             )
             try:
+                intent_key = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "resource-guard-intent-1", jobs[0][0], "provider-guard",
+                     "account-guard", "shared-provider-key",
+                     "discord-small-v1", "policy-guard")
+                await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
+                """, jobs[0][0], intent_key, 0)
                 first = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
                         $1, $2, $3, $4, $5, $6
@@ -422,7 +432,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     """, "resource-guard-key-2", jobs[1][0], "provider-guard",
                          "account-guard", "runtime-guard-2", "shared-provider-key")
                 self.assertEqual(
-                    getattr(reused_key.exception, "sqlstate", None), "23505"
+                    getattr(reused_key.exception, "sqlstate", None), "22023"
                 )
 
                 with self.assertRaises(Exception) as queued_job:
@@ -525,6 +535,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute(
                     "SET SESSION AUTHORIZATION sandbox_test_resource_provisioner"
                 )
+                intent_key = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "resource-evidence-intent", "resource-evidence-job",
+                     "provider-test", "account-test-1", "idempotency-resource-1",
+                     "discord-small-v1", "policy-resource-evidence")
+                await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
+                """, "resource-evidence-job", intent_key, 0)
+
                 resource_key = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
                         $1, $2, $3, $4, $5, $6
@@ -532,6 +553,12 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "idempotency-resource-1")
                 self.assertEqual(resource_key, "resource-key-1")
+                intent_state = await connection.fetchval("""
+                    SELECT lifecycle_state
+                    FROM public.sandbox_broker_provisioning_intents
+                    WHERE job_id = $1
+                """, "resource-evidence-job")
+                self.assertEqual(intent_state, "RESOURCE_IDENTIFIED")
 
                 replay = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
