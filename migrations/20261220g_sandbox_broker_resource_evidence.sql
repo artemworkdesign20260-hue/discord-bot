@@ -504,6 +504,35 @@ BEGIN
         RETURN FALSE;
     END IF;
 
+    -- Acquire the resource lock before the final lease check. The lease may
+    -- expire while this procedure waits for a concurrent resource transaction.
+    PERFORM 1
+    FROM public.sandbox_broker_resources AS r
+    WHERE r.job_id = p_job_id
+      AND r.resource_key = p_resource_key
+      AND r.revision = p_expected_resource_revision
+      AND r.lifecycle_state IN ('ACTIVE', 'UNKNOWN')
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN FALSE;
+    END IF;
+
+    -- Recheck the exact lease after the resource lock, using wall-clock time.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.sandbox_broker_jobs AS j
+        WHERE j.job_id = p_job_id
+          AND j.state = 'CLEANUP_PENDING'
+          AND j.cleanup_lease_owner = p_supervisor_id
+          AND j.cleanup_lease_token_hash = p_lease_token_hash
+          AND j.cleanup_revision = p_expected_cleanup_revision
+          AND j.cleanup_lease_expires_at > clock_timestamp()
+          AND j.cleanup_lease_deadline_at > clock_timestamp()
+    ) THEN
+        RETURN FALSE;
+    END IF;
+
     UPDATE public.sandbox_broker_resources AS r
     SET lifecycle_state = 'TERMINATION_REQUESTED',
         revision = r.revision + 1,
