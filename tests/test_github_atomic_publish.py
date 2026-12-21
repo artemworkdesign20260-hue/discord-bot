@@ -191,6 +191,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(200, {"ref": "refs/heads/main"}),
@@ -206,13 +207,13 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "POST", "POST", "PATCH"],
+            ["GET", "GET", "GET", "POST", "POST", "PATCH"],
         )
-        tree_payload = session.calls[2][2]["json"]
+        tree_payload = session.calls[3][2]["json"]
         self.assertEqual(len(tree_payload["tree"]), 2)
-        commit_payload = session.calls[3][2]["json"]
+        commit_payload = session.calls[4][2]["json"]
         self.assertEqual(commit_payload["parents"], ["base123"])
-        ref_payload = session.calls[4][2]["json"]
+        ref_payload = session.calls[5][2]["json"]
         self.assertEqual(ref_payload, {"sha": "commit-new", "force": False})
 
 
@@ -223,6 +224,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(404, {"message": "Not Found"}),
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(201, {"ref": "refs/heads/generated-projects/order_1_ab12cd"}),
@@ -244,7 +246,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["branch"], "generated-projects/order_1_ab12cd")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "GET", "POST", "POST", "POST"],
+            ["GET", "GET", "GET", "GET", "POST", "POST", "POST"],
         )
         self.assertEqual(
             session.calls[-1][2]["json"],
@@ -260,6 +262,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(500, {"message": "response lost after update"}),
@@ -274,7 +277,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+            ["GET", "GET", "GET", "POST", "POST", "PATCH", "GET"],
         )
 
     async def test_recovers_when_new_branch_creation_succeeded_but_response_failed(self):
@@ -284,6 +287,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(404, {"message": "Not Found"}),
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(500, {"message": "response lost after create"}),
@@ -301,7 +305,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
+            ["GET", "GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
 
     async def test_recovers_existing_branch_after_transport_timeout_on_ref_update(self):
@@ -310,6 +314,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             TimeoutError("simulated network timeout after PATCH reached GitHub"),
@@ -334,6 +339,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(404, {"message": "Not Found"}),
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             TimeoutError("simulated network timeout after POST reached GitHub"),
@@ -360,6 +366,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(500, {"message": "update failed"}),
@@ -379,6 +386,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(404, {"message": "Not Found"}),
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(422, {"message": "commit rejected"}),
         ])
@@ -407,6 +415,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([
             FakeResponse(200, {"object": {"sha": "base123"}}),
             FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"tree": [], "truncated": False}),
             FakeResponse(422, {"message": "tree rejected"}),
         ])
         with self.assertRaises(RuntimeError):
