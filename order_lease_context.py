@@ -148,12 +148,12 @@ class OrderLeaseContext:
     async def save_active(self, order) -> None:
         if self._finalized:
             raise RuntimeError("cannot save through a finalized lease context")
+        if getattr(order, "order_id", None) != self.order_id:
+            raise ValueError("order does not match this lease context")
         if self._heartbeat is None or not self._heartbeat_active:
             raise RuntimeError("active-order writes require a running heartbeat")
         if self.lost:
             raise OrderLeaseOwnershipLost("lease heartbeat has lost ownership")
-        if getattr(order, "order_id", None) != self.order_id:
-            raise ValueError("order does not match this lease context")
         async with self._pool.acquire() as connection:
             await persist_active_order_snapshot(
                 connection,
@@ -166,8 +166,6 @@ class OrderLeaseContext:
         """Stop renewals, then CAS the terminal snapshot under this fence."""
         if self._finalized:
             raise RuntimeError("lease context is already finalized")
-        if self._heartbeat is None:
-            raise RuntimeError("heartbeat must be started before finalization")
         if not is_dataclass(order) or isinstance(order, type):
             raise TypeError("order must be a dataclass instance")
         if getattr(order, "order_id", None) != self.order_id:
@@ -175,6 +173,8 @@ class OrderLeaseContext:
         status = getattr(order, "status", None)
         if status not in TERMINAL_ORDER_STATUSES:
             raise ValueError("order must have a supported terminal status")
+        if self._heartbeat is None:
+            raise RuntimeError("heartbeat must be started before finalization")
         if self._heartbeat is not None:
             await self._heartbeat.stop()
             self._heartbeat_active = False
