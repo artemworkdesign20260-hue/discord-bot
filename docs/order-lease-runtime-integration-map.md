@@ -795,3 +795,37 @@ two-connection PostgreSQL test plus the runtime-query AST check. The startup
 blanket interruption and recovered-order notification race remain unresolved
 rollout blockers. No runtime code, Neon schema, Render service, or production
 data was changed in this pass.
+
+### Token-reservation cleanup shares the startup ownership hazard
+
+A further pass traced the exact startup sequence in `initialize_database()`:
+the blanket UPDATE first converts all `WAITING_TZ`/`IN_PROGRESS` orders to
+`INTERRUPTED`; immediately afterward,
+`release_orphaned_generated_discord_tokens()` deletes token reservations for
+`INTERRUPTED` or `ERROR` orders whose persisted Render service name and ID
+are both empty.
+
+The cleanup predicate is reasonable only after the old worker is known to be
+stopped or fenced. In a multi-instance deployment, another Grox process may
+still be actively preparing an order and may not yet have persisted its
+deterministic Render service name. A newly starting instance can therefore
+mark that live order interrupted and delete its token reservation while the
+original worker is still running. The original worker may subsequently
+continue toward Render creation with a reservation that has already been
+released, allowing the same Discord application token to be reserved for a
+different order.
+
+This is not fixed by the existing Render identity CAS: the cleanup DELETE
+does not compare lease owner/generation, a recovery claim, or a startup-drain
+epoch. Do not run this cleanup concurrently with legacy workers. During the
+coordinated lease rollout, make reservation release a fenced recovery
+operation that proves the relevant worker generation is no longer authorized
+and that no Render create can still be in flight. Add a two-connection test
+that pauses an order before service-name persistence, starts recovery cleanup
+on the second connection, and proves the reservation is retained while the
+first worker remains authorized. Also test that cleanup can release it after
+the worker is safely fenced and the order is conclusively pre-Render.
+
+No runtime change was made: changing the DELETE predicate alone would be
+unsafe until the startup interruption and worker ownership protocol are
+migrated together.
