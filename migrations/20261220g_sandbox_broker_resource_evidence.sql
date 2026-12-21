@@ -225,14 +225,41 @@ AS $record_observation$
 DECLARE
     inserted_id BIGINT;
 BEGIN
-    IF COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}        session_user, 'sandbox_broker_supervisor', 'member'
+    IF COALESCE(p_resource_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$'
+       OR COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_provider, '') !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+       OR COALESCE(p_account_scope, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_resource_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_provider_request_ref, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$'
+       OR COALESCE(p_response_digest, '') !~ '^[0-9a-f]{64}$'
+       OR COALESCE(p_adapter_version, '') !~ '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'
+       OR COALESCE(p_verification_policy_version, '') !~ '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'
+       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
+       OR p_expected_cleanup_revision IS NULL
+       OR p_expected_cleanup_revision < 1 THEN
+        RAISE EXCEPTION 'provider observation arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF p_status IS NULL
+       OR p_status NOT IN (
+           'RUNNING', 'STOPPING', 'TERMINATED', 'ABSENT', 'UNKNOWN', 'ERROR'
+       )
+       OR p_observed_at IS NULL
+       OR p_observed_at > clock_timestamp() + INTERVAL '5 seconds'
+       OR p_authoritative IS NULL THEN
+        RAISE EXCEPTION 'provider observation data is invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF NOT pg_catalog.pg_has_role(
+        session_user, 'sandbox_broker_supervisor', 'member'
     ) THEN
         RAISE EXCEPTION 'supervisor role required' USING ERRCODE = '42501';
     END IF;
 
-    -- Lock the job first, then the resource, matching termination intent.
-    -- Separate statements make the lock order explicit rather than depending
-    -- on the planner's join order.
+    -- Lock order is job then resource, matching termination intent.
     PERFORM 1
     FROM public.sandbox_broker_jobs AS j
     WHERE j.job_id = p_job_id
@@ -267,8 +294,7 @@ BEGIN
             USING ERRCODE = '22023';
     END IF;
 
-    -- Recheck after acquiring the resource lock: the lease may have expired
-    -- while this transaction waited for that lock.
+    -- Recheck after resource lock: the lease can expire while waiting.
     IF NOT EXISTS (
         SELECT 1
         FROM public.sandbox_broker_jobs AS j
