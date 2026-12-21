@@ -141,6 +141,7 @@ class PostgresBrokerProvisionerClientTests(unittest.IsolatedAsyncioTestCase):
             claim_record(request_fingerprint="not-a-hash"),
             claim_record(lease_deadline_at="2026-12-21T11:59:00+00:00"),
             claim_record(lease_expires_at="not-a-time"),
+            claim_record(lifecycle_state=[]),
             claim_record(extra="unexpected"),
         ]
         for item in invalid:
@@ -167,6 +168,7 @@ class PostgresBrokerProvisionerClientTests(unittest.IsolatedAsyncioTestCase):
             intent_record(self.token_hash, revision=2),
             intent_record(self.token_hash, cancel_requested=True),
             intent_record(self.token_hash, job_state="RUNNING"),
+            intent_record(self.token_hash, lifecycle_state=[]),
             intent_record(self.token_hash, extra="unexpected"),
         ]
         for record in cases:
