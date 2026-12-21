@@ -1,0 +1,169 @@
+# Lease runtime integration audit — verified blockers
+
+Status: audit/design only. Reviewed against PR #264 head
+`8141e7540b62ac9d537c5f090afc0e5c5e6d5fb8` on 2026-12-21.
+
+This document records why the PostgreSQL lease primitives must not yet be
+connected to `main.py`. It does not authorize a Neon migration, Render
+change, production rollout, or PR merge.
+
+## Verified CI at the reviewed head
+
+- Python syntax/unit workflows: Python 3.12 and 3.14 passed.
+- Generated-project validation: Python 3.12 and 3.14 passed.
+- PostgreSQL 16 integration workflow passed.
+- The PostgreSQL job log explicitly reports **10 tests run, OK**. It uses
+  the disposable GitHub Actions PostgreSQL service configured by
+  `.github/workflows/postgres-order-leases.yml`, not Neon.
+
+The tests cover lease claim contention, live-owner blocking, expiry takeover,
+stale owner renewal/save/finalization fencing, expired-owner release fencing,
+malformed lease state, terminal-order rejection, finalization/takeover race,
+and Render recovery identity CAS. They do not prove the full Grox worker
+lifecycle is safe under a mixed-version or multi-process rollout.
+
+## Current runtime facts
+
+### 1. Startup can interrupt a live legacy worker
+
+In `main.py:422-590`, `initialize_database()` opens the database pool,
+validates existing non-lease schema, then unconditionally changes every
+`WAITING_TZ` and `IN_PROGRESS` row to `INTERRUPTED` (`main.py:507-512`).
+It then runs orphan-token cleanup before Discord Gateway startup.
+
+This startup path does not check lease owner, generation, expiry, process
+identity, or a rollout/drain epoch. A second process can therefore change
+the row while a first legacy process is still executing. The cleanup can
+then release the first process's Discord-token reservation.
+
+**Gate:** do not simply remove the interruption query or add a lease claim.
+First establish a deployment barrier that prevents any old worker from
+continuing external work, then make recovery and cleanup lease-aware and
+fail-closed. Test orderly shutdown and abrupt process loss separately.
+
+### 2. Token cleanup is not tied to worker ownership
+
+`release_orphaned_generated_discord_tokens()` (`main.py:1096-1117`)
+deletes reservations for `INTERRUPTED`/`ERROR` orders when persisted
+Render service name and ID are empty. There is no lease-generation predicate
+or proof that the old worker has stopped.
+
+The current bot workflow reserves a generated Discord token before the
+GitHub publication sequence. It persists repository identity, publishes,
+persists the exact commit SHA, then persists the deterministic Render service
+name before submitting Render create. Therefore, the no-Render-name predicate
+also covers the earlier GitHub publication window.
+
+**Gate:** reservation cleanup must require conclusive worker fencing and
+provider-specific proof that no Render create could have been accepted.
+Ambiguous Render submission must retain the reservation. Add a two-connection
+test that pauses a worker after token reservation and before service-name
+persistence while another process attempts cleanup.
+
+### 3. The worker lifecycle still uses unfenced writes
+
+`process_order()` creates/inserts an order, then uses legacy `save_order()`
+throughout the workflow. `create_order()` inserts the row before any lease
+claim. `save_order()` uses an UPSERT that has no owner/generation/expiry
+predicate and does not check affected-row count.
+
+The `finally` block in `process_order()` always attempts `save_order(order)`.
+When the task is cancelling and the order is active, it first changes the
+in-memory status to `INTERRUPTED`, then still performs that unfenced save.
+This is incompatible with a heartbeat that cancels a worker after ownership
+becomes uncertain: the stale worker must not be allowed to write afterward.
+
+The generic `except Exception` path also sets in-memory ERROR state, while
+several early-return paths write terminal states directly. Runtime migration
+must make all terminal transitions explicit fenced compare-and-set operations,
+not merely replace active snapshot saves.
+
+**Gate:** inventory and migrate every active write, direct status mutation,
+early return, exception path, and cancellation/finally path as one lifecycle
+change. A partial replacement of `save_order()` is unsafe.
+
+### 4. External side effects require their own durable protocol
+
+The current `build_and_deploy_software_bot()` sequence persists:
+1. deterministic GitHub repository identity before publication;
+2. exact published commit SHA before Render;
+3. deterministic Render service name before Render create;
+4. returned Render service ID and URL after create.
+
+These checkpoints are useful, but they are ordinary `save_order()` calls,
+not fenced operation-ledger transitions. PostgreSQL fencing cannot retract a
+GitHub, Render, or Discord request already accepted by a provider.
+
+**Gate:** implement and test the operation ledger design separately, including
+the late-sender barrier. A negative provider lookup alone is not permission
+to retry a non-idempotent create. Preserve deterministic identities and token
+reservations when outcomes are ambiguous. Do not claim exactly-once provider
+delivery.
+
+### 5. Recovery paths are only partially serialized
+
+- `recover_unlinked_render_services()` performs read-only Render lookup and
+  uses a conditional identity/status UPDATE to link an existing service.
+  That CAS protects the specific row update but is not a lease-generation
+  fence and does not establish worker ownership.
+- `verify_recovered_render_orders()` uses a PostgreSQL session advisory lock
+  to serialize verifier instances. It checks status, performs Discord history
+  lookup, may send the completion notice, and only then performs a status CAS.
+  Ordinary order workers do not participate in this advisory-lock protocol.
+  A status CAS after sending cannot retract a stale Discord notice.
+
+The three direct SQL status mutations in `main.py` are:
+- startup active-to-INTERRUPTED (`main.py:507`);
+- INTERRUPTED-to-DEPLOYMENT_RECOVERED (`main.py:682`);
+- DEPLOYMENT_RECOVERED-to-COMPLETED (`main.py:936`).
+
+**Gate:** give recovery its own explicit claim/authority bound to the exact
+service, repository, branch, commit and reserved bot identity. Revalidate
+authority immediately before external notification. Advisory locking remains
+coordination, not a remote fencing token.
+
+### 6. Schema and privilege readiness are not established
+
+The lease migration adds `lease_owner`, `lease_generation`, and
+`lease_expires_at`, but intentionally grants no privileges. The runtime
+startup code currently does not validate these lease columns or verify the
+runtime role's required column privileges. A previous migration comment
+asserting existing grants was removed because repository code did not prove
+that assumption.
+
+**Gate:** before any owner-run migration, inspect the actual production
+schema and runtime-role grants using an authorized, read-only check. Document
+the result. Do not run the migration as part of this audit.
+
+## Required rollout and test sequence
+
+1. Stop admission of new orders to legacy workers.
+2. Drain and verify termination of every legacy process; a global lock cannot
+   fence code versions that never acquire it.
+3. Validate lease schema and runtime-role privileges; refuse startup if the
+   required schema or rollout mode is absent. No silent legacy fallback.
+4. Deploy the lease-aware lifecycle only after the drain barrier.
+5. Claim after successful idempotent order insertion and before thread creation
+   or any processing side effect.
+6. Supervise each worker with heartbeat cancellation; after ownership loss,
+   perform no active snapshot, terminal, or cleanup write from the stale task.
+7. Migrate every active save and terminal path to exact owner/generation/live
+   expiry compare-and-set semantics.
+8. Make token cleanup conditional on a proven fenced worker and provider
+   no-effect outcome.
+9. Add fake-provider barriers for GitHub, Render, and Discord, including the
+   late-sender case and notification-after-ownership-loss case.
+10. Run multi-process PostgreSQL tests for startup overlap, orderly shutdown,
+    abrupt crash, token reservation cleanup, concurrent recovery, and terminal
+    finalization with unresolved operations.
+11. Only after all tests pass, prepare a separately reviewed rollout plan.
+    Neon migration, Render deployment, and PR merge remain separate approvals.
+
+## Decision
+
+**No safe isolated runtime patch is approved by this audit.** The lease SQL
+primitives are test-verified building blocks, not a complete runtime ownership
+protocol. Keep them out of `main.py` until the gates above are closed.
+
+No Neon, Render, production, secret, or deployment changes were made while
+producing this audit.
