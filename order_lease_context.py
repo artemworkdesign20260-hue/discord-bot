@@ -75,6 +75,7 @@ class OrderLeaseContext:
         self._heartbeat: OrderLeaseHeartbeat | None = None
         self._heartbeat_active = False
         self._finalized = False
+        self._finalization_started = False
 
     @classmethod
     async def claim(
@@ -120,8 +121,8 @@ class OrderLeaseContext:
         return self._heartbeat.failure if self._heartbeat is not None else None
 
     def start_heartbeat(self, worker_task) -> None:
-        if self._finalized:
-            raise RuntimeError("lease context is already finalized")
+        if self._finalized or self._finalization_started:
+            raise RuntimeError("lease context is already finalized or finalizing")
         if self._heartbeat is not None:
             raise RuntimeError("lease heartbeat has already been started")
         self._heartbeat = OrderLeaseHeartbeat(
@@ -134,7 +135,7 @@ class OrderLeaseContext:
         self._heartbeat_active = True
 
     async def renew(self) -> bool:
-        if self._finalized:
+        if self._finalized or self._finalization_started:
             return False
         async with self._pool.acquire() as connection:
             return await renew_order_lease(
@@ -146,8 +147,8 @@ class OrderLeaseContext:
             )
 
     async def save_active(self, order) -> None:
-        if self._finalized:
-            raise RuntimeError("cannot save through a finalized lease context")
+        if self._finalized or self._finalization_started:
+            raise RuntimeError("cannot save through a finalized or finalizing lease context")
         if getattr(order, "order_id", None) != self.order_id:
             raise ValueError("order does not match this lease context")
         if self._heartbeat is None or not self._heartbeat_active:
@@ -164,8 +165,8 @@ class OrderLeaseContext:
 
     async def finalize(self, order) -> None:
         """Stop renewals, then CAS the terminal snapshot under this fence."""
-        if self._finalized:
-            raise RuntimeError("lease context is already finalized")
+        if self._finalized or self._finalization_started:
+            raise RuntimeError("lease context is already finalized or finalizing")
         if not is_dataclass(order) or isinstance(order, type):
             raise TypeError("order must be a dataclass instance")
         if getattr(order, "order_id", None) != self.order_id:
@@ -175,6 +176,10 @@ class OrderLeaseContext:
             raise ValueError("order must have a supported terminal status")
         if self._heartbeat is None:
             raise RuntimeError("heartbeat must be started before finalization")
+        # Consume the one terminal-attempt right before the first await. This
+        # serializes concurrent finalize() calls and prevents retries after an
+        # ambiguous database exception or a rejected compare-and-set.
+        self._finalization_started = True
         if self._heartbeat is not None:
             await self._heartbeat.stop()
             self._heartbeat_active = False
