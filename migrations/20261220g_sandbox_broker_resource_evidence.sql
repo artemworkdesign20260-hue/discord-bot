@@ -239,12 +239,11 @@ BEGIN
         RAISE EXCEPTION 'supervisor role required' USING ERRCODE = '42501';
     END IF;
 
-    -- Lock in the same job-then-resource order as termination intent. This
-    -- fences observations against lease expiry, retry release, and reclaim.
+    -- Lock the job first, then the resource, matching termination intent.
+    -- Separate statements make the lock order explicit rather than depending
+    -- on the planner's join order.
     PERFORM 1
     FROM public.sandbox_broker_jobs AS j
-    JOIN public.sandbox_broker_resources AS r
-      ON r.job_id = j.job_id
     WHERE j.job_id = p_job_id
       AND j.state = 'CLEANUP_PENDING'
       AND j.cleanup_lease_owner = p_supervisor_id
@@ -252,6 +251,16 @@ BEGIN
       AND j.cleanup_revision = p_expected_cleanup_revision
       AND j.cleanup_lease_expires_at > clock_timestamp()
       AND j.cleanup_lease_deadline_at > clock_timestamp()
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'live cleanup lease and exact resource identity required'
+            USING ERRCODE = '22023';
+    END IF;
+
+    PERFORM 1
+    FROM public.sandbox_broker_resources AS r
+    WHERE r.job_id = p_job_id
       AND r.resource_key = p_resource_key
       AND r.provider = p_provider
       AND r.account_scope = p_account_scope
@@ -260,9 +269,19 @@ BEGIN
           NOT (p_authoritative AND p_status IN ('TERMINATED', 'ABSENT'))
           OR r.lifecycle_state = 'TERMINATION_REQUESTED'
       )
-    FOR UPDATE OF j, r;
+    FOR UPDATE;
 
-    IF NOT FOUND THEN
+    IF NOT FOUND OR NOT EXISTS (
+        SELECT 1
+        FROM public.sandbox_broker_jobs AS j
+        WHERE j.job_id = p_job_id
+          AND j.state = 'CLEANUP_PENDING'
+          AND j.cleanup_lease_owner = p_supervisor_id
+          AND j.cleanup_lease_token_hash = p_lease_token_hash
+          AND j.cleanup_revision = p_expected_cleanup_revision
+          AND j.cleanup_lease_expires_at > clock_timestamp()
+          AND j.cleanup_lease_deadline_at > clock_timestamp()
+    ) THEN
         RAISE EXCEPTION 'live cleanup lease and exact resource identity required'
             USING ERRCODE = '22023';
     END IF;
