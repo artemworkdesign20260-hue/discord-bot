@@ -7618,15 +7618,18 @@ async def main():
     health_runner = await start_health_server()
     attempt = 0
     shutdown_event = asyncio.Event()
+    bot_close_task = None
     try:
         # Render sends SIGTERM during deploys. Interrupt retry waits so the
         # finally block can cancel background tasks and close resources.
         try:
             def request_shutdown():
+                nonlocal bot_close_task
                 global shutdown_requested
                 shutdown_requested = True
                 shutdown_event.set()
-                asyncio.create_task(bot.close())
+                if bot_close_task is None or bot_close_task.done():
+                    bot_close_task = asyncio.create_task(bot.close())
 
             asyncio.get_running_loop().add_signal_handler(
                 signal.SIGTERM,
@@ -7745,6 +7748,8 @@ async def main():
         shutdown_requested = True
         discord_ready = False
         await cancel_order_tasks()
+        if bot_close_task is not None:
+            await asyncio.gather(bot_close_task, return_exceptions=True)
         if not bot.is_closed():
             await bot.close()
         await health_runner.cleanup()
