@@ -141,6 +141,43 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(heartbeat.lost)
         await heartbeat.stop()
 
+
+    async def test_stop_cancels_in_flight_renewal_and_awaits_it(self):
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def renew():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(renew, worker, interval_seconds=0.001)
+        heartbeat.start()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await heartbeat.stop()
+        self.assertTrue(cancelled.is_set())
+        self.assertFalse(heartbeat.lost)
+        self.assertFalse(worker.done())
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_completed_worker_cannot_be_started(self):
+        async def renew():
+            return True
+
+        async def finished():
+            return None
+
+        worker = asyncio.create_task(finished())
+        await worker
+        heartbeat = OrderLeaseHeartbeat.__new__(OrderLeaseHeartbeat)
+        with self.assertRaises((TypeError, ValueError)):
+            OrderLeaseHeartbeat(renew, worker, interval_seconds=1)
+
     async def test_invalid_interval_is_rejected(self):
         async def renew():
             return True
