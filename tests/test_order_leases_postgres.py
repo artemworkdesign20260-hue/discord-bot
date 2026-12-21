@@ -98,6 +98,91 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await second.close()
 
+    async def test_migration_is_idempotent_and_preserves_existing_generation(self):
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_generation = 7 WHERE order_id = $1",
+            self.order_id,
+        )
+        await self.connection.execute(MIGRATION)
+
+        columns = await self.connection.fetch(
+            """
+            SELECT column_name, data_type, is_nullable, column_default
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'grox_orders'
+              AND column_name IN (
+                  'lease_owner', 'lease_generation', 'lease_expires_at'
+              )
+            """
+        )
+        metadata = {row["column_name"]: row for row in columns}
+        self.assertEqual(set(metadata), {
+            "lease_owner", "lease_generation", "lease_expires_at"
+        })
+        self.assertEqual(metadata["lease_owner"]["data_type"], "uuid")
+        self.assertEqual(metadata["lease_owner"]["is_nullable"], "YES")
+        self.assertEqual(metadata["lease_generation"]["data_type"], "bigint")
+        self.assertEqual(metadata["lease_generation"]["is_nullable"], "NO")
+        self.assertIn("0", metadata["lease_generation"]["column_default"])
+        self.assertEqual(
+            metadata["lease_expires_at"]["data_type"],
+            "timestamp with time zone",
+        )
+        self.assertEqual(metadata["lease_expires_at"]["is_nullable"], "YES")
+
+        row = await self.connection.fetchrow(
+            "SELECT lease_generation FROM public.grox_orders WHERE order_id = $1",
+            self.order_id,
+        )
+        self.assertEqual(row["lease_generation"], 7)
+
+    async def test_disconnected_worker_requires_expiry_before_successor_claim(self):
+        worker_connection = await asyncpg.connect(DATABASE_URL)
+        try:
+            first_generation = await claim_order_lease(
+                worker_connection,
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+            )
+        finally:
+            # Simulate an abrupt worker/process disconnect. PostgreSQL keeps
+            # the durable lease; closing the connection must not release it.
+            await worker_connection.close()
+
+        self.assertEqual(first_generation, 1)
+        blocked = await claim_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            owner_id=self.owner_b,
+        )
+        self.assertIsNone(blocked)
+
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET lease_expires_at = NOW() - INTERVAL '1 second'
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        successor_generation = await claim_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            owner_id=self.owner_b,
+        )
+        self.assertEqual(successor_generation, 2)
+        row = await self.connection.fetchrow(
+            """
+            SELECT lease_owner, lease_generation
+            FROM public.grox_orders
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        self.assertEqual(row["lease_owner"], self.owner_b)
+        self.assertEqual(row["lease_generation"], 2)
+
     async def test_live_lease_blocks_second_owner(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
