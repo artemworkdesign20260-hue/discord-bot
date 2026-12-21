@@ -4539,6 +4539,82 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(allowed, role)
 
 
+    async def test_api_worker_and_provisioner_cannot_execute_supervisor_resource_evidence(self):
+        logins = (
+            ("sandbox_test_evidence_denied_api", "sandbox_broker_api"),
+            ("sandbox_test_evidence_denied_worker", "sandbox_broker_worker"),
+            ("sandbox_test_evidence_denied_provisioner", "sandbox_broker_provisioner"),
+        )
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_evidence_denied_api') THEN
+                        CREATE ROLE sandbox_test_evidence_denied_api LOGIN;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_evidence_denied_worker') THEN
+                        CREATE ROLE sandbox_test_evidence_denied_worker LOGIN;
+                    END IF;
+                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sandbox_test_evidence_denied_provisioner') THEN
+                        CREATE ROLE sandbox_test_evidence_denied_provisioner LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_api TO sandbox_test_evidence_denied_api;
+                GRANT sandbox_broker_worker TO sandbox_test_evidence_denied_worker;
+                GRANT sandbox_broker_provisioner TO sandbox_test_evidence_denied_provisioner;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            protected_functions = (
+                ("public.sandbox_broker_record_provider_observation(text,text,text,text,text,text,timestamptz,boolean,text,text,text,text,text,text,bigint)", "observation"),
+                ("public.sandbox_broker_get_cleanup_resource(text,text,text,bigint)", "resource_read"),
+                ("public.sandbox_broker_request_resource_termination(text,text,bigint,text,text,bigint)", "termination"),
+            )
+            try:
+                for login, _service_role in logins:
+                    await connection.execute(f"SET SESSION AUTHORIZATION {login}")
+                    try:
+                        for signature, operation in protected_functions:
+                            allowed = await connection.fetchval(
+                                "SELECT has_function_privilege(session_user, $1, 'EXECUTE')",
+                                signature,
+                            )
+                            self.assertFalse(allowed, f"{login} unexpectedly has EXECUTE on {signature}")
+
+                            with self.assertRaises(Exception) as denied:
+                                if operation == "observation":
+                                    await connection.fetchval("""
+                                        SELECT public.sandbox_broker_record_provider_observation(
+                                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                                            $11, $12, $13, $14, $15
+                                        )
+                                    """, "denied-resource", "denied-job", "provider-test",
+                                         "account-test", "resource-test", "TERMINATED",
+                                         NOW, True, "request-ref", "a" * 64,
+                                         "adapter-v1", "policy-v1", "denied-supervisor",
+                                         "b" * 64, 1)
+                                elif operation == "resource_read":
+                                    await connection.fetchval("""
+                                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                                    """, "denied-job", "denied-supervisor", "b" * 64, 1)
+                                else:
+                                    await connection.fetchval("""
+                                        SELECT public.sandbox_broker_request_resource_termination(
+                                            $1, $2, $3, $4, $5, $6
+                                        )
+                                    """, "denied-job", "denied-resource", 0,
+                                         "denied-supervisor", "b" * 64, 1)
+                            self.assertEqual(
+                                getattr(denied.exception, "sqlstate", None),
+                                "42501",
+                                f"{login} did not receive privilege denial for {signature}",
+                            )
+                    finally:
+                        await connection.execute("RESET SESSION AUTHORIZATION")
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+            self.assertEqual(await connection.fetchval("SELECT session_user"), original_session_user)
+
 
 if __name__ == "__main__":
     unittest.main()
