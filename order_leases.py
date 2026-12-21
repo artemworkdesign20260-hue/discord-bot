@@ -46,8 +46,8 @@ async def claim_order_lease(
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
           AND lease_generation >= 0
           AND (
-              lease_owner IS NULL
-              OR lease_expires_at <= NOW()
+              (lease_owner IS NULL AND lease_expires_at IS NULL)
+              OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
           )
         RETURNING lease_generation
         """,
