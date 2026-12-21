@@ -1308,3 +1308,59 @@ documentation-only commit. The commit remains the open Draft PR head.
 
 No runtime patch was made. No production database, Render service, Discord
 account, secret, or deployment was accessed or changed.
+
+
+
+## Recovery and shutdown test-boundary review — 2026-12-21 (head 032d1ff)
+
+A second review compared the recovery and shutdown implementations with
+their focused regression tests.
+
+### Existing evidence
+
+- `tests/test_render_startup_recovery_status.py` checks recovery query
+  predicates, monotonic pagination, guarded status transitions, Render
+  identity comparisons, and that completion notification is attempted before
+  the final `DEPLOYMENT_RECOVERED` → `COMPLETED` compare-and-set.
+- `tests/test_order_task_shutdown.py` exercises task cancellation/awaiting,
+  cancellation-resistant workers, the shutdown admission barrier, and cleanup
+  ordering before the database pool closes.
+- `docs/order-lease-rollout-runbook.md` correctly marks rollout NO-GO:
+  the maintenance gate is branch-only, there is no verified multi-instance
+  drain, and the lease context is not integrated into `main.py`.
+
+### Coverage gaps that remain
+
+- Recovery tests mostly inspect extracted source/SQL structure; they do not
+  run two real PostgreSQL-backed actors racing a normal worker against the
+  recovered-order verifier.
+- The verifier's advisory lock is session-scoped and cooperative. A future
+  integration test must prove unlock/connection return behavior on send
+  exception, task cancellation, status change, and connection failure.
+- The Discord-history check followed by send is a read-then-act window. A
+  second verifier is serialized, but a normal worker or an external sender
+  does not participate in that lock. Test reconciliation of a late/ambiguous
+  send before any automatic retry policy is widened.
+- Shutdown tests prove tracked tasks are awaited, including a task that
+  suppresses cancellation temporarily. They do not prove a future lease
+  heartbeat is registered, stopped, and awaited on every worker exit path;
+  the runbook correctly lists this as a prerequisite.
+
+### Required next tests (before runtime integration)
+
+1. Use PostgreSQL plus fake Discord provider to race a verifier and a normal
+   worker on the same recovered order. Assert only the documented owner may
+   mutate the row, and neither actor can downgrade a terminal state.
+2. Hold the advisory-lock connection through each exit path and verify it is
+   returned/unlocked; simulate a lost DB connection and confirm no duplicate
+   provider action is blindly attempted.
+3. Simulate Discord accepting the completion notice while the client times
+   out, then verify history reconciliation before retry.
+4. Add lifecycle tests that bind heartbeat supervision to the actual tracked
+   worker task and assert heartbeat shutdown completes before pool closure.
+5. Keep a separate two-worker lease-takeover test proving the stale worker
+   cannot begin a new provider operation or persist after generation changes.
+
+No runtime behavior was changed in this review. These are explicit adoption
+gates, not permission to apply the migration, deploy, or enable maintenance
+mode in production.
