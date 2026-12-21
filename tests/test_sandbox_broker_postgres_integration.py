@@ -139,8 +139,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             job_id="resource-evidence-job",
             worker_id="resource-evidence-worker",
             lease_token=claim["lease_token"],
-            next_state="STARTING",
+            next_state="VALIDATING",
             expected_revision=0,
+        )
+        await self.store.transition_with_lease(
+            tenant_id="resource-evidence-tenant",
+            job_id="resource-evidence-job",
+            worker_id="resource-evidence-worker",
+            lease_token=claim["lease_token"],
+            next_state="STARTING",
+            expected_revision=1,
         )
 
         async with self.pool.acquire() as connection:
@@ -234,7 +242,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 worker_id="resource-evidence-worker",
                 lease_token=claim["lease_token"],
                 next_state="CLEANUP_PENDING",
-                expected_revision=1,
+                expected_revision=2,
                 outcome_candidate="FAIL",
             )
 
