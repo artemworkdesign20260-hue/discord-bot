@@ -276,5 +276,42 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(worker, return_exceptions=True)
 
 
+    async def test_cancellation_resistant_renewal_cannot_delay_worker_cancellation(self):
+        started = asyncio.Event()
+        cancellation_received = asyncio.Event()
+        allow_renewal_exit = asyncio.Event()
+        renewal_finished = asyncio.Event()
+
+        async def renew():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancellation_received.set()
+                await allow_renewal_exit.wait()
+                renewal_finished.set()
+                raise
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(
+            renew, worker, interval_seconds=0.001, renew_timeout_seconds=0.01
+        )
+        heartbeat.start()
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        # A renewal coroutine that suppresses cancellation must not hold the
+        # supervisor hostage beyond the configured timeout.
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(worker, timeout=0.2)
+        self.assertTrue(heartbeat.lost)
+        self.assertIsInstance(heartbeat.failure, TimeoutError)
+        await asyncio.wait_for(cancellation_received.wait(), timeout=1)
+
+        allow_renewal_exit.set()
+        await asyncio.wait_for(renewal_finished.wait(), timeout=1)
+        await heartbeat.stop()
+
+
+
 if __name__ == "__main__":
     unittest.main()
