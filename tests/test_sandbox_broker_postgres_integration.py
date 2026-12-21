@@ -440,7 +440,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             $8, $9, $10, $11, $12, $13, $14, $15
                         )
                     """, "resource-key-1", "resource-evidence-job", "provider-test",
-                         "account-test-1", "runtime-123", "RUNNING", NOW, False,
+                         "account-test-1", "runtime-123", "RUNNING",
+                         datetime.now(timezone.utc) + timedelta(hours=1), False,
                          "request-future-timestamp", "3" * 64, "adapter-1", "policy-1",
                          "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertEqual(
