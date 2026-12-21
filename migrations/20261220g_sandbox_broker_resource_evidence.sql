@@ -272,3 +272,61 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_record_provider_observation(
     TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, BOOLEAN,
     TEXT, TEXT, TEXT, TEXT
 ) TO sandbox_broker_supervisor;
+
+-- Read-only identity lookup for the supervisor. No provider credentials or
+-- arbitrary resource lookup are exposed; the job must still be cleanup-pending.
+CREATE OR REPLACE FUNCTION public.sandbox_broker_get_cleanup_resource(
+    p_job_id TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $get_cleanup_resource$
+DECLARE
+    resource_record JSONB;
+BEGIN
+    IF NOT pg_catalog.pg_has_role(
+        session_user, 'sandbox_broker_supervisor', 'member'
+    ) THEN
+        RAISE EXCEPTION 'supervisor role required' USING ERRCODE = '42501';
+    END IF;
+
+    SELECT pg_catalog.jsonb_build_object(
+        'resource_key', r.resource_key,
+        'job_id', r.job_id,
+        'provider', r.provider,
+        'account_scope', r.account_scope,
+        'resource_id', r.resource_id,
+        'idempotency_key', r.idempotency_key,
+        'lifecycle_state', r.lifecycle_state,
+        'revision', r.revision,
+        'created_at', r.created_at,
+        'updated_at', r.updated_at,
+        'last_verified_at', r.last_verified_at
+    )
+    INTO resource_record
+    FROM public.sandbox_broker_jobs AS j
+    JOIN public.sandbox_broker_resources AS r
+      ON r.job_id = j.job_id
+    WHERE j.job_id = p_job_id
+      AND j.state = 'CLEANUP_PENDING';
+
+    IF resource_record IS NULL THEN
+        RAISE EXCEPTION 'cleanup resource not found for pending job'
+            USING ERRCODE = '22023';
+    END IF;
+
+    RETURN resource_record;
+END;
+$get_cleanup_resource$;
+
+GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
+    OWNER TO sandbox_broker_cleanup_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+REVOKE ALL ON FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
+    FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+         sandbox_broker_provisioner;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
+    TO sandbox_broker_supervisor;
