@@ -419,11 +419,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
 
                 # Expiry is checked with clock_timestamp(), not transaction time.
+                # Change fixture state as the privileged test role, then restore
+                # the restricted supervisor identity for the procedure call.
+                await connection.execute("RESET SESSION AUTHORIZATION")
                 await connection.execute(
                     "UPDATE public.sandbox_broker_jobs "
                     "SET cleanup_lease_expires_at = clock_timestamp() - interval '1 second' "
                     "WHERE job_id = $1",
                     "resource-evidence-job",
+                )
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
                 )
                 with self.assertRaises(Exception) as expired_observation_lease:
                     await connection.fetchval("""
