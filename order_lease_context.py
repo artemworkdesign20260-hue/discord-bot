@@ -178,7 +178,6 @@ class OrderLeaseContext:
         if self._heartbeat is not None:
             await self._heartbeat.stop()
             self._heartbeat_active = False
-            self._heartbeat_active = False
             if self._heartbeat.lost:
                 raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
 
@@ -202,3 +201,4 @@ class OrderLeaseContext:
         """Await heartbeat cleanup without releasing or changing the lease."""
         if self._heartbeat is not None:
             await self._heartbeat.stop()
+            self._heartbeat_active = False
