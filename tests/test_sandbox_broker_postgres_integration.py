@@ -297,7 +297,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
             )
             try:
-                lease_hash = "b" * 64                claim = await connection.fetchval("""
+                lease_hash = "b" * 64
+                claim = await connection.fetchval("""
                     SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)
                 """, "resource-supervisor", lease_hash, 60)
                 claim = json.loads(claim) if isinstance(claim, str) else claim
@@ -596,7 +597,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_nonce_unique_constraint_blocks_replay(self):
         await self.store.accept_request(validated_request())
         replay = validated_request(
-            job_id="integration-job-2",            idempotency_key="integration-idem-2",
+            job_id="integration-job-2",
+            idempotency_key="integration-idem-2",
         )
         with self.assertRaises(BrokerReplayError):
             await self.store.accept_request(replay)
@@ -895,6 +897,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(exhausted[0]["record"]["job_id"], "integration-job-1")
         self.assertEqual(exhausted[0]["attempt_count"], 1)
         self.assertNotIn("lease_token", exhausted[0])
+
     async def test_unclaimed_queued_job_cancels_immediately_and_releases_quota(self):
         limited = PostgresBrokerStore(
             self.pool, clock=lambda: NOW, max_active_jobs_per_tenant=1
@@ -1194,7 +1197,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             row = await connection.fetchrow(
                 "SELECT lease_owner, cancel_requested, outcome_candidate FROM sandbox_broker_jobs WHERE job_id = $1",
                 "integration-job-1",
-            )        self.assertIsNone(row["lease_owner"])
+            )
+        self.assertIsNone(row["lease_owner"])
         self.assertTrue(row["cancel_requested"])
         self.assertEqual(row["outcome_candidate"], "CANCELLED")
 
@@ -1493,7 +1497,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     ORDER BY proname
                 """)
-                worker_can_admit = await connection.fetchval("""                    SELECT has_function_privilege(
+                worker_can_admit = await connection.fetchval("""
+                    SELECT has_function_privilege(
                         'sandbox_broker_worker',
                         'public.sandbox_broker_accept_own_job(jsonb)',
                         'EXECUTE'
@@ -1792,7 +1797,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     SELECT has_table_privilege(
                         session_user, 'public.sandbox_broker_jobs', 'SELECT'
                     )
-                """)                can_write_jobs = await connection.fetchval("""
+                """)
+                can_write_jobs = await connection.fetchval("""
                     SELECT
                         has_table_privilege(
                             session_user, 'public.sandbox_broker_jobs', 'INSERT'
@@ -2092,6 +2098,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(stored["lease_token_hash"])
             self.assertIsNone(stored["lease_expires_at"])
             self.assertIsNone(stored["lease_deadline_at"])
+
     async def test_worker_heartbeat_requires_live_matching_lease(self):
         await self.store.accept_request(validated_request(
             job_id="heartbeat-api-job", tenant_id="heartbeat-api-tenant",
@@ -2390,7 +2397,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 worker_id=f"definer-worker-{index}", lease_seconds=60,
             )
             await self.store.transition_with_lease(
-                tenant_id=tenant_id,                job_id=job_id,
+                tenant_id=tenant_id,
+                job_id=job_id,
                 worker_id=f"definer-worker-{index}",
                 lease_token=claim["lease_token"],
                 next_state="CLEANUP_PENDING",
@@ -2689,7 +2697,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async with self.pool.acquire() as connection:
             await connection.execute("""
                 DO $roles$
-                BEGIN                    IF NOT EXISTS (
+                BEGIN
+                    IF NOT EXISTS (
                         SELECT 1 FROM pg_roles
                         WHERE rolname = 'sandbox_test_supervisor_denied_api'
                     ) THEN
@@ -2988,7 +2997,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(review_state["cleanup_attempt_count"], 4)
             self.assertEqual(review_state["cleanup_attempt_limit"], 4)
             active_count = await connection.fetchval(
-                "SELECT count(*) FROM public.sandbox_broker_jobs "                "WHERE tenant_id = $1 AND state IN "
+                "SELECT count(*) FROM public.sandbox_broker_jobs "
+                "WHERE tenant_id = $1 AND state IN "
                 "('QUEUED', 'VALIDATING', 'STARTING', 'RUNNING', "
                 "'COLLECTING', 'CLEANUP_PENDING')",
                 "integration-tenant",
