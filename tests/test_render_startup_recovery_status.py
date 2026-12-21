@@ -153,9 +153,6 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_recovery_update_compares_all_persisted_render_identity_fields(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         source = source_path.read_text(encoding="utf-8")
@@ -200,3 +197,7 @@ if __name__ == "__main__":
                 "identity['branch']",
             ],
         )
+
+
+if __name__ == "__main__":
+    unittest.main()
