@@ -26,11 +26,13 @@ revision, and checks the lease again after acquiring the resource lock.
 2. Independently query provider state in the exact account scope.
 3. Accept cleanup only for an exact match of job, provider, account scope, and
    resource ID.
-4. Accept only a fresh authoritative `TERMINATED` or `ABSENT` observation.
-   The adapter must set the observation's explicit `authoritative` field to
-   the boolean `true`; a missing, malformed, or false authority assertion is
-   rejected. The current pure contract limits observation age to 30 seconds by
-   default and rejects timestamps more than five seconds in the future.
+4. The pure helper may classify a fresh `TERMINATED` or `ABSENT` observation
+   as confirmed only when its `authoritative` field is true. This is an
+   adapter-supplied assertion for control-flow purposes only; it is not
+   independently authenticated evidence and must never authorize quota
+   release or terminal finalization. The current pure contract limits
+   observation age to 30 seconds by default and rejects timestamps more than
+   five seconds in the future.
 5. Keep cleanup unconfirmed for `STOPPING`, `RUNNING`, `UNKNOWN`, `ERROR`,
    malformed data, identity mismatch, stale/future observations, provider
    exceptions, or timeouts. Retry/reconcile later; do not release quota.
@@ -44,18 +46,25 @@ persist attempt state and use a trusted random source. The companion
 that timestamp is a scheduling hint, not proof that cleanup has completed.
 
 A successful terminate API response is not proof of termination. A
-TERMINATED or ABSENT result is valid only when the adapter's provider read is
-authoritative and scoped to the expected account, and the observation carries
-`authoritative=true`. Cached or eventually consistent state must not be
-represented as authoritative.
+TERMINATED or ABSENT result must come from a fresh provider read scoped to the
+expected account. However, the current Python dataclass and helper cannot
+prove that the adapter actually contacted the provider: any in-process caller
+can construct `ProviderObservation(authoritative=True)`. Therefore
+`request_and_verify_cleanup()` is a pure policy helper, not a security
+boundary. Its `confirmed` result must not be treated as proof for quota release
+or finalization. Cached or eventually consistent state must not be represented
+as authoritative.
 
 ## Trust boundary and integration gate
 
-The adapter is trusted infrastructure code. Its credentials must be restricted
-to the dedicated sandbox account and minimum required operations. The
-supervisor, not an untrusted worker, must call the adapter and record its
-verified observation. Workers must not be able to turn a boolean assertion
-into cleanup proof.
+The adapter is intended to run inside a separately authenticated verifier
+service, with credentials restricted to the dedicated sandbox account and
+minimum required operations. Merely running adapter code inside the
+Supervisor process does not establish an independent trust boundary. The
+current Supervisor-writable observation path accepts caller-supplied authority
+metadata, so it is not safe evidence for finalization. A dedicated verifier
+login and verifier-only database write function are required; see
+`docs/provider-observation-verifier-boundary.md`.
 
 The pure `sandbox_provider_cleanup.py` module defines and tests this contract.
 Each provider operation (`terminate` and `get_status`) has its own bounded timeout
