@@ -106,6 +106,10 @@ GRANT SELECT ON public.sandbox_broker_resources TO sandbox_broker_cleanup_owner;
 -- The cleanup owner locks the exact resource row while validating job state.
 GRANT UPDATE (resource_key) ON public.sandbox_broker_resources
     TO sandbox_broker_cleanup_owner;
+-- The cleanup owner may change only lifecycle metadata through the
+-- supervisor-only compare-and-swap procedure below.
+GRANT UPDATE (lifecycle_state, revision, updated_at)
+    ON public.sandbox_broker_resources TO sandbox_broker_cleanup_owner;
 GRANT SELECT, INSERT ON public.sandbox_broker_provider_observations
     TO sandbox_broker_cleanup_owner;
 GRANT USAGE, SELECT ON SEQUENCE
@@ -330,3 +334,61 @@ REVOKE ALL ON FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
          sandbox_broker_provisioner;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
     TO sandbox_broker_supervisor;
+
+-- Record intent before asking a provider to terminate a runtime. This is a
+-- compare-and-swap: stale supervisors cannot overwrite newer lifecycle state.
+-- A true result means only that intent was recorded, never that termination
+-- happened or that quota may be released.
+CREATE OR REPLACE FUNCTION public.sandbox_broker_request_resource_termination(
+    p_job_id TEXT,
+    p_resource_key TEXT,
+    p_expected_revision BIGINT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $request_resource_termination$
+BEGIN
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_resource_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$'
+       OR p_expected_revision IS NULL
+       OR p_expected_revision < 0 THEN
+        RAISE EXCEPTION 'resource termination request arguments are invalid'
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF NOT pg_catalog.pg_has_role(
+        session_user, 'sandbox_broker_supervisor', 'member'
+    ) THEN
+        RAISE EXCEPTION 'supervisor role required' USING ERRCODE = '42501';
+    END IF;
+
+    UPDATE public.sandbox_broker_resources AS r
+    SET lifecycle_state = 'TERMINATION_REQUESTED',
+        revision = r.revision + 1,
+        updated_at = clock_timestamp()
+    FROM public.sandbox_broker_jobs AS j
+    WHERE r.job_id = p_job_id
+      AND r.resource_key = p_resource_key
+      AND r.revision = p_expected_revision
+      AND r.lifecycle_state IN ('ACTIVE', 'UNKNOWN')
+      AND j.job_id = r.job_id
+      AND j.state = 'CLEANUP_PENDING';
+
+    RETURN FOUND;
+END;
+$request_resource_termination$;
+
+GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+ALTER FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) OWNER TO sandbox_broker_cleanup_owner;
+REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
+     sandbox_broker_provisioner;
+GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
+    TEXT, TEXT, BIGINT
+) TO sandbox_broker_supervisor;
