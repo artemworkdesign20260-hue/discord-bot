@@ -1,0 +1,84 @@
+"""Unit tests for the production legacy order snapshot persistence adapter."""
+from __future__ import annotations
+
+import asyncio
+import unittest
+
+from order_snapshot_persistence import (
+    LegacySnapshotWriteResult,
+    LEGACY_ORDER_SNAPSHOT_UPSERT_SQL,
+    persist_legacy_order_snapshot,
+)
+
+
+class FakeConnection:
+    def __init__(self, command_tag=None, error=None):
+        self.command_tag = command_tag
+        self.error = error
+        self.calls = []
+
+    async def execute(self, query, *args):
+        self.calls.append((query, args))
+        if self.error is not None:
+            raise self.error
+        return self.command_tag
+
+
+class LegacyOrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_insert_and_update_command_tag_is_reported_as_success(self):
+        for command_tag in ("INSERT 0 1",):
+            with self.subTest(command_tag=command_tag):
+                connection = FakeConnection(command_tag=command_tag)
+                result = await persist_legacy_order_snapshot(
+                    connection,
+                    order_id=12,
+                    discord_message_id=34,
+                    client_id=56,
+                    status="IN_PROGRESS",
+                    payload='{"version":2}',
+                )
+                self.assertIs(result, LegacySnapshotWriteResult.INSERTED_OR_UPDATED)
+                self.assertEqual(len(connection.calls), 1)
+                query, args = connection.calls[0]
+                self.assertEqual(query, LEGACY_ORDER_SNAPSHOT_UPSERT_SQL)
+                self.assertEqual(args, (12, 34, 56, "IN_PROGRESS", '{"version":2}'))
+
+    async def test_terminal_guard_rejection_is_not_reported_as_success(self):
+        connection = FakeConnection(command_tag="INSERT 0 0")
+        result = await persist_legacy_order_snapshot(
+            connection,
+            order_id=12,
+            discord_message_id=34,
+            client_id=56,
+            status="IN_PROGRESS",
+            payload="{}",
+        )
+        self.assertIs(result, LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED)
+
+    async def test_unexpected_command_tag_fails_closed(self):
+        connection = FakeConnection(command_tag="UPDATE 1")
+        with self.assertRaisesRegex(RuntimeError, "Unexpected PostgreSQL command tag"):
+            await persist_legacy_order_snapshot(
+                connection,
+                order_id=12,
+                discord_message_id=34,
+                client_id=56,
+                status="IN_PROGRESS",
+                payload="{}",
+            )
+
+    async def test_cancellation_propagates_without_retry_or_translation(self):
+        connection = FakeConnection(error=asyncio.CancelledError())
+        with self.assertRaises(asyncio.CancelledError):
+            await persist_legacy_order_snapshot(
+                connection,
+                order_id=12,
+                discord_message_id=34,
+                client_id=56,
+                status="IN_PROGRESS",
+                payload="{}",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
