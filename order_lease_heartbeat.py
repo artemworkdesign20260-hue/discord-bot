@@ -142,12 +142,13 @@ class OrderLeaseHeartbeat:
             raise
         finally:
             if renew_task is not None and not renew_task.done():
+                # Shutdown must not wait indefinitely for a driver/coroutine
+                # that suppresses cancellation. Detach the in-flight renewal;
+                # PostgreSQL fencing decides whether its late result or the
+                # terminal CAS wins. The context remains single-use and cannot
+                # perform active writes after stop has begun.
                 renew_task.cancel()
-                # Explicit shutdown must finish renewal cleanup before a
-                # caller can finalize the order. The timeout path above is
-                # different: it detaches the renewal after marking ownership
-                # lost, so a stuck child cannot delay worker cancellation.
-                await asyncio.gather(renew_task, return_exceptions=True)
+                self._detach_renewal(renew_task)
             if self._lost.is_set() and not self._worker_task.done():
                 self._worker_task.cancel()
 
