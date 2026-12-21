@@ -237,6 +237,38 @@ resource lifecycle and the guest execution/test harness must be implemented
 and independently verified before Grox can claim generated-bot runtime tests
 have passed.
 
+## Provider-neutral database foundation now implemented on a feature branch
+
+The feature branch adds migration
+`20261220h_sandbox_broker_provisioning_intent.sql` with a durable
+`sandbox_broker_provisioning_intents` registry. It binds one intent to the
+broker job, tenant, admitted request fingerprint, provider, account scope,
+provider idempotency key, admitted resource profile, and policy version.
+
+The provisioner-only database procedures currently provide:
+
+- `sandbox_broker_record_provisioning_intent`: records the immutable intent
+  while the broker job is `STARTING`; exact replay is idempotent and changed
+  identity is rejected;
+- `sandbox_broker_get_provisioning_intent`: reads the durable record through
+  the provisioner boundary without granting direct table access;
+- `sandbox_broker_mark_create_requested`: compare-and-swap transition from
+  `INTENT_RECORDED` to `CREATE_REQUESTED`, fenced by the expected revision;
+- the resource-registration procedure now requires the matching
+  `CREATE_REQUESTED` intent and atomically advances it to
+  `RESOURCE_IDENTIFIED` with resource registration.
+
+The migration is provider-neutral and does not call any provider API. A
+`CREATE_REQUESTED` record means the external create attempt may have begun;
+after a crash, the future adapter must reconcile by the same provider/account
+idempotency key before deciding whether another create call is safe. Database
+idempotency alone does not provide exactly-once external side effects.
+
+This work remains on an unmerged feature branch and has not been applied to
+live Neon or connected to Render. A provisioner lease/heartbeat, provider
+adapter, crash-reconciliation loop, runtime isolation, and generated-bot
+execution tests remain unimplemented gates.
+
 ## Required provider-specific acceptance tests
 
 Before enabling a provider, test at least:
