@@ -243,9 +243,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(Exception) as worker_termination_denied:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_request_resource_termination(
-                            $1, $2, $3
+                            $1, $2, $3, $4, $5, $6
                         )
-                    """, "resource-evidence-job", "resource-key-1", 0)
+                    """, "resource-evidence-job", "resource-key-1", 0,
+                         "resource-supervisor", "a" * 64, 1)
                 self.assertEqual(
                     getattr(worker_termination_denied.exception, "sqlstate", None),
                     "42501",
