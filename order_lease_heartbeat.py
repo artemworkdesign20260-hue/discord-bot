@@ -77,6 +77,16 @@ class OrderLeaseHeartbeat:
         self._heartbeat_task = task
         self._started = True
 
+    @staticmethod
+    def _consume_task_result(task: asyncio.Task) -> None:
+        """Retrieve a detached renewal's result to avoid an unhandled-task warning."""
+        if task.cancelled():
+            return
+        try:
+            task.exception()
+        except asyncio.CancelledError:
+            pass
+
     async def _run(self) -> None:
         try:
             while True:
@@ -87,13 +97,28 @@ class OrderLeaseHeartbeat:
                 )
                 if done:
                     return
+                renew_task = asyncio.create_task(self._renew())
+                done, _ = await asyncio.wait(
+                    {renew_task},
+                    timeout=self._renew_timeout_seconds,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done:
+                    # wait_for() waits for cancellation cleanup to finish. A
+                    # cancellation-resistant renewal could therefore prevent
+                    # the supervisor from cancelling the worker. Mark lease
+                    # ownership lost first, then detach the bounded DB renewal.
+                    self._failure = TimeoutError("lease renewal timed out")
+                    self._lost.set()
+                    renew_task.cancel()
+                    renew_task.add_done_callback(self._consume_task_result)
+                    break
+
                 try:
-                    renewed = await asyncio.wait_for(
-                        self._renew(),
-                        timeout=self._renew_timeout_seconds,
-                    )
+                    renewed = renew_task.result()
                 except asyncio.CancelledError:
-                    raise
+                    self._lost.set()
+                    break
                 except Exception as error:
                     self._failure = error
                     self._lost.set()
