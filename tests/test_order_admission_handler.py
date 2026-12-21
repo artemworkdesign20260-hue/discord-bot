@@ -2,6 +2,7 @@ import ast
 import asyncio
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -46,6 +47,7 @@ def load_on_message_handler():
     )
     namespace = {
         "asyncio": asyncio,
+        "discord": SimpleNamespace(Message=object),
         "os": os,
         "bot": FakeBot(),
         "GROX_OWNER_ID": 123,
