@@ -621,11 +621,6 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 GRANT sandbox_broker_provisioner
                     TO sandbox_test_provision_retry_unknown;
             """)
-            await connection.execute("""
-                UPDATE public.sandbox_broker_provisioning_intents
-                SET attempt_limit = 1
-                WHERE job_id = $1
-            """, "provision-retry-unknown-job")
             await connection.execute(
                 "SET SESSION AUTHORIZATION sandbox_test_provision_retry_unknown"
             )
@@ -637,6 +632,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """, "provision-retry-unknown-intent", "provision-retry-unknown-job",
                      "provider-retry", "account-retry", "provider-retry-unknown-key",
                      "discord-small-v1", "policy-retry")
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_provisioning_intents
+                    SET attempt_limit = 1
+                    WHERE job_id = $1
+                """, "provision-retry-unknown-job")
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_provision_retry_unknown"
+                )
                 token_hash = hashlib.sha256(b"provision-retry-unknown-token").hexdigest()
                 claim = await connection.fetchval("""
                     SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
