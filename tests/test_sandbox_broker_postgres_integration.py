@@ -227,6 +227,31 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(stored["tenant_id"], jobs[0][1])
                 self.assertEqual(stored["resource_profile_version"], "discord-small-v1")
 
+                next_revision = await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
+                """, jobs[0][0], first, 0)
+                self.assertEqual(next_revision, 1)
+
+                stored_after_mark = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_provisioning_intent($1)
+                """, jobs[0][0])
+                stored_after_mark = (
+                    json.loads(stored_after_mark)
+                    if isinstance(stored_after_mark, str) else stored_after_mark
+                )
+                self.assertEqual(
+                    stored_after_mark["lifecycle_state"], "CREATE_REQUESTED"
+                )
+                self.assertEqual(stored_after_mark["revision"], 1)
+
+                with self.assertRaises(Exception) as stale_transition:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
+                    """, jobs[0][0], first, 0)
+                self.assertEqual(
+                    getattr(stale_transition.exception, "sqlstate", None), "22023"
+                )
+
                 with self.assertRaises(Exception) as changed_replay:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_record_provisioning_intent(
@@ -274,6 +299,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     getattr(queued_job.exception, "sqlstate", None), "22023"
                 )
+
+                with self.assertRaises(Exception) as provisioner_direct_read:
+                    await connection.fetchval(
+                        "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
+                    )
+                self.assertEqual(
+                    getattr(provisioner_direct_read.exception, "sqlstate", None),
+                    "42501",
+                )
             finally:
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
@@ -287,6 +321,13 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     """, jobs[0][0])
                 self.assertEqual(
                     getattr(worker_read_denied.exception, "sqlstate", None), "42501"
+                )
+                with self.assertRaises(Exception) as worker_direct_read:
+                    await connection.fetchval(
+                        "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
+                    )
+                self.assertEqual(
+                    getattr(worker_direct_read.exception, "sqlstate", None), "42501"
                 )
                 with self.assertRaises(Exception) as worker_write_denied:
                     await connection.fetchval("""
