@@ -19,6 +19,7 @@ except ImportError:  # PostgreSQL integration dependency is optional for unit-te
 
 from order_leases import (
     claim_order_lease,
+    finalize_order_lease,
     release_order_lease,
     renew_order_lease,
     save_active_order_snapshot,
@@ -192,6 +193,116 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.connection, order_id=self.order_id, owner_id=self.owner_b
         )
         self.assertIsNone(result)
+
+    async def test_terminal_finalize_updates_snapshot_and_clears_lease(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        self.assertEqual(generation, 1)
+        finalized = await finalize_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            status="COMPLETED",
+            payload='{"status":"COMPLETED","result":"verified"}',
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertTrue(finalized)
+        row = await self.connection.fetchrow(
+            """
+            SELECT status, payload, lease_owner, lease_expires_at, lease_generation
+            FROM public.grox_orders WHERE order_id=$1
+            """,
+            self.order_id,
+        )
+        self.assertEqual(row["status"], "COMPLETED")
+        self.assertEqual(json.loads(row["payload"]), {
+            "status": "COMPLETED",
+            "result": "verified",
+        })
+        self.assertIsNone(row["lease_owner"])
+        self.assertIsNone(row["lease_expires_at"])
+        self.assertEqual(row["lease_generation"], 1)
+        self.assertFalse(
+            await finalize_order_lease(
+                self.connection,
+                order_id=self.order_id,
+                status="ERROR",
+                payload='{"status":"ERROR"}',
+                owner_id=self.owner_a,
+                generation=generation,
+            )
+        )
+        self.assertIsNone(
+            await claim_order_lease(
+                self.connection, order_id=self.order_id, owner_id=self.owner_b
+            )
+        )
+
+    async def test_expired_owner_cannot_finalize_after_successor_claim(self):
+        first_generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE order_id=$1",
+            self.order_id,
+        )
+        second_generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual((first_generation, second_generation), (1, 2))
+        self.assertFalse(
+            await finalize_order_lease(
+                self.connection,
+                order_id=self.order_id,
+                status="COMPLETED",
+                payload='{"status":"COMPLETED","owner":"stale"}',
+                owner_id=self.owner_a,
+                generation=first_generation,
+            )
+        )
+        row = await self.connection.fetchrow(
+            "SELECT status, lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(row["status"], "WAITING_TZ")
+        self.assertEqual(row["lease_owner"], self.owner_b)
+        self.assertEqual(row["lease_generation"], 2)
+
+    async def test_expired_finalize_and_takeover_cannot_both_succeed(self):
+        second = await asyncpg.connect(DATABASE_URL)
+        try:
+            first_generation = await claim_order_lease(
+                self.connection, order_id=self.order_id, owner_id=self.owner_a
+            )
+            await self.connection.execute(
+                "UPDATE public.grox_orders SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE order_id=$1",
+                self.order_id,
+            )
+            finalize_result, takeover_generation = await asyncio.gather(
+                finalize_order_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    status="COMPLETED",
+                    payload='{"status":"COMPLETED"}',
+                    owner_id=self.owner_a,
+                    generation=first_generation,
+                ),
+                claim_order_lease(
+                    second, order_id=self.order_id, owner_id=self.owner_b
+                ),
+            )
+            self.assertFalse(finalize_result)
+            self.assertEqual(takeover_generation, 2)
+            row = await second.fetchrow(
+                "SELECT status, lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
+                self.order_id,
+            )
+            self.assertEqual(row["status"], "WAITING_TZ")
+            self.assertEqual(row["lease_owner"], self.owner_b)
+            self.assertEqual(row["lease_generation"], 2)
+        finally:
+            await second.close()
 
     async def test_terminal_order_cannot_be_claimed(self):
         await self.connection.execute(
