@@ -29,6 +29,8 @@ ALTER TABLE public.sandbox_broker_provisioning_intents
     ADD COLUMN IF NOT EXISTS manual_review_required BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE public.sandbox_broker_provisioning_intents
+    DROP CONSTRAINT IF EXISTS sandbox_broker_provisioning_attempt_count_check;
+ALTER TABLE public.sandbox_broker_provisioning_intents
     ADD CONSTRAINT sandbox_broker_provisioning_attempt_count_check
         CHECK (attempt_count >= 0),
     ADD CONSTRAINT sandbox_broker_provisioning_attempt_limit_check
