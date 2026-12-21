@@ -114,6 +114,7 @@ def load_readiness_function(responses):
         "asyncio": fake_asyncio,
         "aiohttp": fake_aiohttp,
         "json": json,
+        "re": __import__("re"),
         "quote": quote,
         "RENDER_API_KEY": "test-render-key",
         "BOT2_DEPLOY_WAIT_SECONDS": 1,
@@ -125,9 +126,9 @@ def load_readiness_function(responses):
     return namespace, fake_aiohttp, notifications
 
 
-def deploy_response(status="live", http_status=200, commit_sha=None):
+def deploy_response(status="live", http_status=200, commit_sha="a" * 40, include_commit=True):
     deploy = {"status": status}
-    if commit_sha is not None:
+    if include_commit and commit_sha is not None:
         deploy["commit"] = {"id": commit_sha}
     return FakeResponse(
         status=http_status,
@@ -140,7 +141,7 @@ def health_response(payload, http_status=200):
 
 
 class GeneratedRenderReadinessTests(unittest.TestCase):
-    def run_readiness(self, responses, expected_bot_id=None, expected_commit_sha=None):
+    def run_readiness(self, responses, expected_bot_id=None, expected_commit_sha="a" * 40):
         namespace, aiohttp, notifications = load_readiness_function(responses)
         result = __import__("asyncio").run(
             namespace["wait_for_generated_service_ready"](
@@ -168,6 +169,19 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(len(calls), 2)
         self.assertIn("Gateway готовий", notifications[-1])
+
+    def test_rejects_malformed_expected_commit_sha_before_network_access(self):
+        namespace, aiohttp, _notifications = load_readiness_function([])
+        with self.assertRaisesRegex(ValueError, "valid published Git commit SHA"):
+            __import__("asyncio").run(
+                namespace["wait_for_generated_service_ready"](
+                    "https://generated.example.onrender.com",
+                    object(),
+                    service_id="srv_test_123",
+                    expected_commit_sha="not-a-sha",
+                )
+            )
+        self.assertEqual(aiohttp.session.calls, [])
 
     def test_requires_exact_render_commit_before_health_check(self):
         expected = "a" * 40
@@ -197,7 +211,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
 
     def test_missing_render_commit_sha_fails_closed_when_expected(self):
         result, calls, notifications = self.run_readiness([
-            deploy_response("live"),
+            deploy_response("live", include_commit=False),
         ], expected_commit_sha="a" * 40)
 
         self.assertFalse(result)
