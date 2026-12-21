@@ -6,6 +6,7 @@ active lease as a generic cleanup action.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import uuid
@@ -76,6 +77,7 @@ class OrderLeaseContext:
         self._heartbeat_active = False
         self._finalized = False
         self._finalization_started = False
+        self._write_lock = asyncio.Lock()
 
     @classmethod
     async def claim(
@@ -147,21 +149,24 @@ class OrderLeaseContext:
             )
 
     async def save_active(self, order) -> None:
-        if self._finalized or self._finalization_started:
-            raise RuntimeError("cannot save through a finalized or finalizing lease context")
         if getattr(order, "order_id", None) != self.order_id:
             raise ValueError("order does not match this lease context")
-        if self._heartbeat is None or not self._heartbeat_active:
-            raise RuntimeError("active-order writes require a running heartbeat")
-        if self.lost:
-            raise OrderLeaseOwnershipLost("lease heartbeat has lost ownership")
-        async with self._pool.acquire() as connection:
-            await persist_active_order_snapshot(
-                connection,
-                order,
-                owner_id=self.owner_id,
-                generation=self.generation,
-            )
+        async with self._write_lock:
+            # Recheck after acquiring the lock: finalize() may have started
+            # while this write was waiting behind another database operation.
+            if self._finalized or self._finalization_started:
+                raise RuntimeError("cannot save through a finalized or finalizing lease context")
+            if self._heartbeat is None or not self._heartbeat_active:
+                raise RuntimeError("active-order writes require a running heartbeat")
+            if self.lost:
+                raise OrderLeaseOwnershipLost("lease heartbeat has lost ownership")
+            async with self._pool.acquire() as connection:
+                await persist_active_order_snapshot(
+                    connection,
+                    order,
+                    owner_id=self.owner_id,
+                    generation=self.generation,
+                )
 
     async def finalize(self, order) -> None:
         """Stop renewals, then CAS the terminal snapshot under this fence."""
@@ -187,15 +192,16 @@ class OrderLeaseContext:
                 raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
 
         payload = json.dumps(asdict(order), ensure_ascii=False, allow_nan=False)
-        async with self._pool.acquire() as connection:
-            finalized = await finalize_order_lease(
-                connection,
-                order_id=self.order_id,
-                status=status,
-                payload=payload,
-                owner_id=self.owner_id,
-                generation=self.generation,
-            )
+        async with self._write_lock:
+            async with self._pool.acquire() as connection:
+                finalized = await finalize_order_lease(
+                    connection,
+                    order_id=self.order_id,
+                    status=status,
+                    payload=payload,
+                    owner_id=self.owner_id,
+                    generation=self.generation,
+                )
         if not finalized:
             raise OrderLeaseOwnershipLost(
                 f"order #{self.order_id} terminal transition was rejected by the lease fence"
