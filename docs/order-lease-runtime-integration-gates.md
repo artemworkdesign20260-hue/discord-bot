@@ -247,3 +247,14 @@ and before provider acceptance. The operation ledger needs durable submission
 intent plus provider-specific idempotency/uniqueness or a proven sender-drain
 barrier. Until those guarantees and fake-provider barrier tests exist, do not
 wire the lease context into `main.py` or retry an ambiguous create.
+
+
+### GitHub adapter cancellation regression test
+
+`tests/test_github_atomic_publish.py::test_cancellation_during_ref_write_propagates_without_readback`
+now verifies that cancellation at the final branch-ref request propagates and
+does not enter the ordinary-exception read-back path. This is a narrow adapter
+regression test: its fake request raises cancellation at the request boundary;
+it does **not** simulate a provider accepting the request and a delayed response.
+The accepted-but-unacknowledged late-sender barrier scenario remains a required
+higher-level test with a controllable fake provider and successor worker.
