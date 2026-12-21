@@ -503,5 +503,120 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await second.close()
 
 
+    async def test_paused_worker_cannot_write_after_successor_takeover(self):
+        worker_a_connection = await asyncpg.connect(DATABASE_URL)
+        worker_b_connection = await asyncpg.connect(DATABASE_URL)
+        worker_a_claimed = asyncio.Event()
+        resume_worker_a = asyncio.Event()
+
+        async def paused_worker_a():
+            generation = await claim_order_lease(
+                worker_a_connection,
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+            )
+            worker_a_claimed.set()
+            await resume_worker_a.wait()
+            stale_save = await save_active_order_snapshot(
+                worker_a_connection,
+                order_id=self.order_id,
+                discord_message_id=self.order_id + 1,
+                client_id=self.order_id + 2,
+                status="IN_PROGRESS",
+                payload='{"worker":"A","stale":true}',
+                owner_id=self.owner_a,
+                generation=generation,
+            )
+            stale_finalize = await finalize_order_lease(
+                worker_a_connection,
+                order_id=self.order_id,
+                status="COMPLETED",
+                payload='{"worker":"A","stale":true}',
+                owner_id=self.owner_a,
+                generation=generation,
+            )
+            return generation, stale_save, stale_finalize
+
+        worker_a_task = asyncio.create_task(paused_worker_a())
+        try:
+            await asyncio.wait_for(worker_a_claimed.wait(), timeout=5)
+            blocked_generation = await claim_order_lease(
+                worker_b_connection,
+                order_id=self.order_id,
+                owner_id=self.owner_b,
+            )
+            self.assertIsNone(blocked_generation)
+
+            # Simulate lease expiry while worker A is paused in application
+            # code. Worker B can take over, but A's still-open connection and
+            # stale process must not be able to write or finalize afterward.
+            await self.connection.execute(
+                """
+                UPDATE public.grox_orders
+                SET lease_expires_at = NOW() - INTERVAL '1 second'
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            worker_b_generation = await claim_order_lease(
+                worker_b_connection,
+                order_id=self.order_id,
+                owner_id=self.owner_b,
+            )
+            self.assertEqual(worker_b_generation, 2)
+
+            resume_worker_a.set()
+            worker_a_generation, stale_save, stale_finalize = await asyncio.wait_for(
+                worker_a_task, timeout=5
+            )
+            self.assertEqual(worker_a_generation, 1)
+            self.assertFalse(stale_save)
+            self.assertFalse(stale_finalize)
+
+            self.assertTrue(
+                await save_active_order_snapshot(
+                    worker_b_connection,
+                    order_id=self.order_id,
+                    discord_message_id=self.order_id + 1,
+                    client_id=self.order_id + 2,
+                    status="IN_PROGRESS",
+                    payload='{"worker":"B","current":true}',
+                    owner_id=self.owner_b,
+                    generation=worker_b_generation,
+                )
+            )
+            self.assertTrue(
+                await finalize_order_lease(
+                    worker_b_connection,
+                    order_id=self.order_id,
+                    status="COMPLETED",
+                    payload='{"worker":"B","result":"verified"}',
+                    owner_id=self.owner_b,
+                    generation=worker_b_generation,
+                )
+            )
+            row = await self.connection.fetchrow(
+                """
+                SELECT status, payload, lease_owner, lease_generation
+                FROM public.grox_orders
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            self.assertEqual(row["status"], "COMPLETED")
+            self.assertEqual(
+                json.loads(row["payload"]),
+                {"worker": "B", "result": "verified"},
+            )
+            self.assertIsNone(row["lease_owner"])
+            self.assertEqual(row["lease_generation"], 2)
+        finally:
+            resume_worker_a.set()
+            if not worker_a_task.done():
+                await asyncio.gather(worker_a_task, return_exceptions=True)
+            await worker_a_connection.close()
+            await worker_b_connection.close()
+
+
 if __name__ == "__main__":
     unittest.main()
