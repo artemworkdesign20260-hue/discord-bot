@@ -329,7 +329,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+            ["GET", "GET", "GET", "POST", "POST", "PATCH", "GET"],
         )
 
     async def test_recovers_new_branch_after_transport_timeout_on_ref_creation(self):
@@ -359,6 +359,52 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             [call[0] for call in session.calls],
             ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
+
+    async def test_deletes_only_stale_files_inside_project_root(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"truncated": False, "tree": [
+                {"path": "generated/order_4/old.py", "type": "blob"},
+                {"path": "generated/order_4/nested/old.json", "type": "blob"},
+                {"path": "generated/order_4/main.py", "type": "blob"},
+                {"path": "generated/order_5/keep.py", "type": "blob"},
+            ]}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+        ])
+        await publish_files_atomically(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_4",
+            {"main.py": "print('new')", "requirements.txt": "discord.py"},
+            "replace generated project",
+        )
+        entries = session.calls[3][2]["json"]["tree"]
+        deletions = [item["path"] for item in entries if item.get("sha") is None]
+        self.assertEqual(deletions, [
+            "generated/order_4/old.py",
+            "generated/order_4/nested/old.json",
+        ])
+        self.assertNotIn("generated/order_5/keep.py", deletions)
+
+    async def test_refuses_truncated_base_tree_before_creating_commit(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(200, {"truncated": True, "tree": []}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "tree listing was truncated"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_4",
+                {"main.py": "print('new')"}, "replace generated project",
+            )
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "GET"])
 
     async def test_does_not_claim_success_when_ref_still_points_elsewhere(self):
         from github_atomic_publish import publish_files_atomically
@@ -425,7 +471,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                 {"main.py": "print('ok')"}, "publish complete project",
             )
 
-        self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "POST"])
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "GET", "POST"])
 
 
 if __name__ == "__main__":
