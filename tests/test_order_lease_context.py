@@ -123,6 +123,40 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_concurrent_finalize_calls_issue_only_one_terminal_cas(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        entered_cas = asyncio.Event()
+        release_cas = asyncio.Event()
+
+        async def blocked_finalize(*args, **kwargs):
+            entered_cas.set()
+            await release_cas.wait()
+            return True
+
+        order = FakeOrder(status="COMPLETED")
+        with patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(side_effect=blocked_finalize),
+        ) as finalize:
+            first = asyncio.create_task(context.finalize(order))
+            await asyncio.wait_for(entered_cas.wait(), timeout=1)
+            with self.assertRaisesRegex(RuntimeError, "already finalized or finalizing"):
+                await context.finalize(order)
+            release_cas.set()
+            await asyncio.wait_for(first, timeout=1)
+
+        finalize.assert_awaited_once()
+        self.assertTrue(context._finalized)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_finalize_rejects_nonterminal_order(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
