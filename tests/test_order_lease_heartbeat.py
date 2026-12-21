@@ -177,6 +177,56 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises((TypeError, ValueError)):
             OrderLeaseHeartbeat(renew, worker, interval_seconds=1)
 
+
+    async def test_stalled_renewal_times_out_and_cancels_worker(self):
+        started = asyncio.Event()
+
+        async def renew():
+            started.set()
+            await asyncio.Event().wait()
+            return True
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(
+            renew,
+            worker,
+            interval_seconds=0.001,
+            renew_timeout_seconds=0.01,
+        )
+        heartbeat.start()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(worker, timeout=1)
+        self.assertTrue(heartbeat.lost)
+        self.assertIsInstance(heartbeat.failure, TimeoutError)
+        await heartbeat.stop()
+
+    async def test_huge_integer_interval_is_rejected_cleanly(self):
+        async def renew():
+            return True
+
+        worker = asyncio.create_task(self._worker())
+        try:
+            with self.assertRaises(ValueError):
+                OrderLeaseHeartbeat(renew, worker, interval_seconds=10**1000)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_invalid_renew_timeout_is_rejected(self):
+        async def renew():
+            return True
+
+        worker = asyncio.create_task(self._worker())
+        try:
+            with self.assertRaises(ValueError):
+                OrderLeaseHeartbeat(
+                    renew, worker, interval_seconds=1, renew_timeout_seconds=0
+                )
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
     async def test_invalid_interval_is_rejected(self):
         async def renew():
             return True
