@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sandbox_broker_postgres import (
@@ -1989,6 +1989,36 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """)
                 self.assertFalse(can_read_jobs)
                 self.assertFalse(can_write_jobs)
+                can_heartbeat = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_heartbeat_cleanup(text,text,text,bigint,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                self.assertTrue(can_heartbeat)
+                can_claim = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_claim_cleanup(text,text,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                can_schedule_retry = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_schedule_cleanup_retry(text,text,text,bigint,timestamptz,text)',
+                        'EXECUTE'
+                    )
+                """)
+                self.assertTrue(can_claim)
+                self.assertTrue(can_schedule_retry)
+                # A valid call for a nonexistent job is authorized but changes nothing.
+                heartbeat_noop = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                    "missing-job", "supervisor-check", "a" * 64, 1, 60,
+                )
+                self.assertFalse(heartbeat_noop)
                 rows = await connection.fetchval(
                     "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
                     2, None, None,
@@ -2119,6 +2149,50 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             )
                         """)
                         self.assertFalse(can_execute)
+                        can_heartbeat = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_heartbeat_cleanup(text,text,text,bigint,integer)',
+                                'EXECUTE'
+                            )
+                        """)
+                        self.assertFalse(can_heartbeat)
+                        can_claim = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_claim_cleanup(text,text,integer)',
+                                'EXECUTE'
+                            )
+                        """)
+                        can_schedule_retry = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_schedule_cleanup_retry(text,text,text,bigint,timestamptz,text)',
+                                'EXECUTE'
+                            )
+                        """)
+                        self.assertFalse(can_claim)
+                        self.assertFalse(can_schedule_retry)
+                        with self.assertRaises(Exception) as denied_claim:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                                "denied-supervisor", "a" * 64, 60,
+                            )
+                        self.assertEqual(
+                            getattr(denied_claim.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        with self.assertRaises(Exception) as denied_retry:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_schedule_cleanup_retry($1, $2, $3, $4, $5, $6)",
+                                "missing-job", "denied-supervisor", "a" * 64, 1,
+                                datetime.now(timezone.utc) + timedelta(seconds=30),
+                                "TEST_RETRY",
+                            )
+                        self.assertEqual(
+                            getattr(denied_retry.exception, "sqlstate", None),
+                            "42501",
+                        )
                         with self.assertRaises(Exception) as denied:
                             await connection.fetchval(
                                 "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
@@ -2126,6 +2200,15 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             )
                         self.assertEqual(
                             getattr(denied.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        with self.assertRaises(Exception) as heartbeat_denied:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                                "missing-job", "denied-supervisor", "a" * 64, 1, 60,
+                            )
+                        self.assertEqual(
+                            getattr(heartbeat_denied.exception, "sqlstate", None),
                             "42501",
                         )
                         await connection.execute("RESET SESSION AUTHORIZATION")
@@ -2204,6 +2287,29 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reclaimed["cleanup_revision"], 2)
 
         async with self.pool.acquire() as connection:
+            # A retry timestamp that was in the future at transaction start
+            # must be rejected if it has expired before the procedure runs.
+            async with connection.transaction():
+                stale_retry_at = await connection.fetchval(
+                    "SELECT transaction_timestamp() + interval '1 second'"
+                )
+                await asyncio.sleep(1.25)
+                with self.assertRaises(Exception) as rejected:
+                    async with connection.transaction():
+                        await connection.fetchval(
+                            "SELECT public.sandbox_broker_schedule_cleanup_retry("
+                            "$1, $2, $3, $4, $5, $6)",
+                            "integration-job-1",
+                            "supervisor-reclaimed",
+                            reclaimed_hash,
+                            reclaimed["cleanup_revision"],
+                            stale_retry_at,
+                            "PROVIDER_TIMEOUT",
+                        )
+                self.assertEqual(
+                    getattr(rejected.exception, "sqlstate", None), "22023"
+                )
+
             scheduled = await connection.fetchval(
                 "SELECT public.sandbox_broker_schedule_cleanup_retry("
                 "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
@@ -2249,20 +2355,50 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after_retry["cleanup_attempt_count"], 3)
         self.assertEqual(after_retry["cleanup_revision"], 4)
 
-        # The final permitted attempt is quarantined after its failed retry.
+        # Raise the cap before claiming attempt four; otherwise the broker
+        # correctly refuses the claim before the clock regression is exercised.
         async with self.pool.acquire() as connection:
             await connection.execute(
                 "UPDATE public.sandbox_broker_jobs "
-                "SET cleanup_attempt_limit = 3 WHERE job_id = $1",
+                "SET cleanup_attempt_limit = 4 WHERE job_id = $1",
                 "integration-job-1",
             )
+
+        # A long-lived transaction must evaluate retry eligibility using the
+        # actual clock, not the transaction-start timestamp returned by now().
+        clock_claim_hash = hashlib.sha256(b"supervisor-claim-clock").hexdigest()
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_owner = NULL, cleanup_lease_token_hash = NULL, "
+                    "cleanup_lease_expires_at = NULL, cleanup_lease_deadline_at = NULL, "
+                    "cleanup_next_attempt_at = clock_timestamp() + interval '1 second' "
+                    "WHERE job_id = $1",
+                    "integration-job-1",
+                )
+                await asyncio.sleep(1.25)
+                clock_claim_raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                    "supervisor-clock-check", clock_claim_hash, 60,
+                )
+                clock_claim = (
+                    json.loads(clock_claim_raw)
+                    if isinstance(clock_claim_raw, str) else clock_claim_raw
+                )
+                self.assertIsNotNone(clock_claim)
+                self.assertEqual(clock_claim["cleanup_attempt_count"], 4)
+                self.assertEqual(clock_claim["cleanup_revision"], 5)
+
+        # The final permitted attempt is quarantined after its failed retry.
+        async with self.pool.acquire() as connection:
             quarantined = await connection.fetchval(
                 "SELECT public.sandbox_broker_schedule_cleanup_retry("
                 "$1, $2, $3, $4, now() + interval '60 seconds', $5)",
                 "integration-job-1",
-                "supervisor-after-retry",
-                after_retry_hash,
-                after_retry["cleanup_revision"],
+                "supervisor-clock-check",
+                clock_claim_hash,
+                clock_claim["cleanup_revision"],
                 "PROVIDER_TIMEOUT",
             )
             self.assertTrue(quarantined)
@@ -2274,8 +2410,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(review_state["state"], "CLEANUP_PENDING")
             self.assertTrue(review_state["cleanup_manual_review_required"])
-            self.assertEqual(review_state["cleanup_attempt_count"], 3)
-            self.assertEqual(review_state["cleanup_attempt_limit"], 3)
+            self.assertEqual(review_state["cleanup_attempt_count"], 4)
+            self.assertEqual(review_state["cleanup_attempt_limit"], 4)
             active_count = await connection.fetchval(
                 "SELECT count(*) FROM public.sandbox_broker_jobs "
                 "WHERE tenant_id = $1 AND state IN "
@@ -2368,6 +2504,145 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(state["cleanup_manual_review_required"])
         self.assertEqual(state["cleanup_last_error_code"], "ATTEMPTS_EXHAUSTED")
         self.assertIsNone(state["cleanup_lease_owner"])
+
+    async def test_cleanup_heartbeat_is_token_fenced_and_capped_by_attempt_deadline(self):
+        await self.store.accept_request(validated_request(
+            job_id="integration-heartbeat-job",
+            tenant_id="integration-heartbeat-tenant",
+            idempotency_key="integration-heartbeat-idem",
+            request_nonce="integration-heartbeat-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="cleanup-heartbeat-worker", lease_seconds=60,
+        )
+        revision = 0
+        for state in ("VALIDATING", "STARTING", "RUNNING", "COLLECTING"):
+            await self.store.transition_with_lease(
+                tenant_id="integration-heartbeat-tenant",
+                job_id="integration-heartbeat-job",
+                worker_id="cleanup-heartbeat-worker",
+                lease_token=worker_claim["lease_token"],
+                next_state=state,
+                expected_revision=revision,
+            )
+            revision += 1
+        await self.store.transition_with_lease(
+            tenant_id="integration-heartbeat-tenant",
+            job_id="integration-heartbeat-job",
+            worker_id="cleanup-heartbeat-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="CLEANUP_PENDING",
+            expected_revision=revision,
+            outcome_candidate="FAIL",
+        )
+        supervisor_id = "supervisor-heartbeat-test"
+        token_hash = hashlib.sha256(b"heartbeat-token").hexdigest()
+        async with self.pool.acquire() as connection:
+            raw = await connection.fetchval(
+                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                supervisor_id, token_hash, 60,
+            )
+            claim = json.loads(raw) if isinstance(raw, str) else raw
+            original_expiry = datetime.fromisoformat(
+                claim["cleanup_lease_expires_at"].replace("Z", "+00:00")
+            )
+            extended = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 120,
+            )
+            self.assertTrue(extended)
+            stale = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id,
+                hashlib.sha256(b"wrong-token").hexdigest(),
+                claim["cleanup_revision"], 120,
+            )
+            self.assertFalse(stale)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertGreater(row["cleanup_lease_expires_at"], original_expiry)
+            self.assertLessEqual(
+                row["cleanup_lease_expires_at"], row["cleanup_lease_deadline_at"]
+            )
+
+            # A shorter heartbeat request must never shorten an existing lease.
+            expiry_before_short_heartbeat = row["cleanup_lease_expires_at"]
+            shorter_heartbeat = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 10,
+            )
+            self.assertTrue(shorter_heartbeat)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertGreaterEqual(
+                row["cleanup_lease_expires_at"], expiry_before_short_heartbeat
+            )
+
+            # Even a valid owner cannot extend beyond the fixed 10-minute cap.
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() + interval '4 seconds', "
+                "cleanup_lease_deadline_at = now() + interval '5 seconds' "
+                "WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            capped = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 300,
+            )
+            self.assertTrue(capped)
+            row = await connection.fetchrow(
+                "SELECT cleanup_lease_expires_at, cleanup_lease_deadline_at "
+                "FROM public.sandbox_broker_jobs WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            self.assertLessEqual(
+                row["cleanup_lease_expires_at"], row["cleanup_lease_deadline_at"]
+            )
+
+            # An expired lease cannot be revived by a delayed heartbeat.
+            await connection.execute(
+                "UPDATE public.sandbox_broker_jobs "
+                "SET cleanup_lease_expires_at = now() - interval '1 second' "
+                "WHERE job_id = $1",
+                "integration-heartbeat-job",
+            )
+            expired = await connection.fetchval(
+                "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                "integration-heartbeat-job", supervisor_id, token_hash,
+                claim["cleanup_revision"], 120,
+            )
+            self.assertFalse(expired)
+
+        # Keep one transaction open across the lease expiry. PostgreSQL now()
+        # remains fixed at transaction start, while clock_timestamp() advances.
+        # A heartbeat issued after expiry must therefore fail even in this
+        # long-lived transaction; this deterministically catches stale now().
+        async with self.pool.acquire() as connection:
+            async with connection.transaction():
+                await connection.execute(
+                    "UPDATE public.sandbox_broker_jobs "
+                    "SET cleanup_lease_expires_at = clock_timestamp() + interval '1 second', "
+                    "cleanup_lease_deadline_at = clock_timestamp() + interval '5 minutes' "
+                    "WHERE job_id = $1",
+                    "integration-heartbeat-job",
+                )
+                await asyncio.sleep(1.25)
+                delayed_result = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                    "integration-heartbeat-job", supervisor_id, token_hash,
+                    claim["cleanup_revision"], 120,
+                )
+                self.assertFalse(delayed_result)
 
 
 if __name__ == "__main__":

@@ -88,6 +88,7 @@ def _parse_cleanup_claim(raw: Any) -> dict[str, Any] | None:
     expected = {
         "job_id", "tenant_id", "outcome_candidate", "revision",
         "cleanup_attempt_count", "cleanup_revision", "cleanup_lease_expires_at",
+        "cleanup_lease_deadline_at",
     }
     if type(raw) is not dict or set(raw) != expected:
         raise BrokerSupervisorError("cleanup claim response fields are invalid")
@@ -113,6 +114,19 @@ def _parse_cleanup_claim(raw: Any) -> dict[str, Any] | None:
         raise BrokerSupervisorError("cleanup claim expiry is malformed") from None
     if parsed_expiry.tzinfo is None or parsed_expiry.utcoffset() is None:
         raise BrokerSupervisorError("cleanup claim expiry must include a timezone")
+    deadline = raw["cleanup_lease_deadline_at"]
+    if type(deadline) is not str:
+        raise BrokerSupervisorError("cleanup claim deadline is invalid")
+    try:
+        parsed_deadline = datetime.fromisoformat(
+            deadline[:-1] + "+00:00" if deadline.endswith("Z") else deadline
+        )
+    except ValueError:
+        raise BrokerSupervisorError("cleanup claim deadline is malformed") from None
+    if parsed_deadline.tzinfo is None or parsed_deadline.utcoffset() is None:
+        raise BrokerSupervisorError("cleanup claim deadline must include a timezone")
+    if parsed_deadline < parsed_expiry:
+        raise BrokerSupervisorError("cleanup claim deadline precedes lease expiry")
     return dict(raw)
 
 
@@ -198,6 +212,44 @@ class PostgresBrokerSupervisorClient:
         claim["lease_token"] = lease_token
         return claim
 
+
+    async def heartbeat_cleanup(
+        self,
+        *,
+        job_id: str,
+        supervisor_id: str,
+        lease_token: str,
+        cleanup_revision: int,
+        lease_seconds: int = 60,
+    ) -> bool:
+        """Extend this live lease without exceeding its fixed attempt deadline."""
+        if type(job_id) is not str or not _SAFE_ID.fullmatch(job_id):
+            raise ValueError("job_id must be a safe bounded identifier")
+        if type(supervisor_id) is not str or not _SAFE_ID.fullmatch(supervisor_id):
+            raise ValueError("supervisor_id must be a safe bounded identifier")
+        if type(lease_token) is not str or not 32 <= len(lease_token) <= 128:
+            raise ValueError("lease_token must be a bounded one-time token")
+        if type(cleanup_revision) is not int or cleanup_revision < 1:
+            raise ValueError("cleanup_revision must be a positive integer")
+        if type(lease_seconds) is not int or not 10 <= lease_seconds <= 300:
+            raise ValueError("lease_seconds must be an integer between 10 and 300")
+
+        token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
+        try:
+            async with self._pool.acquire() as connection:
+                raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                    job_id, supervisor_id, token_hash, cleanup_revision, lease_seconds,
+                )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "42501":
+                raise BrokerSupervisorError(
+                    "database principal is not authorized to heartbeat cleanup leases"
+                ) from None
+            raise
+        if type(raw) is not bool:
+            raise BrokerSupervisorError("cleanup heartbeat response must be boolean")
+        return raw
 
     async def schedule_cleanup_retry(
         self,
