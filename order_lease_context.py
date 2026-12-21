@@ -1,0 +1,192 @@
+"""Pool-backed lease context for one active Grox order.
+
+This is an integration boundary, not a runtime hook: callers must explicitly
+claim, start supervision, fence writes, and finalize. It never releases an
+active lease as a generic cleanup action.
+"""
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from dataclasses import asdict, is_dataclass
+
+from order_lease_heartbeat import OrderLeaseHeartbeat
+from order_lease_persistence import (
+    OrderLeaseOwnershipLost,
+    persist_active_order_snapshot,
+)
+from order_leases import (
+    TERMINAL_ORDER_STATUSES,
+    claim_order_lease,
+    finalize_order_lease,
+    renew_order_lease,
+)
+
+
+class OrderLeaseContext:
+    """Own the pool access and fencing identity for one claimed order."""
+
+    def __init__(
+        self,
+        pool,
+        *,
+        order_id: int,
+        owner_id: uuid.UUID,
+        generation: int,
+        lease_seconds: int,
+        heartbeat_interval_seconds: float,
+        renew_timeout_seconds: float,
+    ) -> None:
+        if pool is None or not callable(getattr(pool, "acquire", None)):
+            raise TypeError("pool must provide acquire()")
+        if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+            raise ValueError("order_id must be a positive integer")
+        if not isinstance(owner_id, uuid.UUID):
+            raise TypeError("owner_id must be a uuid.UUID")
+        if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+            raise ValueError("generation must be a positive integer")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int):
+            raise TypeError("lease_seconds must be an integer")
+        if not 5 <= lease_seconds <= 3600:
+            raise ValueError("lease_seconds must be between 5 and 3600")
+        for name, value in (
+            ("heartbeat_interval_seconds", heartbeat_interval_seconds),
+            ("renew_timeout_seconds", renew_timeout_seconds),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a number")
+            try:
+                valid = math.isfinite(float(value)) and float(value) > 0
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError(f"{name} must be finite and positive")
+        if heartbeat_interval_seconds + renew_timeout_seconds >= lease_seconds:
+            raise ValueError("heartbeat interval plus renewal timeout must be below lease TTL")
+
+        self._pool = pool
+        self.order_id = order_id
+        self.owner_id = owner_id
+        self.generation = generation
+        self.lease_seconds = lease_seconds
+        self._heartbeat_interval_seconds = float(heartbeat_interval_seconds)
+        self._renew_timeout_seconds = float(renew_timeout_seconds)
+        self._heartbeat: OrderLeaseHeartbeat | None = None
+        self._finalized = False
+
+    @classmethod
+    async def claim(
+        cls,
+        pool,
+        *,
+        order_id: int,
+        owner_id: uuid.UUID,
+        lease_seconds: int = 90,
+        heartbeat_interval_seconds: float = 25.0,
+        renew_timeout_seconds: float = 10.0,
+    ) -> "OrderLeaseContext | None":
+        """Claim an active row once; return None if another owner holds it."""
+        async with pool.acquire() as connection:
+            generation = await claim_order_lease(
+                connection,
+                order_id=order_id,
+                owner_id=owner_id,
+                lease_seconds=lease_seconds,
+            )
+        if generation is None:
+            return None
+        return cls(
+            pool,
+            order_id=order_id,
+            owner_id=owner_id,
+            generation=generation,
+            lease_seconds=lease_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            renew_timeout_seconds=renew_timeout_seconds,
+        )
+
+    @property
+    def lost(self) -> bool:
+        return self._heartbeat is not None and self._heartbeat.lost
+
+    @property
+    def failure(self) -> Exception | None:
+        return self._heartbeat.failure if self._heartbeat is not None else None
+
+    def start_heartbeat(self, worker_task) -> None:
+        if self._finalized:
+            raise RuntimeError("lease context is already finalized")
+        if self._heartbeat is not None:
+            raise RuntimeError("lease heartbeat has already been started")
+        self._heartbeat = OrderLeaseHeartbeat(
+            self.renew,
+            worker_task,
+            interval_seconds=self._heartbeat_interval_seconds,
+            renew_timeout_seconds=self._renew_timeout_seconds,
+        )
+        self._heartbeat.start()
+
+    async def renew(self) -> bool:
+        if self._finalized:
+            return False
+        async with self._pool.acquire() as connection:
+            return await renew_order_lease(
+                connection,
+                order_id=self.order_id,
+                owner_id=self.owner_id,
+                generation=self.generation,
+                lease_seconds=self.lease_seconds,
+            )
+
+    async def save_active(self, order) -> None:
+        if self._finalized:
+            raise RuntimeError("cannot save through a finalized lease context")
+        if self.lost:
+            raise OrderLeaseOwnershipLost("lease heartbeat has lost ownership")
+        if getattr(order, "order_id", None) != self.order_id:
+            raise ValueError("order does not match this lease context")
+        async with self._pool.acquire() as connection:
+            await persist_active_order_snapshot(
+                connection,
+                order,
+                owner_id=self.owner_id,
+                generation=self.generation,
+            )
+
+    async def finalize(self, order) -> None:
+        """Stop renewals, then CAS the terminal snapshot under this fence."""
+        if self._finalized:
+            raise RuntimeError("lease context is already finalized")
+        if not is_dataclass(order) or isinstance(order, type):
+            raise TypeError("order must be a dataclass instance")
+        if getattr(order, "order_id", None) != self.order_id:
+            raise ValueError("order does not match this lease context")
+        status = getattr(order, "status", None)
+        if status not in TERMINAL_ORDER_STATUSES:
+            raise ValueError("order must have a supported terminal status")
+        if self._heartbeat is not None:
+            await self._heartbeat.stop()
+            if self._heartbeat.lost:
+                raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
+
+        payload = json.dumps(asdict(order), ensure_ascii=False, allow_nan=False)
+        async with self._pool.acquire() as connection:
+            finalized = await finalize_order_lease(
+                connection,
+                order_id=self.order_id,
+                status=status,
+                payload=payload,
+                owner_id=self.owner_id,
+                generation=self.generation,
+            )
+        if not finalized:
+            raise OrderLeaseOwnershipLost(
+                f"order #{self.order_id} terminal transition was rejected by the lease fence"
+            )
+        self._finalized = True
+
+    async def stop_heartbeat(self) -> None:
+        """Await heartbeat cleanup without releasing or changing the lease."""
+        if self._heartbeat is not None:
+            await self._heartbeat.stop()
