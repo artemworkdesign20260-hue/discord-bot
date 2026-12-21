@@ -91,6 +91,32 @@ ambiguous provider response.
 | CONFIRMED | Provider resource/message/commit was independently verified and result persisted | Proceed to the next workflow step |
 | REJECTED_NO_EFFECT | Provider definitively rejected the request before creating any effect | A new attempt may be planned under explicit policy; reuse the same logical identity |
 
+### Allowed transitions
+
+The implementation should enforce this transition graph in SQL, not only in
+Python:
+
+- `PLANNED -> SUBMISSION_POSSIBLE`: the only normal dispatch transition;
+  increment `attempt_count` in the same fenced transaction.
+- `SUBMISSION_POSSIBLE -> CONFIRMED`: only after provider evidence has been
+  verified and the result is durably recorded.
+- `SUBMISSION_POSSIBLE -> OUTCOME_UNKNOWN`: when the current owner can still
+  record ambiguity under its live fence. If it has already lost ownership,
+  leave the state unchanged; the successor interprets it conservatively.
+- `SUBMISSION_POSSIBLE -> REJECTED_NO_EFFECT`: only with provider-specific
+  evidence that no effect was accepted.
+- `OUTCOME_UNKNOWN -> CONFIRMED` or `REJECTED_NO_EFFECT`: only after
+  reconciliation establishes one of those outcomes.
+- `REJECTED_NO_EFFECT -> PLANNED`: an explicit retry of the same logical
+  operation, with immutable provider identity and request fingerprint. The
+  next transition to SUBMISSION_POSSIBLE increments `attempt_count`.
+- `CONFIRMED` is immutable. A changed provider identity or changed request
+  fingerprint requires a separately reviewed new logical operation, not
+  mutation of a confirmed row.
+
+No transition may move SUBMISSION_POSSIBLE or OUTCOME_UNKNOWN directly back
+to PLANNED. No generic cleanup routine may delete unresolved operation rows.
+
 Important: a crash immediately after committing SUBMISSION_POSSIBLE but
 before sending the network request is indistinguishable from a crash after the
 provider accepted the request. Recovery must treat both as ambiguous.
