@@ -847,5 +847,71 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await worker_b_connection.close()
 
 
+    async def test_startup_recovery_contract_only_interrupts_expired_owned_leases(self):
+        # Proposed lease-aware startup recovery contract. Unowned legacy rows
+        # and malformed lease tuples are deliberately left untouched until a
+        # separate rollout/drain or integrity-repair decision classifies them.
+        base = self.order_id + 100
+        rows = [
+            (base + 1, self.owner_a, "NOW() + INTERVAL '60 seconds'", "live"),
+            (base + 2, self.owner_b, "NOW() - INTERVAL '1 second'", "expired"),
+            (base + 3, None, "NULL", "unowned"),
+            (base + 4, self.owner_a, "NULL", "owner_without_expiry"),
+            (base + 5, None, "NOW() - INTERVAL '1 second'", "expiry_without_owner"),
+        ]
+        try:
+            for order_id, owner, expiry_expr, _label in rows:
+                await self.connection.execute(
+                    f"""
+                    INSERT INTO public.grox_orders
+                        (order_id, discord_message_id, client_id, status, payload,
+                         lease_owner, lease_expires_at)
+                    VALUES ($1, $2, $3, 'IN_PROGRESS', '{{}}'::jsonb,
+                            $4, {expiry_expr})
+                    """,
+                    order_id, order_id + 1000, order_id + 2000, owner,
+                )
+
+            # Safe candidate for a lease-aware recovery transition: only a
+            # structurally valid, expired, explicitly-owned active lease.
+            result = await self.connection.execute(
+                """
+                UPDATE public.grox_orders
+                SET status = 'INTERRUPTED',
+                    payload = jsonb_set(
+                        payload, '{status}', to_jsonb('INTERRUPTED'::text), true
+                    ),
+                    updated_at = NOW()
+                WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
+                  AND lease_owner IS NOT NULL
+                  AND lease_expires_at IS NOT NULL
+                  AND lease_expires_at <= NOW()
+                  AND lease_generation >= 0
+                """
+            )
+            self.assertEqual(result, "UPDATE 1")
+
+            found = await self.connection.fetch(
+                """
+                SELECT order_id, status, lease_owner, lease_expires_at
+                FROM public.grox_orders
+                WHERE order_id = ANY($1::bigint[])
+                ORDER BY order_id
+                """,
+                [item[0] for item in rows],
+            )
+            by_id = {row["order_id"]: row for row in found}
+            self.assertEqual(by_id[base + 1]["status"], "IN_PROGRESS")
+            self.assertEqual(by_id[base + 2]["status"], "INTERRUPTED")
+            self.assertEqual(by_id[base + 3]["status"], "IN_PROGRESS")
+            self.assertEqual(by_id[base + 4]["status"], "IN_PROGRESS")
+            self.assertEqual(by_id[base + 5]["status"], "IN_PROGRESS")
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_orders WHERE order_id BETWEEN $1 AND $2",
+                base + 1, base + 5,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
