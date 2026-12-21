@@ -139,6 +139,24 @@ class OrderErrorMetadataTests(unittest.TestCase):
             with self.subTest(status=protected_status):
                 self.assertIn(f"'{protected_status}'", adapter_source)
 
+
+    def test_provider_side_effect_identity_snapshots_fail_closed(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        required_stages = (
+            "persist_project_identity",
+            "persist_published_commit",
+            "persist_render_service_name",
+            "persist_render_identity",
+        )
+        self.assertEqual(
+            source.count("require_order_snapshot_saved(await save_order(order))"),
+            len(required_stages),
+        )
+        for stage in required_stages:
+            with self.subTest(stage=stage):
+                self.assertIn(f'order.error_stage = "{stage}"', source)
+
     def test_false_build_result_is_not_saved_without_a_reason_code(self):
         process_order = next(
             node for node in self.tree.body
