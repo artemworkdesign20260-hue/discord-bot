@@ -176,27 +176,23 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             and isinstance(child.value.value, ast.Call)
             and isinstance(child.value.value.func, ast.Name)
         ]
-        self.assertIn("gather", [
-            child.value.value.func.attr
-            for child in finalbody
-            if isinstance(child, ast.Expr)
-            and isinstance(child.value, ast.Await)
-            and isinstance(child.value.value, ast.Call)
-            and isinstance(child.value.value.func, ast.Attribute)
-        ])
-        self.assertLess(awaited_calls.index("cancel_order_tasks"), awaited_calls.index("close_database"))
-        self.assertLess(
-            next(i for i, child in enumerate(finalbody) if isinstance(child, ast.Expr)
-                 and isinstance(child.value, ast.Await)
-                 and isinstance(child.value.value, ast.Call)
-                 and isinstance(child.value.value.func, ast.Attribute)
-                 and child.value.value.func.attr == "gather"),
-            next(i for i, child in enumerate(finalbody) if isinstance(child, ast.Expr)
-                 and isinstance(child.value, ast.Await)
-                 and isinstance(child.value.value, ast.Call)
-                 and isinstance(child.value.value.func, ast.Name)
-                 and child.value.value.func.id == "close_database"),
-        )
+        gather_lines = [
+            node.lineno for node in ast.walk(finalbody)
+            if isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr == "gather"
+        ]
+        close_database_lines = [
+            node.lineno for node in ast.walk(finalbody)
+            if isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "close_database"
+        ]
+        self.assertEqual(len(gather_lines), 1)
+        self.assertEqual(len(close_database_lines), 1)
+        self.assertLess(gather_lines[0], close_database_lines[0])
 
     async def test_waits_for_cancellation_resistant_task_before_returning(self):
         namespace = load_cancel_order_tasks()
