@@ -113,6 +113,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
     namespace = {
         "uuid": __import__("uuid"),
         "os": __import__("os"),
+        "re": __import__("re"),
         "aiohttp": FakeAiohttp(),
         "GITHUB_TOKEN": "test-github-token",
         "GITHUB_REPO": "owner/projects",
