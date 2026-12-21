@@ -1922,6 +1922,129 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scheduler_rows, 1)
 
 
+    async def test_cleanup_finalization_trigger_recognizes_definer_session_supervisor(self):
+        # Build two cleanup-pending jobs using the ordinary worker lease path.
+        for index in range(2):
+            job_id = f"definer-finalize-{index}"
+            tenant_id = f"definer-tenant-{index}"
+            await self.store.accept_request(validated_request(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                idempotency_key=f"definer-idem-{index}",
+                request_nonce=f"definer-nonce-{index}",
+            ))
+            claim = await self.store.claim_next(
+                worker_id=f"definer-worker-{index}", lease_seconds=60,
+            )
+            await self.store.transition_with_lease(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                worker_id=f"definer-worker-{index}",
+                lease_token=claim["lease_token"],
+                next_state="CLEANUP_PENDING",
+                expected_revision=0,
+                outcome_candidate="FAIL",
+            )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_definer_supervisor'
+                    ) THEN
+                        CREATE ROLE sandbox_test_definer_supervisor LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_definer_worker'
+                    ) THEN
+                        CREATE ROLE sandbox_test_definer_worker LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_supervisor TO sandbox_test_definer_supervisor;
+                GRANT sandbox_broker_worker TO sandbox_test_definer_worker;
+            """)
+            await connection.execute("""
+                CREATE OR REPLACE FUNCTION public.sandbox_test_definer_finalize(
+                    p_job_id TEXT
+                )
+                RETURNS BOOLEAN
+                LANGUAGE plpgsql
+                SECURITY DEFINER
+                SET search_path = pg_catalog
+                AS $test_finalize$
+                BEGIN
+                    UPDATE public.sandbox_broker_jobs
+                    SET state = 'FAIL',
+                        revision = revision + 1,
+                        record = jsonb_set(
+                            jsonb_set(record, '{state}', to_jsonb('FAIL'::text)),
+                            '{revision}', to_jsonb(revision + 1)
+                        ),
+                        updated_at = clock_timestamp()
+                    WHERE job_id = p_job_id
+                      AND state = 'CLEANUP_PENDING';
+                    RETURN FOUND;
+                END;
+                $test_finalize$;
+                GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
+                ALTER FUNCTION public.sandbox_test_definer_finalize(TEXT)
+                    OWNER TO sandbox_broker_cleanup_owner;
+                REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
+                REVOKE ALL ON FUNCTION public.sandbox_test_definer_finalize(TEXT)
+                    FROM PUBLIC;
+                GRANT EXECUTE ON FUNCTION public.sandbox_test_definer_finalize(TEXT)
+                    TO sandbox_test_definer_supervisor, sandbox_test_definer_worker;
+            """)
+            original_session_user = await connection.fetchval("SELECT session_user")
+            try:
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_definer_supervisor"
+                )
+                self.assertTrue(await connection.fetchval(
+                    "SELECT public.sandbox_test_definer_finalize($1)",
+                    "definer-finalize-0",
+                ))
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_definer_worker"
+                )
+                with self.assertRaises(Exception) as denied:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_test_definer_finalize($1)",
+                        "definer-finalize-1",
+                    )
+                self.assertEqual(
+                    getattr(denied.exception, "sqlstate", None), "P0001"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                self.assertEqual(
+                    await connection.fetchval("SELECT session_user"),
+                    original_session_user,
+                )
+                await connection.execute(
+                    "DROP FUNCTION IF EXISTS public.sandbox_test_definer_finalize(TEXT)"
+                )
+
+            states = await connection.fetch(
+                "SELECT job_id, state FROM public.sandbox_broker_jobs "
+                "WHERE job_id = ANY($1::text[]) ORDER BY job_id",
+                ["definer-finalize-0", "definer-finalize-1"],
+            )
+            self.assertEqual(
+                [(row["job_id"], row["state"]) for row in states],
+                [
+                    ("definer-finalize-0", "FAIL"),
+                    ("definer-finalize-1", "CLEANUP_PENDING"),
+                ],
+            )
+
+
     async def test_supervisor_cleanup_queue_is_read_only_scoped_and_bounded(self):
         for index in range(3):
             job_id = f"supervisor-cleanup-{index}"
