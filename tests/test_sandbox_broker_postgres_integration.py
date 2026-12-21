@@ -429,6 +429,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(client_claim)
                 self.assertEqual(client_claim["job_id"], jobs[1][0])
                 self.assertFalse(client_claim["reconciliation_required"])
+                self.assertFalse(client_claim["cancel_requested"])
                 client_intent = await client.get_owned_intent(
                     job_id=jobs[1][0],
                     lease_token=client_claim["lease_token"],
