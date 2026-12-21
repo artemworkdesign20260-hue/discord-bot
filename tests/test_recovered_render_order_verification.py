@@ -20,7 +20,14 @@ class FakeOrder:
 
 
 class FakeThread:
-    async def send(self, message):
+    def __init__(self, send_error=None):
+        self.send_error = send_error
+        self.sent = []
+
+    async def send(self, message, **kwargs):
+        self.sent.append((message, kwargs))
+        if self.send_error:
+            raise self.send_error
         return None
 
 
@@ -39,6 +46,7 @@ class FakeConnection:
         self.rows = rows
         self.execute_result = execute_result
         self.executed = []
+        self.fetch_calls = []
 
     async def __aenter__(self):
         return self
@@ -46,9 +54,9 @@ class FakeConnection:
     async def __aexit__(self, exc_type, exc, tb):
         return False
 
-    async def fetch(self, query):
-        self.fetch_query = query
-        return self.rows
+    async def fetch(self, query, *args):
+        self.fetch_calls.append((query, args))
+        return self.rows if len(self.fetch_calls) == 1 else []
 
     async def execute(self, query, order_id):
         self.executed.append((query, order_id))
@@ -128,8 +136,10 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             readiness_calls.append((url, kwargs))
             return readiness
 
-        async def notify(thread, message):
-            notifications.append(message)
+        async def retry_discord_request(request, *args, **kwargs):
+            result = await request(*args, **kwargs)
+            notifications.append((args[0], kwargs))
+            return result
 
         namespace = {
             "asyncio": asyncio,
@@ -142,7 +152,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "recovered_order_verification_lock": asyncio.Lock(),
             "bot": bot,
             "wait_for_generated_service_ready": wait_ready,
-            "notify_order_progress": notify,
+            "retry_discord_request": retry_discord_request,
             "completed_message": lambda order: f"completed {order.order_id}",
         }
         function = load_verification_function(namespace)
@@ -209,7 +219,9 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
         self.assertEqual(pool.connection.executed[0][1], 3001)
-        self.assertEqual(notifications, ["completed 3001"])
+        self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
+        self.assertEqual(len(pool.connection.fetch_calls), 2)
+        self.assertEqual(pool.connection.fetch_calls[1][1], (3001,))
 
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
@@ -219,6 +231,20 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         await function()
 
         self.assertEqual(pool.connection.executed[0][1], 3001)
+        self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
+
+
+    async def test_completion_notice_failure_keeps_order_recoverable(self):
+        failing_thread = FakeThread(send_error=RuntimeError("Discord unavailable"))
+        function, pool, bot, calls, notifications = self.make_namespace(
+            [valid_row()], channel=failing_thread, readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(bot.fetched, [6001])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(pool.connection.executed, [])
         self.assertEqual(notifications, [])
 
 
