@@ -271,7 +271,14 @@ BEGIN
       )
     FOR UPDATE;
 
-    IF NOT FOUND OR NOT EXISTS (
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'live cleanup lease and exact resource identity required'
+            USING ERRCODE = '22023';
+    END IF;
+
+    -- Recheck after acquiring the resource lock: the lease may have expired
+    -- while this transaction waited for that lock.
+    IF NOT EXISTS (
         SELECT 1
         FROM public.sandbox_broker_jobs AS j
         WHERE j.job_id = p_job_id
