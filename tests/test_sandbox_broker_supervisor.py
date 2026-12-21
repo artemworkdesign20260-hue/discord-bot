@@ -85,15 +85,25 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
         }
         connection = FakeConnection(json.dumps(raw))
         client = PostgresBrokerSupervisorClient(FakePool(connection))
-        result = await client.get_cleanup_resource(job_id="cleanup-job-1")
-        self.assertEqual(result, raw)
-        self.assertEqual(
-            connection.calls,
-            [(
-                "SELECT public.sandbox_broker_get_cleanup_resource($1)",
-                ("cleanup-job-1",),
-            )],
+        result = await client.get_cleanup_resource(
+            job_id="cleanup-job-1",
+            supervisor_id="supervisor-a",
+            lease_token="one-time-supervisor-token-value-123456",
+            cleanup_revision=4,
         )
+        self.assertEqual(result, raw)
+        query, args = connection.calls[0]
+        self.assertEqual(
+            query,
+            "SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)",
+        )
+        self.assertEqual(args[:2], ("cleanup-job-1", "supervisor-a"))
+        self.assertEqual(
+            args[2],
+            hashlib.sha256(b"one-time-supervisor-token-value-123456").hexdigest(),
+        )
+        self.assertEqual(args[3], 4)
+        self.assertNotIn("one-time-supervisor-token-value-123456", repr(args))
 
     async def test_get_cleanup_resource_rejects_malformed_or_wrong_identity(self):
         valid = {
@@ -134,13 +144,35 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             )
             with self.subTest(record=record):
                 with self.assertRaises(BrokerSupervisorError):
-                    await client.get_cleanup_resource(job_id="cleanup-job-1")
+                    await client.get_cleanup_resource(
+                        job_id="cleanup-job-1",
+                        supervisor_id="supervisor-a",
+                        lease_token="one-time-supervisor-token-value-123456",
+                        cleanup_revision=4,
+                    )
 
-    async def test_get_cleanup_resource_rejects_invalid_job_before_database_call(self):
+    async def test_get_cleanup_resource_rejects_invalid_arguments_before_database_call(self):
         connection = FakeConnection("{}")
         client = PostgresBrokerSupervisorClient(FakePool(connection))
-        with self.assertRaises(ValueError):
-            await client.get_cleanup_resource(job_id="../other")
+        valid = {
+            "job_id": "cleanup-job-1",
+            "supervisor_id": "supervisor-a",
+            "lease_token": "one-time-supervisor-token-value-123456",
+            "cleanup_revision": 4,
+        }
+        for override in (
+            {"job_id": "../other"},
+            {"supervisor_id": "bad supervisor"},
+            {"lease_token": "short"},
+            {"cleanup_revision": 0},
+            {"cleanup_revision": True},
+        ):
+            args = dict(valid)
+            args.update(override)
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    await client.get_cleanup_resource(**args)
+        self.assertEqual(connection.calls, [])
         self.assertEqual(connection.calls, [])
 
     async def test_empty_queue_is_valid(self):
