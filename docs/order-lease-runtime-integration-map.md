@@ -656,3 +656,31 @@ provider-side-effect boundaries, ambiguous-outcome reconciliation, and
 single terminal coordinator. Preserve the current deterministic identity and
 readiness checks, but keep the lease prototype disconnected from production
 until this complete path is covered by deterministic integration tests.
+
+### GitHub atomic publisher: narrower mutation boundary
+
+A follow-up inspection of `github_atomic_publish.py` refined the GitHub risk
+assessment:
+
+- It creates a complete tree and commit first; these objects are not visible
+  through the target branch until the final ref mutation.
+- Existing branches are advanced with a non-forced PATCH; new project branches
+  are created only after the commit exists.
+- If the final ref write throws or returns an error, the helper reads the ref
+  back and accepts success only when it points to the exact new commit.
+- If the read-back is unavailable or points elsewhere, it fails closed and
+  tells the caller to inspect rather than blindly retry.
+- Failures during tree/commit creation occur before the branch ref mutation;
+  they can leave unreachable Git objects, but do not publish a partial project
+  branch.
+
+This narrows the critical lease boundary: the most important ownership check
+must occur inside `publish_files_atomically()` immediately before its final
+PATCH/POST ref mutation, not merely before the outer function starts. The
+current helper has no callback or lease-context parameter, so the caller
+cannot place a fresh check at that exact point. A future integration should
+add an explicit async pre-publication guard (or split prepare from publish),
+and test that a lost lease prevents the ref mutation even after tree and
+commit creation. The guard reduces the race window but cannot make the
+provider mutation atomic with PostgreSQL; ambiguous ref outcomes still require
+the existing read-back reconciliation.
