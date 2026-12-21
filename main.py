@@ -6548,6 +6548,7 @@ async def build_and_deploy_software_bot(
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
             expected_bot_id=generated_bot_id,
+            expected_commit_sha=published_commit_sha,
         )
         if not ready:
             order.error_type = "RenderReadinessFailed"
