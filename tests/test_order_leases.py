@@ -35,7 +35,8 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("UPDATE public.grox_orders", query)
         self.assertIn("lease_generation = lease_generation + 1", query)
         self.assertIn("lease_expires_at <= NOW()", query)
-        self.assertNotIn("lease_expires_at IS NULL", query)
+        self.assertIn("(lease_owner IS NULL AND lease_expires_at IS NULL)", query)
+        self.assertIn("(lease_owner IS NOT NULL AND lease_expires_at <= NOW())", query)
         self.assertIn("RETURNING lease_generation", query)
         self.assertEqual(args, (1040, self.owner, 90))
 
