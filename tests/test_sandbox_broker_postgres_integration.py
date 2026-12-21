@@ -2506,6 +2506,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "SELECT public.sandbox_test_definer_finalize($1)",
                     "definer-finalize-0",
                 ))
+                # Even the authorized supervisor cannot reopen a terminal job.
+                with self.assertRaises(Exception) as immutable:
+                    await connection.execute(
+                        "UPDATE public.sandbox_broker_jobs "
+                        "SET state = 'CLEANUP_PENDING' "
+                        "WHERE job_id = $1",
+                        "definer-finalize-0",
+                    )
+                self.assertEqual(
+                    getattr(immutable.exception, "sqlstate", None), "P0001"
+                )
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
                 await connection.execute(
