@@ -23,7 +23,7 @@ resource based only on a user-supplied resource ID.
 2. Independently query provider state in the exact account scope.
 3. Accept cleanup only for an exact match of job, provider, account scope, and
    resource ID.
-4. Accept only a fresh authoritative `TERMINATED` or `ABSENT` observation.
+4. Accept only a fresh observation explicitly marked `authoritative=True` and reporting `TERMINATED` or `ABSENT`. The typed observation defaults to non-authoritative; adapters must opt in only after an authoritative, account-scoped provider read.
    The current pure contract limits observation age to 30 seconds by default
    and rejects timestamps more than five seconds in the future.
 5. Keep cleanup unconfirmed for `STOPPING`, `RUNNING`, `UNKNOWN`, `ERROR`,
