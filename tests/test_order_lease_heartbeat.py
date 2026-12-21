@@ -76,10 +76,11 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
-    async def test_stop_propagates_cancellation_of_its_caller(self):
+    async def test_stop_detaches_cancellation_resistant_renewal(self):
         started = asyncio.Event()
         renewal_cancelled = asyncio.Event()
         allow_renewal_exit = asyncio.Event()
+        renewal_finished = asyncio.Event()
 
         async def renew():
             started.set()
@@ -88,6 +89,7 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
             except asyncio.CancelledError:
                 renewal_cancelled.set()
                 await allow_renewal_exit.wait()
+                renewal_finished.set()
                 raise
 
         worker = asyncio.create_task(self._worker())
@@ -95,20 +97,19 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
             renew, worker, interval_seconds=0.001, renew_timeout_seconds=10
         )
         heartbeat.start()
-        heartbeat_task = heartbeat._heartbeat_task
         await asyncio.wait_for(started.wait(), timeout=1)
 
-        stopping = asyncio.create_task(heartbeat.stop())
+        # Explicit shutdown must return even if the renewal suppresses
+        # cancellation; its late database outcome is fenced by PostgreSQL.
+        await asyncio.wait_for(heartbeat.stop(), timeout=0.1)
         await asyncio.wait_for(renewal_cancelled.wait(), timeout=1)
-        stopping.cancel()
-        with self.assertRaises(asyncio.CancelledError):
-            await stopping
+        self.assertFalse(worker.done())
+        self.assertEqual(len(heartbeat._detached_renewals), 1)
 
         allow_renewal_exit.set()
-        await asyncio.wait_for(
-            asyncio.gather(heartbeat_task, return_exceptions=True), timeout=1
-        )
-        self.assertFalse(worker.done())
+        await asyncio.wait_for(renewal_finished.wait(), timeout=1)
+        await asyncio.sleep(0)
+        self.assertEqual(len(heartbeat._detached_renewals), 0)
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
