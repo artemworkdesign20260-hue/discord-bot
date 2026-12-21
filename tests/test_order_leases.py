@@ -4,6 +4,7 @@ from pathlib import Path
 
 from order_leases import (
     claim_order_lease,
+    finalize_order_lease,
     release_order_lease,
     renew_order_lease,
     save_active_order_snapshot,
@@ -133,6 +134,49 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
             await claim_order_lease(
                 FakeConnection(), order_id=1040, owner_id=self.owner, lease_seconds=0
             )
+
+    async def test_terminal_finalize_is_one_fenced_cas_and_clears_lease(self):
+        connection = FakeConnection(1040)
+        finalized = await finalize_order_lease(
+            connection,
+            order_id=1040,
+            status="COMPLETED",
+            payload='{"status":"COMPLETED"}',
+            owner_id=self.owner,
+            generation=4,
+        )
+        self.assertTrue(finalized)
+        query, args = connection.calls[0]
+        self.assertIn("lease_owner = $4", query)
+        self.assertIn("lease_generation = $5", query)
+        self.assertIn("lease_expires_at > NOW()", query)
+        self.assertIn("status IN ('WAITING_TZ', 'IN_PROGRESS')", query)
+        self.assertIn("lease_owner = NULL", query)
+        self.assertIn("lease_expires_at = NULL", query)
+        self.assertEqual(args, (1040, "COMPLETED", '{"status":"COMPLETED"}', self.owner, 4))
+
+    async def test_terminal_finalize_rejects_recovery_only_state(self):
+        with self.assertRaisesRegex(ValueError, "terminal"):
+            await finalize_order_lease(
+                FakeConnection(),
+                order_id=1040,
+                status="DEPLOYMENT_RECOVERED",
+                payload='{"status":"DEPLOYMENT_RECOVERED"}',
+                owner_id=self.owner,
+                generation=4,
+            )
+
+    async def test_stale_owner_cannot_finalize(self):
+        connection = FakeConnection(None)
+        finalized = await finalize_order_lease(
+            connection,
+            order_id=1040,
+            status="ERROR",
+            payload='{"status":"ERROR"}',
+            owner_id=self.owner,
+            generation=3,
+        )
+        self.assertFalse(finalized)
 
     def test_migration_adds_lease_columns_without_runtime_ddl(self):
         migration = (
