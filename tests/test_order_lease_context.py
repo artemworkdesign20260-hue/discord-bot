@@ -363,6 +363,48 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_real_renewal_loss_cancels_worker_and_blocks_context_writes(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=0.005,
+            renew_timeout_seconds=0.05,
+        )
+        worker = asyncio.create_task(asyncio.Event().wait())
+        renew_called = asyncio.Event()
+        async def rejected_renewal(*args, **kwargs):
+            renew_called.set()
+            return False
+
+        with patch.object(
+            order_lease_context,
+            "renew_order_lease",
+            new=AsyncMock(side_effect=rejected_renewal),
+        ) as renew, patch.object(
+            order_lease_context,
+            "persist_active_order_snapshot",
+            new=AsyncMock(),
+        ) as save, patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(),
+        ) as finalize:
+            context.start_heartbeat(worker)
+            await asyncio.wait_for(renew_called.wait(), timeout=1)
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(worker, timeout=1)
+
+            self.assertTrue(context.lost)
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await context.save_active(FakeOrder())
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await context.finalize(FakeOrder(status="ERROR"))
+
+            renew.assert_awaited_once()
+            save.assert_not_awaited()
+            finalize.assert_not_awaited()
+
+        await context.stop_heartbeat()
+
     async def test_lost_heartbeat_blocks_active_save(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
