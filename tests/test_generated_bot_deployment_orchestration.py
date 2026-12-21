@@ -73,7 +73,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["save_calls"] = state.get("save_calls", 0) + 1
         state["events"].append(("save", order.project_repo_path,
                                 order.render_service_name,
-                                order.render_service_id))
+                                order.render_service_id,
+                                getattr(order, "project_commit_sha", None)))
         if state["save_calls"] == persist_error_on_call:
             raise RuntimeError("Neon persistence unavailable")
 
@@ -181,6 +182,8 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
+        first_save = next(event for event in state["events"] if event[0] == "save")
+        self.assertEqual(first_save[4], "a" * 40)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))
