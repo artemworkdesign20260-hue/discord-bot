@@ -1997,6 +1997,22 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                 """)
                 self.assertTrue(can_heartbeat)
+                can_claim = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_claim_cleanup(text,text,integer)',
+                        'EXECUTE'
+                    )
+                """)
+                can_schedule_retry = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        session_user,
+                        'public.sandbox_broker_schedule_cleanup_retry(text,text,text,bigint,timestamptz,text)',
+                        'EXECUTE'
+                    )
+                """)
+                self.assertTrue(can_claim)
+                self.assertTrue(can_schedule_retry)
                 # A valid call for a nonexistent job is authorized but changes nothing.
                 heartbeat_noop = await connection.fetchval(
                     "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
@@ -2141,6 +2157,42 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             )
                         """)
                         self.assertFalse(can_heartbeat)
+                        can_claim = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_claim_cleanup(text,text,integer)',
+                                'EXECUTE'
+                            )
+                        """)
+                        can_schedule_retry = await connection.fetchval("""
+                            SELECT has_function_privilege(
+                                session_user,
+                                'public.sandbox_broker_schedule_cleanup_retry(text,text,text,bigint,timestamptz,text)',
+                                'EXECUTE'
+                            )
+                        """)
+                        self.assertFalse(can_claim)
+                        self.assertFalse(can_schedule_retry)
+                        with self.assertRaises(Exception) as denied_claim:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                                "denied-supervisor", "a" * 64, 60,
+                            )
+                        self.assertEqual(
+                            getattr(denied_claim.exception, "sqlstate", None),
+                            "42501",
+                        )
+                        with self.assertRaises(Exception) as denied_retry:
+                            await connection.fetchval(
+                                "SELECT public.sandbox_broker_schedule_cleanup_retry($1, $2, $3, $4, $5, $6)",
+                                "missing-job", "denied-supervisor", "a" * 64, 1,
+                                datetime.now(timezone.utc) + timedelta(seconds=30),
+                                "TEST_RETRY",
+                            )
+                        self.assertEqual(
+                            getattr(denied_retry.exception, "sqlstate", None),
+                            "42501",
+                        )
                         with self.assertRaises(Exception) as denied:
                             await connection.fetchval(
                                 "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
