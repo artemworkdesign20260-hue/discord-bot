@@ -1028,3 +1028,51 @@ Neon or live Render/Discord verification. The successful CI does not close the
 worker-lifecycle or provider late-sender gates. PR #264 remains open, draft,
 and unmerged. No production code, database, service, secret, or deployment was
 changed.
+
+## Legacy snapshot write semantics — 2026-12-21 (head 38db961)
+
+Re-reviewed `main.py:1158-1215` and every legacy `save_order(order)` call.
+The helper discards the PostgreSQL command tag returned by `connection.execute()`
+and returns `None` after any successful SQL execution, including an
+`INSERT 0 0` conflict update rejected by its status guard. The separate
+`order_lease_persistence.persist_active_order_snapshot()` helper correctly
+treats a false fenced-write result as `OrderLeaseOwnershipLost`, but it is not
+used by the legacy `process_order()` lifecycle.
+
+This is a real observability/ownership gap, but a generic 'zero rows means
+raise' patch is not safe in isolation: the UPSERT deliberately excludes
+terminal states, and `process_order()` currently attempts a second snapshot
+after marking an order `COMPLETED` (the first completion snapshot is earlier
+in the same path). A blanket exception would turn that existing no-op into an
+error path. A zero-row result can also mean a terminal row has already won a
+race, which must not be overwritten. Callers currently do not consume a
+structured save outcome, and there is no dedicated test suite for the legacy
+`save_order()` result semantics.
+
+Safe resolution requires an explicit persistence result contract and a
+call-site migration: distinguish inserted/updated, protected terminal state,
+missing row, and ownership-lost; define which lifecycle branches should stop
+or continue for each result; then cover the actual `process_order()` lifecycle
+and terminal duplicate-save behavior. Do not silently add an exception or
+change the UPSERT predicate before that migration.
+
+Three direct `UPDATE grox_orders` paths were also rechecked: startup blanket
+interruption, recovered Render-service linking, and recovered completion.
+The latter two have status/identity compare-and-set conditions, which reduce
+stale identity overwrites, but none of these writes carries the lease owner
+and generation fence. They therefore remain outside the lease ownership
+protocol. Startup interruption remains especially unsafe to activate in a
+mixed legacy/lease-aware worker fleet.
+
+No runtime patch was made: the smallest apparently local change has
+unresolved caller semantics and cannot be verified without a lifecycle-level
+test seam. The required next test is a real `process_order()`-boundary
+simulation covering a terminal transition racing a stale snapshot writer,
+plus two worker generations and fake external providers.
+
+Exact-head CI for `38db96140fffb110d178d3e672de45ba8ba60184` completed
+successfully for both push and pull-request events: Python syntax check,
+generated-project validation, and PostgreSQL order-lease integration (all
+three workflows passed in each event). This commit changes documentation
+only. The tests use GitHub Actions runners and disposable PostgreSQL, not
+live Neon, Render, or Discord. PR #264 remains open, draft, and unmerged.
