@@ -52,6 +52,7 @@ def load_on_message_handler():
         "bot": FakeBot(),
         "GROX_OWNER_ID": 123,
         "CLIENT_CHANNEL_ID": 456,
+        "shutdown_requested": False,
         "is_order_message": lambda content: True,
         "maintenance_mode_blocks_orders": maintenance_mode_blocks_orders,
         "retry_discord_request": lambda callback, content: callback(content),
