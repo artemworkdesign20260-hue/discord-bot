@@ -329,6 +329,29 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(result)
 
+    async def test_malformed_unowned_lease_with_expiry_fails_closed(self):
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET lease_owner = NULL,
+                lease_generation = 1,
+                lease_expires_at = NOW() + INTERVAL '1 hour'
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        result = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertIsNone(result)
+        row = await self.connection.fetchrow(
+            "SELECT lease_owner, lease_generation, lease_expires_at FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertIsNone(row["lease_owner"])
+        self.assertEqual(row["lease_generation"], 1)
+        self.assertIsNotNone(row["lease_expires_at"])
+
     async def test_terminal_finalize_updates_snapshot_and_clears_lease(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
