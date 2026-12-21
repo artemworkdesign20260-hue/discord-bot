@@ -113,7 +113,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             # Simulate the prior unfenced one-argument lookup during an upgrade.
             await connection.execute("""
                 CREATE OR REPLACE FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
-                RETURNS JSONB LANGUAGE SQL AS $ SELECT '{}'::jsonb $
+                RETURNS JSONB LANGUAGE SQL AS $legacy$ SELECT '{}'::jsonb $legacy$
             """)
             await connection.execute(resource_evidence_migration)
             await connection.execute(
