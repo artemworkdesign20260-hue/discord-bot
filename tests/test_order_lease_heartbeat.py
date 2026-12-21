@@ -1,0 +1,104 @@
+import asyncio
+import unittest
+
+from order_lease_heartbeat import OrderLeaseHeartbeat
+
+
+class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
+    async def _worker(self):
+        await asyncio.Event().wait()
+
+    async def test_successful_renewals_keep_worker_running_until_stopped(self):
+        renewals = 0
+
+        async def renew():
+            nonlocal renewals
+            renewals += 1
+            return True
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(renew, worker, interval_seconds=0.005)
+        heartbeat.start()
+        await asyncio.sleep(0.025)
+        self.assertGreaterEqual(renewals, 2)
+        self.assertFalse(heartbeat.lost)
+        self.assertFalse(worker.done())
+        await heartbeat.stop()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_false_renewal_marks_lost_and_cancels_worker(self):
+        called = asyncio.Event()
+
+        async def renew():
+            called.set()
+            return False
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(renew, worker, interval_seconds=0.005)
+        heartbeat.start()
+        await asyncio.wait_for(called.wait(), timeout=1)
+        with self.assertRaises(asyncio.CancelledError):
+            await worker
+        self.assertTrue(heartbeat.lost)
+        self.assertIsNone(heartbeat.failure)
+        await heartbeat.stop()
+
+    async def test_database_error_fails_closed_and_is_retained(self):
+        called = asyncio.Event()
+        error = ConnectionError("database unavailable")
+
+        async def renew():
+            called.set()
+            raise error
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(renew, worker, interval_seconds=0.005)
+        heartbeat.start()
+        await asyncio.wait_for(called.wait(), timeout=1)
+        with self.assertRaises(asyncio.CancelledError):
+            await worker
+        self.assertTrue(heartbeat.lost)
+        self.assertIs(heartbeat.failure, error)
+        await heartbeat.stop()
+
+    async def test_stop_cancels_and_awaits_heartbeat_without_cancelling_worker(self):
+        async def renew():
+            return True
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(renew, worker, interval_seconds=10)
+        heartbeat.start()
+        await heartbeat.stop()
+        self.assertFalse(worker.done())
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_start_is_single_use(self):
+        async def renew():
+            return True
+
+        worker = asyncio.create_task(self._worker())
+        heartbeat = OrderLeaseHeartbeat(renew, worker, interval_seconds=1)
+        heartbeat.start()
+        with self.assertRaisesRegex(RuntimeError, "already been started"):
+            heartbeat.start()
+        await heartbeat.stop()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_invalid_interval_is_rejected(self):
+        async def renew():
+            return True
+
+        worker = asyncio.create_task(self._worker())
+        try:
+            with self.assertRaises(ValueError):
+                OrderLeaseHeartbeat(renew, worker, interval_seconds=0)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
