@@ -4566,6 +4566,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             """)
             original_session_user = await connection.fetchval("SELECT session_user")
             protected_functions = (
+                ("public.sandbox_broker_list_cleanup_pending(integer,timestamptz,text)", "cleanup_list"),
+                ("public.sandbox_broker_claim_cleanup(text,text,integer)", "cleanup_claim"),
+                ("public.sandbox_broker_heartbeat_cleanup(text,text,text,bigint,integer)", "cleanup_heartbeat"),
+                ("public.sandbox_broker_schedule_cleanup_retry(text,text,text,bigint,timestamptz,text)", "cleanup_retry"),
                 ("public.sandbox_broker_record_provider_observation(text,text,text,text,text,text,timestamptz,boolean,text,text,text,text,text,text,bigint)", "observation"),
                 ("public.sandbox_broker_get_cleanup_resource(text,text,text,bigint)", "resource_read"),
                 ("public.sandbox_broker_request_resource_termination(text,text,bigint,text,text,bigint)", "termination"),
@@ -4582,7 +4586,28 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             self.assertFalse(allowed, f"{login} unexpectedly has EXECUTE on {signature}")
 
                             with self.assertRaises(Exception) as denied:
-                                if operation == "observation":
+                                if operation == "cleanup_list":
+                                    await connection.fetchval(
+                                        "SELECT public.sandbox_broker_list_cleanup_pending($1, $2, $3)",
+                                        10, None, None,
+                                    )
+                                elif operation == "cleanup_claim":
+                                    await connection.fetchval(
+                                        "SELECT public.sandbox_broker_claim_cleanup($1, $2, $3)",
+                                        "denied-supervisor", "b" * 64, 60,
+                                    )
+                                elif operation == "cleanup_heartbeat":
+                                    await connection.fetchval(
+                                        "SELECT public.sandbox_broker_heartbeat_cleanup($1, $2, $3, $4, $5)",
+                                        "denied-job", "denied-supervisor", "b" * 64, 1, 60,
+                                    )
+                                elif operation == "cleanup_retry":
+                                    await connection.fetchval(
+                                        "SELECT public.sandbox_broker_schedule_cleanup_retry($1, $2, $3, $4, $5, $6)",
+                                        "denied-job", "denied-supervisor", "b" * 64, 1,
+                                        NOW + timedelta(seconds=30), "TEST_RETRY",
+                                    )
+                                elif operation == "observation":
                                     await connection.fetchval("""
                                         SELECT public.sandbox_broker_record_provider_observation(
                                             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
