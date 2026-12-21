@@ -1979,6 +1979,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 BEGIN
                     UPDATE public.sandbox_broker_jobs
                     SET state = 'FAIL',
+                        outcome_candidate = NULL,
                         revision = revision + 1,
                         record = jsonb_set(
                             jsonb_set(record, '{state}', to_jsonb('FAIL'::text)),
