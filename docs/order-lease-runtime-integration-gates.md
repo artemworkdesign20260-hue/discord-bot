@@ -1364,3 +1364,48 @@ their focused regression tests.
 No runtime behavior was changed in this review. These are explicit adoption
 gates, not permission to apply the migration, deploy, or enable maintenance
 mode in production.
+
+
+
+## Worker exception/finalizer boundary — 2026-12-21 (source recheck)
+
+A focused re-read of the current `process_order()` body confirms an important
+integration hazard that must be covered before the lease context is wired in:
+
+- The broad `except Exception` handler treats every ordinary exception as a
+  generic order failure, attempts a Discord notification, and then falls
+  through to `finally`.
+- The current `finally` block unconditionally attempts legacy
+  `save_order(order)` whenever an order object exists. On task cancellation
+  it first changes a nonterminal in-memory status to `INTERRUPTED`.
+- Once fenced persistence is introduced, an `OrderLeaseOwnershipLost`
+  exception must not enter this generic recovery path. Doing so could let a
+  stale worker send a new Discord message and then issue an unfenced legacy
+  snapshot write from `finally`.
+- Likewise, cancellation after lease uncertainty must not turn into a legacy
+  `INTERRUPTED` write. A stale worker's cleanup may release only local
+  admission bookkeeping; it must not mutate the shared order row or start
+  another provider operation.
+
+Required implementation contract:
+
+1. Add a dedicated ownership-loss branch before the generic exception handler.
+   It must stop processing immediately, avoid Discord/GitHub/Render calls, and
+   preserve the original ownership-loss reason for safe diagnostics.
+2. Make finalization state-aware: only the current, still-valid lease owner may
+   issue one terminal CAS. Never call legacy `save_order()` from the
+   lease-aware worker's `finally`.
+3. If cancellation occurs while ownership remains provably held, the worker may
+   attempt the one fenced `INTERRUPTED` terminal CAS under an explicitly
+   tested cancellation-shield policy. If ownership is lost or uncertain, do
+   not write a terminal status.
+4. Ensure the finalizer cannot mask the primary ownership-loss or cancellation
+   exception with a second persistence failure; report both safely without
+   retrying an ambiguous terminal CAS.
+5. Add lifecycle tests for ownership loss at every await boundary, including
+   after a provider call returns but before its result is persisted, and assert
+   no generic error notification or legacy save occurs afterward.
+
+This is a source-backed integration requirement, not a runtime patch. The
+existing lease modules are not yet imported by `main.py`; no behavior or
+deployment was changed.
