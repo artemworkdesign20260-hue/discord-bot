@@ -116,7 +116,8 @@ class OrderLeaseHeartbeat:
         self._heartbeat_task = None
         if not task.done():
             task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        # gather(return_exceptions=True) absorbs cancellation of the
+        # heartbeat child, but still propagates cancellation of this caller.
+        # A bare try/except CancelledError here would swallow worker shutdown
+        # cancellation when it arrives while stop() is awaiting the child.
+        await asyncio.gather(task, return_exceptions=True)
