@@ -8,11 +8,13 @@ provider adapter or a claim that resource provisioning is available.
 
 The resource registry in
 `migrations/20261220g_sandbox_broker_resource_evidence.sql` requires a
-non-null provider `resource_id`. The provisioner registration procedure
-therefore records an already-created resource; it cannot durably record the
-intent before the external create call.
+non-null provider `resource_id`, so it records an identified external resource
+rather than a pre-create placeholder. The durable pre-create intent is stored
+separately in `sandbox_broker_provisioning_intents` by migration
+`20261220h_sandbox_broker_provisioning_intent.sql`.
 
-That leaves a crash window:
+A crash window still exists between the provider's external create side effect
+and durable registration of the returned provider resource ID:
 
 1. The provider creates a VM or container.
 2. The provisioner process crashes before `sandbox_broker_register_resource`
@@ -31,20 +33,19 @@ an exact provider/account/resource identity, permits an identical replay, and
 rejects a changed identity. The resource table also has uniqueness constraints
 for provider/account/resource ID and provider/account/idempotency key.
 
-These are useful registration controls, but they are not a complete
-provisioning workflow. The repository currently has no durable pre-create
-intent record, no provisioner runtime client/loop, no concrete provider
-adapter, and no integration from a provider create call to resource
-registration and worker handoff.
+These registration controls are now complemented, on the stacked feature
+branch, by a durable pre-create intent and a Provisioner lease. The intent
+binds the job, tenant, request fingerprint, provider/account scope, idempotency
+key, resource profile, and policy version. The lease migration adds atomic
+claims, bounded expiry, a fixed attempt deadline, token-hash and revision
+fencing for the create-request transition and resource registration.
 
-The current registration function locks the job and checks that its state is
-`STARTING` or `RUNNING`. It does not bind registration to a persisted
-provisioning-intent ID, intent revision, or one-time provisioner lease. A future
-implementation must add that binding rather than treating possession of the
-provisioner database role alone as proof that a create operation belongs to
-the currently authorized attempt.
+The remaining workflow gaps are the Provisioner runtime client/loop, a
+concrete provider adapter, provider-side idempotency/reconciliation, and the
+handoff from a durably registered resource to the worker. These are not
+implemented by the database migrations.
 
-## Suggested provisioning-intent record
+## Provisioning-intent schema and invariants
 
 A future migration should add a separate table, rather than inserting
 placeholder values into `sandbox_broker_resources`. At minimum, the record
@@ -265,7 +266,8 @@ idempotency key before deciding whether another create call is safe. Database
 idempotency alone does not provide exactly-once external side effects.
 
 This work remains on an unmerged feature branch and has not been applied to
-live Neon or connected to Render. A provisioner lease/heartbeat, provider
+live Neon or connected to Render. The Provisioner lease/heartbeat is now
+implemented on the same feature branch (see the next section). A provider
 adapter, crash-reconciliation loop, runtime isolation, and generated-bot
 execution tests remain unimplemented gates.
 
