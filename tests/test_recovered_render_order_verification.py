@@ -15,6 +15,7 @@ class FakeOrder:
     thread_id: int = 0
     render_service_id: str | None = None
     deployment_url: str | None = None
+    project_commit_sha: str | None = None
     status: str = "DEPLOYMENT_RECOVERED"
 
 
@@ -107,6 +108,7 @@ def valid_row(**overrides):
         "thread_id": 6001,
         "render_service_id": "srv_generated_1",
         "deployment_url": "https://generated.example.onrender.com",
+        "project_commit_sha": "a" * 40,
         "status": "DEPLOYMENT_RECOVERED",
     }
     row = {"order_id": 3001, "payload": payload, "bot_id": "123456789012345678"}
@@ -132,6 +134,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "asyncio": asyncio,
             "json": json,
+            "re": __import__("re"),
             "Order": FakeOrder,
             "discord": FakeDiscord,
             "db_pool": pool,
@@ -188,6 +191,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][0], "https://generated.example.onrender.com")
         self.assertTrue(calls[0][1]["require_discord_ready"])
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
+        self.assertEqual(calls[0][1]["expected_commit_sha"], "a" * 40)
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
         self.assertEqual(pool.connection.executed[0][1], 3001)
