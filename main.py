@@ -402,6 +402,9 @@ class Order:
 
 active_orders: set[int] = set()
 order_tasks: set[asyncio.Task] = set()
+# Synchronous admission barrier: once shutdown starts, an in-flight Discord
+# handler must not schedule a new order after process_commands() yields.
+shutdown_requested = False
 recovered_order_verification_task: asyncio.Task | None = None
 recovered_order_verification_lock = asyncio.Lock()
 
@@ -7399,6 +7402,12 @@ async def on_message(
         message
     )
 
+    # process_commands() yields to Discord command handlers. Shutdown may
+    # have started while this message was suspended; do not admit an order
+    # after the shutdown barrier has closed.
+    if shutdown_requested:
+        return
+
     # Only detect NEW orders in the configured client channel.
     #
     # Messages inside Grox threads are intentionally NOT treated
@@ -7601,7 +7610,7 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
 # ============================================================
 
 async def main():
-    global discord_ready
+    global discord_ready, shutdown_requested
 
     print("🚀 Starting Grox...")
     health_runner = await start_health_server()
@@ -7612,6 +7621,8 @@ async def main():
         # finally block can cancel background tasks and close resources.
         try:
             def request_shutdown():
+                global shutdown_requested
+                shutdown_requested = True
                 shutdown_event.set()
                 asyncio.create_task(bot.close())
 
@@ -7729,6 +7740,7 @@ async def main():
                     break
 
     finally:
+        shutdown_requested = True
         discord_ready = False
         await cancel_order_tasks()
         if not bot.is_closed():
