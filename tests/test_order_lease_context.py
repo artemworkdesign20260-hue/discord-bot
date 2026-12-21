@@ -114,7 +114,7 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(finalize.await_args.kwargs["generation"], 3)
         self.assertTrue(context._finalized)
         self.assertFalse(context._heartbeat_active)
-        with self.assertRaisesRegex(RuntimeError, "running heartbeat"):
+        with self.assertRaisesRegex(RuntimeError, "finalized"):
             await context.save_active(FakeOrder())
         self.assertFalse(worker.done())
         worker.cancel()
