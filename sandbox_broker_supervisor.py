@@ -251,6 +251,43 @@ class PostgresBrokerSupervisorClient:
             raise BrokerSupervisorError("cleanup heartbeat response must be boolean")
         return raw
 
+    async def request_resource_termination(
+        self,
+        *,
+        job_id: str,
+        resource_key: str,
+        expected_revision: int,
+    ) -> bool:
+        """Record a revision-fenced termination intent; this is not provider proof."""
+        if type(job_id) is not str or not _SAFE_ID.fullmatch(job_id):
+            raise ValueError("job_id must be a safe bounded identifier")
+        if type(resource_key) is not str or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", resource_key
+        ):
+            raise ValueError("resource_key must be a safe bounded identifier")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError("expected_revision must be a non-negative integer")
+
+        try:
+            async with self._pool.acquire() as connection:
+                raw = await connection.fetchval(
+                    "SELECT public.sandbox_broker_request_resource_termination($1, $2, $3)",
+                    job_id,
+                    resource_key,
+                    expected_revision,
+                )
+        except Exception as exc:
+            if getattr(exc, "sqlstate", None) == "42501":
+                raise BrokerSupervisorError(
+                    "database principal is not authorized to request resource termination"
+                ) from None
+            raise
+        if type(raw) is not bool:
+            raise BrokerSupervisorError(
+                "resource termination response must be boolean"
+            )
+        return raw
+
     async def schedule_cleanup_retry(
         self,
         *,
