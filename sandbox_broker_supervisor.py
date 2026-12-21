@@ -250,15 +250,32 @@ class PostgresBrokerSupervisorClient:
             raise
         return _parse_queue(raw)
 
-    async def get_cleanup_resource(self, *, job_id: str) -> dict[str, Any]:
-        """Read one exact registered resource for a cleanup-pending job."""
+    async def get_cleanup_resource(
+        self,
+        *,
+        job_id: str,
+        supervisor_id: str,
+        lease_token: str,
+        cleanup_revision: int,
+    ) -> dict[str, Any]:
+        """Read one exact resource only while this supervisor owns its live lease."""
         if type(job_id) is not str or not _SAFE_ID.fullmatch(job_id):
             raise ValueError("job_id must be a safe bounded identifier")
+        if type(supervisor_id) is not str or not _SAFE_ID.fullmatch(supervisor_id):
+            raise ValueError("supervisor_id must be a safe bounded identifier")
+        if type(lease_token) is not str or not 32 <= len(lease_token) <= 128:
+            raise ValueError("lease_token must be a bounded one-time token")
+        if type(cleanup_revision) is not int or cleanup_revision < 1:
+            raise ValueError("cleanup_revision must be a positive integer")
+        token_hash = hashlib.sha256(lease_token.encode("utf-8")).hexdigest()
         try:
             async with self._pool.acquire() as connection:
                 raw = await connection.fetchval(
-                    "SELECT public.sandbox_broker_get_cleanup_resource($1)",
+                    "SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)",
                     job_id,
+                    supervisor_id,
+                    token_hash,
+                    cleanup_revision,
                 )
         except Exception as exc:
             if getattr(exc, "sqlstate", None) == "42501":
