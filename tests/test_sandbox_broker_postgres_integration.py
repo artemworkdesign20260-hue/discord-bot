@@ -133,6 +133,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261221e_sandbox_broker_live_cancellation_read.sql"
         ).read_text(encoding="utf-8")
+        cleanup_candidate_immutability_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261221f_sandbox_broker_cleanup_candidate_immutability.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -153,6 +158,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(provisioner_reconciliation_flag_migration)
             await connection.execute(provisioner_cancellation_migration)
             await connection.execute(provisioner_live_cancellation_read_migration)
+            await connection.execute(cleanup_candidate_immutability_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_provisioning_intents, "
                 "sandbox_broker_provider_observations, "
@@ -3435,6 +3441,29 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     FROM PUBLIC;
                 GRANT EXECUTE ON FUNCTION public.sandbox_test_definer_finalize(TEXT)
                     TO sandbox_test_definer_supervisor, sandbox_test_definer_worker;
+                CREATE OR REPLACE FUNCTION public.sandbox_test_definer_rewrite_candidate(
+                    p_job_id TEXT
+                )
+                RETURNS BOOLEAN
+                LANGUAGE plpgsql
+                SECURITY DEFINER
+                SET search_path = pg_catalog
+                AS $test_rewrite_candidate$
+                BEGIN
+                    UPDATE public.sandbox_broker_jobs
+                    SET outcome_candidate = 'TIMEOUT'
+                    WHERE job_id = p_job_id
+                      AND state = 'CLEANUP_PENDING';
+                    RETURN FOUND;
+                END;
+                $test_rewrite_candidate$;
+                ALTER FUNCTION public.sandbox_test_definer_rewrite_candidate(TEXT)
+                    OWNER TO sandbox_broker_cleanup_owner;
+                REVOKE ALL ON FUNCTION public.sandbox_test_definer_rewrite_candidate(TEXT)
+                    FROM PUBLIC;
+                GRANT EXECUTE ON FUNCTION public.sandbox_test_definer_rewrite_candidate(TEXT)
+                    TO sandbox_test_definer_supervisor;
+
                 CREATE OR REPLACE FUNCTION public.sandbox_test_definer_reopen(
                     p_job_id TEXT
                 )
@@ -3472,11 +3501,21 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute(
                     "SET SESSION AUTHORIZATION sandbox_test_definer_supervisor"
                 )
+                # Even a SECURITY DEFINER owned by the cleanup DB role
+                # cannot replace the worker's immutable outcome candidate.
+                with self.assertRaises(Exception) as candidate_immutable:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_test_definer_rewrite_candidate($1)",
+                        "definer-finalize-0",
+                    )
+                self.assertEqual(
+                    getattr(candidate_immutable.exception, "sqlstate", None), "55000"
+                )
                 self.assertTrue(await connection.fetchval(
                     "SELECT public.sandbox_test_definer_finalize($1)",
                     "definer-finalize-0",
                 ))
-                # Even the authorized supervisor cannot reopen a terminal job.
+                # Finalization may clear the candidate, but cannot reopen a terminal job.
                 with self.assertRaises(Exception) as immutable:
                     await connection.fetchval(
                         "SELECT public.sandbox_test_definer_reopen($1)",
@@ -3503,6 +3542,9 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     await connection.fetchval("SELECT session_user"),
                     original_session_user,
+                )
+                await connection.execute(
+                    "DROP FUNCTION IF EXISTS public.sandbox_test_definer_rewrite_candidate(TEXT)"
                 )
                 await connection.execute(
                     "DROP FUNCTION IF EXISTS public.sandbox_test_definer_reopen(TEXT)"
