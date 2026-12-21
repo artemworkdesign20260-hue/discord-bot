@@ -452,7 +452,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "GET", "POST", "POST"],
+            ["GET", "GET", "GET", "GET", "POST", "POST"],
         )
 
     async def test_stops_before_commit_and_ref_update_if_tree_creation_fails(self):
