@@ -59,16 +59,23 @@ class OrderLeaseHeartbeat:
             raise RuntimeError("heartbeat has already been started")
         if self._worker_task.done():
             raise RuntimeError("cannot supervise a completed worker task")
-        self._started = True
-        self._heartbeat_task = asyncio.create_task(
+        task = asyncio.create_task(
             self._run(),
             name=f"order-lease-heartbeat-{id(self)}",
         )
+        self._heartbeat_task = task
+        self._started = True
 
     async def _run(self) -> None:
         try:
             while True:
-                await asyncio.sleep(self._interval_seconds)
+                done, _ = await asyncio.wait(
+                    {self._worker_task},
+                    timeout=self._interval_seconds,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if done:
+                    return
                 try:
                     renewed = await self._renew()
                 except asyncio.CancelledError:
