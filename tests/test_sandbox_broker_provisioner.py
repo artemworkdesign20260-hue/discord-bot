@@ -52,6 +52,7 @@ def claim_record(**overrides):
         "policy_version": "policy-v1",
         "lifecycle_state": "INTENT_RECORDED",
         "reconciliation_required": False,
+        "cancel_requested": False,
         "revision": 1,
         "attempt_count": 1,
         "lease_expires_at": "2026-12-21T12:01:00+00:00",
