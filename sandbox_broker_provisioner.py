@@ -101,6 +101,8 @@ def _decode_claim(raw: Any) -> dict[str, Any] | None:
         raise BrokerProvisionerError("claim lifecycle state is invalid")
     if type(item["reconciliation_required"]) is not bool:
         raise BrokerProvisionerError("claim reconciliation flag is invalid")
+    if type(item["cancel_requested"]) is not bool:
+        raise BrokerProvisionerError("claim cancellation snapshot is invalid")
     if item["reconciliation_required"] != (item["lifecycle_state"] == "CREATE_REQUESTED"):
         raise BrokerProvisionerError("claim reconciliation flag conflicts with lifecycle")
     if type(item["revision"]) is not int or item["revision"] < 1:
