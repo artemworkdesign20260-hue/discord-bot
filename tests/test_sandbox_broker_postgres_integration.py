@@ -127,6 +127,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261221d_sandbox_broker_provisioner_cancellation_fence.sql"
         ).read_text(encoding="utf-8")
+        provisioner_live_cancellation_read_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261221e_sandbox_broker_live_cancellation_read.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -146,6 +151,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(provisioner_retry_migration)
             await connection.execute(provisioner_reconciliation_flag_migration)
             await connection.execute(provisioner_cancellation_migration)
+            await connection.execute(provisioner_live_cancellation_read_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_provisioning_intents, "
                 "sandbox_broker_provider_observations, "
@@ -4264,6 +4270,102 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute("RESET SESSION AUTHORIZATION")
 
     
+
+    async def test_provisioner_intent_read_returns_live_cancellation_snapshot(self):
+        job_id = "live-cancel-read-job"
+        tenant_id = "live-cancel-read-tenant"
+        await self.store.accept_request(validated_request(
+            job_id=job_id, tenant_id=tenant_id,
+            idempotency_key="live-cancel-read-admission",
+            request_nonce="live-cancel-read-nonce",
+        ))
+        worker_claim = await self.store.claim_next(
+            worker_id="live-cancel-read-worker", lease_seconds=60,
+        )
+        self.assertIsNotNone(worker_claim)
+        await self.store.transition_with_lease(
+            tenant_id=tenant_id, job_id=job_id,
+            worker_id="live-cancel-read-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="VALIDATING", expected_revision=0,
+        )
+        await self.store.transition_with_lease(
+            tenant_id=tenant_id, job_id=job_id,
+            worker_id="live-cancel-read-worker",
+            lease_token=worker_claim["lease_token"],
+            next_state="STARTING", expected_revision=1,
+        )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_live_cancel_provisioner'
+                    ) THEN
+                        CREATE ROLE sandbox_test_live_cancel_provisioner LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_provisioner
+                    TO sandbox_test_live_cancel_provisioner;
+            """)
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_live_cancel_provisioner"
+            )
+            try:
+                await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "live-cancel-read-intent", job_id, "provider-live",
+                     "account-live", "live-cancel-read-key",
+                     "discord-small-v1", "policy-live")
+                before = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_provisioning_intent($1)
+                """, job_id)
+                before = json.loads(before) if isinstance(before, str) else before
+                self.assertIs(before["cancel_requested"], False)
+                self.assertEqual(before["job_state"], "STARTING")
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            await connection.execute("""
+                UPDATE public.sandbox_broker_jobs
+                SET cancel_requested = TRUE,
+                    cancel_requested_at = clock_timestamp(),
+                    cancellation_deadline_at = clock_timestamp() + interval '300 seconds'
+                WHERE job_id = $1
+            """, job_id)
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_live_cancel_provisioner"
+            )
+            try:
+                after = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_provisioning_intent($1)
+                """, job_id)
+                after = json.loads(after) if isinstance(after, str) else after
+                self.assertIs(after["cancel_requested"], True)
+                self.assertEqual(after["job_state"], "STARTING")
+                self.assertEqual(after["intent_key"], "live-cancel-read-intent")
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            # The worker and API roles cannot use this Provisioner-only read.
+            for role in ("sandbox_broker_api", "sandbox_broker_worker",
+                         "sandbox_broker_supervisor"):
+                allowed = await connection.fetchval("""
+                    SELECT has_function_privilege(
+                        $1,
+                        'public.sandbox_broker_get_provisioning_intent(text)',
+                        'EXECUTE'
+                    )
+                """, role)
+                self.assertFalse(allowed, role)
+
+
 
 if __name__ == "__main__":
     unittest.main()
