@@ -35,7 +35,7 @@ def load_on_message_handler():
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "on_message"
     )
     handler = ast.fix_missing_locations(
-        ast.Module(body=[ast.FunctionDef(
+        ast.Module(body=[ast.AsyncFunctionDef(
             name=handler.name,
             args=handler.args,
             body=handler.body,
@@ -72,7 +72,6 @@ class MaintenanceAdmissionHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(namespace["bot"].processed_commands, 1)
         self.assertEqual(len(message.replies), 1)
         self.assertIn("технічне обслуговування", message.replies[0])
-        self.assertNotIn(message.id if hasattr(message, "id") else None, set())
 
     async def test_owner_prefix_commands_are_processed_before_maintenance_blocks_order(self):
         await self._assert_maintenance_blocks_order("true")
