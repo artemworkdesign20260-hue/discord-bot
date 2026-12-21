@@ -112,6 +112,24 @@ class PostgresBrokerWorkerClientTests(unittest.IsolatedAsyncioTestCase):
             await client.claim_next()
 
 
+    async def test_claim_rejects_provider_resource_identity_in_job_record(self):
+        record = job_record()
+        record["provider_resource_id"] = "provider-runtime-should-not-cross-boundary"
+        response = {
+            "record": record,
+            "cancel_requested": False,
+            "attempt_count": 1,
+            "lease_expires_at": "2026-12-20T12:01:00+00:00",
+            "lease_deadline_at": "2026-12-20T13:00:00+00:00",
+        }
+        connection = FakeConnection(json.dumps(response))
+        client = PostgresBrokerWorkerClient(
+            FakePool(connection), worker_id="worker-unit-no-provider-identity"
+        )
+
+        with self.assertRaises(BrokerPersistenceError):
+            await client.claim_next()
+
     async def test_transition_uses_procedure_and_matches_protocol_revision(self):
         record = job_record()
         expected = dict(record)
