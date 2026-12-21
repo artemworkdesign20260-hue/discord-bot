@@ -415,30 +415,42 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
-    async def test_resource_termination_request_uses_exact_revision_fenced_procedure(self):
+    async def test_resource_termination_request_is_fenced_by_live_cleanup_lease(self):
         connection = FakeConnection(True)
         client = PostgresBrokerSupervisorClient(FakePool(connection))
         result = await client.request_resource_termination(
             job_id="cleanup-job-1",
             resource_key="provider/account/runtime-123",
-            expected_revision=7,
+            expected_resource_revision=7,
+            supervisor_id="supervisor-a",
+            lease_token="one-time-supervisor-token-value-123456",
+            cleanup_revision=4,
         )
         self.assertIs(result, True)
+        query, args = connection.calls[0]
         self.assertEqual(
-            connection.calls,
-            [(
-                "SELECT public.sandbox_broker_request_resource_termination($1, $2, $3)",
-                ("cleanup-job-1", "provider/account/runtime-123", 7),
-            )],
+            query,
+            "SELECT public.sandbox_broker_request_resource_termination($1, $2, $3, $4, $5, $6)",
         )
+        self.assertEqual(args[:4], (
+            "cleanup-job-1", "provider/account/runtime-123", 7, "supervisor-a"
+        ))
+        self.assertEqual(
+            args[4],
+            hashlib.sha256(b"one-time-supervisor-token-value-123456").hexdigest(),
+        )
+        self.assertEqual(args[5], 4)
 
-    async def test_resource_termination_request_returns_false_for_stale_revision(self):
+    async def test_resource_termination_request_returns_false_for_stale_lease(self):
         client = PostgresBrokerSupervisorClient(FakePool(FakeConnection(False)))
         self.assertIs(
             await client.request_resource_termination(
                 job_id="cleanup-job-1",
                 resource_key="provider/account/runtime-123",
-                expected_revision=6,
+                expected_resource_revision=6,
+                supervisor_id="supervisor-a",
+                lease_token="one-time-supervisor-token-value-123456",
+                cleanup_revision=4,
             ),
             False,
         )
@@ -449,14 +461,21 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
         valid = {
             "job_id": "cleanup-job-1",
             "resource_key": "provider/account/runtime-123",
-            "expected_revision": 7,
+            "expected_resource_revision": 7,
+            "supervisor_id": "supervisor-a",
+            "lease_token": "one-time-supervisor-token-value-123456",
+            "cleanup_revision": 4,
         }
         for override in (
             {"job_id": "../other"},
             {"resource_key": "bad resource key"},
             {"resource_key": ""},
-            {"expected_revision": -1},
-            {"expected_revision": True},
+            {"expected_resource_revision": -1},
+            {"expected_resource_revision": True},
+            {"supervisor_id": "../other"},
+            {"lease_token": "short"},
+            {"cleanup_revision": 0},
+            {"cleanup_revision": True},
         ):
             args = dict(valid)
             args.update(override)
@@ -471,7 +490,10 @@ class PostgresBrokerSupervisorClientTests(unittest.IsolatedAsyncioTestCase):
             await client.request_resource_termination(
                 job_id="cleanup-job-1",
                 resource_key="provider/account/runtime-123",
-                expected_revision=7,
+                expected_resource_revision=7,
+                supervisor_id="supervisor-a",
+                lease_token="one-time-supervisor-token-value-123456",
+                cleanup_revision=4,
             )
 
 
