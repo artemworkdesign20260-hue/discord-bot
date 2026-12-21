@@ -264,7 +264,7 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
-    async def test_finalize_waits_for_concurrent_heartbeat_shutdown(self):
+    async def test_finalize_does_not_wait_for_cancellation_resistant_renewal(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
             lease_seconds=90, heartbeat_interval_seconds=0.005,
@@ -274,6 +274,7 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         renew_started = asyncio.Event()
         renew_cancelled = asyncio.Event()
         allow_renew_exit = asyncio.Event()
+        renew_finished = asyncio.Event()
 
         async def blocked_renew():
             renew_started.set()
@@ -282,13 +283,12 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             except asyncio.CancelledError:
                 renew_cancelled.set()
                 await allow_renew_exit.wait()
+                renew_finished.set()
                 raise
 
         with patch.object(context, "renew", new=AsyncMock(side_effect=blocked_renew)):
             context.start_heartbeat(worker)
             await asyncio.wait_for(renew_started.wait(), timeout=1)
-            stop_task = asyncio.create_task(context.stop_heartbeat())
-            await asyncio.wait_for(renew_cancelled.wait(), timeout=1)
             with patch.object(
                 order_lease_context,
                 "finalize_order_lease",
@@ -297,19 +297,18 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
                 terminal_task = asyncio.create_task(
                     context.finalize(FakeOrder(status="COMPLETED"))
                 )
-                for _ in range(100):
-                    if context._finalization_started:
-                        break
-                    await asyncio.sleep(0)
-                self.assertTrue(context._finalization_started)
-                self.assertFalse(finalize.await_count)
-                allow_renew_exit.set()
-                await asyncio.wait_for(stop_task, timeout=1)
-                await asyncio.wait_for(terminal_task, timeout=1)
+                await asyncio.wait_for(renew_cancelled.wait(), timeout=1)
+                # The terminal CAS must not wait for a renewal coroutine that
+                # suppresses cancellation; the DB fence serializes both writes.
+                await asyncio.wait_for(terminal_task, timeout=0.2)
                 finalize.assert_awaited_once()
+                self.assertTrue(context._finalized)
+                self.assertFalse(context._heartbeat_active)
+                self.assertFalse(worker.done())
 
-        self.assertFalse(context._heartbeat_active)
-        self.assertTrue(context._finalized)
+                allow_renew_exit.set()
+                await asyncio.wait_for(renew_finished.wait(), timeout=1)
+
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
