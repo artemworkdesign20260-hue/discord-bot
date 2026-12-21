@@ -9,9 +9,13 @@ import asyncio
 import os
 import unittest
 import uuid
+import json
 from pathlib import Path
 
-import asyncpg
+try:
+    import asyncpg
+except ImportError:  # PostgreSQL integration dependency is optional for unit-test jobs.
+    asyncpg = None
 
 from order_leases import (
     claim_order_lease,
@@ -29,7 +33,10 @@ MIGRATION = (
 ).read_text(encoding="utf-8")
 
 
-@unittest.skipUnless(DATABASE_URL, "GROX_TEST_DATABASE_URL is not configured")
+@unittest.skipUnless(
+    DATABASE_URL and asyncpg is not None,
+    "GROX_TEST_DATABASE_URL and asyncpg are required for PostgreSQL integration tests",
+)
 class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.connection = await asyncpg.connect(DATABASE_URL)
@@ -167,7 +174,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.order_id,
         )
         self.assertEqual(row["status"], "IN_PROGRESS")
-        self.assertEqual(row["payload"], {"current": True})
+        self.assertEqual(json.loads(row["payload"]), {"current": True})
         self.assertEqual(row["lease_owner"], self.owner_b)
         self.assertEqual(row["lease_generation"], 2)
 
