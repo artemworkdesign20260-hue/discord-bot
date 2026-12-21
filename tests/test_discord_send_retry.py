@@ -163,5 +163,20 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 1)
 
 
+    async def test_preserves_same_nonce_across_rate_limit_retry(self):
+        retry = load_retry_function()
+        calls = []
+        stable_nonce = 123456
+
+        async def send(**kwargs):
+            calls.append(kwargs.get("nonce"))
+            if len(calls) == 1:
+                raise FakeHTTPException(429)
+            return "sent"
+
+        self.assertEqual(await retry(send, nonce=stable_nonce), "sent")
+        self.assertEqual(calls, [stable_nonce, stable_nonce])
+
+
 if __name__ == "__main__":
     unittest.main()
