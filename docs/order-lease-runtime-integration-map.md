@@ -447,3 +447,97 @@ that this path does not acquire a connection or call the SQL renewal helper.
 This is a prototype-level race fix, not proof of end-to-end worker safety.
 The latest commit must pass repository CI, and runtime integration still
 requires migrating all active/terminal writes and the startup/drain protocol.
+
+## Focused second-pass: process_order terminal and cancellation paths
+
+The current `process_order()` control flow was re-read against the lease
+context's one-shot terminal CAS contract. This is a source audit only; runtime
+code remains unchanged.
+
+### Observed legacy behavior
+
+- `create_order()` inserts the initial row before the worker's first legacy
+  `save_order()`. A lease claim must be inserted between those operations.
+- Thread creation failures set `ERROR`, save, and return. The `finally`
+  block then attempts another save; the legacy terminal-row predicate makes
+  that second write a no-op, but the caller does not learn that it affected
+  zero rows.
+- Initial-task timeout, empty task, oversized task, unsupported project types,
+  and normal completion each set terminal state and save before returning or
+  continuing. The unconditional `finally` attempts another save afterward.
+- `discover_requirements()` itself persists `EXPIRED` and `CANCELLED`
+  before returning `None`. Its caller then calls `save_order()` again even
+  when the state is already terminal. This is a second duplicate terminal
+  path, separate from the finalizer.
+- A successful bot build sets `COMPLETED` and saves, then the later
+  `COMPLETED` section saves the same terminal status again. The finalizer
+  attempts a third save. The legacy SQL predicate prevents overwriting the
+  terminal row, but affected-row counts are ignored.
+- The builder's `success=False` branches set `ERROR` or `UNSUPPORTED`
+  and return without an explicit save. The `finally` block currently
+  supplies that persistence. A lease migration must preserve the outcome
+  while routing it through exactly one terminal CAS.
+- Ordinary exceptions are caught by `except Exception`, classified as
+  `ERROR` unless the order is already terminal, and persisted only by the
+  `finally` save. `asyncio.CancelledError` is not caught by this handler on
+  supported Python versions; it reaches `finally`, which marks a nonterminal
+  order `INTERRUPTED` and attempts a legacy save.
+
+### Required lease-aware outcome table
+
+| Exit path | Required terminal outcome | Single terminal writer |
+|---|---|---|
+| Thread creation error | ERROR | process_order coordinator |
+| Initial task timeout | EXPIRED | process_order coordinator |
+| Invalid initial/final task | ERROR | process_order coordinator |
+| Requirements timeout / !cancel | EXPIRED / CANCELLED | process_order coordinator, not nested helper |
+| Unsupported platform/type | UNSUPPORTED | process_order coordinator |
+| Builder returns false | ERROR or UNSUPPORTED | process_order coordinator |
+| Ordinary processing exception | ERROR | process_order coordinator |
+| Successful verified bot delivery | COMPLETED | process_order coordinator |
+| Worker cancellation while ownership remains live | INTERRUPTED | cancellation coordinator, one CAS only |
+| Heartbeat loss / ownership uncertain | no terminal write by stale worker | successor/recovery protocol only |
+
+Nested helpers should return a typed outcome (or raise a typed exception)
+rather than independently committing terminal status. In particular,
+`discover_requirements()` should return the selected terminal reason to
+`process_order()`; the coordinator then performs the sole terminal CAS.
+The active snapshot path and terminal CAS must be distinct APIs.
+
+### Cancellation ordering and ambiguity
+
+A lease-aware wrapper must keep the heartbeat alive through all active
+processing, then stop and await it before terminal CAS. If the heartbeat
+reported loss, the old worker must not attempt `INTERRUPTED`, `ERROR`, or
+any other write in `finally`. If cancellation arrives while a terminal CAS
+is in flight and its outcome is ambiguous, do not retry the CAS blindly:
+re-read the row through a separate recovery/reconciliation path after
+ownership is re-established. The context intentionally consumes its
+one-terminal-attempt right before awaiting the CAS.
+
+### Tests required before integration
+
+- Parameterized worker tests for every row in the outcome table: exactly one
+  terminal CAS and no active snapshot after terminalization.
+- Requirements helper returns EXPIRED/CANCELLED outcomes without writing
+  terminal state itself.
+- Builder false / unsupported outcomes are persisted once even though the
+  function returns normally.
+- Ordinary exception becomes ERROR exactly once; already-terminal status is
+  not downgraded.
+- Cancellation with a live lease becomes INTERRUPTED exactly once.
+- Heartbeat loss cancels the worker and proves no further active or terminal
+  DB write and no subsequent external side effect.
+- Cancellation during an ambiguous terminal database call does not trigger a
+  second terminal attempt.
+- Post-delivery conversation starts only after COMPLETED and cannot mutate
+  terminal order status.
+
+### Decision
+
+Do not wire `OrderLeaseContext` into `process_order()` as a small patch.
+The safe unit of change is a coordinated worker-state-machine migration:
+typed outcomes, one terminal coordinator, fenced active saves, pre-side-effect
+ownership checks, and explicit shutdown/recovery semantics. Keep the existing
+runtime behavior intact until those changes and their integration tests are
+reviewed together.
