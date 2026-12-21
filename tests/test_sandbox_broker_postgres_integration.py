@@ -97,6 +97,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261220f_sandbox_broker_supervisor_cleanup_claim.sql"
         ).read_text(encoding="utf-8")
+        resource_evidence_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261220g_sandbox_broker_resource_evidence.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -105,13 +110,245 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(worker_read_validation_migration)
             await connection.execute(supervisor_cleanup_queue_migration)
             await connection.execute(supervisor_cleanup_claim_migration)
+            await connection.execute(resource_evidence_migration)
             await connection.execute(
-                "TRUNCATE TABLE sandbox_broker_jobs, sandbox_broker_tenant_scheduler"
+                "TRUNCATE TABLE sandbox_broker_provider_observations, "
+                "sandbox_broker_resources, sandbox_broker_jobs, "
+                "sandbox_broker_tenant_scheduler"
             )
         self.store = PostgresBrokerStore(self.pool, clock=lambda: NOW)
 
     async def asyncTearDown(self):
         await self.pool.close()
+
+    async def test_resource_identity_and_observations_are_role_scoped_and_durable(self):
+        # Register while the job is STARTING, then hand it to cleanup. The
+        # resource identity must survive that transition for supervisor use.
+        request = validated_request(
+            job_id="resource-evidence-job",
+            tenant_id="resource-evidence-tenant",
+            idempotency_key="resource-evidence-idem",
+            request_nonce="resource-evidence-nonce",
+        )
+        await self.store.accept_request(request)
+        claim = await self.store.claim_next(
+            worker_id="resource-evidence-worker", lease_seconds=60,
+        )
+        await self.store.transition_with_lease(
+            tenant_id="resource-evidence-tenant",
+            job_id="resource-evidence-job",
+            worker_id="resource-evidence-worker",
+            lease_token=claim["lease_token"],
+            next_state="VALIDATING",
+            expected_revision=0,
+        )
+        await self.store.transition_with_lease(
+            tenant_id="resource-evidence-tenant",
+            job_id="resource-evidence-job",
+            worker_id="resource-evidence-worker",
+            lease_token=claim["lease_token"],
+            next_state="STARTING",
+            expected_revision=1,
+        )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_resource_provisioner'
+                    ) THEN
+                        CREATE ROLE sandbox_test_resource_provisioner LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_resource_supervisor'
+                    ) THEN
+                        CREATE ROLE sandbox_test_resource_supervisor LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_resource_worker'
+                    ) THEN
+                        CREATE ROLE sandbox_test_resource_worker LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_provisioner
+                    TO sandbox_test_resource_provisioner;
+                GRANT sandbox_broker_supervisor
+                    TO sandbox_test_resource_supervisor;
+                GRANT sandbox_broker_worker
+                    TO sandbox_test_resource_worker;
+            """)
+
+            try:
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_resource_provisioner"
+                )
+                resource_key = await connection.fetchval("""
+                    SELECT public.sandbox_broker_register_resource(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-key-1", "resource-evidence-job", "provider-test",
+                     "account-test-1", "runtime-123", "idempotency-resource-1")
+                self.assertEqual(resource_key, "resource-key-1")
+
+                replay = await connection.fetchval("""
+                    SELECT public.sandbox_broker_register_resource(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-key-1", "resource-evidence-job", "provider-test",
+                     "account-test-1", "runtime-123", "idempotency-resource-1")
+                self.assertEqual(replay, resource_key)
+
+                with self.assertRaises(Exception) as changed_replay:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_register_resource(
+                            $1, $2, $3, $4, $5, $6
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "account-test-2", "runtime-123", "idempotency-resource-1")
+                self.assertEqual(
+                    getattr(changed_replay.exception, "sqlstate", None), "22023"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            # A worker cannot register provider identity, even with valid data.
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_resource_worker"
+            )
+            try:
+                with self.assertRaises(Exception) as worker_denied:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_register_resource(
+                            $1, $2, $3, $4, $5, $6
+                        )
+                    """, "worker-resource-key", "resource-evidence-job",
+                         "provider-test", "account-test-1", "runtime-456",
+                         "worker-idempotency")
+                self.assertEqual(
+                    getattr(worker_denied.exception, "sqlstate", None), "42501"
+                )
+                with self.assertRaises(Exception) as worker_read_denied:
+                    await connection.fetchval(
+                        "SELECT public.sandbox_broker_get_cleanup_resource($1)",
+                        "resource-evidence-job",
+                    )
+                self.assertEqual(
+                    getattr(worker_read_denied.exception, "sqlstate", None), "42501"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            # Only the trusted supervisor may append observations after handoff.
+            await self.store.transition_with_lease(
+                tenant_id="resource-evidence-tenant",
+                job_id="resource-evidence-job",
+                worker_id="resource-evidence-worker",
+                lease_token=claim["lease_token"],
+                next_state="CLEANUP_PENDING",
+                expected_revision=2,
+                outcome_candidate="FAIL",
+            )
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
+            )
+            try:
+                resource_json = await connection.fetchval(
+                    "SELECT public.sandbox_broker_get_cleanup_resource($1)",
+                    "resource-evidence-job",
+                )
+                resource_record = (
+                    json.loads(resource_json)
+                    if isinstance(resource_json, str)
+                    else resource_json
+                )
+                self.assertEqual(
+                    {
+                        "resource_key": resource_record["resource_key"],
+                        "job_id": resource_record["job_id"],
+                        "provider": resource_record["provider"],
+                        "account_scope": resource_record["account_scope"],
+                        "resource_id": resource_record["resource_id"],
+                        "idempotency_key": resource_record["idempotency_key"],
+                        "lifecycle_state": resource_record["lifecycle_state"],
+                        "revision": resource_record["revision"],
+                    },
+                    {
+                        "resource_key": "resource-key-1",
+                        "job_id": "resource-evidence-job",
+                        "provider": "provider-test",
+                        "account_scope": "account-test-1",
+                        "resource_id": "runtime-123",
+                        "idempotency_key": "idempotency-resource-1",
+                        "lifecycle_state": "ACTIVE",
+                        "revision": 0,
+                    },
+                )
+                observation_id = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provider_observation(
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                    )
+                """, "resource-key-1", "resource-evidence-job", "provider-test",
+                     "account-test-1", "runtime-123", "ABSENT", NOW, False,
+                     "request-123", "d" * 64, "adapter-1", "policy-1")
+                duplicate_observation_id = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provider_observation(
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                    )
+                """, "resource-key-1", "resource-evidence-job", "provider-test",
+                     "account-test-1", "runtime-123", "ABSENT", NOW, True,
+                     "request-124", "e" * 64, "adapter-1", "policy-1")
+                self.assertNotEqual(observation_id, duplicate_observation_id)
+
+                with self.assertRaises(Exception) as mismatch:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provider_observation(
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+                        )
+                    """, "resource-key-1", "resource-evidence-job", "provider-test",
+                         "wrong-account", "runtime-123", "ABSENT", NOW, True,
+                         "request-125", "f" * 64, "adapter-1", "policy-1")
+                self.assertEqual(
+                    getattr(mismatch.exception, "sqlstate", None), "22023"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            # API, worker, provisioner, and supervisor have no direct table
+            # mutation rights; all writes pass through scoped procedures.
+            for role in (
+                "sandbox_broker_api",
+                "sandbox_broker_worker",
+                "sandbox_broker_provisioner",
+                "sandbox_broker_supervisor",
+            ):
+                privileges = await connection.fetchrow("""
+                    SELECT
+                        has_table_privilege($1, 'public.sandbox_broker_resources', 'INSERT') AS resource_insert,
+                        has_table_privilege($1, 'public.sandbox_broker_resources', 'UPDATE') AS resource_update,
+                        has_table_privilege($1, 'public.sandbox_broker_provider_observations', 'INSERT') AS observation_insert,
+                        has_table_privilege($1, 'public.sandbox_broker_provider_observations', 'UPDATE') AS observation_update,
+                        has_table_privilege($1, 'public.sandbox_broker_provider_observations', 'DELETE') AS observation_delete
+                """, role)
+                self.assertFalse(any(privileges.values()), role)
+
+            stored = await connection.fetch("""
+                SELECT status, authoritative, response_digest
+                FROM public.sandbox_broker_provider_observations
+                WHERE resource_key = $1
+                ORDER BY observation_id
+            """, "resource-key-1")
+            self.assertEqual(len(stored), 2)
+            self.assertEqual(
+                [(row["status"], row["authoritative"], row["response_digest"].strip())
+                 for row in stored],
+                [("ABSENT", False, "d" * 64), ("ABSENT", True, "e" * 64)],
+            )
 
     async def test_real_insert_and_idempotent_retry(self):
         request = validated_request()
