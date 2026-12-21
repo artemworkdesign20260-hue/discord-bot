@@ -933,3 +933,93 @@ The startup lifecycle confirms that lease rollout requires a legacy-worker
 drain barrier before any new startup recovery behavior is enabled. The
 existing lease primitives are useful building blocks, but are not yet a
 complete worker lifecycle or deployment protocol.
+
+## Focused fifth pass: external side-effect authorization boundary
+
+The lease context and the live deployment path were compared directly.
+
+### Confirmed gap
+
+`OrderLeaseContext` currently fences PostgreSQL active snapshots and terminal
+finalization. It has no public `assert_owned()` or provider-operation protocol,
+and `build_and_deploy_software_bot()` does not import or use the context.
+The deployment path still uses legacy `save_order()` around GitHub publication
+and Render creation.
+
+Adding a simple ownership SELECT immediately before a provider call would
+reduce the stale-worker window but would not close it: the lease can expire
+after the SELECT and before the remote service accepts the request. PostgreSQL
+cannot revoke a request already in flight, nor can a database generation
+number force GitHub or Render to reject a stale caller.
+
+### Side-effect protocol required for runtime integration
+
+Treat every external operation as a durable intent/result pair:
+
+1. Under the live lease, persist an operation intent containing order ID,
+   lease generation, operation kind, and deterministic provider identity.
+   The write must be fenced and committed before the provider request.
+2. Perform the provider request using the deterministic identity. Never
+   invent a new repository, branch, or Render service name on retry.
+3. Persist the observed provider result with a fenced compare-and-set against
+   the same generation and operation intent.
+4. If the response is ambiguous or the lease is lost, do not blindly repeat
+   a create request. Reconcile the exact provider identity read-only.
+5. A successor may continue only after it has established the provider
+   outcome. If the outcome cannot be established, retain the token
+   reservation and leave the order in a recoverable, non-terminal state.
+6. Before a later side effect, the current worker must still hold its lease
+   and the prior operation must have a durable, reconciled result. This check
+   is necessary but not a remote fencing guarantee; deterministic provider
+   identity and reconciliation remain mandatory.
+
+The intent/result record should be a dedicated operation ledger or an
+equivalent structured, generation-fenced payload. Do not overload a single
+`render_service_name` field to represent both "create not yet submitted",
+"request may be in flight", and "service confirmed". Those states have
+different safe recovery actions.
+
+### Per-provider recovery rules
+
+- GitHub publication: persist repository path and branch before publication;
+  on timeout, inspect the exact repository/branch and commit state before
+  retrying. Record the exact published commit SHA before allowing Render
+  creation.
+- Render creation: persist deterministic service name and a
+  `CREATE_SUBMITTED/OUTCOME_UNKNOWN` intent before the request. After a
+  timeout or worker loss, look up only that exact service identity and
+  validate owner, repository, branch, and service type. Do not issue another
+  create while the first outcome is unknown.
+- Discord completion notice: use a durable notification intent and
+  history/nonce deduplication, but do not treat deduplication as a lease fence.
+  A stale sender can still deliver a message after losing database ownership.
+
+### Required deterministic tests
+
+- Pause worker A after its fenced intent commit but before the provider call;
+  expire its lease and let B claim. Verify A's later database result write is
+  rejected, and B reconciles the deterministic provider identity before any
+  retry.
+- Pause A after the provider accepts a create but before A persists the
+  response. Let B recover. Verify B discovers the existing resource and does
+  not create a duplicate.
+- Simulate timeout both before provider acceptance and after provider
+  acceptance. The recovery path must not assume either outcome from the
+  exception type alone.
+- Lose A's lease between the preflight check and the provider call. Confirm
+  the test does not falsely claim that PostgreSQL fencing prevented the
+  already-authorized network request; instead verify deterministic
+  reconciliation prevents a duplicate and stale DB writes are rejected.
+- Verify that the token reservation remains held for every
+  `OUTCOME_UNKNOWN` Render create, and is released only after the provider
+  outcome proves no service was created and the old worker is fenced.
+
+### Decision
+
+Do not add a standalone `assert_owned()` and call that sufficient protection:
+it cannot make a remote provider participate in PostgreSQL fencing. The
+current prototype is a sound DB compare-and-set foundation, not a complete
+external-side-effect coordinator. Runtime integration remains blocked until
+the operation-intent/result state machine and its two-worker recovery tests
+are implemented. No runtime code, Neon schema/data, or Render service was
+changed in this pass.
