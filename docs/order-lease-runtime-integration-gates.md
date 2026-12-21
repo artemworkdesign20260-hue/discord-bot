@@ -356,8 +356,8 @@ policy is still required before runtime integration.
 
 ## Follow-up audit — active write inventory and explicit-stop boundary (2026-12-21)
 
-A fresh static scan of the current branch's `main.py` found 24 call sites of
-legacy `save_order(order)` (including the initial insert, intermediate
+A fresh static scan of the current branch's `main.py` found 27 call sites of
+legacy `save_order(order)` (covering post-insert snapshots, intermediate
 checkpoints, terminal writes, and the `process_order()` cancellation/finally
 path). The implementation remains a whole-snapshot UPSERT without
 `lease_owner`, `lease_generation`, or `lease_expires_at` predicates and does
