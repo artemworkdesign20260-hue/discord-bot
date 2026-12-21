@@ -1,0 +1,98 @@
+"""Fail-closed heartbeat supervision for a single fenced order worker.
+
+This module is deliberately independent of the runtime until the complete
+worker lifecycle is migrated. A renewal failure means ownership is uncertain:
+the supervised worker is cancelled rather than allowed to continue.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+
+
+RenewLease = Callable[[], Awaitable[bool]]
+
+
+class OrderLeaseHeartbeat:
+    """Renew one order lease and cancel its worker if renewal cannot be proven."""
+
+    def __init__(
+        self,
+        renew: RenewLease,
+        worker_task: asyncio.Task,
+        *,
+        interval_seconds: float,
+    ) -> None:
+        if not callable(renew):
+            raise TypeError("renew must be callable")
+        if not isinstance(worker_task, asyncio.Task):
+            raise TypeError("worker_task must be an asyncio.Task")
+        if worker_task.done():
+            raise ValueError("worker_task must still be running")
+        if isinstance(interval_seconds, bool) or not isinstance(interval_seconds, (int, float)):
+            raise TypeError("interval_seconds must be a number")
+        if interval_seconds <= 0:
+            raise ValueError("interval_seconds must be positive")
+
+        self._renew = renew
+        self._worker_task = worker_task
+        self._interval_seconds = float(interval_seconds)
+        self._heartbeat_task: asyncio.Task | None = None
+        self._lost = asyncio.Event()
+        self._failure: Exception | None = None
+
+    @property
+    def lost(self) -> bool:
+        """Whether this supervisor could no longer prove lease ownership."""
+        return self._lost.is_set()
+
+    @property
+    def failure(self) -> Exception | None:
+        """The renewal exception, if ownership became uncertain due to an error."""
+        return self._failure
+
+    def start(self) -> None:
+        """Start the heartbeat exactly once."""
+        if self._heartbeat_task is not None:
+            raise RuntimeError("heartbeat has already been started")
+        if self._worker_task.done():
+            raise RuntimeError("cannot supervise a completed worker task")
+        self._heartbeat_task = asyncio.create_task(
+            self._run(),
+            name=f"order-lease-heartbeat-{id(self)}",
+        )
+
+    async def _run(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self._interval_seconds)
+                try:
+                    renewed = await self._renew()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    self._failure = error
+                    self._lost.set()
+                    break
+
+                if renewed is not True:
+                    self._lost.set()
+                    break
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._lost.is_set() and not self._worker_task.done():
+                self._worker_task.cancel()
+
+    async def stop(self) -> None:
+        """Cancel and await the heartbeat task; safe on every worker exit path."""
+        task = self._heartbeat_task
+        if task is None:
+            return
+        self._heartbeat_task = None
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
