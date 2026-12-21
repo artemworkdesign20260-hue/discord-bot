@@ -275,17 +275,18 @@ provider plus successor/late-sender orchestration test is still required.
 ### Render accepted-but-unacknowledged adapter test
 
 `tests/test_render_create_recovery.py::test_cancellation_after_fake_provider_acceptance_keeps_outcome_unknown`
-adds a stronger adapter-boundary case: the fake provider records acceptance,
-then withholds the HTTP response; the client task is cancelled while waiting.
-The test confirms that provider acceptance remains true, cancellation
-propagates, and this invocation performs neither read-back nor a second POST.
-This closes the gap between a request-boundary cancellation and an
-accepted-but-unacknowledged response **within one adapter invocation**.
+adds a stronger adapter-boundary case: the fake provider records
+acceptance, then withholds the HTTP response while its independent server-side
+task remains alive. The client task is cancelled; the test then releases the
+provider-side gate and verifies that the accepted resource appears after the
+client has gone away. It also confirms that this adapter invocation performs
+neither read-back nor a second POST. This models the essential late remote
+side-effect, rather than merely setting an acceptance flag.
 
-It does not test a successor worker. There is currently no runtime recovery
-claim or submission ledger coordinating the old sender with a successor, so a
-successor-level assertion would otherwise test only a test harness rather
-than production ownership logic. Required follow-up remains a shared fake
-provider plus two worker lifecycles: successor must be held from resubmitting
-while the old sender may still complete, unless provider idempotency/uniqueness
-or a verified sender-drain barrier makes the retry safe.
+It still does not test a successor worker. There is currently no runtime
+recovery claim or submission ledger coordinating the old sender with a
+successor, so a successor-level assertion would otherwise test only a test
+harness rather than production ownership logic. Required follow-up remains a
+shared fake provider plus two worker lifecycles: successor must be held from
+resubmitting while the old sender may still complete, unless provider
+idempotency/uniqueness or a verified sender-drain barrier makes the retry safe.
