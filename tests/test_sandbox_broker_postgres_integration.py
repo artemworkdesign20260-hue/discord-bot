@@ -321,7 +321,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         )
                     """, "resource-key-1", "resource-evidence-job", "provider-test",
                          "account-test-1", "runtime-123", "ABSENT", NOW, True,
-                         "request-premature", "a" * 64, "adapter-1", "policy-1",\n                         "resource-supervisor", lease_hash, cleanup_revision)
+                         "request-premature", "a" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertEqual(
                     getattr(premature_absence.exception, "sqlstate", None), "22023"
                 )
@@ -376,14 +377,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "ABSENT", NOW, False,
-                     "request-123", "d" * 64, "adapter-1", "policy-1",\n                     "resource-supervisor", lease_hash, cleanup_revision)
+                     "request-123", "d" * 64, "adapter-1", "policy-1",
+                     "resource-supervisor", lease_hash, cleanup_revision)
                 duplicate_observation_id = await connection.fetchval("""
                     SELECT public.sandbox_broker_record_provider_observation(
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                     )
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "ABSENT", NOW, True,
-                     "request-124", "e" * 64, "adapter-1", "policy-1",\n                     "resource-supervisor", lease_hash, cleanup_revision)
+                     "request-124", "e" * 64, "adapter-1", "policy-1",
+                     "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertNotEqual(observation_id, duplicate_observation_id)
 
                 with self.assertRaises(Exception) as mismatch:
@@ -393,7 +396,8 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         )
                     """, "resource-key-1", "resource-evidence-job", "provider-test",
                          "wrong-account", "runtime-123", "ABSENT", NOW, True,
-                         "request-125", "f" * 64, "adapter-1", "policy-1",\n                         "resource-supervisor", lease_hash, cleanup_revision)
+                         "request-125", "f" * 64, "adapter-1", "policy-1",
+                         "resource-supervisor", lease_hash, cleanup_revision)
                 self.assertEqual(
                     getattr(mismatch.exception, "sqlstate", None), "22023"
                 )
