@@ -46,8 +46,8 @@ Consequences:
 
 The initial row is inserted in `create_order()` through
 `insert_order_if_new()`, before the first `save_order()` call in
-`process_order()`. Claiming must therefore occur after successful insert
-and before thread creation or any other order processing. If claim fails,
+`process_order()`. Claiming must therefore occur after successful insert but before the first
+`save_order()` call, thread creation, or any other order processing. If claim fails,
 the worker must stop without processing.
 
 The lease module now also provides `finalize_order_lease()`: one atomic
