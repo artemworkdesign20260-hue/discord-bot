@@ -1,0 +1,169 @@
+"""Fenced PostgreSQL leases for active Grox orders.
+
+These primitives are intentionally not wired into the worker lifecycle yet.
+Callers must claim before processing and fence every active-order write.
+"""
+from __future__ import annotations
+
+import uuid
+
+
+ACTIVE_ORDER_STATUSES = ("WAITING_TZ", "IN_PROGRESS")
+
+
+def _validate_lease_arguments(order_id: int, owner_id: uuid.UUID, lease_seconds: int) -> None:
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
+    if not isinstance(owner_id, uuid.UUID):
+        raise TypeError("owner_id must be a uuid.UUID")
+    if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int):
+        raise TypeError("lease_seconds must be an integer")
+    if not 5 <= lease_seconds <= 3600:
+        raise ValueError("lease_seconds must be between 5 and 3600 seconds")
+
+
+async def claim_order_lease(
+    connection,
+    *,
+    order_id: int,
+    owner_id: uuid.UUID,
+    lease_seconds: int = 90,
+) -> int | None:
+    """Atomically claim an unowned/expired active order and return its fence.
+
+    A missing return value means another worker owns the live lease, or the
+    order is not in an active status. PostgreSQL time is authoritative.
+    """
+    _validate_lease_arguments(order_id, owner_id, lease_seconds)
+    generation = await connection.fetchval(
+        """
+        UPDATE public.grox_orders
+        SET lease_owner = $2,
+            lease_generation = lease_generation + 1,
+            lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
+        WHERE order_id = $1
+          AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+          AND (
+              lease_owner IS NULL
+              OR lease_expires_at IS NULL
+              OR lease_expires_at <= NOW()
+          )
+        RETURNING lease_generation
+        """,
+        order_id,
+        owner_id,
+        lease_seconds,
+    )
+    return int(generation) if generation is not None else None
+
+
+async def renew_order_lease(
+    connection,
+    *,
+    order_id: int,
+    owner_id: uuid.UUID,
+    generation: int,
+    lease_seconds: int = 90,
+) -> bool:
+    """Renew only a still-live lease held by the exact fencing generation."""
+    _validate_lease_arguments(order_id, owner_id, lease_seconds)
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise ValueError("generation must be a positive integer")
+    renewed = await connection.fetchval(
+        """
+        UPDATE public.grox_orders
+        SET lease_expires_at = NOW() + ($4 * INTERVAL '1 second')
+        WHERE order_id = $1
+          AND lease_owner = $2
+          AND lease_generation = $3
+          AND lease_expires_at > NOW()
+          AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+        RETURNING order_id
+        """,
+        order_id,
+        owner_id,
+        generation,
+        lease_seconds,
+    )
+    return renewed is not None
+
+
+async def release_order_lease(
+    connection,
+    *,
+    order_id: int,
+    owner_id: uuid.UUID,
+    generation: int,
+) -> bool:
+    """Release only the lease still owned by this exact generation."""
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
+    if not isinstance(owner_id, uuid.UUID):
+        raise TypeError("owner_id must be a uuid.UUID")
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise ValueError("generation must be a positive integer")
+    released = await connection.fetchval(
+        """
+        UPDATE public.grox_orders
+        SET lease_owner = NULL,
+            lease_expires_at = NULL
+        WHERE order_id = $1
+          AND lease_owner = $2
+          AND lease_generation = $3
+        RETURNING order_id
+        """,
+        order_id,
+        owner_id,
+        generation,
+    )
+    return released is not None
+
+
+async def save_active_order_snapshot(
+    connection,
+    *,
+    order_id: int,
+    discord_message_id: int,
+    client_id: int,
+    status: str,
+    payload: str,
+    owner_id: uuid.UUID,
+    generation: int,
+) -> bool:
+    """Persist an active snapshot only while its owner/fence remains valid.
+
+    Terminal transitions deliberately stay outside this helper and need their
+    own compare-and-set transition after external effects are reconciled.
+    """
+    if status not in ACTIVE_ORDER_STATUSES:
+        raise ValueError("only active order statuses may use a lease-fenced save")
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
+    if isinstance(owner_id, uuid.UUID) is False:
+        raise TypeError("owner_id must be a uuid.UUID")
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise ValueError("generation must be a positive integer")
+    updated = await connection.fetchval(
+        """
+        UPDATE public.grox_orders
+        SET discord_message_id = $2,
+            client_id = $3,
+            status = $4,
+            payload = $5::jsonb,
+            updated_at = NOW()
+        WHERE order_id = $1
+          AND lease_owner = $6
+          AND lease_generation = $7
+          AND lease_expires_at > NOW()
+          AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+        RETURNING order_id
+        """,
+        order_id,
+        discord_message_id,
+        client_id,
+        status,
+        payload,
+        owner_id,
+        generation,
+    )
+    return updated is not None
