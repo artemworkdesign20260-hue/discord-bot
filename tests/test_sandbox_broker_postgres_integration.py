@@ -102,6 +102,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261220g_sandbox_broker_resource_evidence.sql"
         ).read_text(encoding="utf-8")
+        provisioning_intent_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261220h_sandbox_broker_provisioning_intent.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -116,8 +121,10 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 RETURNS JSONB LANGUAGE SQL AS $legacy$ SELECT '{}'::jsonb $legacy$
             """)
             await connection.execute(resource_evidence_migration)
+            await connection.execute(provisioning_intent_migration)
             await connection.execute(
-                "TRUNCATE TABLE sandbox_broker_provider_observations, "
+                "TRUNCATE TABLE sandbox_broker_provisioning_intents, "
+                "sandbox_broker_provider_observations, "
                 "sandbox_broker_resources, sandbox_broker_jobs, "
                 "sandbox_broker_tenant_scheduler"
             )
@@ -126,10 +133,225 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.pool.close()
 
+    async def test_provisioning_intent_is_durable_immutable_and_provisioner_scoped(self):
+        jobs = [
+            ("provision-intent-job-1", "provision-intent-tenant-1"),
+            ("provision-intent-job-2", "provision-intent-tenant-2"),
+            ("provision-intent-job-3", "provision-intent-tenant-3"),
+        ]
+        for index, (job_id, tenant_id) in enumerate(jobs, start=1):
+            await self.store.accept_request(validated_request(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                idempotency_key=f"provision-intent-admission-{index}",
+                request_nonce=f"provision-intent-nonce-{index}",
+            ))
+
+        # Advance only the first two jobs to STARTING; the third stays QUEUED.
+        for job_id, tenant_id in jobs[:2]:
+            claim = await self.store.claim_next(
+                worker_id="provision-intent-worker", lease_seconds=60,
+            )
+            self.assertIsNotNone(claim)
+            await self.store.transition_with_lease(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                worker_id="provision-intent-worker",
+                lease_token=claim["lease_token"],
+                next_state="VALIDATING",
+                expected_revision=0,
+            )
+            await self.store.transition_with_lease(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                worker_id="provision-intent-worker",
+                lease_token=claim["lease_token"],
+                next_state="STARTING",
+                expected_revision=1,
+            )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_provision_intent_provisioner'
+                    ) THEN
+                        CREATE ROLE sandbox_test_provision_intent_provisioner LOGIN;
+                    END IF;
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_provision_intent_worker'
+                    ) THEN
+                        CREATE ROLE sandbox_test_provision_intent_worker LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_provisioner
+                    TO sandbox_test_provision_intent_provisioner;
+                GRANT sandbox_broker_worker
+                    TO sandbox_test_provision_intent_worker;
+            """)
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_provision_intent_provisioner"
+            )
+            try:
+                args = (
+                    "provision-intent-key-1", jobs[0][0], "provider-intent",
+                    "account-intent", "external-idempotency-1",
+                    "discord-small-v1", "policy-v1",
+                )
+                first = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, *args)
+                self.assertEqual(first, "provision-intent-key-1")
+
+                replay = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, *args)
+                self.assertEqual(replay, first)
+
+                stored = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_provisioning_intent($1)
+                """, jobs[0][0])
+                stored = json.loads(stored) if isinstance(stored, str) else stored
+                self.assertEqual(stored["intent_key"], first)
+                self.assertEqual(stored["lifecycle_state"], "INTENT_RECORDED")
+                self.assertEqual(stored["revision"], 0)
+                self.assertEqual(stored["tenant_id"], jobs[0][1])
+                self.assertEqual(stored["resource_profile_version"], "discord-small-v1")
+
+                next_revision = await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
+                """, jobs[0][0], first, 0)
+                self.assertEqual(next_revision, 1)
+
+                stored_after_mark = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_provisioning_intent($1)
+                """, jobs[0][0])
+                stored_after_mark = (
+                    json.loads(stored_after_mark)
+                    if isinstance(stored_after_mark, str) else stored_after_mark
+                )
+                self.assertEqual(
+                    stored_after_mark["lifecycle_state"], "CREATE_REQUESTED"
+                )
+                self.assertEqual(stored_after_mark["revision"], 1)
+
+                with self.assertRaises(Exception) as stale_transition:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
+                    """, jobs[0][0], first, 0)
+                self.assertEqual(
+                    getattr(stale_transition.exception, "sqlstate", None), "22023"
+                )
+
+                with self.assertRaises(Exception) as changed_replay:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provisioning_intent(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "different-intent-key", jobs[0][0], "provider-intent",
+                         "account-intent", "external-idempotency-1",
+                         "discord-small-v1", "policy-v1")
+                self.assertEqual(
+                    getattr(changed_replay.exception, "sqlstate", None), "22023"
+                )
+
+                with self.assertRaises(Exception) as wrong_profile:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provisioning_intent(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "provision-intent-key-2", jobs[1][0], "provider-intent",
+                         "account-intent", "external-idempotency-2",
+                         "profile-not-admitted", "policy-v1")
+                self.assertEqual(
+                    getattr(wrong_profile.exception, "sqlstate", None), "22023"
+                )
+
+                with self.assertRaises(Exception) as reused_provider_key:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provisioning_intent(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "provision-intent-key-2", jobs[1][0], "provider-intent",
+                         "account-intent", "external-idempotency-1",
+                         "discord-small-v1", "policy-v1")
+                self.assertEqual(
+                    getattr(reused_provider_key.exception, "sqlstate", None), "23505"
+                )
+
+                with self.assertRaises(Exception) as queued_job:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provisioning_intent(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "provision-intent-key-3", jobs[2][0], "provider-intent",
+                         "account-intent", "external-idempotency-3",
+                         "discord-small-v1", "policy-v1")
+                self.assertEqual(
+                    getattr(queued_job.exception, "sqlstate", None), "22023"
+                )
+
+                with self.assertRaises(Exception) as provisioner_direct_read:
+                    await connection.fetchval(
+                        "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
+                    )
+                self.assertEqual(
+                    getattr(provisioner_direct_read.exception, "sqlstate", None),
+                    "42501",
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_provision_intent_worker"
+            )
+            try:
+                with self.assertRaises(Exception) as worker_read_denied:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_provisioning_intent($1)
+                    """, jobs[0][0])
+                self.assertEqual(
+                    getattr(worker_read_denied.exception, "sqlstate", None), "42501"
+                )
+                with self.assertRaises(Exception) as worker_direct_read:
+                    await connection.fetchval(
+                        "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
+                    )
+                self.assertEqual(
+                    getattr(worker_direct_read.exception, "sqlstate", None), "42501"
+                )
+                with self.assertRaises(Exception) as worker_write_denied:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provisioning_intent(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, "worker-forged-intent", jobs[0][0], "provider-intent",
+                         "account-intent", "worker-idempotency",
+                         "discord-small-v1", "policy-v1")
+                self.assertEqual(
+                    getattr(worker_write_denied.exception, "sqlstate", None), "42501"
+                )
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+            count = await connection.fetchval(
+                "SELECT count(*) FROM public.sandbox_broker_provisioning_intents"
+            )
+            self.assertEqual(count, 1)
+
     async def test_provisioner_registration_rejects_wrong_job_state_and_reused_idempotency(self):
-        # Two jobs reach STARTING and one remains QUEUED. The provisioner may
-        # register only the starting jobs, and a provider/account idempotency
-        # key must never be attached to two different broker jobs.
+        # Two jobs reach STARTING and one remains QUEUED. Resource registration
+        # must consume a durable create-requested intent; a queued job or a
+        # second job without its own matching intent cannot register a resource.
         jobs = [
             ("resource-guard-job-1", "resource-guard-tenant-1"),
             ("resource-guard-job-2", "resource-guard-tenant-2"),
@@ -184,6 +406,16 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "SET SESSION AUTHORIZATION sandbox_test_resource_guard_provisioner"
             )
             try:
+                intent_key = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "resource-guard-intent-1", jobs[0][0], "provider-guard",
+                     "account-guard", "shared-provider-key",
+                     "discord-small-v1", "policy-guard")
+                await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
+                """, jobs[0][0], intent_key, 0)
                 first = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
                         $1, $2, $3, $4, $5, $6
@@ -200,7 +432,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     """, "resource-guard-key-2", jobs[1][0], "provider-guard",
                          "account-guard", "runtime-guard-2", "shared-provider-key")
                 self.assertEqual(
-                    getattr(reused_key.exception, "sqlstate", None), "23505"
+                    getattr(reused_key.exception, "sqlstate", None), "22023"
                 )
 
                 with self.assertRaises(Exception) as queued_job:
@@ -303,6 +535,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute(
                     "SET SESSION AUTHORIZATION sandbox_test_resource_provisioner"
                 )
+                intent_key = await connection.fetchval("""
+                    SELECT public.sandbox_broker_record_provisioning_intent(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "resource-evidence-intent", "resource-evidence-job",
+                     "provider-test", "account-test-1", "idempotency-resource-1",
+                     "discord-small-v1", "policy-resource-evidence")
+                await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3)
+                """, "resource-evidence-job", intent_key, 0)
+
                 resource_key = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
                         $1, $2, $3, $4, $5, $6
@@ -310,6 +553,17 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """, "resource-key-1", "resource-evidence-job", "provider-test",
                      "account-test-1", "runtime-123", "idempotency-resource-1")
                 self.assertEqual(resource_key, "resource-key-1")
+                intent_state = await connection.fetchval("""
+                    SELECT public.sandbox_broker_get_provisioning_intent($1)
+                """, "resource-evidence-job")
+                intent_state = (
+                    json.loads(intent_state)
+                    if isinstance(intent_state, str) else intent_state
+                )
+                self.assertEqual(
+                    intent_state["lifecycle_state"], "RESOURCE_IDENTIFIED"
+                )
+                self.assertEqual(intent_state["revision"], 2)
 
                 replay = await connection.fetchval("""
                     SELECT public.sandbox_broker_register_resource(
