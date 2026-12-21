@@ -139,7 +139,11 @@ class OrderLeaseContext:
 
     async def renew(self) -> bool:
         if self._finalized or self._finalization_started:
-            return False
+            # Finalization deliberately stops the heartbeat before its
+            # terminal CAS. Treat this narrow shutdown window as neutral,
+            # not as lease loss: False would make the supervisor cancel the
+            # worker that is currently performing the finalization.
+            return True
         async with self._pool.acquire() as connection:
             return await renew_order_lease(
                 connection,
