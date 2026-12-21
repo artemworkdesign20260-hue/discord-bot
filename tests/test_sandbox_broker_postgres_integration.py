@@ -445,6 +445,14 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute(
                     "SET SESSION AUTHORIZATION sandbox_test_resource_supervisor"
                 )
+                expired_termination_request = await connection.fetchval("""
+                    SELECT public.sandbox_broker_request_resource_termination(
+                        $1, $2, $3, $4, $5, $6
+                    )
+                """, "resource-evidence-job", "resource-key-1", 1,
+                     "resource-supervisor", lease_hash, cleanup_revision)
+                self.assertIs(expired_termination_request, False)
+
                 with self.assertRaises(Exception) as expired_observation_lease:
                     await connection.fetchval("""
                         SELECT public.sandbox_broker_record_provider_observation(
