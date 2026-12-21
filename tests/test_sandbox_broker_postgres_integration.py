@@ -122,6 +122,11 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             / "migrations"
             / "20261221c_sandbox_broker_claim_reconciliation_flag.sql"
         ).read_text(encoding="utf-8")
+        provisioner_cancellation_migration = (
+            Path(__file__).resolve().parents[1]
+            / "migrations"
+            / "20261221d_sandbox_broker_provisioner_cancellation_fence.sql"
+        ).read_text(encoding="utf-8")
         async with self.pool.acquire() as connection:
             await connection.execute(migration)
             await connection.execute(worker_migration)
@@ -140,6 +145,7 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(provisioner_lease_migration)
             await connection.execute(provisioner_retry_migration)
             await connection.execute(provisioner_reconciliation_flag_migration)
+            await connection.execute(provisioner_cancellation_migration)
             await connection.execute(
                 "TRUNCATE TABLE sandbox_broker_provisioning_intents, "
                 "sandbox_broker_provider_observations, "
@@ -4062,6 +4068,194 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertFalse(delayed_result)
 
+
+    async def test_provisioner_respects_cancellation_and_reconciles_inflight_create(self):
+        async def make_starting(job_id, tenant_id, idem, nonce):
+            await self.store.accept_request(validated_request(
+                job_id=job_id, tenant_id=tenant_id,
+                idempotency_key=idem, request_nonce=nonce,
+            ))
+            worker_claim = await self.store.claim_next(
+                worker_id=f"worker-{job_id}", lease_seconds=60,
+            )
+            self.assertIsNotNone(worker_claim)
+            await self.store.transition_with_lease(
+                tenant_id=tenant_id, job_id=job_id,
+                worker_id=f"worker-{job_id}",
+                lease_token=worker_claim["lease_token"],
+                next_state="VALIDATING", expected_revision=0,
+            )
+            await self.store.transition_with_lease(
+                tenant_id=tenant_id, job_id=job_id,
+                worker_id=f"worker-{job_id}",
+                lease_token=worker_claim["lease_token"],
+                next_state="STARTING", expected_revision=1,
+            )
+
+        jobs = [
+            ("cancel-before-claim", "cancel-tenant-a"),
+            ("cancel-before-create", "cancel-tenant-b"),
+            ("cancel-during-create", "cancel-tenant-c"),
+            ("cancel-before-retry", "cancel-tenant-d"),
+        ]
+        for index, (job_id, tenant_id) in enumerate(jobs, start=1):
+            await make_starting(
+                job_id, tenant_id, f"cancel-idem-{index}", f"cancel-nonce-{index}",
+            )
+
+        async with self.pool.acquire() as connection:
+            await connection.execute("""
+                DO $roles$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_roles
+                        WHERE rolname = 'sandbox_test_provision_cancel'
+                    ) THEN
+                        CREATE ROLE sandbox_test_provision_cancel LOGIN;
+                    END IF;
+                END;
+                $roles$;
+                GRANT sandbox_broker_provisioner TO sandbox_test_provision_cancel;
+            """)
+
+            await connection.execute(
+                "SET SESSION AUTHORIZATION sandbox_test_provision_cancel"
+            )
+            try:
+                async def record_intent(job_id, tenant_id, suffix):
+                    return await connection.fetchval("""
+                        SELECT public.sandbox_broker_record_provisioning_intent(
+                            $1, $2, $3, $4, $5, $6, $7
+                        )
+                    """, f"intent-{suffix}", job_id, "provider-cancel",
+                         "account-cancel", f"provider-key-{suffix}",
+                         "discord-small-v1", "policy-cancel")
+
+                async def claim(suffix):
+                    token_hash = hashlib.sha256(
+                        f"cancel-token-{suffix}".encode()
+                    ).hexdigest()
+                    value = await connection.fetchval("""
+                        SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                    """, "provisioner-cancel-owner", token_hash, 60)
+                    if isinstance(value, str):
+                        value = json.loads(value)
+                    return token_hash, value
+
+                # A cancellation before the first claim must keep an
+                # INTENT_RECORDED job out of the provisioning queue.
+                await record_intent("cancel-before-claim", "cancel-tenant-a", "a")
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_jobs
+                    SET cancel_requested = TRUE
+                    WHERE job_id = 'cancel-before-claim'
+                """)
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_provision_cancel"
+                )
+                token_a, skipped = await claim("a")
+                self.assertIsNone(skipped)
+
+                # If cancellation arrives after claim but before the external
+                # create request is marked, the fenced transition must reject it.
+                await record_intent("cancel-before-create", "cancel-tenant-b", "b")
+                token_b, claimed_b = await claim("b")
+                self.assertEqual(claimed_b["lifecycle_state"], "INTENT_RECORDED")
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_jobs
+                    SET cancel_requested = TRUE
+                    WHERE job_id = 'cancel-before-create'
+                """)
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_provision_cancel"
+                )
+                with self.assertRaises(Exception) as cancelled_create:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_mark_create_requested(
+                            $1, $2, $3, $4, $5
+                        )
+                    """, "cancel-before-create", "intent-b",
+                         "provisioner-cancel-owner", token_b, claimed_b["revision"])
+                self.assertEqual(
+                    getattr(cancelled_create.exception, "sqlstate", None), "22023"
+                )
+
+                # Once CREATE_REQUESTED exists, cancellation must not discard
+                # the in-flight outcome: reclaim it as reconciliation-only,
+                # then allow resource registration so cleanup can find it.
+                await record_intent("cancel-during-create", "cancel-tenant-c", "c")
+                token_c1, claimed_c1 = await claim("c1")
+                next_revision = await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
+                """, "cancel-during-create", "intent-c", "provisioner-cancel-owner",
+                     token_c1, claimed_c1["revision"])
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_jobs
+                    SET cancel_requested = TRUE
+                    WHERE job_id = 'cancel-during-create'
+                """)
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_provisioning_intents
+                    SET lease_expires_at = clock_timestamp() - interval '1 second',
+                        next_attempt_at = clock_timestamp() - interval '1 second'
+                    WHERE job_id = 'cancel-during-create'
+                """)
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_provision_cancel"
+                )
+                token_c2, claimed_c2 = await claim("c2")
+                self.assertEqual(claimed_c2["lifecycle_state"], "CREATE_REQUESTED")
+                self.assertTrue(claimed_c2["reconciliation_required"])
+                self.assertTrue(claimed_c2["cancel_requested"])
+                registered = await connection.fetchval("""
+                    SELECT public.sandbox_broker_register_resource(
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9
+                    )
+                """, "resource-cancel-c", "cancel-during-create",
+                     "provider-cancel", "account-cancel", "provider-resource-c",
+                     "provider-key-c", "provisioner-cancel-owner", token_c2,
+                     claimed_c2["revision"])
+                self.assertEqual(registered, "resource-cancel-c")
+
+                # A retry requested after cancellation is quarantined for
+                # manual review rather than re-entering the automatic queue.
+                await record_intent("cancel-before-retry", "cancel-tenant-d", "d")
+                token_d, claimed_d = await claim("d")
+                revision_d = await connection.fetchval("""
+                    SELECT public.sandbox_broker_mark_create_requested($1, $2, $3, $4, $5)
+                """, "cancel-before-retry", "intent-d", "provisioner-cancel-owner",
+                     token_d, claimed_d["revision"])
+                await connection.execute("RESET SESSION AUTHORIZATION")
+                await connection.execute("""
+                    UPDATE public.sandbox_broker_jobs
+                    SET cancel_requested = TRUE
+                    WHERE job_id = 'cancel-before-retry'
+                """)
+                await connection.execute(
+                    "SET SESSION AUTHORIZATION sandbox_test_provision_cancel"
+                )
+                scheduled = await connection.fetchval("""
+                    SELECT public.sandbox_broker_schedule_provisioning_retry(
+                        $1, $2, $3, $4, $5, $6, $7
+                    )
+                """, "cancel-before-retry", "provisioner-cancel-owner", token_d,
+                     revision_d, 60, "CANCEL_REQUESTED", False)
+                if isinstance(scheduled, str):
+                    scheduled = json.loads(scheduled)
+                self.assertTrue(scheduled["manual_review_required"])
+                self.assertEqual(scheduled["lifecycle_state"], "CREATE_REQUESTED")
+                next_token = hashlib.sha256(b"cancel-token-d-next").hexdigest()
+                next_claim = await connection.fetchval("""
+                    SELECT public.sandbox_broker_claim_provisioning_intent($1, $2, $3)
+                """, "provisioner-cancel-owner", next_token, 60)
+                self.assertIsNone(next_claim)
+            finally:
+                await connection.execute("RESET SESSION AUTHORIZATION")
+
+    
 
 if __name__ == "__main__":
     unittest.main()
