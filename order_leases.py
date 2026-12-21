@@ -166,3 +166,62 @@ async def save_active_order_snapshot(
         generation,
     )
     return updated is not None
+
+
+TERMINAL_ORDER_STATUSES = frozenset({
+    "COMPLETED",
+    "ERROR",
+    "EXPIRED",
+    "CANCELLED",
+    "QA_FAILED",
+    "UNSUPPORTED",
+    "INTERRUPTED",
+})
+
+
+async def finalize_order_lease(
+    connection,
+    *,
+    order_id: int,
+    status: str,
+    payload: str,
+    owner_id: uuid.UUID,
+    generation: int,
+) -> bool:
+    """Atomically finalize an active order held by the exact live lease.
+
+    The terminal snapshot and status transition are one compare-and-set write.
+    A stale, expired, or superseded owner cannot finalize or clear a successor's
+    lease. Recovery-only states such as DEPLOYMENT_RECOVERED are intentionally
+    not accepted here.
+    """
+    if status not in TERMINAL_ORDER_STATUSES:
+        raise ValueError("status must be a supported terminal order status")
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
+    if not isinstance(owner_id, uuid.UUID):
+        raise TypeError("owner_id must be a uuid.UUID")
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise ValueError("generation must be a positive integer")
+    finalized = await connection.fetchval(
+        """
+        UPDATE public.grox_orders
+        SET status = $2,
+            payload = $3::jsonb,
+            updated_at = NOW(),
+            lease_owner = NULL,
+            lease_expires_at = NULL
+        WHERE order_id = $1
+          AND lease_owner = $4
+          AND lease_generation = $5
+          AND lease_expires_at > NOW()
+          AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+        RETURNING order_id
+        """,
+        order_id,
+        status,
+        payload,
+        owner_id,
+        generation,
+    )
+    return finalized is not None
