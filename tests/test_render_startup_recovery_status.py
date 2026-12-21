@@ -80,5 +80,78 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         self.assertIn("while rows:", source)
 
 
+    def test_recovered_order_verification_paginates_past_unresolved_first_page(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "verify_recovered_render_orders"
+        )
+        queries = [
+            node.value
+            for node in ast.walk(function)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "FROM grox_orders AS o" in node.value
+        ]
+
+        self.assertEqual(len(queries), 2)
+        for query in queries:
+            self.assertIn("WHERE o.status = 'DEPLOYMENT_RECOVERED'", query)
+            self.assertIn("AND o.order_id > $1", query)
+            self.assertIn("ORDER BY o.order_id ASC", query)
+            self.assertIn("LIMIT 100", query)
+
+        function_source = ast.get_source_segment(source, function)
+        self.assertIn("while rows:", function_source)
+        self.assertIn('last_order_id = rows[-1]["order_id"]', function_source)
+        self.assertIn("checked_count += len(rows)", function_source)
+        self.assertIn("return checked_count > 0", function_source)
+
+    def test_recovered_order_completion_remains_status_guarded(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "verify_recovered_render_orders"
+        )
+        updates = [
+            node.value
+            for node in ast.walk(function)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "UPDATE grox_orders" in node.value
+        ]
+
+        self.assertEqual(len(updates), 1)
+        self.assertIn("WHERE order_id = $1", updates[0])
+        self.assertIn("AND status = 'DEPLOYMENT_RECOVERED'", updates[0])
+
+
+    def test_recovered_completion_notice_must_succeed_before_terminal_status(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "verify_recovered_render_orders"
+        )
+        function_source = ast.get_source_segment(source, function)
+
+        send_at = function_source.index("await retry_discord_request(")
+        status_update_at = function_source.index("UPDATE grox_orders")
+        self.assertLess(send_at, status_update_at)
+        self.assertIn("completed_message(order)", function_source)
+        self.assertIn("nonce=int(order_id)", function_source)
+        self.assertNotIn(
+            "await notify_order_progress(thread, completed_message(order))",
+            function_source,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

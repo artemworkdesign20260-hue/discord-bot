@@ -110,6 +110,32 @@ class OrderErrorMetadataTests(unittest.TestCase):
         self.assertIn("order.error_stage = order.error_stage or current_stage", source)
         self.assertIn("order.error_type = order.error_type or type(error).__name__", source)
 
+    def test_stale_order_snapshot_cannot_overwrite_recovery_or_terminal_state(self):
+        save_order = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "save_order"
+        )
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        body = ast.get_source_segment(
+            source_path.read_text(encoding="utf-8"),
+            save_order,
+        )
+        self.assertIn("ON CONFLICT (order_id) DO UPDATE SET", body)
+        self.assertIn("WHERE grox_orders.status NOT IN", body)
+        for protected_status in (
+            "INTERRUPTED",
+            "DEPLOYMENT_RECOVERED",
+            "COMPLETED",
+            "ERROR",
+            "EXPIRED",
+            "CANCELLED",
+            "QA_FAILED",
+            "UNSUPPORTED",
+        ):
+            with self.subTest(status=protected_status):
+                self.assertIn(f"'{protected_status}'", body)
+
     def test_false_build_result_is_not_saved_without_a_reason_code(self):
         process_order = next(
             node for node in self.tree.body

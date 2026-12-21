@@ -19,8 +19,29 @@ class FakeOrder:
     status: str = "DEPLOYMENT_RECOVERED"
 
 
+class FakeMessage:
+    def __init__(self, content, author_id):
+        self.content = content
+        self.author = type("FakeAuthor", (), {"id": author_id})()
+
+
 class FakeThread:
-    async def send(self, message):
+    def __init__(self, send_error=None, history_messages=None, history_error=None):
+        self.send_error = send_error
+        self.history_messages = list(history_messages or [])
+        self.history_error = history_error
+        self.sent = []
+
+    async def history(self, limit=100):
+        if self.history_error:
+            raise self.history_error
+        for message in self.history_messages[:limit]:
+            yield message
+
+    async def send(self, message, **kwargs):
+        self.sent.append((message, kwargs))
+        if self.send_error:
+            raise self.send_error
         return None
 
 
@@ -34,11 +55,33 @@ class FakeDiscord:
         pass
 
 
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
 class FakeConnection:
-    def __init__(self, rows, execute_result="UPDATE 1"):
+    def __init__(self, rows, execute_result="UPDATE 1",
+                 advisory_claim=True, current_status="DEPLOYMENT_RECOVERED"):
         self.rows = rows
         self.execute_result = execute_result
+        self.advisory_claim = advisory_claim
+        self.current_status = current_status
         self.executed = []
+        self.fetch_calls = []
+        self.fetchval_calls = []
+        self.unlock_calls = []
+
+    async def fetchval(self, query, *args):
+        self.fetchval_calls.append((query, args))
+        if "pg_try_advisory_lock" in query:
+            return self.advisory_claim
+        if "SELECT status FROM grox_orders" in query:
+            return self.current_status
+        raise AssertionError(f"Unexpected fetchval query: {query}")
 
     async def __aenter__(self):
         return self
@@ -46,18 +89,24 @@ class FakeConnection:
     async def __aexit__(self, exc_type, exc, tb):
         return False
 
-    async def fetch(self, query):
-        self.fetch_query = query
-        return self.rows
+    async def fetch(self, query, *args):
+        self.fetch_calls.append((query, args))
+        return self.rows if len(self.fetch_calls) == 1 else []
 
     async def execute(self, query, order_id):
+        if "pg_advisory_unlock" in query:
+            self.unlock_calls.append((query, order_id))
+            return "SELECT 1"
         self.executed.append((query, order_id))
         return self.execute_result
 
 
 class FakePool:
-    def __init__(self, rows, execute_result="UPDATE 1"):
-        self.connection = FakeConnection(rows, execute_result)
+    def __init__(self, rows, execute_result="UPDATE 1",
+                 advisory_claim=True, current_status="DEPLOYMENT_RECOVERED"):
+        self.connection = FakeConnection(
+            rows, execute_result, advisory_claim, current_status
+        )
 
     def acquire(self):
         return self.connection
@@ -68,6 +117,7 @@ class FakeBot:
         self.channel = channel or FakeThread()
         self.error = error
         self.fetched = []
+        self.user = type("FakeUser", (), {"id": 9999})()
 
     async def fetch_channel(self, channel_id):
         self.fetched.append(channel_id)
@@ -118,8 +168,9 @@ def valid_row(**overrides):
 
 class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
     def make_namespace(self, rows, *, ready=True, channel=None, fetch_error=None,
-                       readiness=True, execute_result="UPDATE 1"):
-        pool = FakePool(rows, execute_result)
+                       readiness=True, execute_result="UPDATE 1",
+                       advisory_claim=True, current_status="DEPLOYMENT_RECOVERED"):
+        pool = FakePool(rows, execute_result, advisory_claim, current_status)
         bot = FakeBot(channel, fetch_error)
         readiness_calls = []
         notifications = []
@@ -128,8 +179,10 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             readiness_calls.append((url, kwargs))
             return readiness
 
-        async def notify(thread, message):
-            notifications.append(message)
+        async def retry_discord_request(request, *args, **kwargs):
+            result = await request(*args, **kwargs)
+            notifications.append((args[0], kwargs))
+            return result
 
         namespace = {
             "asyncio": asyncio,
@@ -142,7 +195,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "recovered_order_verification_lock": asyncio.Lock(),
             "bot": bot,
             "wait_for_generated_service_ready": wait_ready,
-            "notify_order_progress": notify,
+            "retry_discord_request": retry_discord_request,
             "completed_message": lambda order: f"completed {order.order_id}",
         }
         function = load_verification_function(namespace)
@@ -208,8 +261,54 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][1]["expected_commit_sha"], "a" * 40)
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
+        self.assertIn("pg_try_advisory_lock", pool.connection.fetchval_calls[0][0])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
+        self.assertEqual(pool.connection.unlock_calls[0][1], 3001)
+        self.assertEqual(pool.connection.fetchval_calls[1][1], (3001,))
         self.assertEqual(pool.connection.executed[0][1], 3001)
-        self.assertEqual(notifications, ["completed 3001"])
+        self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
+        self.assertEqual(len(pool.connection.fetch_calls), 2)
+        self.assertEqual(pool.connection.fetch_calls[1][1], (3001,))
+
+    async def test_existing_completion_notice_is_reconciled_without_resending(self):
+        existing_notice = FakeMessage("completed 3001", 9999)
+        thread = FakeThread(history_messages=[existing_notice])
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], channel=thread, readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(thread.sent, [])
+        self.assertEqual(notifications, [])
+        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertEqual(pool.connection.executed[0][1], 3001)
+
+    async def test_history_lookup_failure_does_not_send_or_complete(self):
+        thread = FakeThread(history_error=RuntimeError("History unavailable"))
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], channel=thread, readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(thread.sent, [])
+        self.assertEqual(notifications, [])
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
+
+    async def test_similar_notice_from_another_author_does_not_suppress_send(self):
+        other_author_notice = FakeMessage("completed 3001", 1234)
+        thread = FakeThread(history_messages=[other_author_notice])
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], channel=thread, readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(len(thread.sent), 1)
+        self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
+        self.assertEqual(len(pool.connection.executed), 1)
 
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
@@ -219,6 +318,46 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         await function()
 
         self.assertEqual(pool.connection.executed[0][1], 3001)
+        self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
+
+
+    async def test_completion_notice_failure_keeps_order_recoverable(self):
+        failing_thread = FakeThread(send_error=RuntimeError("Discord unavailable"))
+        function, pool, bot, calls, notifications = self.make_namespace(
+            [valid_row()], channel=failing_thread, readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(bot.fetched, [6001])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
+        self.assertEqual(notifications, [])
+
+
+    async def test_second_grox_instance_skips_order_when_advisory_lock_is_held(self):
+        function, pool, _bot, calls, notifications = self.make_namespace(
+            [valid_row()], advisory_claim=False
+        )
+
+        await function()
+
+        self.assertEqual(len(pool.connection.fetchval_calls), 1)
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(pool.connection.unlock_calls, [])
+        self.assertEqual(notifications, [])
+
+    async def test_changed_status_is_rechecked_after_advisory_lock(self):
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], current_status="COMPLETED"
+        )
+
+        await function()
+
+        self.assertEqual(len(pool.connection.fetchval_calls), 2)
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
         self.assertEqual(notifications, [])
 
 
