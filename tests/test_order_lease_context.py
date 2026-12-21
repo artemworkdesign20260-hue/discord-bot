@@ -1,0 +1,170 @@
+import asyncio
+import unittest
+import uuid
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from unittest.mock import AsyncMock, patch
+
+import order_lease_context
+from order_lease_context import OrderLeaseContext
+from order_lease_persistence import OrderLeaseOwnershipLost
+
+
+@dataclass
+class FakeOrder:
+    order_id: int = 41
+    discord_message_id: int = 501
+    client_id: int = 601
+    status: str = "IN_PROGRESS"
+    task: str = "build a bot"
+
+
+class FakePool:
+    def __init__(self):
+        self.connection = object()
+        self.acquisitions = 0
+
+    @asynccontextmanager
+    async def acquire(self):
+        self.acquisitions += 1
+        yield self.connection
+
+
+class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.pool = FakePool()
+        self.owner = uuid.uuid4()
+
+    async def test_claim_returns_context_with_database_generation(self):
+        with patch.object(order_lease_context, "claim_order_lease", new=AsyncMock(return_value=7)) as claim:
+            context = await OrderLeaseContext.claim(
+                self.pool, order_id=41, owner_id=self.owner
+            )
+        self.assertIsInstance(context, OrderLeaseContext)
+        self.assertEqual(context.generation, 7)
+        claim.assert_awaited_once_with(
+            self.pool.connection,
+            order_id=41,
+            owner_id=self.owner,
+            lease_seconds=90,
+        )
+
+    async def test_claim_conflict_returns_none_without_context(self):
+        with patch.object(order_lease_context, "claim_order_lease", new=AsyncMock(return_value=None)):
+            context = await OrderLeaseContext.claim(
+                self.pool, order_id=41, owner_id=self.owner
+            )
+        self.assertIsNone(context)
+
+    async def test_renew_uses_exact_owner_generation_and_ttl(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=9,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        with patch.object(order_lease_context, "renew_order_lease", new=AsyncMock(return_value=True)) as renew:
+            self.assertTrue(await context.renew())
+        renew.assert_awaited_once_with(
+            self.pool.connection, order_id=41, owner_id=self.owner,
+            generation=9, lease_seconds=90,
+        )
+
+    async def test_active_save_delegates_with_fencing_identity(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        with patch.object(order_lease_context, "persist_active_order_snapshot", new=AsyncMock()) as save:
+            await context.save_active(FakeOrder())
+        save.assert_awaited_once_with(
+            self.pool.connection, unittest.mock.ANY,
+            owner_id=self.owner, generation=3,
+        )
+
+    async def test_active_save_rejects_order_id_mismatch_before_database(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        with self.assertRaises(ValueError):
+            await context.save_active(FakeOrder(order_id=42))
+        self.assertEqual(self.pool.acquisitions, 0)
+
+    async def test_finalize_stops_heartbeat_before_terminal_cas(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        order = FakeOrder(status="COMPLETED")
+        with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock(return_value=True)) as finalize:
+            await context.finalize(order)
+        finalize.assert_awaited_once()
+        self.assertEqual(finalize.await_args.kwargs["status"], "COMPLETED")
+        self.assertEqual(finalize.await_args.kwargs["owner_id"], self.owner)
+        self.assertEqual(finalize.await_args.kwargs["generation"], 3)
+        self.assertTrue(context._finalized)
+        self.assertFalse(worker.done())
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_finalize_rejects_nonterminal_order(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        with self.assertRaises(ValueError):
+            await context.finalize(FakeOrder(status="IN_PROGRESS"))
+        self.assertEqual(self.pool.acquisitions, 0)
+
+    async def test_rejected_terminal_cas_surfaces_ownership_lost(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock(return_value=False)):
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await context.finalize(FakeOrder(status="ERROR"))
+        self.assertFalse(context._finalized)
+
+    async def test_lost_heartbeat_blocks_active_save(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        # Drive the same fail-closed signal used by a false database renewal.
+        context._heartbeat._lost.set()
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await context.save_active(FakeOrder())
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_heartbeat_timing_must_fit_inside_lease_ttl(self):
+        with self.assertRaises(ValueError):
+            OrderLeaseContext(
+                self.pool, order_id=41, owner_id=self.owner, generation=3,
+                lease_seconds=30, heartbeat_interval_seconds=25,
+                renew_timeout_seconds=10,
+            )
+
+    async def test_invalid_fence_identity_is_rejected(self):
+        with self.assertRaises(ValueError):
+            OrderLeaseContext(
+                self.pool, order_id=41, owner_id=self.owner, generation=0,
+                lease_seconds=90, heartbeat_interval_seconds=25,
+                renew_timeout_seconds=10,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
