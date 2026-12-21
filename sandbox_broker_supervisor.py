@@ -106,7 +106,7 @@ def _parse_cleanup_resource(raw: Any) -> dict[str, Any]:
         value = raw[field]
         if type(value) is not str or not re.fullmatch(pattern, value):
             raise BrokerSupervisorError(f"cleanup resource {field} is invalid")
-    if raw["lifecycle_state"] not in {
+    if type(raw["lifecycle_state"]) is not str or raw["lifecycle_state"] not in {
         "ACTIVE", "TERMINATION_REQUESTED", "TERMINATED_CONFIRMED",
         "ABSENT_CONFIRMED", "UNKNOWN",
     }:
