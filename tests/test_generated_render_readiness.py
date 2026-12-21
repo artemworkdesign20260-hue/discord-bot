@@ -125,10 +125,13 @@ def load_readiness_function(responses):
     return namespace, fake_aiohttp, notifications
 
 
-def deploy_response(status="live", http_status=200):
+def deploy_response(status="live", http_status=200, commit_sha=None):
+    deploy = {"status": status}
+    if commit_sha is not None:
+        deploy["commit"] = {"id": commit_sha}
     return FakeResponse(
         status=http_status,
-        payload=[{"deploy": {"status": status}}],
+        payload=[{"deploy": deploy}],
     )
 
 
@@ -137,7 +140,7 @@ def health_response(payload, http_status=200):
 
 
 class GeneratedRenderReadinessTests(unittest.TestCase):
-    def run_readiness(self, responses, expected_bot_id=None):
+    def run_readiness(self, responses, expected_bot_id=None, expected_commit_sha=None):
         namespace, aiohttp, notifications = load_readiness_function(responses)
         result = __import__("asyncio").run(
             namespace["wait_for_generated_service_ready"](
@@ -146,6 +149,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
                 service_id="srv_test_123",
                 require_discord_ready=True,
                 expected_bot_id=expected_bot_id,
+                expected_commit_sha=expected_commit_sha,
             )
         )
         return result, aiohttp.session.calls, notifications
@@ -164,6 +168,41 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(len(calls), 2)
         self.assertIn("Gateway готовий", notifications[-1])
+
+    def test_requires_exact_render_commit_before_health_check(self):
+        expected = "a" * 40
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live", commit_sha="b" * 40),
+        ], expected_commit_sha=expected)
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("точний Git commit", notifications[-1])
+
+    def test_accepts_health_only_after_expected_render_commit_is_live(self):
+        expected = "a" * 40
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live", commit_sha=expected),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+        ], expected_commit_sha=expected)
+
+        self.assertTrue(result)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Gateway готовий", notifications[-1])
+
+    def test_missing_render_commit_sha_fails_closed_when_expected(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live"),
+        ], expected_commit_sha="a" * 40)
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("точний Git commit", notifications[-1])
 
     def test_rejects_ready_gateway_with_wrong_application_identity(self):
         result, calls, notifications = self.run_readiness([
