@@ -159,6 +159,20 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
 
+    async def test_missing_published_commit_sha_fails_closed(self):
+        function, pool, bot, calls, _notifications = self.make_namespace([
+            valid_row(payload={
+                **valid_row()["payload"],
+                "project_commit_sha": None,
+            })
+        ])
+
+        await function()
+
+        self.assertEqual(bot.fetched, [])
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.executed, [])
+
     async def test_missing_discord_thread_does_not_complete_order(self):
         function, pool, bot, calls, _notifications = self.make_namespace(
             [valid_row()], fetch_error=FakeDiscord.NotFound()
