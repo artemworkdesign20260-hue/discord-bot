@@ -14,7 +14,10 @@ Every resource reference must carry all of:
 - deterministic idempotency key derived from the broker job/resource lifecycle.
 
 The provider adapter must never perform an unscoped lookup or terminate a
-resource based only on a user-supplied resource ID.
+resource based only on a user-supplied resource ID. The supervisor may read the
+registered resource identity only while holding the matching live cleanup
+lease; the lookup is fenced by supervisor ID, one-time token hash, and cleanup
+revision, and checks the lease again after acquiring the resource lock.
 
 ## Required operation order
 
