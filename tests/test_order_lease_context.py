@@ -141,7 +141,7 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         )
         worker = asyncio.create_task(asyncio.sleep(60))
         context.start_heartbeat(worker)
-        with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock(return_value=False)):
+        with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock(return_value=False)) as finalize:
             with self.assertRaises(OrderLeaseOwnershipLost):
                 await context.finalize(FakeOrder(status="ERROR"))
         self.assertFalse(context._finalized)
