@@ -22,6 +22,89 @@ That leaves a crash window:
 A retry that blindly creates again can leak duplicate resources. This is a
 confirmed schema/workflow gap, not a provider-specific implementation bug.
 
+## Existing controls versus missing workflow
+
+The current repository already has a `sandbox_broker_provisioner` NOLOGIN
+role and a SECURITY DEFINER function named
+`sandbox_broker_register_resource`. The function allows that role to register
+an exact provider/account/resource identity, permits an identical replay, and
+rejects a changed identity. The resource table also has uniqueness constraints
+for provider/account/resource ID and provider/account/idempotency key.
+
+These are useful registration controls, but they are not a complete
+provisioning workflow. The repository currently has no durable pre-create
+intent record, no provisioner runtime client/loop, no concrete provider
+adapter, and no integration from a provider create call to resource
+registration and worker handoff.
+
+The current registration function locks the job and checks that its state is
+`STARTING` or `RUNNING`. It does not bind registration to a persisted
+provisioning-intent ID, intent revision, or one-time provisioner lease. A future
+implementation must add that binding rather than treating possession of the
+provisioner database role alone as proof that a create operation belongs to
+the currently authorized attempt.
+
+## Suggested provisioning-intent record
+
+A future migration should add a separate table, rather than inserting
+placeholder values into `sandbox_broker_resources`. At minimum, the record
+needs these fields:
+
+| Field | Required invariant |
+|---|---|
+| `intent_id` | Server-generated immutable primary key. |
+| `job_id`, `tenant_id` | Exact foreign-key/job ownership binding; immutable. |
+| `provider`, `account_scope` | Trusted configured provider/account; immutable. |
+| `resource_generation` | Positive integer; unique per job. |
+| `idempotency_key` | Server-derived, unique within provider/account; immutable. |
+| `spec_fingerprint` | SHA-256 of canonical immutable resource profile. |
+| `profile_version` | Allowlisted runtime profile version. |
+| `state` | Constrained lifecycle, including ambiguous/unknown outcomes. |
+| `revision` | Monotonic compare-and-swap revision. |
+| `attempt_count`, `next_attempt_at` | Bounded retry and scheduler state. |
+| `lease_owner`, `lease_token_hash`, `lease_expires_at`, `lease_deadline_at` | All-null or all-present live-lease tuple; only a dedicated provisioner procedure can claim/renew/release it. |
+| `provider_request_ref`, `last_error_code` | Sanitized non-secret diagnostics only. |
+| `created_at`, `updated_at` | Database wall-clock timestamps. |
+
+Recommended uniqueness constraints:
+
+- `UNIQUE(job_id, resource_generation)`;
+- `UNIQUE(provider, account_scope, idempotency_key)`;
+- `UNIQUE(intent_id, job_id, tenant_id, provider, account_scope)` for exact
+  identity references where a composite foreign key is useful.
+
+The resource registry should gain a nullable `intent_id` reference during a
+safe migration, with a unique constraint preventing more than one resource
+from being registered for an intent. It should not accept a placeholder
+`resource_id`. Backfill is not applicable to existing resources unless their
+originating intent can be proven; do not fabricate historical intent rows.
+
+## Required database procedure boundaries
+
+- Admission/API: create one intent atomically with the accepted job or via a
+  transactional outbox; never create a provider resource directly.
+- Provisioner: claim due intents with `FOR UPDATE SKIP LOCKED`, issue a
+  one-time token, and return only the immutable specification and trusted
+  account alias needed for that attempt.
+- Provisioner: record `CREATE_REQUESTED` before the provider call, then
+  record the exact resource identity only if the intent ID, lease token hash,
+  unexpired deadline, expected revision, job ID, tenant ID, provider, account,
+  idempotency key, and spec fingerprint all match.
+- Provisioner: record ambiguous outcomes as `CREATE_UNKNOWN`; do not clear
+  quota or claim failure merely because the HTTP call timed out.
+- Worker: may receive a resource only after the registry row and intent state
+  are durably committed and mutually consistent. It receives no provider
+  credentials.
+- Supervisor: retains exclusive termination and cleanup verification. It
+  cannot use a create intent to bypass the existing cleanup lease/evidence
+  checks.
+
+Every SECURITY DEFINER procedure must have a fixed safe search path, a
+least-privilege NOLOGIN owner, explicit grants/revokes, role-membership checks
+against the authenticated session principal, and PostgreSQL integration tests
+using actual restricted roles. Trigger logic and table ACLs must be tested
+together so a test does not mistake an ACL denial for a trigger result.
+
 ## Required durable lifecycle
 
 Before enabling real provisioning, persist a create intent in a dedicated
