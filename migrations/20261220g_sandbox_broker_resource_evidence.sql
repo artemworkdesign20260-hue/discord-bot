@@ -340,9 +340,8 @@ GRANT EXECUTE ON FUNCTION public.sandbox_broker_get_cleanup_resource(TEXT)
     TO sandbox_broker_supervisor;
 
 -- Record intent before asking a provider to terminate a runtime. This is a
--- compare-and-swap: stale supervisors cannot overwrite newer lifecycle state.
--- A true result means only that intent was recorded, never that termination
--- happened or that quota may be released.
+-- compare-and-swap fenced by both resource revision and the supervisor's live
+-- cleanup lease. A true result records intent only, never provider proof.
 CREATE OR REPLACE FUNCTION public.sandbox_broker_request_resource_termination(
     p_job_id TEXT,
     p_resource_key TEXT,
@@ -359,66 +358,10 @@ AS $request_resource_termination$
 DECLARE
     locked_job_id TEXT;
 BEGIN
-    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
-
-GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
-ALTER FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
-) OWNER TO sandbox_broker_cleanup_owner;
-REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
-REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
-     sandbox_broker_provisioner;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
-) TO sandbox_broker_supervisor;
-
-       OR COALESCE(p_resource_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}
-
-GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
-ALTER FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) OWNER TO sandbox_broker_cleanup_owner;
-REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
-REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
-     sandbox_broker_provisioner;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) TO sandbox_broker_supervisor;
-
-       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}
-
-GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
-ALTER FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) OWNER TO sandbox_broker_cleanup_owner;
-REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
-REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
-     sandbox_broker_provisioner;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) TO sandbox_broker_supervisor;
-
-       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}
-
-GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
-ALTER FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) OWNER TO sandbox_broker_cleanup_owner;
-REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
-REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
-     sandbox_broker_provisioner;
-GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
-) TO sandbox_broker_supervisor;
-
+    IF COALESCE(p_job_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_resource_key, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$'
+       OR COALESCE(p_supervisor_id, '') !~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+       OR COALESCE(p_lease_token_hash, '') !~ '^[0-9a-f]{64}$'
        OR p_expected_resource_revision IS NULL
        OR p_expected_resource_revision < 0
        OR p_expected_cleanup_revision IS NULL
@@ -465,13 +408,13 @@ $request_resource_termination$;
 
 GRANT CREATE ON SCHEMA public TO sandbox_broker_cleanup_owner;
 ALTER FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
+    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
 ) OWNER TO sandbox_broker_cleanup_owner;
 REVOKE CREATE ON SCHEMA public FROM sandbox_broker_cleanup_owner;
 REVOKE ALL ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
+    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
 ) FROM PUBLIC, sandbox_broker_api, sandbox_broker_worker,
      sandbox_broker_provisioner;
 GRANT EXECUTE ON FUNCTION public.sandbox_broker_request_resource_termination(
-    TEXT, TEXT, BIGINT
+    TEXT, TEXT, BIGINT, TEXT, TEXT, BIGINT
 ) TO sandbox_broker_supervisor;
