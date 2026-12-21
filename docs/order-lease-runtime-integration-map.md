@@ -684,3 +684,48 @@ and test that a lost lease prevents the ref mutation even after tree and
 commit creation. The guard reduces the race window but cannot make the
 provider mutation atomic with PostgreSQL; ambiguous ref outcomes still require
 the existing read-back reconciliation.
+
+## Focused second-pass: Render startup recovery concurrency
+
+The startup recovery path `recover_unlinked_render_services()` was inspected
+alongside the Render identity matcher and recovery payload helper.
+
+### Confirmed safeguards
+
+- Recovery selects only `INTERRUPTED` orders with a persisted service name,
+  repository root, and branch.
+- It performs read-only Render lookup by exact service name, then fetches the
+  candidate by ID and validates name, owner, service type, repository, branch,
+  and root directory before accepting it.
+- It never calls the Render create endpoint.
+- Its database update is conditional on the order still being
+  `INTERRUPTED` and the persisted service ID being empty or equal to the
+  recovered ID. A conflicting non-empty service ID is not overwritten.
+- The recovery payload helper validates and normalizes the service ID and
+  optional URL.
+
+### Remaining race to close before lease rollout
+
+The recovery SELECT and UPDATE are separate operations. Between them, the
+order payload could change. The UPDATE currently rechecks status and service
+ID, but does not compare the service name, repository root, and branch against
+the exact identity used for the Render lookup. It also has no lease-generation
+condition. Therefore this recovery coordinator must not be treated as
+lease-fenced, and a concurrent order mutation could make the earlier
+read-only lookup stale before its result is linked.
+
+Before lease integration, make the recovery UPDATE a compare-and-swap over
+the full persisted identity (service name, repo root, branch, and expected
+service ID) and define who owns recovery when a live lease exists. Prefer a
+separate recovery authority that can only link a fully verified existing
+service; it must not permit the interrupted worker to regain write authority.
+Add tests that mutate each identity field between SELECT and UPDATE and prove
+the recovery write affects zero rows. Also test a concurrent lease claim and
+confirm recovery does not overwrite a newer generation.
+
+### Decision
+
+No runtime patch was made in this pass. The identity matcher itself is
+strict, but the database write-back is not yet a full identity compare-and-swap.
+Keep startup recovery read-only with respect to service creation and do not
+enable lease rollout until the DB-side race is covered.
