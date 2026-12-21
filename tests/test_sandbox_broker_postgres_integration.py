@@ -290,6 +290,25 @@ class PostgresBrokerIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(claim["job_id"], "resource-evidence-job")
                 cleanup_revision = claim["cleanup_revision"]
 
+                with self.assertRaises(Exception) as wrong_resource_read_token:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                    """, "resource-evidence-job", "resource-supervisor",
+                         "c" * 64, cleanup_revision)
+                self.assertEqual(
+                    getattr(wrong_resource_read_token.exception, "sqlstate", None),
+                    "22023",
+                )
+                with self.assertRaises(Exception) as stale_resource_read_revision:
+                    await connection.fetchval("""
+                        SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
+                    """, "resource-evidence-job", "resource-supervisor",
+                         lease_hash, cleanup_revision + 1)
+                self.assertEqual(
+                    getattr(stale_resource_read_revision.exception, "sqlstate", None),
+                    "22023",
+                )
+
                 resource_json = await connection.fetchval("""
                     SELECT public.sandbox_broker_get_cleanup_resource($1, $2, $3, $4)
                 """, "resource-evidence-job", "resource-supervisor",
