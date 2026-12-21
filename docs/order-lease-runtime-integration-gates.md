@@ -676,3 +676,35 @@ Verified at head `05ce91917433267b8ca67a2007c3b6d59b9f9ede`:
 This remains a contract test only. The production startup UPDATE in
 `main.py` remains unchanged and still has no safe mixed-version rollout
 barrier. No runtime, Neon, Render, secret, or deployment change was made.
+
+
+### Heartbeat/context double-control review — 2026-12-21
+
+A focused re-read of `order_lease_heartbeat.py`, `order_lease_context.py`,
+and their async regression suites found no isolated safe runtime patch to make.
+
+Verified protections already present in the branch:
+- Renewal must return the literal boolean `True`; false, truthy non-boolean,
+  exceptions, and timeouts all mark ownership lost.
+- A stalled or cancellation-resistant renewal is detached after the configured
+  timeout so it cannot hold the supervisor hostage; the worker is cancelled.
+- Context writes recheck supervision/ownership state and the SQL write itself
+  remains fenced by owner, generation, live expiry, and active status.
+- A cancellation-resistant worker cannot use the context to save or finalize
+  after the heartbeat reports ownership loss.
+- Finalization is single-attempt, stops heartbeat supervision before terminal
+  CAS, and serializes active snapshots against terminal finalization.
+
+Boundary still not closed: cancellation and database fencing do not retract an
+external GitHub/Render/Discord request already accepted or still in flight.
+The provider late-sender barrier/operation ledger remains a hard prerequisite
+before connecting this context to `main.py`. Therefore no runtime code was
+changed in this review.
+
+CI evidence for head `05ce91917433267b8ca67a2007c3b6d59b9f9ede`:
+- PostgreSQL 16: 18 tests passed.
+- Python 3.12 and 3.14: 569 tests passed on each; compileall passed.
+- Generated-project validation: 569 tests passed on each Python version.
+
+The subsequent documentation-only commit records this review; it does not
+change the above test evidence or runtime behavior.
