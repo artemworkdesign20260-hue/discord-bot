@@ -586,3 +586,45 @@ documented as a concrete issue with a reproducible SQL-level test plan. The
 next implementation step must be a focused legacy-helper test, followed by
 an explicit result type/error contract and call-site handling design. Do not
 wire lease primitives into `main.py` as part of this isolated helper change.
+
+
+### Verification result for the legacy UPSERT characterization
+
+Commit `671d5a39641e90995be0cd8cabf8130f9667c9f6` adds
+`test_legacy_save_order_upsert_reports_zero_row_guard_rejection` to the
+disposable PostgreSQL integration suite.
+
+Observed in GitHub Actions against PostgreSQL 16:
+- `INSERT 0 1` for the first insert — passed;
+- `INSERT 0 1` for the active-row conflict update — passed;
+- `INSERT 0 0` for the terminal-row conflict rejection — passed;
+- row state and payload remained unchanged after the rejected update — passed.
+
+The complete PostgreSQL lease suite ran **17 tests, all passed** on both
+push and pull-request workflow runs. The generated-project validation matrix
+passed on Python 3.12 and 3.14; the Python syntax matrix also passed on both
+versions. No workflow failure was observed for this commit.
+
+### Exact source-line map for the 27 legacy call sites
+
+The current `main.py` scan at this commit found exactly 27
+`await save_order(order)` calls:
+
+| Semantic group | Source lines | Count |
+| --- | --- | ---: |
+| Requirement conversation lifecycle (including expiry/cancel) | 2134, 2183, 2195, 2248 | 4 |
+| Website revision / QA persistence (legacy paths) | 2562, 2720, 3331 | 3 |
+| GitHub / Render identity checkpoints | 6641, 6727, 6746, 6809 | 4 |
+| Initial order snapshot after idempotent insert | 6933 | 1 |
+| Thread/validation/requirements terminal branches | 6954, 6972, 7028, 7040, 7051, 7070, 7082 | 7 |
+| Active thread/task/IN_PROGRESS snapshots | 6976, 7086, 7111 | 3 |
+| Unsupported/completed outcomes | 7136, 7202, 7210, 7233 | 4 |
+| Cancellation/finally persistence | 7315 | 1 |
+
+The line map is a source snapshot and must be regenerated if earlier code
+changes shift line numbers. It confirms the semantic group counts total 27.
+
+**Decision remains unchanged:** do not change legacy `save_order()` or its
+callers in this isolated cycle. The test proves the command-tag distinction,
+but safe caller handling still requires separate active-snapshot versus
+terminal-finalization semantics and a runtime lease-owner/generation contract.
