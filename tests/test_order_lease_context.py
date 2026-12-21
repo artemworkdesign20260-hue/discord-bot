@@ -97,6 +97,22 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             await context.save_active(FakeOrder(order_id=42))
         self.assertEqual(self.pool.acquisitions, 0)
 
+    async def test_renew_is_neutral_during_orderly_finalization(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        context._finalization_started = True
+        with patch.object(
+            order_lease_context,
+            "renew_order_lease",
+            new=AsyncMock(),
+        ) as renew:
+            self.assertIs(await context.renew(), True)
+        renew.assert_not_awaited()
+        self.assertEqual(self.pool.acquisitions, 0)
+
     async def test_finalize_stops_heartbeat_before_terminal_cas(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
