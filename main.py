@@ -7686,11 +7686,18 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
             order_writer=order_writer,
         )
         if not success:
-            if order.error_stage == "discord_token_input":
-                # Missing owner re-entry is recoverable; keep the confirmed
-                # provider operation available for another explicit resume.
+            recoverable_stages = {
+                "discord_token_input",
+                "github_publish_outcome_unknown",
+                "github_publish_reconciliation_required",
+                "render_readiness",
+            }
+            if order.error_stage in recoverable_stages:
+                # Preserve the owner-resume path while an external operation
+                # is unresolved or a confirmed service still needs readiness.
                 order.status = "INTERRUPTED"
-                order.error_type = order.error_type or "DiscordTokenInputRequired"
+                if order.error_stage == "discord_token_input":
+                    order.error_type = order.error_type or "DiscordTokenInputRequired"
             else:
                 order.status = "ERROR"
                 if not order.error_type:
