@@ -70,6 +70,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         recovered_project_files=None,
                         render_operation_state="PLANNED",
                         render_operation_result=None,
+                        render_operation_identity=None,
                         render_reconcile_result=None,
                         render_reconcile_error=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -116,6 +117,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
     state.setdefault("recovered_project_files", recovered_project_files or {"main.py": "print('recovered')"})
     state.setdefault("render_operation_state", render_operation_state)
     state.setdefault("render_operation_result", render_operation_result)
+    state.setdefault("render_operation_identity", render_operation_identity or {})
 
     def operation_state(operation_key):
         if operation_key.startswith("github_publish:"):
