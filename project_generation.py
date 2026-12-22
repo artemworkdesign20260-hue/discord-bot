@@ -77,6 +77,16 @@ def _normalize_repair_context(repair_context):
         safe_tail,
     )
     safe_tail = re.sub(
+        r"(?i)\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
+        "[REDACTED_DISCORD_OR_SLACK_TOKEN]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"\bAKIA[0-9A-Z]{16}\b",
+        "[REDACTED_AWS_KEY]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
         r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
         r"\1\2[REDACTED]",
         safe_tail,
