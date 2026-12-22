@@ -144,7 +144,13 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             return SimpleNamespace(
                 state=current_state,
                 result=result,
-                provider_identity=state["github_operation_identity"],
+                provider_identity=(
+                    state.get("render_operation_identity", state["github_operation_identity"])
+                    if operation_key.startswith("render_create:")
+                    else state["github_operation_identity"]
+                ),
+                provider="render" if operation_key.startswith("render_create:") else "github",
+                operation_kind="create_service" if operation_key.startswith("render_create:") else "publish_repository",
             )
 
         async def plan_provider_operation(self, **kwargs):
