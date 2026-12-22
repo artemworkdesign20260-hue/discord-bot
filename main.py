@@ -6094,51 +6094,75 @@ def validate_generated_project(
 
         unban_handler = function_map.get("unban")
         if unban_handler is not None:
+            def _direct_awaited_guild_call(statement, method_name):
+                if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Await):
+                    return None
+                call = statement.value.value
+                if (
+                    not isinstance(call, ast.Call)
+                    or not isinstance(call.func, ast.Attribute)
+                    or call.func.attr != method_name
+                ):
+                    return None
+                receiver = call.func.value
+                is_interaction_guild = (
+                    isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "guild"
+                    and isinstance(receiver.value, ast.Name)
+                    and receiver.value.id == "interaction"
+                )
+                return call if is_interaction_guild else None
+
+            # Only accept a lookup that is an executed statement in the same
+            # straight-line block before the corresponding unban. A lookup
+            # hidden in "if False", an unrelated branch, or a nested helper
+            # must not authorize an unban elsewhere.
+            executable_blocks = [unban_handler.body]
+            executable_blocks.extend(
+                statement.body
+                for statement in unban_handler.body
+                if isinstance(statement, ast.Try)
+            )
+            block_calls = []
+            for block in executable_blocks:
+                fetches = []
+                actions = []
+                for index, statement in enumerate(block):
+                    fetch = _direct_awaited_guild_call(statement, "fetch_ban")
+                    action = _direct_awaited_guild_call(statement, "unban")
+                    if fetch is not None:
+                        fetches.append((index, fetch))
+                    if action is not None:
+                        actions.append((index, action))
+                block_calls.append((fetches, actions))
+
             unban_nodes = [
                 node for node in ast.walk(unban_handler)
                 if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
             ]
-            unban_calls = [
+            all_unban_calls = [
                 node for node in unban_nodes
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
             ]
-            if unban_calls:
-                fetch_calls = [
-                    node for node in unban_nodes
-                    if isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "fetch_ban"
-                ]
-                def _call_argument_name(call):
-                    if not call.args:
-                        return None
-                    argument = call.args[0]
-                    return argument.id if isinstance(argument, ast.Name) else None
-
-                def _is_interaction_guild(call):
-                    receiver = call.func.value
-                    return (
-                        isinstance(receiver, ast.Attribute)
-                        and receiver.attr == "guild"
-                        and isinstance(receiver.value, ast.Name)
-                        and receiver.value.id == "interaction"
-                    )
-
-                if not fetch_calls or not all(
-                    any(
-                        fetch.lineno < action.lineno
+            if all_unban_calls:
+                safe_actions = [
+                    (index, action)
+                    for fetches, actions in block_calls
+                    for index, action in actions
+                    if any(
+                        fetch_index < index
                         and _call_argument_name(fetch) == _call_argument_name(action)
                         and _call_argument_name(action) is not None
-                        and _is_interaction_guild(fetch)
-                        and _is_interaction_guild(action)
-                        for fetch in fetch_calls
+                        for fetch_index, fetch in fetches
                     )
-                    for action in unban_calls
-                ):
+                ]
+                if len(safe_actions) != len(all_unban_calls):
                     errors.append(
-                        "Команда /unban має викликати fetch_ban() для того самого користувача перед кожною дією unban()."
+                        "Команда /unban має виконати interaction.guild.fetch_ban() "
+                        "для того самого користувача в тому самому блоці перед кожною "
+                        "дією interaction.guild.unban()."
                     )
 
     if require_discord and main_code:
