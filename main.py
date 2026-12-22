@@ -7568,6 +7568,18 @@ async def process_order(
             f"[ORDER LEASE LOST] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
             f"{type(error).__name__}; stale worker stopped without shared cleanup or notification."
         )
+    except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
+        # Keep unresolved external side effects recoverable. The startup
+        # reconciler performs read-only provider checks; it must never convert
+        # a negative lookup into a second create request.
+        if "order" in locals() and order is not None:
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = order.error_stage or current_stage
+        print(
+            f"[PROVIDER RECOVERY REQUIRED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            f"{type(error).__name__}; order retained as INTERRUPTED for read-only reconciliation."
+        )
     except Exception as error:
         # Do not leave a failed order marked WAITING_TZ or IN_PROGRESS.
         # Completed/expired/unsupported orders keep their terminal status.
