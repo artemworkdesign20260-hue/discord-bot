@@ -22,9 +22,9 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", self.source)
 
     def test_project_branch_and_root_are_constrained(self):
-        self.assertIn('[[ "$PROJECT_BRANCH" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]', self.source)
         self.assertIn('[[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]', self.source)
-        self.assertIn('[[ "$PROJECT_BRANCH" != *".."* ]]', self.source)
+        self.assertIn('expected_branch="generated-projects/$PROJECT_ROOT"', self.source)
+        self.assertIn('[[ "$PROJECT_BRANCH" == "$expected_branch" ]]', self.source)
         self.assertIn('[[ "$PROJECT_ROOT" != *".."* ]]', self.source)
 
     def test_project_root_matches_grox_publication_identity(self):
@@ -57,6 +57,12 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(required=required):
                 self.assertIn(required, self.source)
+
+    def test_build_uses_wheels_only_for_untrusted_dependencies(self):
+        self.assertIn(
+            "RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt",
+            self.source,
+        )
 
     def test_self_test_receives_no_discord_or_database_secrets(self):
         self.assertIn('ENTRYPOINT ["python", "main.py", "--self-test"]', self.source)
