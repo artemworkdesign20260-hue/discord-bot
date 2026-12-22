@@ -203,11 +203,6 @@ def _readme(requirements, *, bot2=False, source=""):
             "адміністраторам сервера та вже авторизованим модераторам; не роби "
             "всіх учасників модераторами. Кандидати на замовлення мають проходити "
             "ручне підтвердження; бот не повинен самостійно писати потенційним клієнтам.\n\n"
-            "## Self-test\n\n"
-            "Перед розгортанням виконай python main.py --self-test. "
-            "Це перевіряє класифікацію заявок, дедуплікацію, фільтр мінімальної "
-            "кількості учасників і права модераторів без підключення до Discord "
-            "або зовнішніх сервісів.\n\n"
             "## Render deployment\n\n"
             "Build command: pip install -r requirements.txt. Start command: "
             "python main.py. Додай усі змінні з розділу Environment Variables "
@@ -229,6 +224,10 @@ def _readme(requirements, *, bot2=False, source=""):
         + "\n\n## Health check\n\n"
         f"GET {health_path} повертає status, discord_ready, фактичний bot_id та guild_count.\n"
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
+        "## Self-test\n\n"
+        "Перед розгортанням виконай python main.py --self-test. "
+        "Ця команда запускає автономні перевірки бізнес-логіки без підключення "
+        "до Discord Gateway або зовнішніх сервісів.\n\n"
         "## Залежності\n\n" + deps
         + "\n"
         + bot2_section
