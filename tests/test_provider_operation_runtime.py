@@ -6,6 +6,7 @@ from order_lease_persistence import OrderLeaseOwnershipLost
 from provider_operation_runtime import (
     ProviderOperationOutcomeUnknown,
     ProviderOperationRecoveryRequired,
+    ProviderOperationRejectedNoEffect,
     execute_fenced_provider_operation,
 )
 
@@ -186,6 +187,47 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
         self.assertEqual(writer.calls[-1][1]["observation_state"], "OUTCOME_UNKNOWN")
         self.assertEqual(writer.calls[-1][1]["evidence"], {"error_type": "TimeoutError"})
+
+    async def test_definitive_no_effect_rejection_is_persisted_and_not_retried(self):
+        writer = FakeWriter()
+        submit = AsyncMock(side_effect=ValueError("invalid payload"))
+
+        with self.assertRaises(ProviderOperationRejectedNoEffect):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="render_create:service",
+                provider="render",
+                operation_kind="create_service",
+                provider_identity={"service_name": "grox-order-41-ab12cd"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+                definitive_no_effect=lambda error: isinstance(error, ValueError),
+            )
+
+        self.assertEqual(writer.calls[-1][1]["observation_state"], "REJECTED_NO_EFFECT")
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+
+    async def test_existing_rejected_no_effect_operation_cannot_be_retried(self):
+        writer = FakeWriter(state="REJECTED_NO_EFFECT")
+        submit = AsyncMock()
+
+        with self.assertRaises(ProviderOperationRejectedNoEffect):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="render_create:service",
+                provider="render",
+                operation_kind="create_service",
+                provider_identity={"service_name": "grox-order-41-ab12cd"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+            )
+
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan"])
 
     async def test_lost_lease_during_provider_call_is_not_rewritten_as_unknown(self):
         writer = FakeWriter()
