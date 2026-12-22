@@ -189,13 +189,13 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         import hashlib
         from github_atomic_publish import reconcile_published_project
 
-        files = {"main.py": "print('ok')", "requirements.txt": "discord.py\\n"}
+        files = {"main.py": "print('ok')", "requirements.txt": "discord.py\n"}
         root = "generated/order_41_ab12cd"
         entries = []
         for filename, content in files.items():
             path = f"{root}/{filename}"
             raw = content.encode("utf-8")
-            blob = b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw
+            blob = b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
             entries.append({
                 "path": path,
                 "type": "blob",
