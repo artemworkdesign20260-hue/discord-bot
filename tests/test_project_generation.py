@@ -351,6 +351,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             max_task_length=5000,
         )
         self.assertIn(special, captured["prompt"])
+        self.assertIn("читай токен лише всередині main()", captured["prompt"])
+        self.assertNotIn('DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")', captured["prompt"])
         self.assertIn("interaction.guild.fetch_ban(user_id)", captured["prompt"])
         self.assertIn("у тому самому послідовному блоці", captured["prompt"])
         self.assertIn("робочою логікою Discord-бота", captured["prompt"])
