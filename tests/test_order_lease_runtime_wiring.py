@@ -132,6 +132,15 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsInstance(handlers[1].type, ast.Name)
         self.assertEqual(handlers[1].type.id, "Exception")
 
+    def test_recovered_order_does_not_resend_unresolved_completion_notice(self):
+        node = self.functions["verify_recovered_render_orders"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("SELECT state", source)
+        self.assertIn('"SUBMISSION_POSSIBLE"', source)
+        self.assertIn('"OUTCOME_UNKNOWN"', source)
+        self.assertIn('"REJECTED_NO_EFFECT"', source)
+        self.assertIn("no second Discord send was attempted", source)
+
     def test_completion_notice_is_confirmed_before_terminal_order_save(self):
         node = self.functions["process_order"]
         notice_calls = [
