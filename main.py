@@ -5936,7 +5936,9 @@ def validate_generated_project(
                 return False
 
             def _guard_precedes_action(predicate, action_call):
-                for statement in _handler_nodes(handler):
+                # Only top-level guards dominate a later action reliably;
+                # a check nested under an unrelated condition can be skipped.
+                for statement in handler.body:
                     if not isinstance(statement, ast.If):
                         continue
                     if statement.lineno >= action_call.lineno or not predicate(statement.test):
