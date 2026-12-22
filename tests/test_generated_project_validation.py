@@ -1257,6 +1257,10 @@ async def kick(interaction, member, guild, bot_member):
     if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return
     await member.kick()
 """
+        files = self.valid_files()
+        files["main.py"] += source
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Команда /kick не має повного захисту" in error for error in errors))
         member = SimpleNamespace(id=20, top_role=1, kick=AsyncMock())
         interaction = SimpleNamespace(
             user=SimpleNamespace(
@@ -1306,6 +1310,10 @@ async def clear(interaction, count):
     if not interaction.user.guild_permissions.manage_messages: return
     await interaction.channel.purge(limit=count)
 """
+        files = self.valid_files()
+        files["main.py"] += source
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("/clear" in error for error in errors))
         handler = self.execute_async_handler(source, "clear", {})
         purge = AsyncMock()
         interaction = SimpleNamespace(
