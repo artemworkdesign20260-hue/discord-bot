@@ -78,6 +78,15 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             if isinstance(child, ast.ExceptHandler)
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
+            and any(
+                isinstance(statement, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name)
+                    and target.id == "lease_ownership_lost"
+                    for target in statement.targets
+                )
+                for statement in child.body
+            )
         ]
         self.assertEqual(len(handlers), 1)
         handler_source = ast.get_source_segment(self.source, handlers[0])
@@ -98,17 +107,21 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and child.func.id == "build_and_deploy_software_bot"
         ]
         self.assertEqual(len(calls), 1)
-        deployment_try = next(
+        deployment_tries = [
             child for child in ast.walk(node)
             if isinstance(child, ast.Try)
             and any(
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Await)
-                and isinstance(statement.value.value, ast.Call)
-                and isinstance(statement.value.value.func, ast.Name)
-                and statement.value.value.func.id == "build_and_deploy_software_bot"
+                isinstance(descendant, ast.Call)
+                and isinstance(descendant.func, ast.Name)
+                and descendant.func.id == "build_and_deploy_software_bot"
                 for statement in child.body
+                for descendant in ast.walk(statement)
             )
+        ]
+        self.assertTrue(deployment_tries)
+        deployment_try = min(
+            deployment_tries,
+            key=lambda child: child.end_lineno - child.lineno,
         )
         handlers = deployment_try.handlers
         self.assertGreaterEqual(len(handlers), 2)
