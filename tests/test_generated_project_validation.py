@@ -215,6 +215,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "def normalize_count(value):\n    return max(0, min(int(value), 100))\n\n"
+            "async def clear_messages(count):\n    return normalize_count(count)\n\n"
             "def test_normalize_count():\n    assert normalize_count(5) == 5\n"
             "    assert normalize_count(-1) == 0\n    assert normalize_count(101) == 100\n\n"
             "def run_self_tests():\n    test_normalize_count()\n",
@@ -1526,13 +1527,13 @@ async def clear(interaction, count):
     def test_rejects_self_test_helper_not_used_by_bot_logic(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\ndef fake_helper():\\n"
-            "    return True\\n"
-            "def test_fake_helper():\\n"
-            "    assert fake_helper()\\n"
-            "def run_self_tests():\\n"
-            "    test_normalize_count()\\n"
-            "    test_fake_helper()\\n"
+            "\ndef fake_helper():\n"
+            "    return True\n"
+            "def test_fake_helper():\n"
+            "    assert fake_helper()\n"
+            "def run_self_tests():\n"
+            "    test_normalize_count()\n"
+            "    test_fake_helper()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("використовується робочою логікою" in error for error in errors))
@@ -1576,7 +1577,7 @@ async def clear(interaction, count):
             "    await interaction.guild.unban(user_id)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
-        self.assertTrue(any("/unban" in error and "тому самому користувачу" in error for error in errors))
+        self.assertTrue(any("/unban" in error and "того самого користувача" in error for error in errors))
 
     def test_rejects_unban_lookup_hidden_in_unreachable_branch(self):
         files = self.valid_files()
