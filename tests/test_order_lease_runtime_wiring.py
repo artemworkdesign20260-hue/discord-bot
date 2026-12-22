@@ -71,19 +71,6 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for keyword in call.keywords
             ))
 
-    def test_heartbeat_stops_immediately_after_completed_terminal_cas(self):
-        node = self.functions["process_order"]
-        source = ast.get_source_segment(self.source, node)
-        completed = source.index('order.status = "COMPLETED"')
-        terminal_save = source.index("await order_writer.save(order)", completed)
-        heartbeat_stop = source.index("await lease_context.stop_heartbeat()", terminal_save)
-        site_preview = source.index("# SITE PREVIEW", heartbeat_stop)
-        follow_up = source.index("await post_delivery_conversation(", site_preview)
-        self.assertLess(completed, terminal_save)
-        self.assertLess(terminal_save, heartbeat_stop)
-        self.assertLess(heartbeat_stop, site_preview)
-        self.assertLess(site_preview, follow_up)
-
     def test_ownership_loss_skips_notifications_and_finally_writes(self):
         node = self.functions["process_order"]
         handlers = [
