@@ -26,7 +26,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_r
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
@@ -806,15 +806,41 @@ async def recover_unlinked_render_services():
     async with db_pool.acquire() as connection:
         rows = await connection.fetch(
             """
-            SELECT order_id, payload
-            FROM grox_orders
-            WHERE status = 'INTERRUPTED'
-              AND COALESCE(payload->>'render_service_name', '') <> ''
-              AND COALESCE(payload->>'project_repo_path', '') <> ''
-              AND COALESCE(payload->>'project_branch', '') <> ''
-              AND order_id > $1
-            ORDER BY order_id ASC
-            LIMIT 100
+            SELECT
+    o.order_id,
+    o.payload,
+    op.provider,
+    op.operation_kind,
+    op.state AS operation_state,
+    op.provider_identity,
+    op.fingerprint_version,
+    op.request_fingerprint,
+    op.result AS operation_result,
+    reservations.reservation_count,
+    reservations.token_fingerprint,
+    reservations.bot_id
+FROM grox_orders AS o
+JOIN grox_order_operations AS op
+  ON op.order_id = o.order_id
+ AND op.operation_key = 'render_create:' || (o.payload->>'render_service_name')
+CROSS JOIN LATERAL (
+    SELECT
+        COUNT(*)::integer AS reservation_count,
+        MIN(token_fingerprint) AS token_fingerprint,
+        MIN(bot_id) AS bot_id
+    FROM grox_discord_token_reservations
+    WHERE order_id = o.order_id
+) AS reservations
+WHERE o.status = 'INTERRUPTED'
+  AND COALESCE(o.payload->>'render_service_name', '') <> ''
+  AND COALESCE(o.payload->>'project_repo_path', '') <> ''
+  AND COALESCE(o.payload->>'project_branch', '') <> ''
+  AND op.provider = 'render'
+  AND op.operation_kind = 'create_service'
+  AND op.state = 'CONFIRMED'
+  AND o.order_id > $1
+ORDER BY o.order_id ASC
+LIMIT 100
             """,
             last_order_id,
         )
@@ -862,6 +888,79 @@ async def recover_unlinked_render_services():
                 if identity is None:
                     continue
 
+                root_match = re.fullmatch(
+                    rf"generated_projects/order_{row['order_id']}_([0-9a-f]{{6}})",
+                    identity["root_dir"],
+                )
+                expected_service_name = (
+                    f"grox-order-{row['order_id']}-{root_match.group(1)}"
+                    if root_match is not None else None
+                )
+                expected_commit_sha = payload.get("project_commit_sha")
+                token_fingerprint = row["token_fingerprint"]
+                bot_id = row["bot_id"]
+                if (
+                    expected_service_name is None
+                    or identity["service_name"] != expected_service_name
+                    or not isinstance(expected_commit_sha, str)
+                    or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
+                    or row["reservation_count"] != 1
+                    or not isinstance(token_fingerprint, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", token_fingerprint)
+                    or not isinstance(bot_id, str)
+                    or not re.fullmatch(r"[0-9]{17,20}", bot_id)
+                ):
+                    print(
+                        f"[RENDER RECOVERY] Order #{row['order_id']} lacks a unique, "
+                        "valid project/token identity; left interrupted."
+                    )
+                    continue
+
+                expected_operation_identity = {
+                    "service_name": identity["service_name"],
+                    "repository": repo,
+                    "branch": identity["branch"],
+                    "root_dir": identity["root_dir"],
+                    "project_commit_sha": expected_commit_sha,
+                    "service_type": "web_service",
+                    "runtime": "python",
+                    "plan": "free",
+                    "region": "frankfurt",
+                    "health_check_path": (
+                        "/health" if is_bot2_project(payload.get("task", "")) else "/"
+                    ),
+                }
+                operation_identity = row["provider_identity"]
+                if isinstance(operation_identity, str):
+                    try:
+                        operation_identity = json.loads(operation_identity)
+                    except json.JSONDecodeError:
+                        operation_identity = None
+                operation_result = row["operation_result"]
+                if isinstance(operation_result, str):
+                    try:
+                        operation_result = json.loads(operation_result)
+                    except json.JSONDecodeError:
+                        operation_result = None
+                operation_record = {
+                    "provider": row["provider"],
+                    "operation_kind": row["operation_kind"],
+                    "state": row["operation_state"],
+                    "provider_identity": operation_identity,
+                    "fingerprint_version": row["fingerprint_version"],
+                    "request_fingerprint": row["request_fingerprint"],
+                    "result": operation_result,
+                }
+                if not render_recovery_operation_matches(
+                    operation_record,
+                    expected_identity=expected_operation_identity,
+                ):
+                    print(
+                        f"[RENDER RECOVERY] Order #{row['order_id']} has no matching "
+                        "durable Render operation; left interrupted."
+                    )
+                    continue
+
                 try:
                     recovered = await reconcile_render_service(
                         session,
@@ -880,6 +979,15 @@ async def recover_unlinked_render_services():
                     recovered_service_id = str(recovered.get("id") or "").strip()
                     if not recovered_service_id:
                         raise RuntimeError("Render reconciliation returned no service ID.")
+                    if (
+                        row["operation_state"] == "CONFIRMED"
+                        and operation_result.get("id") != recovered_service_id
+                    ):
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} confirmed ledger "
+                            "service ID differs from Render; left interrupted."
+                        )
+                        continue
                     if persisted_service_id and persisted_service_id != recovered_service_id:
                         print(
                             f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
@@ -930,15 +1038,41 @@ async def recover_unlinked_render_services():
             async with db_pool.acquire() as connection:
                 rows = await connection.fetch(
                     """
-                    SELECT order_id, payload
-                    FROM grox_orders
-                    WHERE status = 'INTERRUPTED'
-                      AND COALESCE(payload->>'render_service_name', '') <> ''
-                      AND COALESCE(payload->>'project_repo_path', '') <> ''
-                      AND COALESCE(payload->>'project_branch', '') <> ''
-                      AND order_id > $1
-                    ORDER BY order_id ASC
-                    LIMIT 100
+                    SELECT
+    o.order_id,
+    o.payload,
+    op.provider,
+    op.operation_kind,
+    op.state AS operation_state,
+    op.provider_identity,
+    op.fingerprint_version,
+    op.request_fingerprint,
+    op.result AS operation_result,
+    reservations.reservation_count,
+    reservations.token_fingerprint,
+    reservations.bot_id
+FROM grox_orders AS o
+JOIN grox_order_operations AS op
+  ON op.order_id = o.order_id
+ AND op.operation_key = 'render_create:' || (o.payload->>'render_service_name')
+CROSS JOIN LATERAL (
+    SELECT
+        COUNT(*)::integer AS reservation_count,
+        MIN(token_fingerprint) AS token_fingerprint,
+        MIN(bot_id) AS bot_id
+    FROM grox_discord_token_reservations
+    WHERE order_id = o.order_id
+) AS reservations
+WHERE o.status = 'INTERRUPTED'
+  AND COALESCE(o.payload->>'render_service_name', '') <> ''
+  AND COALESCE(o.payload->>'project_repo_path', '') <> ''
+  AND COALESCE(o.payload->>'project_branch', '') <> ''
+  AND op.provider = 'render'
+  AND op.operation_kind = 'create_service'
+  AND op.state = 'CONFIRMED'
+  AND o.order_id > $1
+ORDER BY o.order_id ASC
+LIMIT 100
                     """,
                     last_order_id,
                 )
@@ -1077,6 +1211,7 @@ async def verify_recovered_render_orders():
                         thread,
                         service_id=service_id,
                         require_discord_ready=True,
+                        health_path="/health" if is_bot2_project(order.task) else "/",
                         expected_bot_id=bot_id,
                         expected_commit_sha=expected_commit_sha,
                     )
@@ -1394,6 +1529,36 @@ async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str
         ):
             return True, fingerprint
         return False, fingerprint
+
+
+async def get_generated_discord_token_reservation(order_id: int) -> tuple[str, str] | None:
+    """Read the non-secret token fingerprint and Discord bot ID for recovery."""
+    if db_pool is None:
+        raise RuntimeError("Grox database is not initialized.")
+    async with db_pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            SELECT token_fingerprint, bot_id
+            FROM grox_discord_token_reservations
+            WHERE order_id = $1
+            ORDER BY reserved_at ASC, token_fingerprint ASC
+            """,
+            order_id,
+        )
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise RuntimeError("Order has multiple Discord token reservations; recovery is ambiguous.")
+    fingerprint = rows[0]["token_fingerprint"]
+    bot_id = rows[0]["bot_id"]
+    if (
+        not isinstance(fingerprint, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+        or not isinstance(bot_id, str)
+        or not re.fullmatch(r"[0-9]{17,20}", bot_id)
+    ):
+        raise RuntimeError("Stored Discord token reservation is malformed.")
+    return fingerprint, bot_id
 
 
 async def release_orphaned_generated_discord_tokens() -> int:
@@ -6943,23 +7108,97 @@ async def build_and_deploy_software_bot(
             )
             return False
 
-    # Collect the credential only after code generation and its prerequisites
-    # succeed. This minimizes how long the raw token remains in process memory
-    # and avoids asking for a secret when generation cannot proceed.
-    generated_token_result = await request_generated_discord_token(order, thread)
-    if not generated_token_result:
-        order.error_type = order.error_type or "DiscordTokenInputRequired"
-        order.error_stage = "discord_token_input"
-        return False
-    generated_discord_token, generated_bot_id = generated_token_result
-    if generated_discord_token == DISCORD_TOKEN or (
-        bot.user is not None and generated_bot_id == str(bot.user.id)
-    ):
-        await retry_discord_request(
-            thread.send,
-            "🔒 Токен належить самому Discord-застосунку Grox. Потрібен окремий застосунок.",
+    # A confirmed Render create is durable evidence that the service already
+    # exists. Recover its result and the non-secret Discord bot ID from Neon;
+    # do not ask the owner to re-enter a raw token that is neither needed nor
+    # stored by Grox. Unresolved Render operations still follow the normal
+    # token/reconciliation path and remain fail-closed.
+    recovered_render_operation = None
+    recovered_render_info = None
+    recovered_bot_id = None
+    recovered_token_fingerprint = None
+    if isinstance(existing_root_dir, str) and isinstance(existing_render_name, str):
+        root_match = re.fullmatch(
+            rf"generated_projects/order_{order.order_id}_([0-9a-f]{{6}})",
+            existing_root_dir,
         )
-        return False
+        if root_match is None:
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render identity has no valid deterministic project root"
+            )
+        expected_service_name = f"grox-order-{order.order_id}-{root_match.group(1)}"
+        if existing_render_name != expected_service_name:
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render service name does not match the project identity"
+            )
+        recovered_render_operation = await order_writer.get_provider_operation(
+            order_id=order.order_id,
+            operation_key=f"render_create:{expected_service_name}",
+        )
+        if (
+            recovered_render_operation is not None
+            and recovered_render_operation.state in {
+                "CONFIRMED",
+                "SUBMISSION_POSSIBLE",
+                "OUTCOME_UNKNOWN",
+            }
+        ):
+            if (
+                recovered_render_operation.provider != "render"
+                or recovered_render_operation.operation_kind != "create_service"
+            ):
+                raise ProviderOperationRecoveryRequired(
+                    "persisted Render operation has an unexpected provider identity"
+                )
+            reservation = await get_generated_discord_token_reservation(order.order_id)
+            if reservation is None:
+                raise ProviderOperationRecoveryRequired(
+                    "persisted Render operation has no durable Discord token reservation"
+                )
+            recovered_token_fingerprint, recovered_bot_id = reservation
+            if recovered_render_operation.state == "CONFIRMED":
+                if (
+                    not isinstance(recovered_render_operation.result, dict)
+                    or not isinstance(recovered_render_operation.result.get("id"), str)
+                    or not recovered_render_operation.result.get("id")
+                    or not isinstance(recovered_render_operation.result.get("url"), str)
+                    or not recovered_render_operation.result["url"].startswith("https://")
+                ):
+                    raise ProviderOperationRecoveryRequired(
+                        "confirmed Render operation has incomplete service evidence"
+                    )
+                recovered_render_info = recovered_render_operation.result
+
+    render_operation_recovery = (
+        recovered_render_operation is not None
+        and recovered_render_operation.state in {
+            "CONFIRMED",
+            "SUBMISSION_POSSIBLE",
+            "OUTCOME_UNKNOWN",
+        }
+    )
+
+    # Reuse the non-secret reservation for any operation whose original
+    # Render submission may already have reached the provider. A new token is
+    # required only before a first submission or a safe, never-submitted plan.
+    generated_discord_token = None
+    if render_operation_recovery:
+        generated_bot_id = recovered_bot_id
+    else:
+        generated_token_result = await request_generated_discord_token(order, thread)
+        if not generated_token_result:
+            order.error_type = order.error_type or "DiscordTokenInputRequired"
+            order.error_stage = "discord_token_input"
+            return False
+        generated_discord_token, generated_bot_id = generated_token_result
+        if generated_discord_token == DISCORD_TOKEN or (
+            bot.user is not None and generated_bot_id == str(bot.user.id)
+        ):
+            await retry_discord_request(
+                thread.send,
+                "🔒 Токен належить самому Discord-застосунку Grox. Потрібен окремий застосунок.",
+            )
+            return False
 
     # Reuse a previously persisted GitHub identity after an interrupted
     # publication. The Render name is derived from the same suffix but is not
@@ -6999,17 +7238,18 @@ async def build_and_deploy_software_bot(
 
     # The per-order token was supplied through a private modal and is held only
     # in memory here. Reserve its fingerprint before publishing or deploying.
-    token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-        order.order_id, generated_discord_token, generated_bot_id
-    )
-    if not token_reserved:
-        await retry_discord_request(thread.send,
-            "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
-            "Я зупинив створення до публікації в GitHub і запуску в Render. "
-            "Для нового бота потрібен окремий токен його Discord-застосунку. "
-            "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
+    if not render_operation_recovery:
+        token_reserved, _token_fingerprint = await reserve_generated_discord_token(
+            order.order_id, generated_discord_token, generated_bot_id
         )
-        return False
+        if not token_reserved:
+            await retry_discord_request(thread.send,
+                "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
+                "Я зупинив створення до публікації в GitHub і запуску Render. "
+                "Для нового бота потрібен окремий токен його Discord-застосунку. "
+                "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
+            )
+            return False
 
     # Persist the deterministic retry identity BEFORE GitHub publication.
     # If Neon is unavailable, no external project is published. If the
@@ -7262,7 +7502,7 @@ async def build_and_deploy_software_bot(
     if generated_groq_key:
         render_env["GROQ_API_KEY"] = generated_groq_key
 
-    if generated_platform == "Discord":
+    if generated_platform == "Discord" and generated_discord_token is not None:
         render_env["DISCORD_TOKEN"] = generated_discord_token
     if bot2:
         render_env.update({
@@ -7290,6 +7530,10 @@ async def build_and_deploy_software_bot(
         key: hashlib.sha256(value.encode("utf-8")).hexdigest()
         for key, value in sorted(render_env.items())
     }
+    if render_operation_recovery:
+        # The raw Discord token is intentionally unavailable during recovery;
+        # its previously stored SHA-256 fingerprint is the immutable evidence.
+        render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint
     render_fingerprint_payload = {
         "identity": render_operation_identity,
         "environment_sha256": render_env_fingerprint,
@@ -7305,6 +7549,25 @@ async def build_and_deploy_software_bot(
             allow_nan=False,
         ).encode("utf-8")
     ).hexdigest()
+    if render_operation_recovery and (
+        recovered_render_operation.fingerprint_version != "sha256-json-v1"
+        or not isinstance(recovered_render_operation.request_fingerprint, str)
+        or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}",
+            recovered_render_operation.request_fingerprint,
+        )
+    ):
+        raise ProviderOperationRecoveryRequired(
+            "persisted Render operation has an unsupported or malformed request fingerprint"
+        )
+    if (
+        render_operation_recovery
+        and recovered_render_operation.state != "CONFIRMED"
+        and recovered_render_operation.request_fingerprint != render_request_fingerprint
+    ):
+        raise ProviderOperationRecoveryRequired(
+            "persisted Render request fingerprint does not match the recovered token and deployment configuration"
+        )
     render_operation_key = f"render_create:{service_name}"
 
     async def submit_render_create():
@@ -7349,64 +7612,111 @@ async def build_and_deploy_software_bot(
                 root_dir=root_dir,
             )
 
-    try:
-        render_info = await execute_fenced_provider_operation(
-            order_writer,
-            order_id=order.order_id,
-            operation_key=render_operation_key,
-            provider="render",
-            operation_kind="create_service",
-            provider_identity=render_operation_identity,
-            fingerprint_version="sha256-json-v1",
-            request_fingerprint=render_request_fingerprint,
-            submit=submit_render_create,
-            reconcile=reconcile_render_create,
-            definitive_no_effect=lambda error: (
-                isinstance(error, RenderServiceCreationError)
-                and not error.creation_uncertain
-            ),
-        )
-    except OrderLeaseOwnershipLost:
-        raise
-    except ProviderOperationRejectedNoEffect as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "render_create"
+    expected_render_identity = {
+        "service_name": service_name,
+        "repository": repo,
+        "branch": project_branch,
+        "root_dir": root_dir,
+        "project_commit_sha": published_commit_sha,
+        "service_type": "web_service",
+        "runtime": "python",
+        "plan": "free",
+        "region": "frankfurt",
+        "health_check_path": "/health" if bot2 else "/",
+    }
+    if render_operation_recovery:
+        # Match the durable provider identity before any reconciliation call.
+        # This is read-only recovery, never a new Render submission.
+        if recovered_render_operation.provider_identity != expected_render_identity:
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render operation identity does not match the recovered project"
+            )
+        if recovered_render_info is None:
+            try:
+                recovered_render_info = await reconcile_render_create()
+            except OrderLeaseOwnershipLost:
+                raise
+            except Exception as error:
+                raise ProviderOperationRecoveryRequired(
+                    "persisted Render operation could not be reconciled by exact service identity"
+                ) from error
+            if (
+                not isinstance(recovered_render_info, dict)
+                or not isinstance(recovered_render_info.get("id"), str)
+                or not recovered_render_info.get("id")
+                or not isinstance(recovered_render_info.get("url"), str)
+                or not recovered_render_info["url"].startswith("https://")
+            ):
+                raise ProviderOperationRecoveryRequired(
+                    "persisted Render operation remains unresolved; exact service was not found"
+                )
+            await order_writer.observe_provider_operation(
+                order_id=order.order_id,
+                operation_key=render_operation_key,
+                expected_state=recovered_render_operation.state,
+                observation_state="CONFIRMED",
+                evidence=recovered_render_info,
+            )
+        render_info = recovered_render_info
+    else:
         try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer
+            render_info = await execute_fenced_provider_operation(
+                order_writer,
+                order_id=order.order_id,
+                operation_key=render_operation_key,
+                provider="render",
+                operation_kind="create_service",
+                provider_identity=render_operation_identity,
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint=render_request_fingerprint,
+                submit=submit_render_create,
+                reconcile=reconcile_render_create,
+                definitive_no_effect=lambda error: (
+                    isinstance(error, RenderServiceCreationError)
+                    and not error.creation_uncertain
+                ),
             )
         except OrderLeaseOwnershipLost:
             raise
-        except Exception as release_error:
+        except ProviderOperationRejectedNoEffect as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_create"
+            try:
+                await release_generated_discord_token(
+                    order.order_id, generated_discord_token, order_writer
+                )
+            except OrderLeaseOwnershipLost:
+                raise
+            except Exception as release_error:
+                print(
+                    f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                    "reservation retained for manual review."
+                )
+            raise
+        except ProviderOperationOutcomeUnknown as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_create_outcome_unknown"
             print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
+                "[RENDER CREATE OUTCOME UNKNOWN] Durable intent and Discord token "
+                "reservation retained; automatic retry is blocked."
             )
-        raise
-    except ProviderOperationOutcomeUnknown as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "render_create_outcome_unknown"
-        print(
-            "[RENDER CREATE OUTCOME UNKNOWN] Durable intent and Discord token "
-            "reservation retained; automatic retry is blocked."
-        )
-        raise
-    except ProviderOperationRecoveryRequired as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "render_create_reconciliation_required"
-        print(
-            "[RENDER CREATE RECOVERY REQUIRED] Exact service identity is not "
-            "yet confirmed; token reservation retained and no second create sent."
-        )
-        raise
-    except Exception as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "render_create_operation_intent"
-        print(
-            f"[RENDER CREATE BLOCKED] {type(error).__name__}; "
-            "no unjournaled Render create was attempted."
-        )
-        raise
+            raise
+        except ProviderOperationRecoveryRequired as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_create_reconciliation_required"
+            print(
+                "[RENDER CREATE RECOVERY REQUIRED] Exact service identity is not "
+                "yet confirmed; token reservation retained and no second create sent."
+            )
+            raise
+        except Exception as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_create_operation_intent"
+            print(
+                f"[RENDER CREATE BLOCKED] {type(error).__name__}; "
+                "no unjournaled Render create was attempted."
+            )
+            raise
 
 
     order.render_service_id = render_info.get("id")
@@ -7530,11 +7840,18 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
             order_writer=order_writer,
         )
         if not success:
-            if order.error_stage == "discord_token_input":
-                # Missing owner re-entry is recoverable; keep the confirmed
-                # provider operation available for another explicit resume.
+            recoverable_stages = {
+                "discord_token_input",
+                "github_publish_outcome_unknown",
+                "github_publish_reconciliation_required",
+                "render_readiness",
+            }
+            if order.error_stage in recoverable_stages:
+                # Preserve the owner-resume path while an external operation
+                # is unresolved or a confirmed service still needs readiness.
                 order.status = "INTERRUPTED"
-                order.error_type = order.error_type or "DiscordTokenInputRequired"
+                if order.error_stage == "discord_token_input":
+                    order.error_type = order.error_type or "DiscordTokenInputRequired"
             else:
                 order.status = "ERROR"
                 if not order.error_type:

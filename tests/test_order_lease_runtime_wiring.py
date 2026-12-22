@@ -101,7 +101,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
         ]
-        self.assertEqual(len(handlers), 10)
+        self.assertEqual(len(handlers), 11)
         for handler in handlers:
             source = ast.get_source_segment(self.source, handler)
             self.assertIn("raise", source)
@@ -131,6 +131,37 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertEqual(handlers[0].type.id, "OrderLeaseOwnershipLost")
         self.assertIsInstance(handlers[1].type, ast.Name)
         self.assertEqual(handlers[1].type.id, "Exception")
+
+    def test_startup_render_recovery_requires_matching_durable_operation_and_token(self):
+        node = self.functions["recover_unlinked_render_services"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "JOIN grox_order_operations",
+            "render_create:",
+            "reservation_count",
+            "token_fingerprint",
+            "render_recovery_operation_matches",
+            'operation_identity = row["provider_identity"]',
+            "json.loads(operation_identity)",
+            "operation_result.get",
+            "op.state = 'CONFIRMED'",
+            "'CONFIRMED'",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        recovery_check = source.index("render_recovery_operation_matches")
+        render_lookup = source.index("reconcile_render_service")
+        persist = source.index("UPDATE grox_orders")
+        self.assertLess(recovery_check, render_lookup)
+        self.assertLess(render_lookup, persist)
+        self.assertIn("confirmed ledger", source)
+
+    def test_recovered_readiness_uses_the_generated_project_health_path(self):
+        node = self.functions["verify_recovered_render_orders"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('health_path="/health" if is_bot2_project(order.task) else "/"', source)
+        self.assertIn("expected_commit_sha=expected_commit_sha", source)
+        self.assertIn("expected_bot_id=bot_id", source)
 
     def test_recovered_order_does_not_resend_unresolved_completion_notice(self):
         node = self.functions["verify_recovered_render_orders"]
@@ -238,6 +269,47 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('order.error_stage == "discord_token_input"', resume_source)
         self.assertIn('order.status = "INTERRUPTED"', resume_source)
 
+    def test_resume_keeps_provider_recovery_and_readiness_failures_interruptible(self):
+        node = self.functions["resume_interrupted_deployment"]
+        source = ast.get_source_segment(self.source, node)
+        for stage in (
+            "discord_token_input",
+            "github_publish_outcome_unknown",
+            "github_publish_reconciliation_required",
+            "render_readiness",
+        ):
+            with self.subTest(stage=stage):
+                self.assertIn(f'"{stage}"', source)
+        self.assertIn("if order.error_stage in recoverable_stages", source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertIn('order.status = "ERROR"', source)
+
+    def test_confirmed_render_operation_recovers_without_requesting_raw_token(self):
+        build_node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, build_node)
+        confirmed_check = source.index('recovered_render_operation.state == "CONFIRMED"')
+        reservation_read = source.index("get_generated_discord_token_reservation")
+        token_request = source.index("request_generated_discord_token")
+        self.assertLess(reservation_read, confirmed_check)
+        self.assertLess(confirmed_check, token_request)
+        self.assertLess(reservation_read, token_request)
+        self.assertIn("recovered_render_operation.provider_identity != expected_render_identity", source)
+        self.assertIn("render_info = recovered_render_info", source)
+        self.assertIn('render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint', source)
+
+    def test_confirmed_render_recovery_requires_persisted_token_fingerprint_and_bot_id(self):
+        node = next(
+            item for item in self.tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and item.name == "get_generated_discord_token_reservation"
+        )
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("token_fingerprint", source)
+        self.assertIn("bot_id", source)
+        self.assertIn("len(rows) != 1", source)
+        self.assertIn(r"[0-9a-f]{64}", source)
+        self.assertIn(r"[0-9]{17,20}", source)
+
     def test_interrupted_github_operation_is_read_before_regenerating_project(self):
         node = self.functions["build_and_deploy_software_bot"]
         operation_reads = [
@@ -252,10 +324,13 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.func, ast.Name)
             and child.func.id == "generate_software_project"
         ]
-        self.assertEqual(len(operation_reads), 1)
+        self.assertEqual(len(operation_reads), 2)
         self.assertEqual(len(generation_calls), 1)
         self.assertLess(operation_reads[0].lineno, generation_calls[0].lineno)
+        self.assertGreater(operation_reads[1].lineno, generation_calls[0].lineno)
         source = ast.get_source_segment(self.source, node)
+        self.assertIn('f"github_publish:', source)
+        self.assertIn('f"render_create:', source)
         self.assertIn("fetch_published_project_files", source)
         self.assertIn('"file_manifest": github_blob_manifest', source)
 

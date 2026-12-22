@@ -16,6 +16,7 @@ class FakeOrder:
     render_service_id: str | None = None
     deployment_url: str | None = None
     project_commit_sha: str | None = None
+    task: str = "Create a Discord bot"
     status: str = "DEPLOYMENT_RECOVERED"
 
 
@@ -165,6 +166,7 @@ def valid_row(**overrides):
         "render_service_id": "srv_generated_1",
         "deployment_url": "https://generated.example.onrender.com",
         "project_commit_sha": "a" * 40,
+        "task": "Create a Discord bot",
         "status": "DEPLOYMENT_RECOVERED",
     }
     row = {"order_id": 3001, "payload": payload, "bot_id": "123456789012345678"}
@@ -209,6 +211,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "discord_ready": ready,
             "recovered_order_verification_lock": asyncio.Lock(),
             "bot": bot,
+            "is_bot2_project": lambda task: "bot 2" in task.lower(),
             "wait_for_generated_service_ready": wait_ready,
             "retry_discord_request": retry_discord_request,
             "send_discord_message_once": send_discord_message_once,
@@ -253,6 +256,18 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
+
+    async def test_bot2_recovery_uses_health_endpoint(self):
+        row = valid_row(payload={
+            **valid_row()["payload"],
+            "task": "Create a Bot 2 Discord bot",
+        })
+        function, pool, _bot, calls, _notifications = self.make_namespace([row])
+
+        await function()
+
+        self.assertEqual(calls[0][1]["health_path"], "/health")
+        self.assertEqual(pool.connection.executed and len(pool.connection.executed), 1)
 
     async def test_unconfirmed_gateway_does_not_complete_order(self):
         function, pool, _bot, calls, _notifications = self.make_namespace(

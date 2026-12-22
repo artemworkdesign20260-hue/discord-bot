@@ -1,4 +1,6 @@
 import ast
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -6,6 +8,24 @@ import unittest
 from order_snapshot_persistence import LegacySnapshotWriteResult
 from order_lease_persistence import OrderLeaseOwnershipLost
 from provider_operation_runtime import ProviderOperationRecoveryRequired
+
+
+def render_request_fingerprint_for_test(identity, token_fingerprint="f" * 64):
+    payload = {
+        "identity": identity,
+        "environment_sha256": {"DISCORD_TOKEN": token_fingerprint},
+        "build_command": "pip install -r requirements.txt",
+        "start_command": "python main.py",
+    }
+    return "sha256:" + hashlib.sha256(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 class AsyncLock:
@@ -70,6 +90,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         recovered_project_files=None,
                         render_operation_state="PLANNED",
                         render_operation_result=None,
+                        render_operation_identity=None,
+                        render_operation_request_fingerprint=None,
                         render_reconcile_result=None,
                         render_reconcile_error=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -116,6 +138,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
     state.setdefault("recovered_project_files", recovered_project_files or {"main.py": "print('recovered')"})
     state.setdefault("render_operation_state", render_operation_state)
     state.setdefault("render_operation_result", render_operation_result)
+    state.setdefault("render_operation_identity", render_operation_identity or {})
+    state.setdefault("render_operation_request_fingerprint", render_operation_request_fingerprint)
 
     def operation_state(operation_key):
         if operation_key.startswith("github_publish:"):
@@ -144,7 +168,19 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             return SimpleNamespace(
                 state=current_state,
                 result=result,
-                provider_identity=state["github_operation_identity"],
+                provider_identity=(
+                    state.get("render_operation_identity", state["github_operation_identity"])
+                    if operation_key.startswith("render_create:")
+                    else state["github_operation_identity"]
+                ),
+                provider="render" if operation_key.startswith("render_create:") else "github",
+                operation_kind="create_service" if operation_key.startswith("render_create:") else "publish_repository",
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint=(
+                    state.get("render_operation_request_fingerprint")
+                    if operation_key.startswith("render_create:")
+                    else "github-test-fingerprint"
+                ),
             )
 
         async def plan_provider_operation(self, **kwargs):
@@ -190,6 +226,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
     async def request_token(_order, _thread):
         state["events"].append(("request_token",))
         return request_token_value
+
+    async def get_token_reservation(_order_id):
+        state["events"].append(("get_token_reservation",))
+        return ("f" * 64, "123456789012345678")
 
     async def release(_order_id, _token, writer):
         return await writer.release_pre_render_token_reservation(
@@ -274,6 +314,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "OrderLeaseOwnershipLost": OrderLeaseOwnershipLost,
         "generate_software_project": generate,
         "request_generated_discord_token": request_token,
+        "get_generated_discord_token_reservation": get_token_reservation,
         "reserve_generated_discord_token": reserve,
         "release_generated_discord_token": release,
         "publish_files_atomically": publish,
@@ -571,6 +612,180 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         first_save = next(event for event in state["events"] if event[0] == "save")
         self.assertTrue(first_save[1].startswith("generated_projects/order_2001_"))
         self.assertIsNone(first_save[5])
+
+    async def test_confirmed_render_operation_resumes_without_raw_token_or_second_create(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "python",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="CONFIRMED",
+            render_operation_result={
+                "id": "srv-confirmed",
+                "url": "https://confirmed.example",
+            },
+            render_operation_identity=render_identity,
+            # Confirmed provider evidence is reusable even if unrelated current
+            # environment settings have changed since the original create.
+            render_operation_request_fingerprint="sha256:" + "0" * 64,
+        )
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("get_token_reservation", names)
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("deploy", names)
+        self.assertIn("readiness", names)
+        self.assertEqual(order.render_service_id, "srv-confirmed")
+        self.assertEqual(order.deployment_url, "https://confirmed.example")
+        readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
+        self.assertEqual(readiness["expected_bot_id"], "123456789012345678")
+
+    async def test_unknown_render_operation_reconciles_without_token_reentry(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "python",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="OUTCOME_UNKNOWN",
+            render_reconcile_result={
+                "id": "srv-reconciled",
+                "url": "https://reconciled.example",
+                "name": "grox-order-2001-abcdef",
+            },
+            render_operation_identity=render_identity,
+            render_operation_request_fingerprint=render_request_fingerprint_for_test(render_identity),
+        )
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("get_token_reservation", names)
+        self.assertIn("reconcile_render", names)
+        self.assertIn("observe_provider_operation", names)
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("deploy", names)
+        self.assertIn("readiness", names)
+        self.assertEqual(state["render_operation_state"], "CONFIRMED")
+        readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
+        self.assertEqual(readiness["service_id"], "srv-reconciled")
+        self.assertEqual(readiness["expected_bot_id"], "123456789012345678")
+
+    async def test_render_recovery_rejects_mismatched_request_fingerprint_before_reconcile(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "python",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="OUTCOME_UNKNOWN",
+            render_operation_identity=render_identity,
+            render_operation_request_fingerprint="sha256:" + "0" * 64,
+        )
+
+        with self.assertRaisesRegex(
+            ProviderOperationRecoveryRequired, "request fingerprint"
+        ):
+            await function(order, FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertNotIn("reconcile_render", names)
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("readiness", names)
 
     async def test_retry_reuses_persisted_project_identity(self):
         state = {"events": [], "notifications": []}

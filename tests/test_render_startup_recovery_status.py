@@ -21,7 +21,7 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         ]
 
         self.assertTrue(sql)
-        self.assertTrue(any("WHERE status = 'INTERRUPTED'" in query for query in sql))
+        self.assertTrue(any("WHERE o.status = 'INTERRUPTED'" in query for query in sql))
 
     def test_recovery_update_cannot_overwrite_terminal_order_statuses(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -61,8 +61,8 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
 
         self.assertEqual(len(queries), 2)
         for query in queries:
-            self.assertIn("AND order_id > $1", query)
-            self.assertIn("ORDER BY order_id ASC", query)
+            self.assertIn("AND o.order_id > $1", query)
+            self.assertIn("ORDER BY o.order_id ASC", query)
             self.assertIn("LIMIT 100", query)
 
     def test_recovery_counts_every_page_before_deciding_to_retry(self):

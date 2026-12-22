@@ -261,6 +261,36 @@ def render_owner_id_from_response(data) -> str | None:
     return owner_id.strip()
 
 
+def render_recovery_operation_matches(
+    operation: dict,
+    *,
+    expected_identity: dict,
+) -> bool:
+    """Require a durable, exact Render operation before startup can link a service."""
+    if not isinstance(operation, dict) or not isinstance(expected_identity, dict):
+        return False
+    state = operation.get("state")
+    if (
+        operation.get("provider") != "render"
+        or operation.get("operation_kind") != "create_service"
+        or state != "CONFIRMED"
+        or operation.get("provider_identity") != expected_identity
+        or operation.get("fingerprint_version") != "sha256-json-v1"
+        or not isinstance(operation.get("request_fingerprint"), str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", operation["request_fingerprint"])
+    ):
+        return False
+    if state == "CONFIRMED":
+        result = operation.get("result")
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("id"), str)
+            or not result["id"].strip()
+        ):
+            return False
+    return True
+
+
 def render_recovery_identity_from_order(payload: dict) -> dict | None:
     """Return persisted Render identity only when all required fields are present."""
     if not isinstance(payload, dict):
