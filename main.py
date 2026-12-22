@@ -34,6 +34,8 @@ from order_snapshot_persistence import (
     persist_legacy_order_snapshot,
     require_order_snapshot_saved,
 )
+from order_lease_context import OrderLeaseContext
+from order_lease_worker import OrderLeaseWriter
 import asyncpg
 from aiohttp import web
 
@@ -468,9 +470,23 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        # Verify the owner-run migration has prepared the sequence. The runtime
-        # role is intentionally not granted privileged ALTER permissions.
+        # Verify owner-run migrations before enabling lease-fenced order work.
+        # The runtime role is intentionally not granted privileged ALTER permissions.
         await validate_order_id_sequence(connection)
+        lease_columns = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'grox_orders'
+              AND column_name IN ('lease_owner', 'lease_generation', 'lease_expires_at')
+            """
+        )
+        if int(lease_columns or 0) != 3:
+            raise RuntimeError(
+                "Grox database is missing active-order lease columns. "
+                "Run migrations/2026-12-21-active-order-leases.sql as the database owner."
+            )
         has_bot_id_column = await connection.fetchval(
             """
             SELECT EXISTS (
@@ -515,8 +531,15 @@ async def initialize_database():
             UPDATE grox_orders
             SET status = 'INTERRUPTED',
                 payload = jsonb_set(payload, '{status}', to_jsonb('INTERRUPTED'::text), true),
+                lease_owner = NULL,
+                lease_expires_at = NULL,
                 updated_at = NOW()
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
+              AND (
+                  lease_owner IS NULL
+                  OR lease_expires_at IS NULL
+                  OR lease_expires_at <= NOW()
+              )
             """
         )
 
@@ -6899,6 +6922,8 @@ async def process_order(
     active_orders.add(message.id)
     active_slot_released = False
     current_stage = "create_order"
+    lease_context = None
+    order_writer = None
 
     def release_active_client_slot():
         nonlocal active_slot_released
@@ -6923,7 +6948,28 @@ async def process_order(
         )
         if order is None:
             return
-        await save_order(order)
+
+        # A persisted order must be claimed before any follow-up work. The
+        # PostgreSQL lease is the cross-process authority; the in-memory slot
+        # above is only a local admission limit.
+        lease_context = await OrderLeaseContext.claim(
+            db_pool,
+            order_id=order.order_id,
+            owner_id=uuid.uuid4(),
+        )
+        if lease_context is None:
+            print(
+                f"[ORDER LEASE] Order #{order.order_id} is already owned; "
+                "this worker will not process it."
+            )
+            return
+
+        worker_task = asyncio.current_task()
+        if worker_task is None:
+            raise RuntimeError("order worker task is unavailable")
+        lease_context.start_heartbeat(worker_task)
+        order_writer = OrderLeaseWriter(lease_context)
+        await order_writer.save(order)
 
         # ====================================================
         # CREATE THREAD
@@ -6944,7 +6990,7 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = type(error).__name__
             order.error_stage = current_stage
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         except Exception as error:
@@ -6962,11 +7008,11 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = type(error).__name__
             order.error_stage = current_stage
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         order.thread_id = thread.id
-        await save_order(order)
+        await order_writer.save(order)
 
         print(
             f"[THREAD CREATED] "
@@ -7018,7 +7064,7 @@ async def process_order(
             )
 
             order.status = "EXPIRED"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         first_task = initial_message.content.strip()
@@ -7030,7 +7076,7 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = "EmptyTask"
             order.error_stage = "validate_initial_task"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         if len(first_task) > MAX_TASK_LENGTH:
@@ -7041,7 +7087,7 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = "InitialTaskTooLong"
             order.error_stage = "validate_initial_task"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         # ====================================================
@@ -7060,7 +7106,7 @@ async def process_order(
                 order.status = "ERROR"
                 order.error_type = "RequirementsNotCompleted"
                 order.error_stage = "discover_requirements"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         if len(final_task) > MAX_TASK_LENGTH:
@@ -7072,11 +7118,11 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = "FinalTaskTooLong"
             order.error_stage = "validate_final_task"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         order.task = final_task
-        await save_order(order)
+        await order_writer.save(order)
 
         await retry_discord_request(thread.send,
             "📋 **Фінальне ТЗ сформовано.**\n\n"
@@ -7101,7 +7147,7 @@ async def process_order(
         order.budget = 0
         order.client_approved_price = True
         order.status = "IN_PROGRESS"
-        await save_order(order)
+        await order_writer.save(order)
 
         await retry_discord_request(thread.send,
             "✅ **Технічне завдання прийнято!**\n\n"
@@ -7126,7 +7172,7 @@ async def process_order(
                 "Переформулюй ТЗ як завдання для Discord-бота."
             )
             order.status = "UNSUPPORTED"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         if is_software_bot_project(order.task):
@@ -7192,7 +7238,7 @@ async def process_order(
             )
 
             order.status = "UNSUPPORTED"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         # ====================================================
@@ -7200,7 +7246,7 @@ async def process_order(
         # ====================================================
 
         order.status = "COMPLETED"
-        await save_order(order)
+        await order_writer.save(order)
 
         # ====================================================
         # SITE PREVIEW
@@ -7223,7 +7269,7 @@ async def process_order(
         )
 
         order.status = "COMPLETED"
-        await save_order(order)
+        await order_writer.save(order)
 
         await retry_discord_request(thread.send,
             completed_message(
@@ -7304,12 +7350,23 @@ async def process_order(
                 }
             ):
                 order.status = "INTERRUPTED"
+            if order_writer is not None:
+                try:
+                    await order_writer.save(order)
+                except Exception as persist_error:
+                    print(
+                        f"[DATABASE ERROR] Could not persist order "
+                        f"#{order.order_id}: {type(persist_error).__name__}; details omitted."
+                    )
+
+        if lease_context is not None:
             try:
-                await save_order(order)
-            except Exception as persist_error:
+                await lease_context.stop_heartbeat()
+            except Exception as heartbeat_error:
                 print(
-                    f"[DATABASE ERROR] Could not persist order "
-                    f"#{order.order_id}: {type(persist_error).__name__}; details omitted."
+                    f"[ORDER LEASE] Heartbeat cleanup failed for order "
+                    f"#{order.order_id if 'order' in locals() else message.id}: "
+                    f"{type(heartbeat_error).__name__}; details omitted."
                 )
 
         # Release while the message ID is still reserved; release_order_slot()
