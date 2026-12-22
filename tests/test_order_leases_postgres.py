@@ -1432,6 +1432,74 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await second.close()
 
 
+    async def test_interrupted_order_can_be_prepared_for_explicit_resume(self):
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status='INTERRUPTED' WHERE order_id=$1",
+            self.order_id,
+        )
+
+        prepared = await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        )
+
+        self.assertTrue(prepared)
+        status = await self.connection.fetchval(
+            "SELECT status FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(status, "IN_PROGRESS")
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(generation, 1)
+
+    async def test_resume_preparation_never_clears_a_live_lease(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status='INTERRUPTED' WHERE order_id=$1",
+            self.order_id,
+        )
+
+        prepared = await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        )
+
+        self.assertFalse(prepared)
+        owner = await self.connection.fetchval(
+            "SELECT lease_owner FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(owner, self.owner_a)
+        self.assertEqual(generation, 1)
+
+    async def test_expired_interrupted_lease_can_be_prepared_for_resume(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET status='INTERRUPTED',
+                lease_expires_at=NOW() - INTERVAL '1 second'
+            WHERE order_id=$1
+            """,
+            self.order_id,
+        )
+
+        prepared = await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        )
+
+        self.assertTrue(prepared)
+        owner = await self.connection.fetchval(
+            "SELECT lease_owner FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertIsNone(owner)
+        self.assertEqual(generation, 1)
+
     async def test_provider_operation_read_requires_exact_live_lease(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
