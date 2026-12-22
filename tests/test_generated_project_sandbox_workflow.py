@@ -26,8 +26,11 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn('[[ "$PROJECT_BRANCH" != *".."* ]]', self.source)
         self.assertIn('[[ "$PROJECT_ROOT" != *".."* ]]', self.source)
 
-    def test_build_context_rejects_symlinks_and_ignores_user_dockerignore(self):
+    def test_build_context_rejects_symlinks_and_credential_files(self):
         self.assertIn('find "source/$PROJECT_ROOT" -type l', self.source)
+        self.assertIn("-name '.env'", self.source)
+        self.assertIn("-name '*.pem'", self.source)
+        self.assertIn("-name '*.key'", self.source)
         self.assertIn('rm -f "$RUNNER_TEMP/grox-project/.dockerignore"', self.source)
 
     def test_runtime_is_networkless_read_only_and_resource_bounded(self):
