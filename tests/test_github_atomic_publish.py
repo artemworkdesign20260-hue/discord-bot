@@ -734,6 +734,55 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(result)
 
+    async def test_repair_overlay_rejects_mode_or_submodule_changes_outside_allowed_pair(self):
+        from github_atomic_publish import reconcile_published_project_overlay
+        root = "generated_projects/order_41_ab12cd"
+        source_sha = "a" * 40
+        child_sha = "b" * 40
+        files = {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"}
+        expected_main = git_blob_sha(files["main.py"])
+        expected_requirements = git_blob_sha(files["requirements.txt"])
+        unchanged_readme = git_blob_sha("# readme\n")
+        cases = (
+            (
+                {"path": f"{root}/README.md", "type": "blob", "mode": "100644", "sha": unchanged_readme},
+                {"path": f"{root}/README.md", "type": "blob", "mode": "100755", "sha": unchanged_readme},
+            ),
+            (
+                {"path": f"{root}/vendor", "type": "blob", "mode": "100644", "sha": "c" * 40},
+                {"path": f"{root}/vendor", "type": "commit", "mode": "160000", "sha": "d" * 40},
+            ),
+        )
+        for parent_leaf, child_leaf in cases:
+            with self.subTest(parent=parent_leaf, child=child_leaf):
+                parent_entries = [
+                    {"path": f"{root}/main.py", "type": "blob", "mode": "100644", "sha": "e" * 40},
+                    {"path": f"{root}/requirements.txt", "type": "blob", "mode": "100644", "sha": expected_requirements},
+                    parent_leaf,
+                ]
+                child_entries = [
+                    {"path": f"{root}/main.py", "type": "blob", "mode": "100644", "sha": expected_main},
+                    {"path": f"{root}/requirements.txt", "type": "blob", "mode": "100644", "sha": expected_requirements},
+                    child_leaf,
+                ]
+                session = FakeSession([
+                    FakeResponse(200, {"object": {"sha": child_sha}}),
+                    FakeResponse(200, {
+                        "message": "Grox: repair project for order #41 attempt 1",
+                        "parents": [{"sha": source_sha}],
+                        "tree": {"sha": "f" * 40},
+                    }),
+                    FakeResponse(200, {"tree": {"sha": "1" * 40}}),
+                    FakeResponse(200, {"truncated": False, "tree": child_entries}),
+                    FakeResponse(200, {"truncated": False, "tree": parent_entries}),
+                ])
+                result = await reconcile_published_project_overlay(
+                    session, "https://api.github.com", {"Authorization": "Bearer test"},
+                    "owner/repo", "generated-projects/order_41_ab12cd", root, files,
+                    "Grox: repair project for order #41 attempt 1", source_sha,
+                )
+                self.assertIsNone(result)
+
     async def test_repair_overlay_rejects_wrong_parent_without_fetching_trees(self):
         from github_atomic_publish import reconcile_published_project_overlay
 

@@ -529,7 +529,7 @@ async def reconcile_published_project_overlay(
     entries = build_github_tree_entries(root_dir, files)
     expected_paths = {entry["path"] for entry in entries}
     expected_blobs = {
-        entry["path"]: git_blob_sha(entry["content"])
+        entry["path"]: ("blob", entry["mode"], git_blob_sha(entry["content"]))
         for entry in entries
     }
     branch_url = (
@@ -598,19 +598,25 @@ async def reconcile_published_project_overlay(
         for item in payload["tree"]:
             if not isinstance(item, dict):
                 raise RuntimeError("GitHub repair tree contains a malformed entry.")
-            if item.get("type") != "blob":
+            entry_type = item.get("type")
+            if entry_type == "tree":
                 continue
             path = item.get("path")
             sha = item.get("sha")
+            mode = item.get("mode")
+            valid_mode = (
+                entry_type == "blob" and mode in {"100644", "100755", "120000"}
+            ) or (entry_type == "commit" and mode == "160000")
             if (
                 not isinstance(path, str)
                 or not path
                 or not isinstance(sha, str)
                 or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                or not valid_mode
                 or path in result
             ):
-                raise RuntimeError("GitHub repair tree contains an invalid blob entry.")
-            result[path] = sha
+                raise RuntimeError("GitHub repair tree contains an invalid leaf entry.")
+            result[path] = (entry_type, mode, sha)
         return result
 
     child_blobs = blob_map(child_tree)
