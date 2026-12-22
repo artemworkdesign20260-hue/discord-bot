@@ -89,6 +89,39 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("not lease_ownership_lost", finalizer)
         self.assertIn("lease_context.lost", finalizer)
 
+    def test_deployment_ownership_loss_bypasses_inner_process_error_handler(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "build_and_deploy_software_bot"
+        ]
+        self.assertEqual(len(calls), 1)
+        deployment_try = next(
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Try)
+            and any(
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Await)
+                and isinstance(statement.value.value, ast.Call)
+                and isinstance(statement.value.value.func, ast.Name)
+                and statement.value.value.func.id == "build_and_deploy_software_bot"
+                for statement in child.body
+            )
+        )
+        handlers = deployment_try.handlers
+        self.assertGreaterEqual(len(handlers), 2)
+        first = handlers[0]
+        self.assertIsInstance(first.type, ast.Name)
+        self.assertEqual(first.type.id, "OrderLeaseOwnershipLost")
+        first_source = ast.get_source_segment(self.source, first)
+        self.assertIn("raise", first_source)
+        self.assertNotIn("retry_discord_request", first_source)
+        self.assertNotIn("order.status", first_source)
+        self.assertIsInstance(handlers[1].type, ast.Name)
+        self.assertEqual(handlers[1].type.id, "Exception")
+
     def test_deployment_snapshot_ownership_loss_bypasses_token_release(self):
         node = self.functions["build_and_deploy_software_bot"]
         handlers = [
