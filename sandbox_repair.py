@@ -216,6 +216,96 @@ def build_sandbox_repair_context(
         },
     }
 
+
+def prepare_sandbox_repair_payload(
+    *,
+    repository: str,
+    branch: str,
+    root_dir: str,
+    previous_attempt: int,
+    source_commit_sha: str,
+    files: Mapping[str, str],
+) -> dict[str, object]:
+    """Build the complete durable identity before any repair provider operation.
+
+    The caller must persist every returned identity field in the order snapshot
+    before asking the provider-operation ledger to authorize a GitHub write.
+    """
+    if (
+        isinstance(previous_attempt, bool)
+        or not isinstance(previous_attempt, int)
+        or not 0 <= previous_attempt < MAX_SANDBOX_REPAIR_ATTEMPTS
+    ):
+        raise ValueError("Sandbox repair attempt budget is exhausted or invalid.")
+    attempt = previous_attempt + 1
+    fingerprint, normalized = sandbox_repair_fingerprint(
+        repository=repository,
+        branch=branch,
+        root_dir=root_dir,
+        attempt=attempt,
+        source_commit_sha=source_commit_sha,
+        files=files,
+    )
+    return {
+        "attempt": attempt,
+        "operation_key": sandbox_repair_operation_key(root_dir, branch, attempt),
+        "files_json": serialize_sandbox_repair_files(normalized),
+        "source_commit_sha": source_commit_sha,
+        "request_fingerprint": fingerprint,
+        "files": normalized,
+    }
+
+
+def validate_sandbox_repair_order_state(order) -> dict[str, object] | None:
+    """Validate all persisted repair fields and restore the exact immutable plan.
+
+    Returns None for a pristine order, otherwise returns the verified attempt
+    plus its phase. Partial or contradictory state is rejected fail-closed.
+    """
+    attempt = getattr(order, "sandbox_repair_attempt", 0)
+    fields = {
+        "operation_key": getattr(order, "sandbox_repair_operation_key", None),
+        "files_json": getattr(order, "sandbox_repair_files_json", None),
+        "source_commit_sha": getattr(order, "sandbox_repair_source_commit_sha", None),
+        "commit_sha": getattr(order, "sandbox_repair_commit_sha", None),
+        "request_fingerprint": getattr(order, "sandbox_repair_request_fingerprint", None),
+    }
+    if isinstance(attempt, bool) or not isinstance(attempt, int) or not 0 <= attempt <= MAX_SANDBOX_REPAIR_ATTEMPTS:
+        raise ValueError("Persisted sandbox repair attempt is invalid.")
+    if attempt == 0:
+        if any(value is not None for value in fields.values()):
+            raise ValueError("Pristine sandbox repair state contains partial persisted fields.")
+        return None
+    if any(fields[name] is None for name in (
+        "operation_key", "files_json", "source_commit_sha", "request_fingerprint"
+    )):
+        raise ValueError("Persisted sandbox repair state is incomplete.")
+    if fields["commit_sha"] is not None and (
+        not isinstance(fields["commit_sha"], str)
+        or not _SHA_RE.fullmatch(fields["commit_sha"])
+    ):
+        raise ValueError("Persisted sandbox repair commit SHA is invalid.")
+    repository = getattr(order, "project_repository", None)
+    if not isinstance(repository, str):
+        raise ValueError("Persisted sandbox repair repository is unavailable.")
+    branch = getattr(order, "project_branch", None)
+    root_dir = getattr(order, "project_repo_path", None)
+    restored = restore_sandbox_repair_payload(
+        repository=repository,
+        branch=branch,
+        root_dir=root_dir,
+        attempt=attempt,
+        source_commit_sha=fields["source_commit_sha"],
+        snapshot=fields["files_json"],
+        expected_operation_key=fields["operation_key"],
+        expected_fingerprint=fields["request_fingerprint"],
+    )
+    return {
+        **restored,
+        "commit_sha": fields["commit_sha"],
+        "phase": "published" if fields["commit_sha"] is not None else "prepared",
+    }
+
 def restore_sandbox_repair_payload(
     *,
     repository: str,
