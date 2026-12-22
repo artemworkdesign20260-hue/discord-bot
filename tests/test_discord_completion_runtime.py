@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 from discord_completion_runtime import (
     completion_notice_nonce,
+    send_discord_message_once,
     send_order_completion_notice,
 )
 from order_lease_persistence import OrderLeaseOwnershipLost
@@ -54,7 +55,57 @@ class FakeChannel:
             yield message
 
 
+class FakeRoute:
+    def __init__(self, method, path, **parameters):
+        self.method = method
+        self.path = path
+        self.parameters = parameters
+
+
+class FakeHttpClient:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    async def request(self, route, **kwargs):
+        self.calls.append((route, kwargs))
+        return self.response
+
+
 class DiscordCompletionRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discord_rest_sender_uses_enforce_nonce_and_no_mentions(self):
+        channel = FakeChannel(channel_id=123)
+        http = FakeHttpClient({"id": "987654321", "channel_id": "123"})
+
+        result = await send_discord_message_once(
+            http,
+            FakeRoute,
+            channel,
+            "🟢 Order #41 completed",
+            "a" * 25,
+        )
+
+        self.assertEqual(result, {"message_id": "987654321", "channel_id": "123"})
+        route, kwargs = http.calls[0]
+        self.assertEqual(route.method, "POST")
+        self.assertEqual(route.path, "/channels/{channel_id}/messages")
+        self.assertEqual(route.parameters, {"channel_id": 123})
+        self.assertEqual(kwargs["json"]["nonce"], "a" * 25)
+        self.assertTrue(kwargs["json"]["enforce_nonce"])
+        self.assertEqual(kwargs["json"]["allowed_mentions"], {"parse": []})
+
+    async def test_discord_rest_sender_rejects_mismatched_channel_response(self):
+        channel = FakeChannel(channel_id=123)
+        http = FakeHttpClient({"id": "987654321", "channel_id": "999"})
+        with self.assertRaisesRegex(ValueError, "different channel"):
+            await send_discord_message_once(
+                http,
+                FakeRoute,
+                channel,
+                "🟢 Order #41 completed",
+                "a" * 25,
+            )
+
     async def test_fresh_notice_is_sent_once_and_confirmed(self):
         writer = FakeWriter()
         channel = FakeChannel()
