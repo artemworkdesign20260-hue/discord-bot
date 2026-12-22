@@ -93,7 +93,9 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         render_operation_identity=None,
                         render_operation_request_fingerprint=None,
                         render_reconcile_result=None,
-                        render_reconcile_error=None):
+                        render_reconcile_error=None,
+                        sandbox_error=None,
+                        sandbox_result=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -279,6 +281,18 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("readiness", kwargs))
         return readiness
 
+    async def wait_sandbox(*args, **kwargs):
+        state["sandbox_calls"] = state.get("sandbox_calls", 0) + 1
+        state["events"].append(("sandbox",))
+        if sandbox_error:
+            raise sandbox_error
+        return sandbox_result or {
+            "run_id": 123,
+            "run_attempt": 1,
+            "commit_sha": "a" * 40,
+            "conclusion": "success",
+        }
+
     namespace = {
         "uuid": __import__("uuid"),
         "os": __import__("os"),
@@ -320,6 +334,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "publish_files_atomically": publish,
         "deploy_project_to_render": deploy,
         "wait_for_generated_service_ready": wait_ready,
+        "wait_for_generated_project_sandbox": wait_sandbox,
+        "SandboxRunFailed": __import__("generated_project_sandbox").SandboxRunFailed,
+        "SandboxBranchMoved": __import__("generated_project_sandbox").SandboxBranchMoved,
+        "SandboxGateError": __import__("generated_project_sandbox").SandboxGateError,
         "requires_groq_api_key": lambda _files: False,
         "validate_github_repo": lambda _repo: "owner/projects",
         "generated_project_branch": lambda root, prefix: f"{prefix}/{root.rsplit('/', 1)[-1]}",
@@ -358,6 +376,45 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         function = load_build_function(state, **kwargs)
         result = await function(self.make_order(), FakeThread())
         return result, state
+
+    async def test_failed_sandbox_stops_before_render_and_releases_token(self):
+        state = {"events": [], "notifications": []}
+        build = load_build_function(
+            state,
+            sandbox_error=__import__("generated_project_sandbox").SandboxRunFailed(
+                "sandbox concluded failure"
+            ),
+        )
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        event_names = [event[0] for event in state["events"]]
+        self.assertIn("sandbox", event_names)
+        self.assertNotIn("deploy", event_names)
+        self.assertIn("release_token", event_names)
+
+    async def test_sandbox_pass_is_persisted_before_render_create(self):
+        state = {"events": [], "notifications": []}
+        build = load_build_function(state)
+        result = await build(self.make_order(), FakeThread())
+        self.assertTrue(result)
+        event_names = [event[0] for event in state["events"]]
+        self.assertLess(event_names.index("sandbox"), event_names.index("deploy"))
+        self.assertEqual(state["sandbox_calls"], 1)
+
+    async def test_unavailable_sandbox_keeps_order_pending_and_blocks_render(self):
+        state = {"events": [], "notifications": []}
+        build = load_build_function(
+            state,
+            sandbox_error=__import__("generated_project_sandbox").SandboxGateError(
+                "workflow is not available"
+            ),
+        )
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        event_names = [event[0] for event in state["events"]]
+        self.assertIn("sandbox", event_names)
+        self.assertNotIn("deploy", event_names)
+        self.assertNotIn("release_token", event_names)
 
     async def test_rejected_required_snapshot_stops_before_github_publish(self):
         state = {"events": [], "notifications": []}
