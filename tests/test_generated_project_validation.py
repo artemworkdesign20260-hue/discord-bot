@@ -1955,6 +1955,46 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_traces_local_action_aliases(self):
+        cases = (
+            "    action = member.ban\n"
+            "    await action()\n",
+            "    action = getattr(member, \"ban\")\n"
+            "    await action()\n",
+            "    action = member.ban\n"
+            "    next_action = action\n"
+            "    await next_action()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\n@bot.tree.command(name=\"ban\")\n"
+                    "async def ban(interaction, member):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_traces_action_alias_inside_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def perform_ban(member):\n"
+            "    action = member.ban\n"
+            "    await action()\n"
+            "@bot.tree.command(name=\"ban\")\n"
+            "async def ban(interaction, member):\n"
+            "    await perform_ban(member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
     def test_moderation_validation_ignores_safe_helper_calls(self):
         files = self.valid_files()
         files["main.py"] += (

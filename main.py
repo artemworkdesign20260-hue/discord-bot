@@ -6002,6 +6002,58 @@ def validate_generated_project(
                     pending.extend(ast.iter_child_nodes(candidate))
                 return local
 
+            def _aliased_action_calls(scope):
+                # Resolve simple local aliases such as:
+                # action = member.ban; await action()
+                # action = getattr(member, "ban"); await action()
+                # Alias chains are followed, but nested function bodies are
+                # analyzed independently when their helper is traversed.
+                nodes = sorted(
+                    _handler_nodes(scope),
+                    key=lambda node: (
+                        getattr(node, "lineno", 0),
+                        getattr(node, "col_offset", 0),
+                    ),
+                )
+                aliases = set()
+                calls = []
+                for node in nodes:
+                    if isinstance(node, ast.Call) and (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in aliases
+                    ):
+                        calls.append(node)
+                    if isinstance(node, ast.Assign):
+                        targets = node.targets
+                        value = node.value
+                    elif isinstance(node, ast.AnnAssign):
+                        targets = [node.target]
+                        value = node.value
+                    elif isinstance(node, ast.NamedExpr):
+                        targets = [node.target]
+                        value = node.value
+                    else:
+                        continue
+                    is_action_value = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id == "getattr"
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == action_name
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in aliases
+                    )
+                    if is_action_value:
+                        for target in targets:
+                            if isinstance(target, ast.Name):
+                                aliases.add(target.id)
+                return calls
+
             def _helper_reaches_action(helper, visiting=None, memo=None):
                 if visiting is None:
                     visiting = set()
@@ -6013,9 +6065,11 @@ def validate_generated_project(
                 if helper_key in visiting:
                     return False
                 visiting.add(helper_key)
-                reaches_action = False
+                reaches_action = bool(_aliased_action_calls(helper))
                 local_functions = _local_functions(helper)
                 for node in _handler_nodes(helper):
+                    if reaches_action:
+                        break
                     if not isinstance(node, ast.Call):
                         continue
                     if (
@@ -6046,8 +6100,14 @@ def validate_generated_project(
                 sites = []
                 memo = {}
                 local_functions = _local_functions(entry_handler)
+                aliased_action_calls = {
+                    id(node) for node in _aliased_action_calls(entry_handler)
+                }
                 for node in _handler_nodes(entry_handler):
                     if not isinstance(node, ast.Call):
+                        continue
+                    if id(node) in aliased_action_calls:
+                        sites.append(node)
                         continue
                     if (
                         isinstance(node.func, ast.Attribute)
