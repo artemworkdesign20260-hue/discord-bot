@@ -6826,10 +6826,10 @@ async def build_and_deploy_software_bot(
     # disabled because missing identity alone does not fence a live worker.
     if not getattr(order, "render_service_name", None):
         order.render_service_name = None
-    # The next publication may produce a different commit on this same branch.
-    # Clear any older SHA before the publish so recovery cannot pair new code
-    # with a stale commit identifier.
-    order.project_commit_sha = None
+    # A recovered manifest has already proven the exact published commit.
+    # Only a genuinely new publication clears an older SHA before submission.
+    if not recovered_github_operation:
+        order.project_commit_sha = None
     try:
         await order_writer.save(order)
     except OrderLeaseOwnershipLost:
