@@ -364,6 +364,135 @@ async def provide_bot_token(interaction: discord.Interaction, order_id: int):
     await interaction.response.send_modal(GeneratedDiscordBotTokenModal(order_id))
 
 
+@bot.tree.command(
+    name="resume-order",
+    description="Безпечно відновити перерване замовлення Grox",
+)
+@app_commands.describe(order_id="Номер перерваного замовлення Grox")
+async def resume_order_command(
+    interaction: discord.Interaction,
+    order_id: int,
+):
+    if interaction.user.id != GROX_OWNER_ID:
+        await interaction.response.send_message(
+            "🔒 Ця команда доступна лише власнику Grox.",
+            ephemeral=True,
+        )
+        return
+    if db_pool is None:
+        await interaction.response.send_message(
+            "⚠️ База даних Grox тимчасово недоступна.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    async with db_pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """
+            SELECT status, payload
+            FROM public.grox_orders
+            WHERE order_id = $1
+            """,
+            order_id,
+        )
+        unresolved_count = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM public.grox_order_operations
+            WHERE order_id = $1
+              AND state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN')
+            """,
+            order_id,
+        )
+
+    if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS"}:
+        await interaction.followup.send(
+            "ℹ️ Це замовлення не перебуває у стані, який можна відновити.",
+            ephemeral=True,
+        )
+        return
+    if not unresolved_count:
+        await interaction.followup.send(
+            "ℹ️ Для цього замовлення немає невирішеної зовнішньої операції. "
+            "Автоматичне відновлення не запускаю.",
+            ephemeral=True,
+        )
+        return
+
+    payload = row["payload"]
+    if not isinstance(payload, dict):
+        await interaction.followup.send(
+            "⚠️ Збережені дані замовлення пошкоджені. Відновлення зупинено.",
+            ephemeral=True,
+        )
+        return
+    try:
+        order = Order(**payload)
+    except TypeError:
+        await interaction.followup.send(
+            "⚠️ Не вдалося безпечно прочитати збережене замовлення.",
+            ephemeral=True,
+        )
+        return
+
+    thread = bot.get_channel(order.thread_id)
+    if thread is None:
+        try:
+            thread = await bot.fetch_channel(order.thread_id)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            thread = None
+    if not isinstance(thread, discord.Thread):
+        await interaction.followup.send(
+            "⚠️ Початковий Discord thread недоступний. Замовлення не змінено.",
+            ephemeral=True,
+        )
+        return
+
+    reservation = reserve_order_slot(
+        order.order_id,
+        order.client_id,
+        active_orders,
+        active_clients,
+        MAX_ACTIVE_ORDERS_PER_USER,
+    )
+    if reservation != "reserved":
+        await interaction.followup.send(
+            "⌛ Для цього користувача вже досягнуто ліміт активних замовлень.",
+            ephemeral=True,
+        )
+        return
+
+    async with db_pool.acquire() as connection:
+        prepared = await prepare_order_for_resume(
+            connection,
+            order_id=order.order_id,
+        )
+    if not prepared:
+        release_order_slot(
+            order.order_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
+        await interaction.followup.send(
+            "⌛ Інший процес уже володіє замовленням або його стан змінився. "
+            "Повторний запуск не виконано.",
+            ephemeral=True,
+        )
+        return
+
+    order.status = "IN_PROGRESS"
+    task = asyncio.create_task(resume_interrupted_deployment(order, thread))
+    order_tasks.add(task)
+    task.add_done_callback(order_tasks.discard)
+    await interaction.followup.send(
+        f"♻️ Відновлення замовлення **#{order.order_id}** запущено. "
+        "Grox перевірить попередню операцію перед будь-яким повторним створенням.",
+        ephemeral=True,
+    )
+
+
 async def request_generated_discord_token(order, thread) -> tuple[str, str] | None:
     try:
         pending_discord_token_requests.begin(order.order_id)
