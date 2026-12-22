@@ -111,11 +111,20 @@ async def fetch_generated_project_image_evidence(
     ):
         raise GeneratedImageEvidenceError("sandbox image artifact metadata is invalid")
 
-    parsed_url = urlsplit(download_url)
+    try:
+        parsed_url = urlsplit(download_url)
+        parsed_port = parsed_url.port
+    except ValueError as error:
+        raise GeneratedImageEvidenceError(
+            "sandbox image artifact download URL is malformed"
+        ) from error
     expected_path = f"/repos/{repository}/actions/artifacts/{artifact_id}/zip"
     if (
         parsed_url.scheme != "https"
         or parsed_url.hostname != "api.github.com"
+        or parsed_port not in (None, 443)
+        or parsed_url.username is not None
+        or parsed_url.password is not None
         or parsed_url.path != expected_path
         or parsed_url.query
         or parsed_url.fragment
