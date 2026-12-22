@@ -191,7 +191,7 @@ def build_sandbox_repair_context(
         safe_tail,
     )
     safe_tail = re.sub(
-        r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\\.[A-Za-z0-9_-]{6}\\.[A-Za-z0-9_-]{20,})\b",
+        r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
         "[REDACTED_DISCORD_TOKEN]",
         safe_tail,
     )
