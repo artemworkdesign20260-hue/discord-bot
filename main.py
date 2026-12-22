@@ -45,6 +45,7 @@ from order_lease_worker import OrderLeaseWriter
 from provider_operation_runtime import (
     ProviderOperationOutcomeUnknown,
     ProviderOperationRecoveryRequired,
+    ProviderOperationRejectedNoEffect,
     execute_fenced_provider_operation,
 )
 import asyncpg
@@ -6936,35 +6937,142 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
-    try:
-        render_info = await deploy_project_to_render(
+    render_operation_identity = {
+        "service_name": service_name,
+        "repository": repo,
+        "branch": project_branch,
+        "root_dir": root_dir,
+        "project_commit_sha": published_commit_sha,
+        "service_type": "web_service",
+        "runtime": "python",
+        "plan": "free",
+        "region": "frankfurt",
+        "health_check_path": "/health" if bot2 else "/",
+    }
+    # Never store raw Render environment values in the operation ledger.
+    # Hash each value so token/key changes alter the immutable request identity.
+    render_env_fingerprint = {
+        key: hashlib.sha256(value.encode("utf-8")).hexdigest()
+        for key, value in sorted(render_env.items())
+    }
+    render_fingerprint_payload = {
+        "identity": render_operation_identity,
+        "environment_sha256": render_env_fingerprint,
+        "build_command": "pip install -r requirements.txt",
+        "start_command": "python main.py",
+    }
+    render_request_fingerprint = "sha256:" + hashlib.sha256(
+        json.dumps(
+            render_fingerprint_payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    render_operation_key = f"render_create:{service_name}"
+
+    async def submit_render_create():
+        return await deploy_project_to_render(
             service_name,
             root_dir,
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
         )
-    except RenderServiceCreationError as error:
+
+    async def reconcile_render_create():
+        api_url = "https://api.render.com/v1"
+        headers = {
+            "Authorization": f"Bearer {RENDER_API_KEY}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=120)
+        ) as render_session:
+            async with render_session.get(
+                f"{api_url}/owners",
+                headers=headers,
+            ) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"Render owner reconciliation returned HTTP {response.status}."
+                    )
+                owners_data = await response.json()
+            owner_id = render_owner_id_from_response(owners_data)
+            if owner_id is None:
+                raise RuntimeError("Render owner reconciliation could not identify the workspace.")
+            return await reconcile_render_service(
+                render_session,
+                api_url,
+                headers,
+                service_name=service_name,
+                owner_id=owner_id,
+                repo=repo,
+                branch=project_branch,
+                root_dir=root_dir,
+            )
+
+    try:
+        render_info = await execute_fenced_provider_operation(
+            order_writer,
+            order_id=order.order_id,
+            operation_key=render_operation_key,
+            provider="render",
+            operation_kind="create_service",
+            provider_identity=render_operation_identity,
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint=render_request_fingerprint,
+            submit=submit_render_create,
+            reconcile=reconcile_render_create,
+            definitive_no_effect=lambda error: (
+                isinstance(error, RenderServiceCreationError)
+                and not error.creation_uncertain
+            ),
+        )
+    except OrderLeaseOwnershipLost:
+        raise
+    except ProviderOperationRejectedNoEffect as error:
         order.error_type = type(error).__name__
         order.error_stage = "render_create"
-        if not error.creation_uncertain:
-            try:
-                await release_generated_discord_token(
-                    order.order_id, generated_discord_token, order_writer
-                )
-            except OrderLeaseOwnershipLost:
-                raise
-            except Exception as release_error:
-                print(
-                    f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                    "reservation retained for manual review."
-                )
-        else:
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token, order_writer
+            )
+        except OrderLeaseOwnershipLost:
+            raise
+        except Exception as release_error:
             print(
-                "[RENDER CREATE OUTCOME UNCERTAIN] Discord token reservation retained; "
-                "Render may have created the service."
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
             )
         raise
+    except ProviderOperationOutcomeUnknown as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "render_create_outcome_unknown"
+        print(
+            "[RENDER CREATE OUTCOME UNKNOWN] Durable intent and Discord token "
+            "reservation retained; automatic retry is blocked."
+        )
+        raise
+    except ProviderOperationRecoveryRequired as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "render_create_reconciliation_required"
+        print(
+            "[RENDER CREATE RECOVERY REQUIRED] Exact service identity is not "
+            "yet confirmed; token reservation retained and no second create sent."
+        )
+        raise
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "render_create_operation_intent"
+        print(
+            f"[RENDER CREATE BLOCKED] {type(error).__name__}; "
+            "no unjournaled Render create was attempted."
+        )
+        raise
+
 
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
@@ -7459,6 +7567,16 @@ async def process_order(
         print(
             f"[ORDER LEASE LOST] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
             f"{type(error).__name__}; stale worker stopped without shared cleanup or notification."
+        )
+    except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
+        # Keep unresolved external side effects recoverable. The startup
+        # reconciler performs read-only provider checks; it must never convert
+        # a negative lookup into a second create request.
+        if "order" in locals() and order is not None:
+            order.status = "INTERRUPTED"
+        print(
+            f"[PROVIDER RECOVERY REQUIRED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            f"{type(error).__name__}; order retained as INTERRUPTED for read-only reconciliation."
         )
     except Exception as error:
         # Do not leave a failed order marked WAITING_TZ or IN_PROGRESS.

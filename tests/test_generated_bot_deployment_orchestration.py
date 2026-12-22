@@ -20,12 +20,28 @@ class FakeThread:
         return None
 
 
+class FakeOwnersResponse:
+    status = 200
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def json(self):
+        return {"ownerId": "owner-id"}
+
+
 class FakeSession:
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
+
+    def get(self, *args, **kwargs):
+        return FakeOwnersResponse()
 
 
 class FakeAiohttp:
@@ -49,7 +65,11 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         persist_result=LegacySnapshotWriteResult.INSERTED_OR_UPDATED,
                         release_error=None, github_operation_state="PLANNED",
                         github_operation_result=None, github_reconcile_result=None,
-                        github_reconcile_error=None):
+                        github_reconcile_error=None,
+                        render_operation_state="PLANNED",
+                        render_operation_result=None,
+                        render_reconcile_result=None,
+                        render_reconcile_error=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -90,31 +110,54 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     state.setdefault("github_operation_state", github_operation_state)
     state.setdefault("github_operation_result", github_operation_result)
+    state.setdefault("render_operation_state", render_operation_state)
+    state.setdefault("render_operation_result", render_operation_result)
+
+    def operation_state(operation_key):
+        if operation_key.startswith("github_publish:"):
+            return state["github_operation_state"], state["github_operation_result"]
+        if operation_key.startswith("render_create:"):
+            return state["render_operation_state"], state["render_operation_result"]
+        raise AssertionError(f"Unexpected provider operation key: {operation_key}")
+
+    def set_operation_state(operation_key, new_state, result):
+        if operation_key.startswith("github_publish:"):
+            state["github_operation_state"] = new_state
+            state["github_operation_result"] = result
+        elif operation_key.startswith("render_create:"):
+            state["render_operation_state"] = new_state
+            state["render_operation_result"] = result
+        else:
+            raise AssertionError(f"Unexpected provider operation key: {operation_key}")
 
     class FakeOrderWriter:
         async def save(self, order):
             return await save_order(order)
 
         async def plan_provider_operation(self, **kwargs):
-            state["events"].append(("plan_provider_operation", kwargs["operation_key"]))
+            key = kwargs["operation_key"]
+            state["events"].append(("plan_provider_operation", key))
+            current_state, result = operation_state(key)
             return SimpleNamespace(operation=SimpleNamespace(
-                state=state["github_operation_state"],
-                result=state["github_operation_result"],
+                state=current_state,
+                result=result,
             ))
 
         async def authorize_provider_operation(self, **kwargs):
-            state["events"].append(("authorize_provider_operation", kwargs["operation_key"]))
-            if state["github_operation_state"] != "PLANNED":
+            key = kwargs["operation_key"]
+            state["events"].append(("authorize_provider_operation", key))
+            current_state, _result = operation_state(key)
+            if current_state != "PLANNED":
                 return None
-            state["github_operation_state"] = "SUBMISSION_POSSIBLE"
+            set_operation_state(key, "SUBMISSION_POSSIBLE", None)
             return object()
 
         async def observe_provider_operation(self, **kwargs):
+            key = kwargs["operation_key"]
             state["events"].append(("observe_provider_operation", kwargs["observation_state"]))
             if release_error:
                 raise release_error
-            state["github_operation_state"] = kwargs["observation_state"]
-            state["github_operation_result"] = kwargs["evidence"]
+            set_operation_state(key, kwargs["observation_state"], kwargs["evidence"])
             return None
 
         async def release_pre_render_token_reservation(self, *, order_id, token_fingerprint):
@@ -146,6 +189,12 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             raise github_reconcile_error
         return github_reconcile_result
 
+    async def reconcile_render(*args, **kwargs):
+        state["events"].append(("reconcile_render",))
+        if render_reconcile_error:
+            raise render_reconcile_error
+        return render_reconcile_result
+
     async def publish(*args, **kwargs):
         state["events"].append(("publish",))
         if publish_error:
@@ -171,8 +220,11 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "json": __import__("json"),
         "ProviderOperationOutcomeUnknown": __import__("provider_operation_runtime").ProviderOperationOutcomeUnknown,
         "ProviderOperationRecoveryRequired": __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
+        "ProviderOperationRejectedNoEffect": __import__("provider_operation_runtime").ProviderOperationRejectedNoEffect,
         "execute_fenced_provider_operation": __import__("provider_operation_runtime").execute_fenced_provider_operation,
         "reconcile_published_project": reconcile_github,
+        "reconcile_render_service": reconcile_render,
+        "render_owner_id_from_response": lambda _data: "owner-id",
         "aiohttp": FakeAiohttp(),
         "GITHUB_TOKEN": "test-github-token",
         "GITHUB_REPO": "owner/projects",
@@ -258,7 +310,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "request_token", "reserve_token", "save", "plan_provider_operation", "authorize_provider_operation", "publish", "observe_provider_operation", "save", "save", "deploy", "save", "readiness"],
+            ["generate", "request_token", "reserve_token", "save", "plan_provider_operation", "authorize_provider_operation", "publish", "observe_provider_operation", "save", "save", "plan_provider_operation", "authorize_provider_operation", "deploy", "observe_provider_operation", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
@@ -325,7 +377,11 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertTrue(result)
         names = [event[0] for event in state["events"]]
         self.assertIn("deploy", names)
-        self.assertNotIn("authorize_provider_operation", names)
+        self.assertFalse(any(
+            event[0] == "authorize_provider_operation"
+            and event[1].startswith("github_publish:")
+            for event in state["events"]
+        ))
         self.assertNotIn("publish", names)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
 
@@ -346,7 +402,11 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertIn("reconcile_github", names)
         self.assertIn("observe_provider_operation", names)
-        self.assertNotIn("authorize_provider_operation", names)
+        self.assertFalse(any(
+            event[0] == "authorize_provider_operation"
+            and event[1].startswith("github_publish:")
+            for event in state["events"]
+        ))
         self.assertNotIn("publish", names)
         self.assertIn("deploy", names)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
@@ -437,11 +497,13 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             state, render_error=FakeCreationError("timeout", creation_uncertain=True)
         )
 
-        with self.assertRaises(FakeCreationError):
+        from provider_operation_runtime import ProviderOperationOutcomeUnknown
+        with self.assertRaises(ProviderOperationOutcomeUnknown):
             await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
         self.assertNotIn("release_token", names)
+        self.assertEqual(state["render_operation_state"], "OUTCOME_UNKNOWN")
 
     async def test_operation_observation_ownership_loss_suppresses_failure_notification(self):
         state = {"events": [], "notifications": []}
@@ -462,17 +524,60 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             for message in state["notifications"]
         ))
 
+    async def test_unknown_render_operation_reconciles_exact_service_before_readiness(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            render_operation_state="OUTCOME_UNKNOWN",
+            render_reconcile_result={
+                "id": "srv-recovered-test",
+                "url": "https://recovered.example",
+                "name": "grox-order-2001-abcdef",
+            },
+        )
+
+        result = await function(self.make_order(), FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_render", names)
+        self.assertIn("observe_provider_operation", names)
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("authorize_provider_operation", names[-5:])
+        self.assertEqual(state["render_operation_state"], "CONFIRMED")
+        self.assertEqual(state["events"][-1][1]["service_id"] if state["events"][-1][0] == "readiness" else None, "srv-recovered-test")
+
+    async def test_negative_render_reconciliation_blocks_second_create(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            render_operation_state="SUBMISSION_POSSIBLE",
+            render_reconcile_result=None,
+        )
+
+        from provider_operation_runtime import ProviderOperationRecoveryRequired
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await function(self.make_order(), FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_render", names)
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("release_token", names)
+        self.assertEqual(state["render_operation_state"], "SUBMISSION_POSSIBLE")
+
     async def test_definitive_render_create_failure_releases_token_reservation(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(
             state, render_error=FakeCreationError("rejected", creation_uncertain=False)
         )
 
-        with self.assertRaises(FakeCreationError):
+        from provider_operation_runtime import ProviderOperationRejectedNoEffect
+        with self.assertRaises(ProviderOperationRejectedNoEffect):
             await function(self.make_order(), object())
 
         names = [event[0] for event in state["events"]]
         self.assertIn("release_token", names)
+        self.assertEqual(state["render_operation_state"], "REJECTED_NO_EFFECT")
 
 
 if __name__ == "__main__":

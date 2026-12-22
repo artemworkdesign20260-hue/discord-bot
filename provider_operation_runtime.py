@@ -15,6 +15,10 @@ class ProviderOperationOutcomeUnknown(RuntimeError):
     """The provider call failed after submission authorization; no retry is safe."""
 
 
+class ProviderOperationRejectedNoEffect(RuntimeError):
+    """The provider definitively rejected a request without creating a resource."""
+
+
 async def execute_fenced_provider_operation(
     writer,
     *,
@@ -27,6 +31,7 @@ async def execute_fenced_provider_operation(
     request_fingerprint: str,
     submit: Callable[[], Awaitable[dict[str, Any]]],
     reconcile: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
+    definitive_no_effect: Callable[[Exception], bool] | None = None,
 ) -> dict[str, Any]:
     """Authorize once, persist outcome, and never resubmit an unresolved attempt.
 
@@ -81,6 +86,11 @@ async def execute_fenced_provider_operation(
         )
         return recovered
 
+    if operation.state == "REJECTED_NO_EFFECT":
+        raise ProviderOperationRejectedNoEffect(
+            "provider previously confirmed that this operation had no effect; retry is disabled"
+        )
+
     if operation.state != "PLANNED":
         raise ProviderOperationRecoveryRequired(
             f"provider operation is {operation.state}; reconcile its exact identity before retry"
@@ -102,13 +112,24 @@ async def execute_fenced_provider_operation(
     except OrderLeaseOwnershipLost:
         raise
     except Exception as error:
+        no_effect = False
+        if definitive_no_effect is not None:
+            try:
+                no_effect = definitive_no_effect(error) is True
+            except Exception:
+                no_effect = False
+        observation_state = "REJECTED_NO_EFFECT" if no_effect else "OUTCOME_UNKNOWN"
         await writer.observe_provider_operation(
             order_id=order_id,
             operation_key=operation_key,
             expected_state="SUBMISSION_POSSIBLE",
-            observation_state="OUTCOME_UNKNOWN",
+            observation_state=observation_state,
             evidence={"error_type": type(error).__name__},
         )
+        if no_effect:
+            raise ProviderOperationRejectedNoEffect(
+                f"{provider} {operation_kind} was definitively rejected without effect"
+            ) from error
         raise ProviderOperationOutcomeUnknown(
             f"{provider} {operation_kind} outcome is unknown; automatic retry is blocked"
         ) from error

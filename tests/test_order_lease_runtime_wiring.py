@@ -101,7 +101,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
         ]
-        self.assertEqual(len(handlers), 9)
+        self.assertEqual(len(handlers), 10)
         for handler in handlers:
             source = ast.get_source_segment(self.source, handler)
             self.assertIn("raise", source)
@@ -131,6 +131,57 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertEqual(handlers[0].type.id, "OrderLeaseOwnershipLost")
         self.assertIsInstance(handlers[1].type, ast.Name)
         self.assertEqual(handlers[1].type.id, "Exception")
+
+    def test_uncertain_provider_outcomes_leave_orders_interruptible_for_recovery(self):
+        node = self.functions["process_order"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Tuple)
+            and {
+                item.id for item in child.type.elts if isinstance(item, ast.Name)
+            } == {"ProviderOperationOutcomeUnknown", "ProviderOperationRecoveryRequired"}
+        ]
+        self.assertEqual(len(handlers), 1)
+        source = ast.get_source_segment(self.source, handlers[0])
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertNotIn('order.status = "ERROR"', source)
+
+    def test_render_create_is_authorized_and_reconciled_through_operation_ledger(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "execute_fenced_provider_operation"
+        ]
+        render_calls = [
+            call for call in calls
+            if any(
+                keyword.arg == "provider"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value == "render"
+                for keyword in call.keywords
+            )
+        ]
+        self.assertEqual(len(render_calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in render_calls[0].keywords}
+        self.assertIn("submit", keywords)
+        self.assertIn("reconcile", keywords)
+        self.assertIn("definitive_no_effect", keywords)
+        direct_deploy_calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "deploy_project_to_render"
+        ]
+        self.assertEqual(len(direct_deploy_calls), 1)
+        self.assertTrue(any(
+            isinstance(child, ast.AsyncFunctionDef)
+            and child.name == "submit_render_create"
+            and direct_deploy_calls[0] in list(ast.walk(child))
+            for child in node.body
+        ))
 
     def test_pre_render_token_release_is_generation_fenced_at_every_callsite(self):
         node = self.functions["build_and_deploy_software_bot"]
