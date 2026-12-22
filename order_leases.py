@@ -23,6 +23,55 @@ def _validate_lease_arguments(order_id: int, owner_id: uuid.UUID, lease_seconds:
         raise ValueError("lease_seconds must be between 5 and 3600 seconds")
 
 
+async def prepare_order_for_resume(
+    connection,
+    *,
+    order_id: int,
+) -> bool:
+    """Move an interrupted/unowned order back to IN_PROGRESS for a fresh lease.
+
+    The caller must be an explicitly authorized recovery action. A live lease
+    is never cleared, and a repeated call is allowed only while no worker owns
+    the order.
+    """
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
+    async with connection.transaction():
+        row = await connection.fetchrow(
+            """
+            SELECT status, lease_owner, lease_expires_at
+            FROM public.grox_orders
+            WHERE order_id = $1
+            FOR UPDATE
+            """,
+            order_id,
+        )
+        if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS"}:
+            return False
+        owner = row["lease_owner"]
+        expires = row["lease_expires_at"]
+        if owner is not None and (expires is None or expires > await connection.fetchval("SELECT clock_timestamp()")):
+            return False
+        resumed = await connection.fetchval(
+            """
+            UPDATE public.grox_orders
+            SET status = 'IN_PROGRESS',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = clock_timestamp()
+            WHERE order_id = $1
+              AND status IN ('INTERRUPTED', 'IN_PROGRESS')
+              AND (
+                  (lease_owner IS NULL AND lease_expires_at IS NULL)
+                  OR (lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())
+              )
+            RETURNING order_id
+            """,
+            order_id,
+        )
+        return resumed is not None
+
+
 async def claim_order_lease(
     connection,
     *,
