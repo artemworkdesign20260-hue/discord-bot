@@ -26,6 +26,7 @@ async def execute_fenced_provider_operation(
     fingerprint_version: str,
     request_fingerprint: str,
     submit: Callable[[], Awaitable[dict[str, Any]]],
+    reconcile: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
 ) -> dict[str, Any]:
     """Authorize once, persist outcome, and never resubmit an unresolved attempt.
 
@@ -51,6 +52,34 @@ async def execute_fenced_provider_operation(
                 "confirmed provider operation has no usable stored evidence"
             )
         return operation.result
+
+    if operation.state in {"SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"}:
+        if reconcile is None:
+            raise ProviderOperationRecoveryRequired(
+                f"provider operation is {operation.state}; reconcile its exact identity before retry"
+            )
+        try:
+            recovered = await reconcile()
+        except OrderLeaseOwnershipLost:
+            raise
+        except Exception as error:
+            raise ProviderOperationRecoveryRequired(
+                f"provider reconciliation failed while operation remained {operation.state}"
+            ) from error
+        if not isinstance(recovered, dict) or not recovered:
+            # One negative lookup is not proof that a late sender has stopped.
+            # Keep the durable state unchanged and never authorize a retry.
+            raise ProviderOperationRecoveryRequired(
+                f"provider operation remains {operation.state}; exact resource not yet visible"
+            )
+        await writer.observe_provider_operation(
+            order_id=order_id,
+            operation_key=operation_key,
+            expected_state=operation.state,
+            observation_state="CONFIRMED",
+            evidence=recovered,
+        )
+        return recovered
 
     if operation.state != "PLANNED":
         raise ProviderOperationRecoveryRequired(
