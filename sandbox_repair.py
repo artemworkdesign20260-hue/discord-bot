@@ -209,3 +209,41 @@ def build_sandbox_repair_context(
             "diagnostic_tail": safe_tail,
         },
     }
+
+def restore_sandbox_repair_payload(
+    *,
+    repository: str,
+    branch: str,
+    root_dir: str,
+    attempt: int,
+    source_commit_sha: str,
+    snapshot: str,
+    expected_operation_key: str,
+    expected_fingerprint: str,
+) -> dict[str, object]:
+    """Restore a persisted repair attempt only when every immutable identity matches.
+
+    This is the restart boundary: a caller must not regenerate code or submit a
+    provider operation until this function has validated the durable snapshot.
+    """
+    operation_key = sandbox_repair_operation_key(root_dir, branch, attempt)
+    if operation_key != expected_operation_key:
+        raise ValueError("Persisted sandbox repair operation key does not match its identity.")
+    files = deserialize_sandbox_repair_files(snapshot)
+    fingerprint, normalized = sandbox_repair_fingerprint(
+        repository=repository,
+        branch=branch,
+        root_dir=root_dir,
+        attempt=attempt,
+        source_commit_sha=source_commit_sha,
+        files=files,
+    )
+    if fingerprint != expected_fingerprint:
+        raise ValueError("Persisted sandbox repair fingerprint does not match its files or source.")
+    return {
+        "operation_key": operation_key,
+        "request_fingerprint": fingerprint,
+        "source_commit_sha": source_commit_sha,
+        "attempt": attempt,
+        "files": normalized,
+    }
