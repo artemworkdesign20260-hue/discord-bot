@@ -6134,7 +6134,7 @@ def validate_generated_project(
                         fetches.append((index, fetch))
                     if action is not None:
                         actions.append((index, action))
-                block_calls.append((fetches, actions))
+                block_calls.append((block, fetches, actions))
 
             unban_nodes = [
                 node for node in ast.walk(unban_handler)
@@ -6155,7 +6155,7 @@ def validate_generated_project(
             if all_unban_calls:
                 safe_actions = [
                     (index, action)
-                    for fetches, actions in block_calls
+                    for block, fetches, actions in block_calls
                     for index, action in actions
                     if any(
                         fetch_index < index
