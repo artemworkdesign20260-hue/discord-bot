@@ -8,6 +8,7 @@ from sandbox_repair import (
     sandbox_repair_operation_key,
     serialize_sandbox_repair_files,
     deserialize_sandbox_repair_files,
+    restore_sandbox_repair_payload,
 )
 
 
