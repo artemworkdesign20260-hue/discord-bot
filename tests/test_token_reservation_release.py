@@ -217,7 +217,13 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
 
     def test_duplicate_order_reservation_is_rejected_by_conflict(self):
         namespace = load_reserve_function()
-        connection = FakeReservationConnection(result=None)
+        connection = FakeReservationConnection(
+            result=None,
+            existing_row={
+                "token_fingerprint": "old-fingerprint",
+                "bot_id": "123456789012345678",
+            },
+        )
         namespace["db_pool"] = FakePool(connection)
 
         reserved, _ = asyncio.run(
