@@ -377,7 +377,11 @@ async def main():
     await start_health_server()
     await bot.start(token, reconnect=True)
 if __name__ == "__main__":
-    asyncio.run(main())
+    if "--self-test" in sys.argv:
+        run_self_tests()
+    else:
+        asyncio.run(main())
+Додай import sys на рівні модуля; визнач run_self_tests() до цього entrypoint.
 Функції health_handler, bot та on_ready/on_disconnect реалізуй окремо.
 Не використовуй bot.run(), create_task() для Gateway, Client.run(),
 або запуск Gateway поза main(). Не перенось створення TCPSite в іншу
