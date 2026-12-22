@@ -302,12 +302,29 @@ def render_recovery_identity_from_order(payload: dict) -> dict | None:
     service_name = payload.get("render_service_name")
     root_dir = payload.get("project_repo_path")
     branch = payload.get("project_branch")
-    if not all(isinstance(value, str) and value.strip() for value in (service_name, root_dir, branch)):
+    image_ref = payload.get("container_image_ref")
+    image_digest = payload.get("container_image_digest")
+    credential_id = payload.get("render_registry_credential_id")
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (
+            service_name, root_dir, branch, image_ref, image_digest, credential_id
+        )
+    ):
+        return None
+    if (
+        not re.fullmatch(r"ghcr.io/[a-z0-9-]+/grox-generated-projects@sha256:[0-9a-f]{64}", image_ref)
+        or image_digest != image_ref.rsplit("@", 1)[-1]
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", credential_id)
+    ):
         return None
     return {
         "service_name": service_name,
         "root_dir": root_dir,
         "branch": branch,
+        "image_ref": image_ref,
+        "image_digest": image_digest,
+        "registry_credential_id": credential_id,
     }
 
 
