@@ -156,6 +156,13 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertLess(render_lookup, persist)
         self.assertIn("confirmed ledger", source)
 
+    def test_recovered_readiness_uses_the_generated_project_health_path(self):
+        node = self.functions["verify_recovered_render_orders"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('health_path="/health" if is_bot2_project(order.task) else "/"', source)
+        self.assertIn("expected_commit_sha=expected_commit_sha", source)
+        self.assertIn("expected_bot_id=bot_id", source)
+
     def test_recovered_order_does_not_resend_unresolved_completion_notice(self):
         node = self.functions["verify_recovered_render_orders"]
         source = ast.get_source_segment(self.source, node)
