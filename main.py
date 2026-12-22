@@ -7469,6 +7469,114 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             await asyncio.sleep(delay)
 
 
+async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
+    """Resume only the persisted build/deploy stage under a fresh order lease."""
+    lease_context = None
+    order_writer = None
+    try:
+        lease_context = await OrderLeaseContext.claim(
+            db_pool,
+            order_id=order.order_id,
+            owner_id=uuid.uuid4(),
+        )
+        if lease_context is None:
+            print(
+                f"[ORDER RESUME] Order #{order.order_id} was claimed by another worker."
+            )
+            return
+
+        worker_task = asyncio.current_task()
+        if worker_task is None:
+            raise RuntimeError("resume worker task is unavailable")
+        lease_context.start_heartbeat(worker_task)
+        order_writer = OrderLeaseWriter(lease_context)
+
+        order.status = "IN_PROGRESS"
+        order.error_type = None
+        order.error_stage = None
+        await order_writer.save(order)
+
+        success = await build_and_deploy_software_bot(
+            order,
+            thread,
+            order_writer=order_writer,
+        )
+        if not success:
+            order.status = "ERROR"
+            if not order.error_type:
+                order.error_type = "DeploymentResumeFailed"
+            if not order.error_stage:
+                order.error_stage = "resume_deployment"
+            await order_writer.save(order)
+            return
+
+        order.error_stage = "discord_completion_notice"
+
+        async def submit_completion_notice(content: str, nonce: str):
+            return await send_discord_message_once(thread, content, nonce)
+
+        await send_order_completion_notice(
+            order_writer,
+            order_id=order.order_id,
+            channel=thread,
+            bot_user_id=bot.user.id,
+            content=completed_message(order),
+            send_once=submit_completion_notice,
+            definitive_no_effect=discord_notification_definitive_no_effect,
+        )
+
+        order.status = "COMPLETED"
+        await order_writer.save(order)
+        await post_delivery_conversation(order, thread)
+
+    except OrderLeaseOwnershipLost as error:
+        print(
+            f"[ORDER RESUME LEASE LOST] order_id={order.order_id}; "
+            f"{type(error).__name__}; no shared cleanup attempted."
+        )
+    except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
+        order.status = "INTERRUPTED"
+        if not order.error_type:
+            order.error_type = type(error).__name__
+        if not order.error_stage:
+            order.error_stage = "provider_recovery"
+        if order_writer is not None:
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    except Exception as error:
+        order.status = "ERROR"
+        if not order.error_type:
+            order.error_type = type(error).__name__
+        if not order.error_stage:
+            order.error_stage = "resume_deployment"
+        print(
+            f"[ORDER RESUME ERROR] order_id={order.order_id}; "
+            f"{safe_exception(error)}."
+        )
+        if order_writer is not None:
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    finally:
+        if lease_context is not None:
+            try:
+                await lease_context.stop_heartbeat()
+            except Exception as error:
+                print(
+                    f"[ORDER RESUME HEARTBEAT STOP ERROR] "
+                    f"{safe_exception(error)}."
+                )
+        release_order_slot(
+            order.order_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
+
+
 # ============================================================
 # PROCESS ONE ORDER
 # ============================================================
