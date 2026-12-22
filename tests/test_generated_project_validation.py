@@ -1928,6 +1928,22 @@ async def clear(interaction, count):
                 "async def ban(interaction, member):\n"
                 "    await first_helper(member)\n"
             ),
+            (
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    async def perform_ban(target):\n"
+                "        await target.ban()\n"
+                "    await perform_ban(member)\n"
+            ),
+            (
+                "async def perform_ban(member):\n"
+                "    async def nested_ban(target):\n"
+                "        await target.ban()\n"
+                "    await nested_ban(member)\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await perform_ban(member)\n"
+            ),
         )
         for source in cases:
             with self.subTest(source=source):
@@ -1946,6 +1962,8 @@ async def clear(interaction, count):
             "    return str(member.id)\n"
             "@bot.tree.command(name=\"ban\")\n"
             "async def ban(interaction, member):\n"
+            "    async def unused_helper(target):\n"
+            "        await target.ban()\n"
             "    format_audit_entry(member)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
@@ -1981,6 +1999,20 @@ async def clear(interaction, count):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
             "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+            for error in errors
+        ), errors)
+
+    def test_nested_function_named_ban_is_not_a_registered_command(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unrelated_wrapper():\n"
+            "    async def ban(interaction, member):\n"
+            "        await member.ban()\n"
+            "    return None\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any(
+            "Команда /ban не має повного захисту" in error
             for error in errors
         ), errors)
 

@@ -5866,9 +5866,26 @@ def validate_generated_project(
     # are not forced to implement unrelated commands.
     main_tree = python_trees.get("main.py")
     if main_tree is not None:
+        parent_nodes = {
+            child: parent
+            for parent in ast.walk(main_tree)
+            for child in ast.iter_child_nodes(parent)
+        }
+
+        def _has_callable_parent(node):
+            parent = parent_nodes.get(node)
+            while parent is not None:
+                if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    return True
+                parent = parent_nodes.get(parent)
+            return False
+
+        # Only module functions and class methods can be registered handlers.
+        # A nested helper named "ban" must never masquerade as /ban.
         function_map = {
             node.name: node for node in ast.walk(main_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and not _has_callable_parent(node)
         }
         # Resolve handlers by their registered Discord command name as well as
         # their Python function name. Generated code may legitimately call a
@@ -5948,18 +5965,34 @@ def validate_generated_project(
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
 
+            def _local_functions(scope):
+                # Collect function definitions in this lexical scope, but do
+                # not descend into their bodies; each helper gets its own map.
+                local = {}
+                pending = list(scope.body)
+                while pending:
+                    candidate = pending.pop()
+                    if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        local.setdefault(candidate.name, candidate)
+                        continue
+                    if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(candidate))
+                return local
+
             def _helper_reaches_action(helper, visiting=None, memo=None):
                 if visiting is None:
                     visiting = set()
                 if memo is None:
                     memo = {}
-                helper_name = helper.name
-                if helper_name in memo:
-                    return memo[helper_name]
-                if helper_name in visiting:
+                helper_key = id(helper)
+                if helper_key in memo:
+                    return memo[helper_key]
+                if helper_key in visiting:
                     return False
-                visiting.add(helper_name)
+                visiting.add(helper_key)
                 reaches_action = False
+                local_functions = _local_functions(helper)
                 for node in _handler_nodes(helper):
                     if not isinstance(node, ast.Call):
                         continue
@@ -5969,26 +6002,28 @@ def validate_generated_project(
                     ):
                         reaches_action = True
                         break
-                    if (
-                        isinstance(node.func, ast.Name)
-                        and node.func.id in module_functions
-                        and _helper_reaches_action(
-                            module_functions[node.func.id], visiting, memo
+                    if isinstance(node.func, ast.Name):
+                        target = (
+                            local_functions.get(node.func.id)
+                            or module_functions.get(node.func.id)
                         )
-                    ):
-                        reaches_action = True
-                        break
-                visiting.remove(helper_name)
+                        if target is not None and _helper_reaches_action(
+                            target, visiting, memo
+                        ):
+                            reaches_action = True
+                            break
+                visiting.remove(helper_key)
                 # Cache positive reachability only. A negative result reached
                 # through a recursion cycle is provisional: another entry
                 # point into the same cycle may still reach a direct action.
                 if reaches_action:
-                    memo[helper_name] = True
+                    memo[helper_key] = True
                 return reaches_action
 
             def _reachable_action_sites(entry_handler):
                 sites = []
                 memo = {}
+                local_functions = _local_functions(entry_handler)
                 for node in _handler_nodes(entry_handler):
                     if not isinstance(node, ast.Call):
                         continue
@@ -5998,14 +6033,15 @@ def validate_generated_project(
                     ):
                         sites.append(node)
                         continue
-                    if (
-                        isinstance(node.func, ast.Name)
-                        and node.func.id in module_functions
-                        and _helper_reaches_action(
-                            module_functions[node.func.id], memo=memo
+                    if isinstance(node.func, ast.Name):
+                        target = (
+                            local_functions.get(node.func.id)
+                            or module_functions.get(node.func.id)
                         )
-                    ):
-                        sites.append(node)
+                        if target is not None and _helper_reaches_action(
+                            target, memo=memo
+                        ):
+                            sites.append(node)
                 return sites
 
             action_calls = _reachable_action_sites(handler)
