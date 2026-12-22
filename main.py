@@ -7002,33 +7002,52 @@ async def build_and_deploy_software_bot(
         )
         if (
             recovered_render_operation is not None
-            and recovered_render_operation.state == "CONFIRMED"
+            and recovered_render_operation.state in {
+                "CONFIRMED",
+                "SUBMISSION_POSSIBLE",
+                "OUTCOME_UNKNOWN",
+            }
         ):
             if (
                 recovered_render_operation.provider != "render"
                 or recovered_render_operation.operation_kind != "create_service"
-                or not isinstance(recovered_render_operation.result, dict)
-                or not isinstance(recovered_render_operation.result.get("id"), str)
-                or not recovered_render_operation.result.get("id")
-                or not isinstance(recovered_render_operation.result.get("url"), str)
-                or not recovered_render_operation.result["url"].startswith("https://")
             ):
                 raise ProviderOperationRecoveryRequired(
-                    "confirmed Render operation has incomplete service evidence"
+                    "persisted Render operation has an unexpected provider identity"
                 )
             reservation = await get_generated_discord_token_reservation(order.order_id)
             if reservation is None:
                 raise ProviderOperationRecoveryRequired(
-                    "confirmed Render service has no durable Discord token reservation"
+                    "persisted Render operation has no durable Discord token reservation"
                 )
             recovered_token_fingerprint, recovered_bot_id = reservation
-            recovered_render_info = recovered_render_operation.result
+            if recovered_render_operation.state == "CONFIRMED":
+                if (
+                    not isinstance(recovered_render_operation.result, dict)
+                    or not isinstance(recovered_render_operation.result.get("id"), str)
+                    or not recovered_render_operation.result.get("id")
+                    or not isinstance(recovered_render_operation.result.get("url"), str)
+                    or not recovered_render_operation.result["url"].startswith("https://")
+                ):
+                    raise ProviderOperationRecoveryRequired(
+                        "confirmed Render operation has incomplete service evidence"
+                    )
+                recovered_render_info = recovered_render_operation.result
 
-    # Collect the credential only when a new Render submission or unresolved
-    # reconciliation needs the original request identity. A confirmed create
-    # can proceed directly to exact-commit and Discord readiness verification.
+    render_operation_recovery = (
+        recovered_render_operation is not None
+        and recovered_render_operation.state in {
+            "CONFIRMED",
+            "SUBMISSION_POSSIBLE",
+            "OUTCOME_UNKNOWN",
+        }
+    )
+
+    # Reuse the non-secret reservation for any operation whose original
+    # Render submission may already have reached the provider. A new token is
+    # required only before a first submission or a safe, never-submitted plan.
     generated_discord_token = None
-    if recovered_render_info is not None:
+    if render_operation_recovery:
         generated_bot_id = recovered_bot_id
     else:
         generated_token_result = await request_generated_discord_token(order, thread)
@@ -7084,7 +7103,7 @@ async def build_and_deploy_software_bot(
 
     # The per-order token was supplied through a private modal and is held only
     # in memory here. Reserve its fingerprint before publishing or deploying.
-    if recovered_render_info is None:
+    if not render_operation_recovery:
         token_reserved, _token_fingerprint = await reserve_generated_discord_token(
             order.order_id, generated_discord_token, generated_bot_id
         )
@@ -7376,7 +7395,7 @@ async def build_and_deploy_software_bot(
         key: hashlib.sha256(value.encode("utf-8")).hexdigest()
         for key, value in sorted(render_env.items())
     }
-    if recovered_render_info is not None:
+    if render_operation_recovery:
         # The raw Discord token is intentionally unavailable during recovery;
         # its previously stored SHA-256 fingerprint is the immutable evidence.
         render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint
@@ -7439,25 +7458,50 @@ async def build_and_deploy_software_bot(
                 root_dir=root_dir,
             )
 
-    if recovered_render_info is not None:
-        # The operation key is order-scoped and the service name is
-        # deterministic. Require the exact persisted identity before trusting
-        # the confirmed result; never submit a second Render create.
-        expected_render_identity = {
-            "service_name": service_name,
-            "repository": repo,
-            "branch": project_branch,
-            "root_dir": root_dir,
-            "project_commit_sha": published_commit_sha,
-            "service_type": "web_service",
-            "runtime": "python",
-            "plan": "free",
-            "region": "frankfurt",
-            "health_check_path": "/health" if bot2 else "/",
-        }
+    expected_render_identity = {
+        "service_name": service_name,
+        "repository": repo,
+        "branch": project_branch,
+        "root_dir": root_dir,
+        "project_commit_sha": published_commit_sha,
+        "service_type": "web_service",
+        "runtime": "python",
+        "plan": "free",
+        "region": "frankfurt",
+        "health_check_path": "/health" if bot2 else "/",
+    }
+    if render_operation_recovery:
+        # Match the durable provider identity before any reconciliation call.
+        # This is read-only recovery, never a new Render submission.
         if recovered_render_operation.provider_identity != expected_render_identity:
             raise ProviderOperationRecoveryRequired(
-                "confirmed Render operation identity does not match the recovered project"
+                "persisted Render operation identity does not match the recovered project"
+            )
+        if recovered_render_info is None:
+            try:
+                recovered_render_info = await reconcile_render_create()
+            except OrderLeaseOwnershipLost:
+                raise
+            except Exception as error:
+                raise ProviderOperationRecoveryRequired(
+                    "persisted Render operation could not be reconciled by exact service identity"
+                ) from error
+            if (
+                not isinstance(recovered_render_info, dict)
+                or not isinstance(recovered_render_info.get("id"), str)
+                or not recovered_render_info.get("id")
+                or not isinstance(recovered_render_info.get("url"), str)
+                or not recovered_render_info["url"].startswith("https://")
+            ):
+                raise ProviderOperationRecoveryRequired(
+                    "persisted Render operation remains unresolved; exact service was not found"
+                )
+            await order_writer.observe_provider_operation(
+                order_id=order.order_id,
+                operation_key=render_operation_key,
+                expected_state=recovered_render_operation.state,
+                observation_state="CONFIRMED",
+                evidence=recovered_render_info,
             )
         render_info = recovered_render_info
     else:
