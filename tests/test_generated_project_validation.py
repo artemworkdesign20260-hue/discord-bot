@@ -259,6 +259,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
+    def test_rejects_truthy_assertion_on_async_project_helper(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "async def fetch_remote_value():\n    return True\n\n"
+            "def test_normalize_count():\n    assert fetch_remote_value()",
+        )
+        self.assertTrue(any(
+            "реальну функцію проєкту" in error
+            or "безпосередньо порівнювати результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_self_test_assertion_comparing_helper_to_itself(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
