@@ -613,3 +613,17 @@ a direct reset to PLANNED. The database must reject the reset and preserve
 state and attempt count. A future retry feature must add an explicit,
 provider-specific, audited quiescence/idempotency gate and a narrow SQL
 transition helper together; it must not re-open this edge as a general UPDATE.
+
+
+### Attempt-history transaction hardening — 2026-12-22
+
+Submission attempt history is now created by a PostgreSQL AFTER UPDATE trigger
+on the sole allowed `PLANNED -> SUBMISSION_POSSIBLE` transition. This removes
+the possibility that the Python helper updates the operation but forgets to
+append its attempt row: both effects are part of the same database transaction.
+The Python helper no longer issues a separate INSERT.
+
+The same-state update guard now also prevents changing
+`last_owner_generation` without a state transition. Regression tests verify
+that attempt rows cannot be updated/deleted and that a caller cannot silently
+advance the operation generation while leaving its state unchanged.
