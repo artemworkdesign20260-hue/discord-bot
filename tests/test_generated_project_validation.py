@@ -244,6 +244,14 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("assert-перевірки" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_assertion_unrelated_to_project_logic(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5",
+            "    normalize_count(5)\\n    assert True",
+        )
+        self.assertTrue(any("Кожен assert" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_self_test_that_does_not_call_project_logic(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
