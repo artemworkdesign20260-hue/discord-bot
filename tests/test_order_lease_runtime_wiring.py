@@ -125,8 +125,10 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         sql = sql_literals[0].lower()
         self.assertIn("lease_owner = null", sql)
         self.assertIn("lease_expires_at = null", sql)
-        self.assertIn("lease_owner is null", sql)
-        self.assertIn("lease_expires_at <= now()", sql)
+        self.assertIn("(lease_owner is null and lease_expires_at is null)", sql)
+        self.assertIn("(lease_owner is not null and lease_expires_at <= now())", sql)
+        self.assertNotIn("or lease_owner is null", sql)
+        self.assertNotIn("or lease_expires_at is null", sql)
         self.assertIn("status in ('waiting_tz', 'in_progress')", sql)
 
 
