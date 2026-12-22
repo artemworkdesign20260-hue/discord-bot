@@ -9,6 +9,8 @@ from sandbox_repair import (
     serialize_sandbox_repair_files,
     deserialize_sandbox_repair_files,
     restore_sandbox_repair_payload,
+    prepare_sandbox_repair_payload,
+    validate_sandbox_repair_order_state,
 )
 
 
@@ -276,6 +278,49 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         for payload in invalid:
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 restore_sandbox_repair_payload(**payload)
+
+
+    def test_prepare_persists_complete_attempt_identity_before_provider_io(self):
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        self.assertEqual(plan["attempt"], 1)
+        self.assertEqual(plan["operation_key"], "github_publish:generated_projects/order_42_abcdef:generated-projects/order_42_abcdef:repair:1")
+        restored_files = deserialize_sandbox_repair_files(plan["files_json"])
+        self.assertEqual(restored_files, self.files)
+        self.assertEqual(plan["request_fingerprint"][:7], "sha256:")
+
+    def test_prepare_rejects_exhausted_attempt_budget(self):
+        with self.assertRaises(ValueError):
+            prepare_sandbox_repair_payload(
+                repository="owner/projects",
+                branch="generated-projects/order_42_abcdef",
+                root_dir="generated_projects/order_42_abcdef",
+                previous_attempt=MAX_SANDBOX_REPAIR_ATTEMPTS,
+                source_commit_sha="a" * 40,
+                files=self.files,
+            )
+
+    def test_order_state_validation_rejects_partial_or_missing_fingerprint(self):
+        from types import SimpleNamespace
+        pristine = SimpleNamespace(sandbox_repair_attempt=0)
+        self.assertIsNone(validate_sandbox_repair_order_state(pristine))
+        partial = SimpleNamespace(
+            sandbox_repair_attempt=1,
+            sandbox_repair_operation_key="op",
+            sandbox_repair_files_json="{}",
+            sandbox_repair_source_commit_sha="a" * 40,
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=None,
+        )
+        with self.assertRaises(ValueError):
+            validate_sandbox_repair_order_state(partial)
+
 
 
 if __name__ == "__main__":
