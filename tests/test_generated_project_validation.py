@@ -1987,6 +1987,36 @@ async def clear(interaction, count):
             for error in errors
         ), errors)
 
+    def test_clear_validation_traces_nested_purge_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name=\"clear\")\n"
+            "async def clear(interaction, channel, count):\n"
+            "    async def perform_purge(target):\n"
+            "        await target.purge(limit=count)\n"
+            "    await perform_purge(channel)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
+    def test_unban_validation_rejects_nested_helper_unban(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name=\"unban\")\n"
+            "async def unban(interaction, member):\n"
+            "    async def perform_unban(guild, target):\n"
+            "        await guild.unban(target)\n"
+            "    await perform_unban(interaction.guild, member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+            for error in errors
+        ), errors)
+
     def test_unban_validation_rejects_helper_mediated_unban(self):
         files = self.valid_files()
         files["main.py"] += (

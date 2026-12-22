@@ -6189,6 +6189,19 @@ def validate_generated_project(
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
 
+            def _clear_local_functions(scope):
+                local = {}
+                pending = list(scope.body)
+                while pending:
+                    candidate = pending.pop()
+                    if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        local.setdefault(candidate.name, candidate)
+                        continue
+                    if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(candidate))
+                return local
+
             def _reachable_clear_helper_nodes(entry_helper):
                 pending = [entry_helper]
                 visited = set()
@@ -6196,11 +6209,12 @@ def validate_generated_project(
                 reachable_purges = []
                 while pending:
                     current = pending.pop()
-                    if current.name in visited:
+                    if id(current) in visited:
                         continue
-                    visited.add(current.name)
+                    visited.add(id(current))
                     current_nodes = list(_clear_handler_nodes(current))
                     reachable_nodes.extend(current_nodes)
+                    local_functions = _clear_local_functions(current)
                     for node in current_nodes:
                         if not isinstance(node, ast.Call):
                             continue
@@ -6209,14 +6223,17 @@ def validate_generated_project(
                             and node.func.attr == "purge"
                         ):
                             reachable_purges.append(node)
-                        elif (
-                            isinstance(node.func, ast.Name)
-                            and node.func.id in clear_module_functions
-                        ):
-                            pending.append(clear_module_functions[node.func.id])
+                        elif isinstance(node.func, ast.Name):
+                            target = (
+                                local_functions.get(node.func.id)
+                                or clear_module_functions.get(node.func.id)
+                            )
+                            if target is not None:
+                                pending.append(target)
                 return reachable_nodes, reachable_purges
 
             clear_nodes = list(_clear_handler_nodes(clear_handler))
+            clear_local_functions = _clear_local_functions(clear_handler)
             purge_calls = []
             purge_action_nodes = []
             for node in list(clear_nodes):
@@ -6228,12 +6245,15 @@ def validate_generated_project(
                 ):
                     purge_calls.append(node)
                     purge_action_nodes.append(node)
-                elif (
-                    isinstance(node.func, ast.Name)
-                    and node.func.id in clear_module_functions
-                ):
+                elif isinstance(node.func, ast.Name):
+                    helper = (
+                        clear_local_functions.get(node.func.id)
+                        or clear_module_functions.get(node.func.id)
+                    )
+                    if helper is None:
+                        continue
                     helper_nodes, helper_purges = _reachable_clear_helper_nodes(
-                        clear_module_functions[node.func.id]
+                        helper
                     )
                     if helper_purges:
                         # Check guards at the handler's callsite, not at the
@@ -6402,31 +6422,47 @@ def validate_generated_project(
                 node.name: node for node in main_tree.body
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
+            def _unban_local_functions(scope):
+                local = {}
+                pending = list(scope.body)
+                while pending:
+                    candidate = pending.pop()
+                    if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        local.setdefault(candidate.name, candidate)
+                        continue
+                    if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(candidate))
+                return local
+
             unban_nodes = list(_unban_handler_nodes(unban_handler))
             pending_helpers = []
+            local_functions = _unban_local_functions(unban_handler)
             for node in unban_nodes:
-                if (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id in unban_module_functions
-                ):
-                    pending_helpers.append(unban_module_functions[node.func.id])
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    helper = (
+                        local_functions.get(node.func.id)
+                        or unban_module_functions.get(node.func.id)
+                    )
+                    if helper is not None:
+                        pending_helpers.append(helper)
             visited_helpers = set()
             while pending_helpers:
                 helper = pending_helpers.pop()
-                if helper.name in visited_helpers:
+                if id(helper) in visited_helpers:
                     continue
-                visited_helpers.add(helper.name)
+                visited_helpers.add(id(helper))
                 helper_nodes = list(_unban_handler_nodes(helper))
                 unban_nodes.extend(helper_nodes)
+                local_functions = _unban_local_functions(helper)
                 for node in helper_nodes:
-                    if (
-                        isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                        and node.func.id in unban_module_functions
-                        and node.func.id not in visited_helpers
-                    ):
-                        pending_helpers.append(unban_module_functions[node.func.id])
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                        target = (
+                            local_functions.get(node.func.id)
+                            or unban_module_functions.get(node.func.id)
+                        )
+                        if target is not None:
+                            pending_helpers.append(target)
 
             all_unban_calls = [
                 node for node in unban_nodes
