@@ -35,6 +35,7 @@ from order_snapshot_persistence import (
 )
 from order_leases import (
     claim_order_lease,
+    prepare_order_for_resume,
     finalize_order_lease,
     release_order_lease,
     release_pre_render_token_reservation,
