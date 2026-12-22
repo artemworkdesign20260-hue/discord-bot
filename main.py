@@ -582,6 +582,10 @@ class Order:
     sandbox_run_id: int | None = None
     sandbox_run_attempt: int | None = None
     sandbox_commit_sha: str | None = None
+    sandbox_diagnostic_artifact_id: int | None = None
+    sandbox_diagnostic_exit_code: int | None = None
+    sandbox_diagnostic_tail: str | None = None
+    sandbox_diagnostic_truncated: bool = False
     container_image_ref: str | None = None
     container_image_digest: str | None = None
     render_registry_credential_id: str | None = None
@@ -8396,6 +8400,25 @@ async def build_and_deploy_software_bot(
             order.sandbox_status = "FAILED"
             order.error_type = type(error).__name__
             order.error_stage = "generated_project_sandbox"
+            diagnostics = getattr(error, "diagnostics", None)
+            if isinstance(diagnostics, dict):
+                artifact_id = diagnostics.get("artifact_id")
+                exit_code = diagnostics.get("exit_code")
+                diagnostic_tail = diagnostics.get("diagnostic_tail")
+                truncated = diagnostics.get("truncated")
+                if (
+                    isinstance(artifact_id, int) and not isinstance(artifact_id, bool)
+                    and artifact_id > 0
+                    and isinstance(exit_code, int) and not isinstance(exit_code, bool)
+                    and exit_code != 0
+                    and isinstance(diagnostic_tail, str)
+                    and len(diagnostic_tail) <= 65_536
+                    and isinstance(truncated, bool)
+                ):
+                    order.sandbox_diagnostic_artifact_id = artifact_id
+                    order.sandbox_diagnostic_exit_code = exit_code
+                    order.sandbox_diagnostic_tail = diagnostic_tail
+                    order.sandbox_diagnostic_truncated = truncated
             await order_writer.save(order)
             await release_generated_discord_token(
                 order.order_id, generated_discord_token, order_writer
