@@ -1167,6 +1167,10 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(confirmed.outcome, OperationOutcome.OBSERVATION_RECORDED)
         self.assertEqual(confirmed.operation.state, "CONFIRMED")
         self.assertEqual(confirmed.operation.attempt_count, 1)
+        self.assertEqual(
+            confirmed.operation.result,
+            {"service_id": "srv_test", "verified": True},
+        )
         observations = await self.connection.fetch(
             """
             SELECT from_state, to_state, evidence
