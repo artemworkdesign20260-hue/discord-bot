@@ -5939,12 +5939,45 @@ def validate_generated_project(
                         continue
                     pending.extend(ast.iter_child_nodes(node))
 
-            action_calls = [
-                node for node in _handler_nodes(handler)
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == action_name
-            ]
+            # Follow statically resolvable module-level helper calls so a
+            # moderation action cannot be hidden one or more functions away.
+            # Guards remain required in the registered handler before the
+            # helper call; this deliberately fails closed for indirect actions.
+            module_functions = {
+                node.name: node for node in main_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+
+            def _reachable_action_sites(entry_handler):
+                sites = []
+                pending = [entry_handler]
+                visited = set()
+                while pending:
+                    current = pending.pop()
+                    if current.name in visited:
+                        continue
+                    visited.add(current.name)
+                    for node in _handler_nodes(current):
+                        if not isinstance(node, ast.Call):
+                            continue
+                        if (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == action_name
+                        ):
+                            if current is entry_handler:
+                                sites.append(node)
+                            continue
+                        if (
+                            isinstance(node.func, ast.Name)
+                            and node.func.id in module_functions
+                            and node.func.id not in visited
+                        ):
+                            if current is entry_handler:
+                                sites.append(node)
+                            pending.append(module_functions[node.func.id])
+                return sites
+
+            action_calls = _reachable_action_sites(handler)
             if not action_calls:
                 continue
 

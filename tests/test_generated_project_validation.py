@@ -1892,6 +1892,43 @@ async def clear(interaction, count):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("імпортованої функції запуску процесів" in e or "імпортованої функції виконання коду" in e for e in errors))
 
+    def test_moderation_validation_traces_helper_call_chains(self):
+        cases = (
+            (
+                "async def perform_ban(member):\n"
+                "    await member.ban()\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await perform_ban(member)\n"
+            ),
+            (
+                "async def low_level_ban(member):\n"
+                "    await member.ban()\n"
+                "async def perform_ban(member):\n"
+                "    await low_level_ban(member)\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await perform_ban(member)\n"
+            ),
+            (
+                "async def perform_ban(member):\n"
+                "    await member.ban()\n"
+                "    await perform_ban(member)\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await perform_ban(member)\n"
+            ),
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_uses_registered_command_name_not_python_name(self):
         cases = (
             (
