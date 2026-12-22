@@ -39,10 +39,7 @@ class RenderImagePayloadTests(unittest.TestCase):
             "registryCredentialId": CREDENTIAL_ID,
         })
         self.assertEqual(payload["serviceDetails"]["runtime"], "image")
-        self.assertEqual(
-            payload["serviceDetails"]["envSpecificDetails"]["dockerCommand"],
-            "python main.py",
-        )
+        self.assertNotIn("envSpecificDetails", payload["serviceDetails"])
         self.assertNotIn("repo", payload)
         self.assertNotIn("branch", payload)
         self.assertNotIn("rootDir", payload)
