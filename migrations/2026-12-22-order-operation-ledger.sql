@@ -52,6 +52,27 @@ CREATE TABLE IF NOT EXISTS public.grox_order_operation_attempts (
     PRIMARY KEY (operation_id, attempt_number)
 );
 
+CREATE OR REPLACE FUNCTION public.grox_record_order_operation_attempt()
+RETURNS trigger LANGUAGE plpgsql AS $attempt$
+BEGIN
+    INSERT INTO public.grox_order_operation_attempts (
+        operation_id, attempt_number, owner_generation
+    )
+    VALUES (
+        NEW.operation_id, NEW.attempt_count, NEW.last_owner_generation
+    );
+    RETURN NEW;
+END;
+$attempt$;
+
+DROP TRIGGER IF EXISTS grox_order_operations_record_attempt
+    ON public.grox_order_operations;
+CREATE TRIGGER grox_order_operations_record_attempt
+AFTER UPDATE ON public.grox_order_operations
+FOR EACH ROW
+WHEN (OLD.state = 'PLANNED' AND NEW.state = 'SUBMISSION_POSSIBLE')
+EXECUTE FUNCTION public.grox_record_order_operation_attempt();
+
 CREATE TABLE IF NOT EXISTS public.grox_order_operation_observations (
     observation_id UUID PRIMARY KEY,
     operation_id UUID NOT NULL
@@ -126,8 +147,9 @@ BEGIN
         IF NEW.result IS DISTINCT FROM OLD.result
            OR NEW.confirmed_at IS DISTINCT FROM OLD.confirmed_at
            OR NEW.attempt_count IS DISTINCT FROM OLD.attempt_count
-           OR NEW.submission_possible_at IS DISTINCT FROM OLD.submission_possible_at THEN
-            RAISE EXCEPTION 'operation evidence changes require a state transition';
+           OR NEW.submission_possible_at IS DISTINCT FROM OLD.submission_possible_at
+           OR NEW.last_owner_generation IS DISTINCT FROM OLD.last_owner_generation THEN
+            RAISE EXCEPTION 'operation evidence and owner generation changes require a state transition';
         END IF;
     END IF;
     RETURN NEW;
