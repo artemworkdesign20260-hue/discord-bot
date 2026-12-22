@@ -194,6 +194,27 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('order.status = "INTERRUPTED"', source)
         self.assertNotIn('order.status = "ERROR"', source)
 
+    def test_interrupted_github_operation_is_read_before_regenerating_project(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        operation_reads = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr == "get_provider_operation"
+        ]
+        generation_calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "generate_software_project"
+        ]
+        self.assertEqual(len(operation_reads), 1)
+        self.assertEqual(len(generation_calls), 1)
+        self.assertLess(operation_reads[0].lineno, generation_calls[0].lineno)
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("fetch_published_project_files", source)
+        self.assertIn('"file_manifest": github_blob_manifest', source)
+
     def test_render_create_is_authorized_and_reconciled_through_operation_ledger(self):
         node = self.functions["build_and_deploy_software_bot"]
         calls = [
