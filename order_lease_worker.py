@@ -16,6 +16,7 @@ class OrderLeaseWriter:
             raise TypeError("lease_context is required")
         self._lease_context = lease_context
         self._terminal_status: str | None = None
+        self._finalization_attempted = False
 
     @property
     def terminal_status(self) -> str | None:
@@ -40,8 +41,13 @@ class OrderLeaseWriter:
                 )
             return
 
-        # Set the terminal state only after the context's one-shot CAS succeeds.
-        # If the database outcome is ambiguous, OrderLeaseContext itself keeps
-        # finalization single-use and this writer must not invent a retry.
+        if self._finalization_attempted:
+            raise RuntimeError(
+                "terminal lease finalization was already attempted; outcome is not retryable"
+            )
+
+        # Consume the one-shot right before the first await. If the database
+        # outcome is ambiguous, this adapter must never replay the terminal CAS.
+        self._finalization_attempted = True
         await self._lease_context.finalize(order)
         self._terminal_status = status
