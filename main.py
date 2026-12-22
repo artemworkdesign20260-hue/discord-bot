@@ -5948,33 +5948,60 @@ def validate_generated_project(
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
 
+            def _helper_reaches_action(helper, visiting=None, memo=None):
+                if visiting is None:
+                    visiting = set()
+                if memo is None:
+                    memo = {}
+                helper_name = helper.name
+                if helper_name in memo:
+                    return memo[helper_name]
+                if helper_name in visiting:
+                    return False
+                visiting.add(helper_name)
+                reaches_action = False
+                for node in _handler_nodes(helper):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    if (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == action_name
+                    ):
+                        reaches_action = True
+                        break
+                    if (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in module_functions
+                        and _helper_reaches_action(
+                            module_functions[node.func.id], visiting, memo
+                        )
+                    ):
+                        reaches_action = True
+                        break
+                visiting.remove(helper_name)
+                memo[helper_name] = reaches_action
+                return reaches_action
+
             def _reachable_action_sites(entry_handler):
                 sites = []
-                pending = [entry_handler]
-                visited = set()
-                while pending:
-                    current = pending.pop()
-                    if current.name in visited:
+                memo = {}
+                for node in _handler_nodes(entry_handler):
+                    if not isinstance(node, ast.Call):
                         continue
-                    visited.add(current.name)
-                    for node in _handler_nodes(current):
-                        if not isinstance(node, ast.Call):
-                            continue
-                        if (
-                            isinstance(node.func, ast.Attribute)
-                            and node.func.attr == action_name
-                        ):
-                            if current is entry_handler:
-                                sites.append(node)
-                            continue
-                        if (
-                            isinstance(node.func, ast.Name)
-                            and node.func.id in module_functions
-                            and node.func.id not in visited
-                        ):
-                            if current is entry_handler:
-                                sites.append(node)
-                            pending.append(module_functions[node.func.id])
+                    if (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == action_name
+                    ):
+                        sites.append(node)
+                        continue
+                    if (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in module_functions
+                        and _helper_reaches_action(
+                            module_functions[node.func.id], memo=memo
+                        )
+                    ):
+                        sites.append(node)
                 return sites
 
             action_calls = _reachable_action_sites(handler)

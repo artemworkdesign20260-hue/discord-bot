@@ -1929,6 +1929,21 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_ignores_safe_helper_calls(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\ndef format_audit_entry(member):\\n"
+            "    return str(member.id)\\n"
+            "@bot.tree.command(name=\\\"ban\\\")\\n"
+            "async def ban(interaction, member):\\n"
+            "    format_audit_entry(member)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
     def test_moderation_validation_uses_registered_command_name_not_python_name(self):
         cases = (
             (
