@@ -7562,7 +7562,7 @@ async def process_order(
         # after Discord delivery is confirmed or reconciled.
         if order.site_url:
             await retry_discord_request(thread.send,
-                f"🌐 **Готовий результат:**\\n"
+                f"🌐 **Готовий результат:**\n"
                 f"{order.site_url}"
             )
 
@@ -7590,7 +7590,7 @@ async def process_order(
 
         if order.site_url:
             await retry_discord_request(thread.send,
-                f"🔗 **Фінальний сайт:**\\n"
+                f"🔗 **Фінальний сайт:**\n"
                 f"{order.site_url}"
             )
 
