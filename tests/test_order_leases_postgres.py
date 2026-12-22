@@ -1454,6 +1454,23 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(generation, 1)
 
+    async def test_recovered_deployment_can_be_prepared_for_completion_notice_recovery(self):
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status='DEPLOYMENT_RECOVERED' WHERE order_id=$1",
+            self.order_id,
+        )
+
+        prepared = await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        )
+
+        self.assertTrue(prepared)
+        status = await self.connection.fetchval(
+            "SELECT status FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(status, "IN_PROGRESS")
+
     async def test_resume_preparation_never_clears_a_live_lease(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
