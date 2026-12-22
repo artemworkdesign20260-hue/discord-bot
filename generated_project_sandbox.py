@@ -104,6 +104,8 @@ async def fetch_generated_project_sandbox_diagnostics(
         and item.get("name") == expected_name
         and item.get("expired") is False
         and isinstance(item.get("workflow_run"), dict)
+        and isinstance(item["workflow_run"].get("id"), int)
+        and not isinstance(item["workflow_run"].get("id"), bool)
         and item["workflow_run"].get("id") == run_id
     ]
     if len(matches) != 1:
@@ -128,6 +130,9 @@ async def fetch_generated_project_sandbox_diagnostics(
     if (
         parsed_url.scheme != "https"
         or parsed_url.hostname != "api.github.com"
+        or parsed_url.port not in (None, 443)
+        or parsed_url.username is not None
+        or parsed_url.password is not None
         or parsed_url.path != expected_path
         or parsed_url.query
         or parsed_url.fragment
@@ -202,6 +207,7 @@ async def fetch_generated_project_sandbox_diagnostics(
         isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code == 0
         or not isinstance(diagnostic_tail, str)
         or len(diagnostic_tail) > 65_536
+        or any(ord(char) < 32 and char not in "\\n\\r\\t" for char in diagnostic_tail)
         or not isinstance(truncated, bool)
     ):
         raise SandboxGateError("sandbox diagnostic report fields are invalid")
