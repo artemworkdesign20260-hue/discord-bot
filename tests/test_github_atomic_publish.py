@@ -320,6 +320,29 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(recovered)
                 self.assertEqual(len(session.calls), 2)
 
+    async def test_immutable_commit_recovery_rejects_unsafe_manifest_paths_before_io(self):
+        from github_atomic_publish import fetch_published_project_files_at_commit
+
+        root = "generated_projects/order_41_ab12cd"
+        invalid_manifests = (
+            {f"{root}/sub\\\\main.py": "a" * 40},
+            {f"{root}/../outside.py": "a" * 40},
+        )
+        for manifest in invalid_manifests:
+            session = FakeSession([])
+            with self.subTest(manifest=manifest), self.assertRaises(ValueError):
+                await fetch_published_project_files_at_commit(
+                    session,
+                    "https://api.github.com",
+                    {"Authorization": "Bearer test"},
+                    "owner/repo",
+                    root,
+                    manifest,
+                    "a" * 40,
+                    "Grox: publish complete project for order #41",
+                )
+            self.assertEqual(session.calls, [])
+
     async def test_manifest_recovery_rejects_a_different_commit_sha(self):
         from github_atomic_publish import fetch_published_project_files
 
