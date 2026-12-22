@@ -141,6 +141,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             "reservation_count",
             "token_fingerprint",
             "render_recovery_operation_matches",
+            'operation_identity = row["provider_identity"]',
+            "json.loads(operation_identity)",
             "operation_result.get",
             "'SUBMISSION_POSSIBLE'",
             "'OUTCOME_UNKNOWN'",
