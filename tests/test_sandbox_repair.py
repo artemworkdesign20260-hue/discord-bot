@@ -193,5 +193,67 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
                 )
 
 
+    def test_restart_restores_exact_repair_payload_from_durable_identity(self):
+        kwargs = {
+            "repository": "owner/projects",
+            "branch": "generated-projects/order_42_abcdef",
+            "root_dir": "generated_projects/order_42_abcdef",
+            "attempt": 1,
+            "source_commit_sha": "a" * 40,
+            "files": self.files,
+        }
+        fingerprint, _ = sandbox_repair_fingerprint(**kwargs)
+        operation_key = sandbox_repair_operation_key(
+            kwargs["root_dir"], kwargs["branch"], kwargs["attempt"]
+        )
+        restored = restore_sandbox_repair_payload(
+            repository=kwargs["repository"],
+            branch=kwargs["branch"],
+            root_dir=kwargs["root_dir"],
+            attempt=kwargs["attempt"],
+            source_commit_sha=kwargs["source_commit_sha"],
+            snapshot=serialize_sandbox_repair_files(self.files),
+            expected_operation_key=operation_key,
+            expected_fingerprint=fingerprint,
+        )
+        self.assertEqual(restored["files"], self.files)
+        self.assertEqual(restored["operation_key"], operation_key)
+        self.assertEqual(restored["request_fingerprint"], fingerprint)
+        self.assertEqual(restored["source_commit_sha"], kwargs["source_commit_sha"])
+
+    def test_restart_rejects_changed_identity_or_corrupted_snapshot(self):
+        kwargs = {
+            "repository": "owner/projects",
+            "branch": "generated-projects/order_42_abcdef",
+            "root_dir": "generated_projects/order_42_abcdef",
+            "attempt": 1,
+            "source_commit_sha": "a" * 40,
+            "files": self.files,
+        }
+        fingerprint, _ = sandbox_repair_fingerprint(**kwargs)
+        operation_key = sandbox_repair_operation_key(
+            kwargs["root_dir"], kwargs["branch"], kwargs["attempt"]
+        )
+        common = {
+            "repository": kwargs["repository"],
+            "branch": kwargs["branch"],
+            "root_dir": kwargs["root_dir"],
+            "attempt": kwargs["attempt"],
+            "source_commit_sha": kwargs["source_commit_sha"],
+            "snapshot": serialize_sandbox_repair_files(self.files),
+            "expected_operation_key": operation_key,
+            "expected_fingerprint": fingerprint,
+        }
+        invalid = (
+            {**common, "expected_operation_key": operation_key + ":other"},
+            {**common, "expected_fingerprint": "sha256:" + "0" * 64},
+            {**common, "source_commit_sha": "b" * 40},
+            {**common, "snapshot": "not-json"},
+        )
+        for payload in invalid:
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                restore_sandbox_repair_payload(**payload)
+
+
 if __name__ == "__main__":
     unittest.main()
