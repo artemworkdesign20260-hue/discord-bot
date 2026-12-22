@@ -1948,7 +1948,7 @@ async def clear(interaction, count):
         for source in cases:
             with self.subTest(source=source):
                 files = self.valid_files()
-                files["main.py"] += "\n" + source
+                files["main.py"] = files["main.py"].rstrip() + chr(10) + source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
                     "Команда /ban не має повного захисту" in error
