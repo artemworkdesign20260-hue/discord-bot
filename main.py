@@ -6181,6 +6181,35 @@ def validate_generated_project(
     if require_discord and main_code:
         main_tree = python_trees.get("main.py")
         if main_tree is not None:
+            # Module-level statements execute before the --self-test dispatch.
+            # A generated bot must not require its Discord token at import time.
+            def _module_execution_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                        continue
+                    yield node
+                    pending.extend(ast.iter_child_nodes(node))
+
+            top_level_token_access = any(
+                (
+                    isinstance(node, ast.Constant)
+                    and node.value == "DISCORD_TOKEN"
+                )
+                or (
+                    isinstance(node, ast.Name)
+                    and node.id == "DISCORD_TOKEN"
+                )
+                for statement in main_tree.body
+                for node in _module_execution_nodes(ast.Module(body=[statement], type_ignores=[]))
+            )
+            if top_level_token_access:
+                errors.append(
+                    "Discord-проєкт не повинен вимагати DISCORD_TOKEN під час імпорту: "
+                    "перенеси читання токена всередину main(), щоб --self-test працював без секретів."
+                )
+
             # Only module-level functions are executable self-test entrypoints.
             # Nested definitions are not visible to the module-level runner.
             functions = {
