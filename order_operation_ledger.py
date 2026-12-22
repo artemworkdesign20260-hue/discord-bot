@@ -49,6 +49,7 @@ class OperationRecord:
     request_fingerprint: str
     attempt_count: int
     last_owner_generation: int
+    result: dict[str, Any] | None
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,11 @@ def _record(row) -> OperationRecord:
         request_fingerprint=row["request_fingerprint"],
         attempt_count=row["attempt_count"],
         last_owner_generation=row["last_owner_generation"],
+        result=(
+            json.loads(row["result"])
+            if isinstance(row["result"], str)
+            else row["result"]
+        ),
     )
 
 
