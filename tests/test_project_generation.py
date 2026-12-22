@@ -1,6 +1,6 @@
 import unittest
 
-from project_generation import generate_discord_project, _readme, _requirements
+from project_generation import generate_discord_project, _parse_technical_plan, _readme, _requirements
 
 
 async def _fake_plan(*args, **kwargs):
@@ -589,6 +589,44 @@ class RequirementsDetectionTests(unittest.TestCase):
     def test_empty_builtin_dynamic_import_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "Відносні або порожні"):
             _requirements("__import__('')\n")
+
+
+class GroqTechnicalPlanCompletenessTests(unittest.TestCase):
+    def test_rejects_empty_required_plan_sections(self):
+        import json
+
+        valid_plan = {
+            "summary": "Discord bot",
+            "features": ["Respond to commands"],
+            "commands": ["/ping"],
+            "data_and_state": [],
+            "integrations": [],
+            "constraints": [],
+            "implementation_steps": ["Register the command"],
+            "acceptance_criteria": ["/ping returns a response"],
+        }
+        for field in ("features", "implementation_steps", "acceptance_criteria"):
+            with self.subTest(field=field):
+                incomplete = dict(valid_plan)
+                incomplete[field] = []
+                with self.assertRaisesRegex(ValueError, field):
+                    _parse_technical_plan(json.dumps(incomplete))
+
+    def test_accepts_empty_optional_plan_sections(self):
+        import json
+
+        plan = {
+            "summary": "Event-only Discord bot",
+            "features": ["Welcome new members"],
+            "commands": [],
+            "data_and_state": [],
+            "integrations": [],
+            "constraints": [],
+            "implementation_steps": ["Register the member-join event"],
+            "acceptance_criteria": ["A welcome message is sent on member join"],
+        }
+        parsed = _parse_technical_plan(json.dumps(plan))
+        self.assertIn("Welcome new members", parsed)
 
 
 class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
