@@ -350,11 +350,7 @@ async def fetch_published_project_files(
         return None
 
     commit_data = await get_json(f"{base_url}/commits/{commit_sha}")
-    if (
-        not isinstance(commit_data, dict)
-        or commit_data.get("sha") != commit_sha
-        or commit_data.get("message") != commit_message
-    ):
+    if commit_data is None or commit_data.get("message") != commit_message:
         return None
     tree_sha = (commit_data.get("tree") or {}).get("sha")
     if not isinstance(tree_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", tree_sha):
