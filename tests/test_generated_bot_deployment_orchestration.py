@@ -437,7 +437,10 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             "truncated": False,
         })
         event_names = [event[0] for event in state["events"]]
-        self.assertLess(event_names.rindex("save"), event_names.index("release_token"))
+        last_save_index = max(
+            index for index, name in enumerate(event_names) if name == "save"
+        )
+        self.assertLess(last_save_index, event_names.index("release_token"))
         self.assertNotIn("deploy", event_names)
 
     async def test_sandbox_pass_is_persisted_before_render_create(self):
