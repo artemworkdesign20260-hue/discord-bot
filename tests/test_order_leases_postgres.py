@@ -19,6 +19,15 @@ except ImportError:  # PostgreSQL integration dependency is optional for unit-te
     asyncpg = None
 
 from order_lease_context import OrderLeaseContext
+from order_operation_ledger import (
+    OperationIdentityConflict,
+    OperationLeaseLost,
+    OperationOutcome,
+    OperationStateConflict,
+    authorize_operation_submission,
+    ensure_operation_planned,
+    record_operation_observation,
+)
 from order_snapshot_persistence import (
     LegacySnapshotWriteResult,
     persist_legacy_order_snapshot,
@@ -46,6 +55,11 @@ MIGRATION = (
     / "migrations"
     / "2026-12-21-active-order-leases.sql"
 ).read_text(encoding="utf-8")
+OPERATION_LEDGER_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "2026-12-22-order-operation-ledger.sql"
+).read_text(encoding="utf-8")
 
 
 @unittest.skipUnless(
@@ -68,6 +82,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             """
         )
         await self.connection.execute(MIGRATION)
+        await self.connection.execute(OPERATION_LEDGER_MIGRATION)
         self.order_id = uuid.uuid4().int % (2**60) + 10_000
         self.owner_a = uuid.uuid4()
         self.owner_b = uuid.uuid4()
@@ -908,6 +923,174 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "DELETE FROM public.grox_orders WHERE order_id BETWEEN $1 AND $2",
                 base + 1, base + 6,
             )
+
+
+    async def test_operation_ledger_planned_authorize_and_confirm(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        self.assertEqual(generation, 1)
+        kwargs = dict(
+            order_id=self.order_id,
+            operation_key="render_create:service-test",
+            provider="render",
+            operation_kind="create_service",
+            provider_identity={"service_name": "grox-test-service", "branch": "main"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:example-fingerprint",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        planned = await ensure_operation_planned(self.connection, **kwargs)
+        self.assertIs(planned.outcome, OperationOutcome.CREATED)
+        self.assertEqual(planned.operation.state, "PLANNED")
+
+        existing = await ensure_operation_planned(self.connection, **kwargs)
+        self.assertIs(existing.outcome, OperationOutcome.ALREADY_EXISTS)
+        self.assertEqual(existing.operation.operation_id, planned.operation.operation_id)
+
+        authorized = await authorize_operation_submission(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=kwargs["operation_key"],
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertIsNotNone(authorized)
+        result, permission = authorized
+        self.assertIs(result.outcome, OperationOutcome.SUBMISSION_AUTHORIZED)
+        self.assertEqual(permission.attempt_number, 1)
+        self.assertEqual(result.operation.state, "SUBMISSION_POSSIBLE")
+        self.assertEqual(result.operation.attempt_count, 1)
+
+        attempt = await self.connection.fetchrow(
+            """
+            SELECT attempt_number, owner_generation
+            FROM public.grox_order_operation_attempts
+            WHERE operation_id = $1
+            """,
+            planned.operation.operation_id,
+        )
+        self.assertEqual(attempt["attempt_number"], 1)
+        self.assertEqual(attempt["owner_generation"], generation)
+
+        confirmed = await record_operation_observation(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=kwargs["operation_key"],
+            expected_state="SUBMISSION_POSSIBLE",
+            observation_state="CONFIRMED",
+            evidence={"service_id": "srv_test", "verified": True},
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertIs(confirmed.outcome, OperationOutcome.OBSERVATION_RECORDED)
+        self.assertEqual(confirmed.operation.state, "CONFIRMED")
+        self.assertEqual(confirmed.operation.attempt_count, 1)
+
+        with self.assertRaises(Exception):
+            await record_operation_observation(
+                self.connection,
+                order_id=self.order_id,
+                operation_key=kwargs["operation_key"],
+                expected_state="CONFIRMED",
+                observation_state="OUTCOME_UNKNOWN",
+                evidence={"late": True},
+                owner_id=self.owner_a,
+                generation=generation,
+            )
+
+    async def test_operation_ledger_rejects_stale_owner_and_identity_reuse(self):
+        first_generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        kwargs = dict(
+            order_id=self.order_id,
+            operation_key="github_publish:repo-main",
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo", "branch": "main"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:repo-content",
+            owner_id=self.owner_a,
+            generation=first_generation,
+        )
+        planned = await ensure_operation_planned(self.connection, **kwargs)
+
+        with self.assertRaises(OperationIdentityConflict):
+            await ensure_operation_planned(
+                self.connection, **{**kwargs, "provider_identity": {"repository": "owner/other", "branch": "main"}}
+            )
+
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE order_id = $1",
+            self.order_id,
+        )
+        second_generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(second_generation, first_generation + 1)
+
+        with self.assertRaises(OperationLeaseLost):
+            await authorize_operation_submission(
+                self.connection,
+                order_id=self.order_id,
+                operation_key=kwargs["operation_key"],
+                owner_id=self.owner_a,
+                generation=first_generation,
+            )
+
+        successor_existing = await ensure_operation_planned(
+            self.connection,
+            **{**kwargs, "owner_id": self.owner_b, "generation": second_generation},
+        )
+        self.assertIs(successor_existing.outcome, OperationOutcome.ALREADY_EXISTS)
+        self.assertEqual(successor_existing.operation.operation_id, planned.operation.operation_id)
+
+        authorized = await authorize_operation_submission(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=kwargs["operation_key"],
+            owner_id=self.owner_b,
+            generation=second_generation,
+        )
+        self.assertEqual(authorized[0].operation.last_owner_generation, second_generation)
+
+    async def test_operation_ledger_concurrent_same_key_creates_one_row(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        second = await asyncpg.connect(DATABASE_URL)
+        kwargs = dict(
+            order_id=self.order_id,
+            operation_key="discord_notice:thread-1",
+            provider="discord",
+            operation_kind="delivery_notice",
+            provider_identity={"channel_id": "channel-1", "notification_key": "notice-1"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:notice",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        try:
+            results = await asyncio.gather(
+                ensure_operation_planned(self.connection, **kwargs),
+                ensure_operation_planned(second, **kwargs),
+            )
+            self.assertEqual(
+                {result.outcome for result in results},
+                {OperationOutcome.CREATED, OperationOutcome.ALREADY_EXISTS},
+            )
+            count = await self.connection.fetchval(
+                """
+                SELECT COUNT(*) FROM public.grox_order_operations
+                WHERE order_id = $1 AND operation_key = $2
+                """,
+                self.order_id, kwargs["operation_key"],
+            )
+            self.assertEqual(count, 1)
+        finally:
+            await second.close()
 
 
 if __name__ == "__main__":
