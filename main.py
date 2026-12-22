@@ -6224,6 +6224,57 @@ def validate_generated_project(
     if require_discord and main_code:
         main_tree = python_trees.get("main.py")
         if main_tree is not None:
+            # Module-level statements execute before the --self-test dispatch.
+            # A generated bot must not require its Discord token at import time.
+            def _module_execution_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        # Decorators, defaults and annotations are evaluated when
+                        # the function is defined, even though its body is deferred.
+                        pending.extend(node.decorator_list)
+                        pending.extend(node.args.defaults)
+                        pending.extend(value for value in node.args.kw_defaults if value is not None)
+                        annotated_args = (
+                            list(node.args.posonlyargs)
+                            + list(node.args.args)
+                            + list(node.args.kwonlyargs)
+                        )
+                        if node.args.vararg is not None:
+                            annotated_args.append(node.args.vararg)
+                        if node.args.kwarg is not None:
+                            annotated_args.append(node.args.kwarg)
+                        pending.extend(arg.annotation for arg in annotated_args if arg.annotation is not None)
+                        if node.returns is not None:
+                            pending.append(node.returns)
+                        continue
+                    if isinstance(node, ast.Lambda):
+                        # Lambda defaults execute at definition time; its body does not.
+                        pending.extend(node.args.defaults)
+                        pending.extend(value for value in node.args.kw_defaults if value is not None)
+                        continue
+                    yield node
+                    pending.extend(ast.iter_child_nodes(node))
+
+            top_level_token_access = any(
+                (
+                    isinstance(node, ast.Constant)
+                    and node.value == "DISCORD_TOKEN"
+                )
+                or (
+                    isinstance(node, ast.Name)
+                    and node.id == "DISCORD_TOKEN"
+                )
+                for statement in main_tree.body
+                for node in _module_execution_nodes(ast.Module(body=[statement], type_ignores=[]))
+            )
+            if top_level_token_access:
+                errors.append(
+                    "Discord-проєкт не повинен вимагати DISCORD_TOKEN під час імпорту: "
+                    "перенеси читання токена всередину main(), щоб --self-test працював без секретів."
+                )
+
             # Only module-level functions are executable self-test entrypoints.
             # Nested definitions are not visible to the module-level runner.
             functions = {
@@ -6438,11 +6489,11 @@ def validate_generated_project(
                     and isinstance(guard.test, ast.Compare)
                     and isinstance(guard.test.left, ast.Name)
                     and guard.test.left.id == "__name__"
-                    and any(
-                        isinstance(comparator, ast.Constant)
-                        and comparator.value == "__main__"
-                        for comparator in guard.test.comparators
-                    )
+                    and len(guard.test.ops) == 1
+                    and isinstance(guard.test.ops[0], ast.Eq)
+                    and len(guard.test.comparators) == 1
+                    and isinstance(guard.test.comparators[0], ast.Constant)
+                    and guard.test.comparators[0].value == "__main__"
                 )
                 if not is_main_guard:
                     continue
@@ -6472,6 +6523,57 @@ def validate_generated_project(
                         for statement in candidate.body
                     )
                     if has_self_test_flag and calls_runner:
+                        # Keep test execution and normal startup mutually exclusive.
+                        normal_startup = candidate.orelse[0] if len(candidate.orelse) == 1 else None
+                        normal_startup_call = (
+                            normal_startup.value if isinstance(normal_startup, ast.Expr) else None
+                        )
+                        is_exact_normal_startup = (
+                            isinstance(normal_startup_call, ast.Call)
+                            and isinstance(normal_startup_call.func, ast.Attribute)
+                            and normal_startup_call.func.attr == "run"
+                            and isinstance(normal_startup_call.func.value, ast.Name)
+                            and normal_startup_call.func.value.id == "asyncio"
+                            and len(normal_startup_call.args) == 1
+                            and not normal_startup_call.keywords
+                            and isinstance(normal_startup_call.args[0], ast.Call)
+                            and isinstance(normal_startup_call.args[0].func, ast.Name)
+                            and normal_startup_call.args[0].func.id == "main"
+                            and not normal_startup_call.args[0].args
+                            and not normal_startup_call.args[0].keywords
+                        )
+                        main_start_calls = [
+                            node for node in ast.walk(main_tree)
+                            if (
+                                isinstance(node, ast.Call)
+                                and isinstance(node.func, ast.Attribute)
+                                and node.func.attr == "run"
+                                and isinstance(node.func.value, ast.Name)
+                                and node.func.value.id == "asyncio"
+                                and node.args
+                                and isinstance(node.args[0], ast.Call)
+                                and isinstance(node.args[0].func, ast.Name)
+                                and node.args[0].func.id == "main"
+                            )
+                        ]
+                        exclusive_dispatch = (
+                            bool(guard.body)
+                            and guard.body[-1] is candidate
+                            and all(
+                                isinstance(statement, (ast.Import, ast.ImportFrom))
+                                for statement in guard.body[:-1]
+                            )
+                            and is_exact_normal_startup
+                            and len(main_start_calls) == 1
+                            and main_start_calls[0] is normal_startup_call
+                        )
+                        if not exclusive_dispatch:
+                            errors.append(
+                                "Гілка --self-test і звичайний запуск мають бути "
+                                "взаємовиключними: додай єдиний asyncio.run(main()) "
+                                "безпосередньо в else та не запускай main() поза ним."
+                            )
+
                         forbidden_self_test_calls = []
                         for statement in candidate.body:
                             for call in (
@@ -6502,7 +6604,7 @@ def validate_generated_project(
                                 + ", ".join(sorted(set(forbidden_self_test_calls))[:8]) + "."
                             )
                         else:
-                            self_test_cli_ready = True
+                            self_test_cli_ready = exclusive_dispatch
                         break
                 if self_test_cli_ready:
                     break
