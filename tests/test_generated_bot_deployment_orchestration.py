@@ -47,7 +47,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         render_error=None, persist_error_on_call=None,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
                         persist_result=LegacySnapshotWriteResult.INSERTED_OR_UPDATED,
-                        release_error=None):
+                        release_error=None, github_operation_state="PLANNED",
+                        github_operation_result=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -86,9 +87,32 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             raise OrderLeaseOwnershipLost("order lease fence rejected the snapshot")
         return None
 
+    state.setdefault("github_operation_state", github_operation_state)
+    state.setdefault("github_operation_result", github_operation_result)
+
     class FakeOrderWriter:
         async def save(self, order):
             return await save_order(order)
+
+        async def plan_provider_operation(self, **kwargs):
+            state["events"].append(("plan_provider_operation", kwargs["operation_key"]))
+            return SimpleNamespace(operation=SimpleNamespace(
+                state=state["github_operation_state"],
+                result=state["github_operation_result"],
+            ))
+
+        async def authorize_provider_operation(self, **kwargs):
+            state["events"].append(("authorize_provider_operation", kwargs["operation_key"]))
+            if state["github_operation_state"] != "PLANNED":
+                return None
+            state["github_operation_state"] = "SUBMISSION_POSSIBLE"
+            return object()
+
+        async def observe_provider_operation(self, **kwargs):
+            state["events"].append(("observe_provider_operation", kwargs["observation_state"]))
+            state["github_operation_state"] = kwargs["observation_state"]
+            state["github_operation_result"] = kwargs["evidence"]
+            return None
 
         async def release_pre_render_token_reservation(self, *, order_id, token_fingerprint):
             state["events"].append(("release_token",))
@@ -134,6 +158,11 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "uuid": __import__("uuid"),
         "os": __import__("os"),
         "re": __import__("re"),
+        "hashlib": __import__("hashlib"),
+        "json": __import__("json"),
+        "ProviderOperationOutcomeUnknown": __import__("provider_operation_runtime").ProviderOperationOutcomeUnknown,
+        "ProviderOperationRecoveryRequired": __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
+        "execute_fenced_provider_operation": __import__("provider_operation_runtime").execute_fenced_provider_operation,
         "aiohttp": FakeAiohttp(),
         "GITHUB_TOKEN": "test-github-token",
         "GITHUB_REPO": "owner/projects",
