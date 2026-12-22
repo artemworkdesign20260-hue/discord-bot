@@ -255,6 +255,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_accepts_direct_truthy_project_helper_assertion(self):
+        files = self.bot2_files("asyncpg")
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
     def test_rejects_self_test_assertion_comparing_helper_to_itself(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
