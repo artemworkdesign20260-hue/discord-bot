@@ -1,0 +1,93 @@
+import unittest
+
+from sandbox_repair import (
+    MAX_SANDBOX_REPAIR_ATTEMPTS,
+    normalize_sandbox_repair_files,
+    sandbox_repair_fingerprint,
+    sandbox_repair_operation_key,
+)
+
+
+class SandboxRepairPrimitiveTests(unittest.TestCase):
+    def setUp(self):
+        self.files = {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"}
+
+    def test_normalizes_only_exact_bounded_file_pair(self):
+        self.assertEqual(normalize_sandbox_repair_files(self.files), self.files)
+
+    def test_rejects_unexpected_or_missing_files(self):
+        for files in (
+            {"main.py": "print('x')"},
+            {**self.files, "README.md": "extra"},
+        ):
+            with self.subTest(files=files), self.assertRaises(ValueError):
+                normalize_sandbox_repair_files(files)
+
+    def test_rejects_empty_oversized_and_nul_content(self):
+        invalid = (
+            {"main.py": "", "requirements.txt": "discord.py"},
+            {"main.py": "x" * 48_001, "requirements.txt": "discord.py"},
+            {"main.py": "print('x')\\x00", "requirements.txt": "discord.py"},
+        )
+        for files in invalid:
+            with self.subTest(files=files), self.assertRaises(ValueError):
+                normalize_sandbox_repair_files(files)
+
+    def test_operation_key_is_stable_and_attempt_specific(self):
+        root = "generated_projects/order_42_abcdef"
+        branch = "generated-projects/order_42_abcdef"
+        first = sandbox_repair_operation_key(root, branch, 1)
+        second = sandbox_repair_operation_key(root, branch, 2)
+        self.assertNotEqual(first, second)
+        self.assertEqual(first, sandbox_repair_operation_key(root, branch, 1))
+        self.assertIn(":repair:1", first)
+
+    def test_rejects_attempt_outside_bounded_budget(self):
+        with self.assertRaises(ValueError):
+            sandbox_repair_operation_key(
+                "generated_projects/order_42_abcdef",
+                "generated-projects/order_42_abcdef",
+                MAX_SANDBOX_REPAIR_ATTEMPTS + 1,
+            )
+        with self.assertRaises(ValueError):
+            sandbox_repair_operation_key(
+                "generated_projects/order_42_abcdef",
+                "generated-projects/order_42_abcdef",
+                True,
+            )
+
+    def test_fingerprint_binds_attempt_source_and_exact_files(self):
+        common = dict(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        first, normalized = sandbox_repair_fingerprint(attempt=1, **common)
+        same, _ = sandbox_repair_fingerprint(attempt=1, **common)
+        next_attempt, _ = sandbox_repair_fingerprint(attempt=2, **common)
+        changed_source, _ = sandbox_repair_fingerprint(
+            attempt=1, **{**common, "source_commit_sha": "b" * 40}
+        )
+        changed_files, _ = sandbox_repair_fingerprint(
+            attempt=1, **{**common, "files": {**self.files, "main.py": "print('other')"}}
+        )
+        self.assertEqual(first, same)
+        self.assertEqual(set(normalized), {"main.py", "requirements.txt"})
+        self.assertEqual(len({first, next_attempt, changed_source, changed_files}), 4)
+
+    def test_rejects_malformed_source_sha(self):
+        with self.assertRaises(ValueError):
+            sandbox_repair_fingerprint(
+                repository="owner/projects",
+                branch="generated-projects/order_42_abcdef",
+                root_dir="generated_projects/order_42_abcdef",
+                attempt=1,
+                source_commit_sha="not-a-sha",
+                files=self.files,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
