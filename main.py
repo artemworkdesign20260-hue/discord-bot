@@ -7546,7 +7546,13 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
 
         order.status = "COMPLETED"
         await order_writer.save(order)
-        await post_delivery_conversation(order, thread)
+        try:
+            await post_delivery_conversation(order, thread)
+        except Exception as error:
+            print(
+                f"[POST-DELIVERY CONVERSATION ERROR] order_id={order.order_id}; "
+                f"{safe_exception(error)}."
+            )
 
     except OrderLeaseOwnershipLost as error:
         print(
