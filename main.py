@@ -6161,6 +6161,13 @@ def validate_generated_project(
                         fetch_index < index
                         and _call_argument_name(fetch) == _call_argument_name(action)
                         and _call_argument_name(action) is not None
+                        and not any(
+                            isinstance(node, ast.Name)
+                            and node.id == _call_argument_name(action)
+                            and isinstance(node.ctx, (ast.Store, ast.Del))
+                            for statement in block[fetch_index + 1:index]
+                            for node in ast.walk(statement)
+                        )
                         for fetch_index, fetch in fetches
                     )
                 ]
