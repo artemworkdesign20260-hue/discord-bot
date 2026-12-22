@@ -207,7 +207,7 @@ async def fetch_generated_project_sandbox_diagnostics(
         isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code == 0
         or not isinstance(diagnostic_tail, str)
         or len(diagnostic_tail) > 65_536
-        or any(ord(char) < 32 and char not in "\\n\\r\\t" for char in diagnostic_tail)
+        or any(ord(char) < 32 and char not in "\n\r\t" for char in diagnostic_tail)
         or not isinstance(truncated, bool)
     ):
         raise SandboxGateError("sandbox diagnostic report fields are invalid")
