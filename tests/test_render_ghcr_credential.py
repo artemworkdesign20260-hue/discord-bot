@@ -26,6 +26,8 @@ class RenderGhcrCredentialTests(unittest.TestCase):
                 {"id": "two", "name": "Grox GHCR", "registry": "GITHUB", "username": "user"},
             ],
             [{"id": "one", "name": "Grox GHCR", "registry": "GITHUB", "username": "someone-else"}],
+            [{"id": "one", "name": "Grox GHCR", "registry": "GITHUB", "username": None}],
+            [{"id": "one", "name": "Grox GHCR", "registry": "GITHUB", "username": 123}],
             [{"id": "one", "name": "Grox GHCR", "registry": "DOCKER", "username": "user"}],
         ]
         for credentials in cases:
