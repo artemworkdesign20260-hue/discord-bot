@@ -6201,6 +6201,18 @@ def validate_generated_project(
                 name: node for name, node in functions.items()
                 if name.startswith("test_")
             }
+            production_logic_calls = {
+                node.func.id
+                for function_name, function_node in functions.items()
+                if not function_name.startswith("test_")
+                and function_name != "run_self_tests"
+                for node in _function_body_nodes(function_node)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in functions
+                and not node.func.id.startswith("test_")
+                and node.func.id != "run_self_tests"
+            }
             if not test_functions:
                 errors.append(
                     "Discord-проєкт має містити self-test функції test_*() "
@@ -6287,6 +6299,11 @@ def validate_generated_project(
                 if not calls_project_logic:
                     errors.append(
                         f"Self-test {test_name}() має перевіряти реальну функцію проєкту."
+                    )
+                elif not (project_logic_calls & production_logic_calls):
+                    errors.append(
+                        f"Self-test {test_name}() має перевіряти функцію, яка також "
+                        "використовується робочою логікою Discord-бота, а не лише тестом."
                     )
 
             runner = functions.get("run_self_tests")
