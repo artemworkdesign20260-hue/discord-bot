@@ -596,3 +596,20 @@ This verifies the isolated ledger foundation only. It does not validate
 provider-specific retry safety, live `main.py` integration, startup/drain
 barriers, Neon migration, Render deployment, or production behavior. The
 Draft PR remains unmerged and the runtime adoption gate remains closed.
+
+
+### Retry gate hardening — 2026-12-22
+
+A review found that the SQL transition trigger allowed
+`REJECTED_NO_EFFECT -> PLANNED` even though no production retry helper or
+sender-quiescence proof exists yet. That edge has been removed. For now,
+`REJECTED_NO_EFFECT` is terminal in the database, just like an unresolved
+operation is non-dispatchable. This is intentionally more restrictive than
+the eventual design.
+
+A new PostgreSQL regression test records a definitive-looking provider
+rejection while explicitly marking the sender as not quiesced, then attempts
+a direct reset to PLANNED. The database must reject the reset and preserve
+state and attempt count. A future retry feature must add an explicit,
+provider-specific, audited quiescence/idempotency gate and a narrow SQL
+transition helper together; it must not re-open this edge as a general UPDATE.
