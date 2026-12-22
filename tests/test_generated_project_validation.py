@@ -214,6 +214,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("test_*()" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_self_test_that_starts_the_gateway(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "def test_normalize_count():\\n    main()",
+        )
+        self.assertTrue(any("не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_that_starts_network_client(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "def test_normalize_count():\\n    bot.start('token')",
+        )
+        self.assertTrue(any("не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_self_test_without_assertions(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
