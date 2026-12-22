@@ -31,7 +31,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", self.source)
 
     def test_manual_run_requires_and_verifies_exact_published_commit(self):
-        dispatch = self.source.split("workflow_dispatch:", 1)[1].split("\\npermissions:", 1)[0]
+        dispatch = self.source.split("workflow_dispatch:", 1)[1].split("\npermissions:", 1)[0]
         self.assertIn("project_commit_sha:", dispatch)
         self.assertIn("required: true", dispatch)
         self.assertIn("Verify the exact generated project commit", self.source)
