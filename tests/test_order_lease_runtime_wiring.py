@@ -97,7 +97,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
         ]
-        self.assertEqual(len(handlers), 4)
+        self.assertEqual(len(handlers), 9)
         for handler in handlers:
             source = ast.get_source_segment(self.source, handler)
             self.assertIn("raise", source)
