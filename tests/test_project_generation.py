@@ -251,7 +251,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_gemini(prompt, max_output_tokens, return_metadata):
             generation_prompts.append(prompt)
-            return {"content": "import discord\\n", "finish_reason": "stop"}
+            return {"content": "import discord\n", "finish_reason": "stop"}
 
         async def fake_review(**kwargs):
             nonlocal review_count
