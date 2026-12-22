@@ -72,12 +72,12 @@ class FakeSession:
         return self.responses.pop(0)
 
 
-def artifact(*, download_url=None, run_id=123, expired=False):
+def artifact(*, download_url=None, run_id=123, expired=False, size=100):
     return {
         "id": 456,
         "name": f"grox-image-evidence-{SHA}",
         "expired": expired,
-        "size_in_bytes": 100,
+        "size_in_bytes": size,
         "archive_download_url": download_url or (
             f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/456/zip"
         ),
