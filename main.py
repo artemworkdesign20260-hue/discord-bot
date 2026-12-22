@@ -1401,18 +1401,21 @@ async def get_generated_discord_token_reservation(order_id: int) -> tuple[str, s
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
     async with db_pool.acquire() as connection:
-        row = await connection.fetchrow(
+        rows = await connection.fetch(
             """
             SELECT token_fingerprint, bot_id
             FROM grox_discord_token_reservations
             WHERE order_id = $1
+            ORDER BY reserved_at ASC, token_fingerprint ASC
             """,
             order_id,
         )
-    if row is None:
+    if not rows:
         return None
-    fingerprint = row["token_fingerprint"]
-    bot_id = row["bot_id"]
+    if len(rows) != 1:
+        raise RuntimeError("Order has multiple Discord token reservations; recovery is ambiguous.")
+    fingerprint = rows[0]["token_fingerprint"]
+    bot_id = rows[0]["bot_id"]
     if (
         not isinstance(fingerprint, str)
         or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
