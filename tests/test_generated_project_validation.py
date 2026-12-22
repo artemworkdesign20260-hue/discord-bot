@@ -220,6 +220,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "def normalize_count(value):\n    return max(0, min(int(value), 100))\n\n"
             "async def clear_messages(count):\n    return normalize_count(count)\n\n"
+            "@bot.tree.command(name=\"clear\")\n"
+            "async def clear_command(interaction: discord.Interaction, count: int):\n"
+            "    await clear_messages(count)\n\n"
             "def test_normalize_count():\n    assert normalize_count(5) == 5\n"
             "    assert normalize_count(-1) == 0\n    assert normalize_count(101) == 100\n\n"
             "def run_self_tests():\n    test_normalize_count()\n",
