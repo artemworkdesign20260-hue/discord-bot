@@ -1216,9 +1216,25 @@ async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str
         if inserted:
             return True, fingerprint
 
-        # A reservation is permanent for this deployment attempt. Even a
-        # retry of the same order must not create a second Render service
-        # with the same token; that would start a second Gateway session.
+        # A retry may reuse the exact same token only for the same order and
+        # Discord application. The durable Render operation ledger prevents a
+        # second service create; the unique fingerprint/order constraints
+        # continue to reject cross-order or changed-token reuse.
+        existing = await connection.fetchrow(
+            """
+            SELECT token_fingerprint, bot_id
+            FROM grox_discord_token_reservations
+            WHERE order_id = $1
+            FOR UPDATE
+            """,
+            order_id,
+        )
+        if (
+            existing is not None
+            and existing["token_fingerprint"] == fingerprint
+            and existing["bot_id"] == bot_id
+        ):
+            return True, fingerprint
         return False, fingerprint
 
 
