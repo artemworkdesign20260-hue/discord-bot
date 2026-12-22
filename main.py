@@ -6146,6 +6146,12 @@ def validate_generated_project(
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
             ]
+            def _call_argument_name(call):
+                if not call.args:
+                    return None
+                argument = call.args[0]
+                return argument.id if isinstance(argument, ast.Name) else None
+
             if all_unban_calls:
                 safe_actions = [
                     (index, action)
