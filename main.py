@@ -439,7 +439,11 @@ async def resume_order_command(
         )
         return
     try:
-        order = Order(**payload)
+        allowed_fields = set(Order.__dataclass_fields__)
+        order = Order(**{
+            key: value for key, value in payload.items()
+            if key in allowed_fields
+        })
     except TypeError:
         await interaction.followup.send(
             "⚠️ Не вдалося безпечно прочитати збережене замовлення.",
