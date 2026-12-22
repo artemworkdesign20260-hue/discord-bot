@@ -79,22 +79,36 @@ async def wait_for_generated_project_sandbox(
     deadline = monotonic() + timeout_seconds
 
     while True:
-        async with session.get(
-            workflow_url,
-            headers=headers,
-            params={"event": "workflow_run", "per_page": "100"},
-        ) as response:
-            if response.status != 200:
-                raise SandboxGateError(
-                    f"GitHub sandbox workflow lookup returned HTTP {response.status}"
-                )
-            payload = await response.json()
+        all_runs = []
+        page = 1
+        while True:
+            async with session.get(
+                workflow_url,
+                headers=headers,
+                params={
+                    "event": "workflow_run",
+                    "per_page": "100",
+                    "page": str(page),
+                },
+            ) as response:
+                if response.status != 200:
+                    raise SandboxGateError(
+                        f"GitHub sandbox workflow lookup returned HTTP {response.status}"
+                    )
+                payload = await response.json()
 
-        if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
-            raise SandboxGateError("GitHub returned an invalid sandbox workflow response")
+            if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+                raise SandboxGateError("GitHub returned an invalid sandbox workflow response")
+            page_runs = payload["workflow_runs"]
+            all_runs.extend(page_runs)
+            if len(page_runs) < 100:
+                break
+            page += 1
+            if page > 1000:
+                raise SandboxGateError("GitHub sandbox workflow history exceeds the safe page limit")
 
         matches = [
-            run for run in payload["workflow_runs"]
+            run for run in all_runs
             if isinstance(run, dict)
             and run.get("display_title") == expected_title
             and run.get("event") == "workflow_run"
