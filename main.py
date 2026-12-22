@@ -6144,11 +6144,22 @@ def validate_generated_project(
     if require_discord and main_code:
         main_tree = python_trees.get("main.py")
         if main_tree is not None:
+            # Only module-level functions are executable self-test entrypoints.
+            # Nested definitions are not visible to the module-level runner.
             functions = {
                 node.name: node
-                for node in ast.walk(main_tree)
+                for node in main_tree.body
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
+
+            def _function_body_nodes(function_node):
+                pending = list(function_node.body)
+                while pending:
+                    node = pending.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    yield node
+                    pending.extend(ast.iter_child_nodes(node))
             test_functions = {
                 name: node for name, node in functions.items()
                 if name.startswith("test_")
@@ -6164,12 +6175,12 @@ def validate_generated_project(
                         f"Self-test {test_name}() має бути синхронною функцією, "
                         "щоб assert-перевірки виконувалися без event loop."
                     )
-                if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
+                if not any(isinstance(node, ast.Assert) for node in _function_body_nodes(test_node)):
                     errors.append(
                         f"Self-test {test_name}() має містити assert-перевірки."
                     )
                 unsafe_test_calls = set()
-                for node in ast.walk(test_node):
+                for node in _function_body_nodes(test_node):
                     if not isinstance(node, ast.Call):
                         continue
                     function = node.func
@@ -6191,7 +6202,7 @@ def validate_generated_project(
                     )
                 project_logic_calls = {
                     node.func.id
-                    for node in ast.walk(test_node)
+                    for node in _function_body_nodes(test_node)
                     if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
                     and node.func.id in functions
@@ -6200,7 +6211,7 @@ def validate_generated_project(
                     and node.func.id not in {"run_self_tests"}
                 }
                 for assertion in (
-                    node for node in ast.walk(test_node)
+                    node for node in _function_body_nodes(test_node)
                     if isinstance(node, ast.Assert)
                 ):
                     direct_truthy_call = (
@@ -6251,11 +6262,15 @@ def validate_generated_project(
                     "run_self_tests() має бути синхронною функцією, яку CLI може виконати напряму."
                 )
             else:
+                # Require each test to be called as an executed top-level
+                # statement; calls hidden in nested or unreachable definitions
+                # must not satisfy the runner contract.
                 called_tests = {
-                    node.func.id
-                    for node in ast.walk(runner)
-                    if isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
+                    statement.value.func.id
+                    for statement in runner.body
+                    if isinstance(statement, ast.Expr)
+                    and isinstance(statement.value, ast.Call)
+                    and isinstance(statement.value.func, ast.Name)
                 }
                 missing_tests = set(test_functions) - called_tests
                 if missing_tests:
@@ -6264,7 +6279,7 @@ def validate_generated_project(
                         + ", ".join(sorted(missing_tests)) + "."
                     )
                 unsafe_runner_calls = set()
-                for node in ast.walk(runner):
+                for node in _function_body_nodes(runner):
                     if not isinstance(node, ast.Call):
                         continue
                     function = node.func
@@ -6286,7 +6301,9 @@ def validate_generated_project(
                     )
 
             self_test_cli_ready = False
-            for guard in ast.walk(main_tree):
+            for guard in (
+                node for node in main_tree.body if isinstance(node, ast.If)
+            ):
                 is_main_guard = (
                     isinstance(guard, ast.If)
                     and isinstance(guard.test, ast.Compare)
@@ -6300,7 +6317,7 @@ def validate_generated_project(
                 )
                 if not is_main_guard:
                     continue
-                for candidate in ast.walk(guard):
+                for candidate in guard.body:
                     if not isinstance(candidate, ast.If):
                         continue
                     has_self_test_flag = any(
@@ -6309,11 +6326,11 @@ def validate_generated_project(
                         for node in ast.walk(candidate.test)
                     )
                     calls_runner = any(
-                        isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                        and node.func.id == "run_self_tests"
+                        isinstance(statement, ast.Expr)
+                        and isinstance(statement.value, ast.Call)
+                        and isinstance(statement.value.func, ast.Name)
+                        and statement.value.func.id == "run_self_tests"
                         for statement in candidate.body
-                        for node in ast.walk(statement)
                     )
                     if has_self_test_flag and calls_runner:
                         forbidden_self_test_calls = []
@@ -6561,7 +6578,7 @@ def validate_generated_project(
                     f"Bot 2 має містити self-test {test_name}()."
                 )
                 continue
-            if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
+            if not any(isinstance(node, ast.Assert) for node in _function_body_nodes(test_node)):
                 errors.append(
                     f"Self-test {test_name}() має містити assert-перевірки."
                 )
@@ -6569,7 +6586,7 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id == helper_name
-                for node in ast.walk(test_node)
+                for node in _function_body_nodes(test_node)
             ):
                 errors.append(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."
