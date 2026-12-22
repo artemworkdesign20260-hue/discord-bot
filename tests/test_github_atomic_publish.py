@@ -188,7 +188,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
     def test_git_blob_sha_matches_known_git_object_hash(self):
         from github_atomic_publish import git_blob_sha
         self.assertEqual(
-            git_blob_sha("hello\\n"),
+            git_blob_sha("hello\n"),
             "ce013625030ba8dba906f756967f9e9ca394464a",
         )
 
