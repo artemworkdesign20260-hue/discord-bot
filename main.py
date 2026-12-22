@@ -7270,6 +7270,10 @@ async def process_order(
 
         order.status = "COMPLETED"
         await order_writer.save(order)
+        # Terminal CAS clears the lease. Stop heartbeat immediately so it
+        # does not attempt to renew a terminal row and cancel the optional
+        # post-delivery conversation.
+        await lease_context.stop_heartbeat()
 
         # ====================================================
         # SITE PREVIEW
