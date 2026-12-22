@@ -1211,6 +1211,7 @@ async def verify_recovered_render_orders():
                         thread,
                         service_id=service_id,
                         require_discord_ready=True,
+                        health_path="/health" if is_bot2_project(order.task) else "/",
                         expected_bot_id=bot_id,
                         expected_commit_sha=expected_commit_sha,
                     )
