@@ -1044,8 +1044,8 @@ LIMIT 100
                               AND COALESCE(payload->>'render_service_name', '') = $4
                               AND COALESCE(payload->>'project_repo_path', '') = $5
                               AND COALESCE(payload->>'project_branch', '') = $6
-                              AND COALESCE(payload->>'container_image_ref', '') = $7
-                              AND COALESCE(payload->>'render_registry_credential_id', '') = $8
+                              AND ($7::text IS NULL OR COALESCE(payload->>'container_image_ref', '') = $7)
+                              AND ($8::text IS NULL OR COALESCE(payload->>'render_registry_credential_id', '') = $8)
                             """,
                             row["order_id"],
                             json.dumps(render_recovery_payload_updates(
@@ -1055,8 +1055,8 @@ LIMIT 100
                             identity["service_name"],
                             identity["root_dir"],
                             identity["branch"],
-                            identity["image_ref"],
-                            identity["registry_credential_id"],
+                            identity.get("image_ref"),
+                            identity.get("registry_credential_id"),
                         )
                     if result.endswith(" 1"):
                         recovered_count += 1
