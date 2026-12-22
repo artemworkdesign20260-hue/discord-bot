@@ -1,7 +1,7 @@
-"""Fenced PostgreSQL leases for active Grox orders.
+"""Fenced PostgreSQL leases used by Grox's Discord order workers.
 
-These primitives are intentionally not wired into the worker lifecycle yet.
-Callers must claim before processing and fence every active-order write.
+OrderLeaseContext owns claim/renew/finalize lifecycle; OrderLeaseWriter routes
+active snapshots and terminal transitions through these database fences.
 """
 from __future__ import annotations
 
