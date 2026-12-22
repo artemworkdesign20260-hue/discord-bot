@@ -9,6 +9,45 @@ from typing import Any
 from provider_operation_runtime import execute_fenced_provider_operation
 
 
+async def send_discord_message_once(
+    http_client,
+    route_factory,
+    channel,
+    content: str,
+    nonce: str,
+) -> dict[str, str]:
+    """Send via discord.py's rate-limit-aware HTTP client with enforce_nonce."""
+    channel_id = getattr(channel, "id", None)
+    if isinstance(channel_id, bool) or not isinstance(channel_id, int) or channel_id <= 0:
+        raise ValueError("Discord channel must have a positive integer ID")
+    route = route_factory(
+        "POST",
+        "/channels/{channel_id}/messages",
+        channel_id=channel_id,
+    )
+    response = await http_client.request(
+        route,
+        json={
+            "content": content,
+            "nonce": nonce,
+            "enforce_nonce": True,
+            "allowed_mentions": {"parse": []},
+        },
+    )
+    if not isinstance(response, dict):
+        raise ValueError("Discord create-message response was not an object")
+    message_id = response.get("id")
+    returned_channel_id = response.get("channel_id")
+    if not isinstance(message_id, (str, int)) or not str(message_id).isdigit():
+        raise ValueError("Discord create-message response had no valid message ID")
+    if returned_channel_id is not None and str(returned_channel_id) != str(channel_id):
+        raise ValueError("Discord create-message response returned a different channel")
+    return {
+        "message_id": str(message_id),
+        "channel_id": str(channel_id),
+    }
+
+
 def completion_notice_nonce(*, order_id: int, channel_id: int) -> str:
     """Return a stable Discord nonce (25 characters maximum) for this notice."""
     material = f"grox:completion:{order_id}:{channel_id}".encode("ascii")
