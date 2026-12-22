@@ -7476,17 +7476,43 @@ async def reconcile_render_service(
     expected_env_fingerprints: dict[str, str] | None = None,
 ) -> dict | None:
     """Find one exact Render service after an ambiguous create response; never create."""
-    async with session.get(
-        f"{api_url}/services",
-        headers=headers,
-        params={"name": service_name, "ownerId": owner_id, "limit": 100},
-    ) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
-        listed = await response.json()
+    async def _fetch_render_pages(endpoint: str, *, params: dict, label: str):
+        collected = []
+        cursor = None
+        seen_cursors = set()
+        while True:
+            page_params = dict(params)
+            if cursor is not None:
+                page_params["cursor"] = cursor
+            async with session.get(
+                f"{api_url}{endpoint}",
+                headers=headers,
+                params=page_params,
+            ) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"{label} returned HTTP {response.status}."
+                    )
+                page = await response.json()
+            if not isinstance(page, list):
+                raise RuntimeError(f"{label} returned an unexpected payload.")
+            collected.extend(page)
+            if len(page) < 100:
+                return collected
+            last = page[-1]
+            next_cursor = last.get("cursor") if isinstance(last, dict) else None
+            if not isinstance(next_cursor, str) or not next_cursor:
+                raise RuntimeError(f"{label} omitted the next-page cursor.")
+            if next_cursor in seen_cursors:
+                raise RuntimeError(f"{label} repeated a pagination cursor.")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
 
-    if not isinstance(listed, list):
-        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+    listed = await _fetch_render_pages(
+        "/services",
+        params={"name": service_name, "ownerId": owner_id, "limit": 100},
+        label="Render reconciliation list",
+    )
 
     candidate = select_render_service_candidate(listed, service_name)
     if candidate is None:
@@ -7526,16 +7552,11 @@ async def reconcile_render_service(
     if image_ref is not None:
         if not isinstance(expected_env_fingerprints, dict) or not expected_env_fingerprints:
             raise RuntimeError("Render reconciliation has no expected environment fingerprint.")
-        async with session.get(
-            f"{api_url}/services/{quote(service_id, safe='')}/env-vars",
-            headers=headers,
+        env_vars = await _fetch_render_pages(
+            f"/services/{quote(service_id, safe='')}/env-vars",
             params={"limit": 100},
-        ) as response:
-            if response.status != 200:
-                raise RuntimeError(
-                    f"Render environment reconciliation returned HTTP {response.status}."
-                )
-            env_vars = await response.json()
+            label="Render environment reconciliation",
+        )
         if not render_environment_matches_fingerprints(
             env_vars, expected_env_fingerprints
         ):
