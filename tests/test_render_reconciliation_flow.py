@@ -232,6 +232,80 @@ class RenderReconciliationFlowTests(unittest.TestCase):
 
         self.assertEqual(len(session.calls), 1)
 
+    def test_paginates_service_list_before_selecting_exact_candidate(self):
+        function = load_reconcile_function()
+        service = self.service()
+        first_page = [
+            {
+                "service": {"id": f"srv_other_{index}", "name": f"other-{index}"},
+                "cursor": f"service-cursor-{index}",
+            }
+            for index in range(100)
+        ]
+        first_page[-1]["cursor"] = "service-page-two"
+        second_page = [{"service": service, "cursor": "service-page-three"}]
+        session = FakeSession([
+            (200, first_page),
+            (200, second_page),
+            (200, service),
+        ])
+
+        result = asyncio.run(function(
+            session, "https://api.render.com/v1", {}, **self.expected()
+        ))
+
+        self.assertEqual(result["id"], "srv_exact")
+        self.assertEqual(len(session.calls), 3)
+        self.assertEqual(
+            session.calls[1][1]["params"]["cursor"],
+            "service-page-two",
+        )
+
+    def test_paginates_all_environment_variables_before_fingerprint_match(self):
+        function = load_reconcile_function()
+        service = self.service()
+        service.update({
+            "imagePath": "ghcr.io/owner/grox-generated-projects@sha256:" + "a" * 64,
+            "registryCredential": {"id": "credential", "name": "GHCR"},
+            "serviceDetails": {"runtime": "image"},
+        })
+        first_env_page = []
+        expected = {}
+        for index in range(100):
+            key = f"ENV_{index}"
+            value = f"value-{index}"
+            first_env_page.append({
+                "envVar": {"key": key, "value": value},
+                "cursor": f"env-cursor-{index}",
+            })
+            expected[key] = __import__("hashlib").sha256(value.encode()).hexdigest()
+        first_env_page[-1]["cursor"] = "env-page-two"
+        extra_key, extra_value = "UNEXPECTED_EXTRA", "must-not-be-ignored"
+        second_env_page = [{
+            "envVar": {"key": extra_key, "value": extra_value},
+            "cursor": "env-page-three",
+        }]
+        session = FakeSession([
+            (200, [{"service": {"id": "srv_exact", "name": service["name"]}, "cursor": "services-page"}]),
+            (200, service),
+            (200, first_env_page),
+            (200, second_env_page),
+        ])
+
+        with self.assertRaisesRegex(RuntimeError, "exact environment fingerprint"):
+            asyncio.run(function(
+                session, "https://api.render.com/v1", {}, **self.expected(),
+                image_ref=service["imagePath"],
+                registry_credential_id="credential",
+                expected_env_fingerprints=expected,
+            ))
+
+        self.assertEqual(len(session.calls), 4)
+        self.assertEqual(
+            session.calls[3][1]["params"]["cursor"],
+            "env-page-two",
+        )
+
     def test_rejects_non_200_list_response_without_fetching_details(self):
         function = load_reconcile_function()
         session = FakeSession([(503, {"error": "unavailable"})])
