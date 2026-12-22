@@ -142,11 +142,12 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         )
         function_source = ast.get_source_segment(source, function)
 
-        send_at = function_source.index("await retry_discord_request(")
+        send_at = function_source.index("await send_discord_message_once(")
         status_update_at = function_source.index("UPDATE grox_orders")
         self.assertLess(send_at, status_update_at)
         self.assertIn("completed_message(order)", function_source)
-        self.assertIn("nonce=int(order_id)", function_source)
+        self.assertIn("completion_notice_nonce", function_source)
+        self.assertIn('"enforce_nonce": True', source)
         self.assertNotIn(
             "await notify_order_progress(thread, completed_message(order))",
             function_source,
