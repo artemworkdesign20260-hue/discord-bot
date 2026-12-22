@@ -1,0 +1,59 @@
+from pathlib import Path
+import unittest
+
+
+WORKFLOW = (
+    Path(__file__).resolve().parents[1]
+    / ".github"
+    / "workflows"
+    / "generated-project-sandbox.yml"
+)
+
+
+class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = WORKFLOW.read_text(encoding="utf-8")
+
+    def test_workflow_is_manual_and_read_only(self):
+        self.assertIn("workflow_dispatch:", self.source)
+        self.assertIn("permissions:\n  contents: read", self.source)
+        self.assertIn("persist-credentials: false", self.source)
+
+    def test_project_branch_and_root_are_constrained(self):
+        self.assertIn('[[ "$PROJECT_BRANCH" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]', self.source)
+        self.assertIn('[[ "$PROJECT_ROOT" =~ ^grox-projects/generated_projects/[A-Za-z0-9._-]{1,120}$ ]]', self.source)
+        self.assertIn('[[ "$PROJECT_BRANCH" != *".."* ]]', self.source)
+        self.assertIn('[[ "$PROJECT_ROOT" != *".."* ]]', self.source)
+
+    def test_build_context_rejects_symlinks_and_ignores_user_dockerignore(self):
+        self.assertIn('find "source/$PROJECT_ROOT" -type l', self.source)
+        self.assertIn('rm -f "$RUNNER_TEMP/grox-project/.dockerignore"', self.source)
+
+    def test_runtime_is_networkless_read_only_and_resource_bounded(self):
+        for required in (
+            "--network none",
+            "--read-only",
+            "--cap-drop ALL",
+            "--security-opt no-new-privileges:true",
+            "--pids-limit 64",
+            "--memory 512m",
+            "--cpus 1",
+            "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m",
+            "--user 65532:65532",
+            "timeout --signal=KILL 120s",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, self.source)
+
+    def test_self_test_receives_no_discord_or_database_secrets(self):
+        self.assertIn('ENTRYPOINT ["python", "main.py", "--self-test"]', self.source)
+        self.assertIn("--env HOME=/tmp", self.source)
+        self.assertNotIn("DISCORD_TOKEN", self.source)
+        self.assertNotIn("DATABASE_URL", self.source)
+        self.assertNotIn("GROQ_API_KEY", self.source)
+        self.assertNotIn("GEMINI_API_KEY", self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()
