@@ -214,6 +214,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("unresolved_count", source)
         self.assertIn("'CONFIRMED'", source)
         self.assertIn("'OUTCOME_UNKNOWN'", source)
+        self.assertIn('"DEPLOYMENT_RECOVERED"', source)
         self.assertIn("prepare_order_for_resume", source)
         self.assertIn("resume_interrupted_deployment", source)
 
