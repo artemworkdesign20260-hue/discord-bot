@@ -45,7 +45,10 @@ from order_leases import prepare_order_for_resume
 from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
-from sandbox_repair import validate_sandbox_repair_order_state
+from sandbox_repair import (
+    validate_sandbox_repair_order_state,
+    sanitize_sandbox_diagnostic_tail,
+)
 from generated_project_sandbox import (
     SandboxBranchMoved,
     SandboxGateError,
@@ -8448,6 +8451,15 @@ async def build_and_deploy_software_bot(
                 artifact_id = diagnostics.get("artifact_id")
                 exit_code = diagnostics.get("exit_code")
                 diagnostic_tail = diagnostics.get("diagnostic_tail")
+                safe_diagnostic_tail = None
+                if isinstance(diagnostic_tail, str):
+                    try:
+                        safe_diagnostic_tail = sanitize_sandbox_diagnostic_tail(
+                            diagnostic_tail
+                        )
+                    except ValueError:
+                        # Invalid or oversized output is not persisted as repair evidence.
+                        safe_diagnostic_tail = None
                 truncated = diagnostics.get("truncated")
                 diagnostic_source_sha = diagnostics.get("source_commit_sha")
                 diagnostic_run_id = diagnostics.get("workflow_run_id")
@@ -8457,8 +8469,8 @@ async def build_and_deploy_software_bot(
                     and artifact_id > 0
                     and isinstance(exit_code, int) and not isinstance(exit_code, bool)
                     and exit_code != 0
-                    and isinstance(diagnostic_tail, str)
-                    and len(diagnostic_tail) <= 65_536
+                    and isinstance(safe_diagnostic_tail, str)
+                    and bool(safe_diagnostic_tail.strip())
                     and isinstance(truncated, bool)
                     and isinstance(published_commit_sha, str)
                     and diagnostic_source_sha == published_commit_sha
@@ -8476,7 +8488,7 @@ async def build_and_deploy_software_bot(
                     order.sandbox_diagnostic_workflow_run_id = diagnostic_run_id
                     order.sandbox_diagnostic_run_attempt = diagnostic_run_attempt
                     order.sandbox_diagnostic_exit_code = exit_code
-                    order.sandbox_diagnostic_tail = diagnostic_tail
+                    order.sandbox_diagnostic_tail = safe_diagnostic_tail
                     order.sandbox_diagnostic_truncated = truncated
             await order_writer.save(order)
             await release_generated_discord_token(
