@@ -8322,14 +8322,53 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
+    if render_operation_recovery:
+        registry_credential_id = order.render_registry_credential_id
+        if (
+            not isinstance(registry_credential_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", registry_credential_id)
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render GHCR credential identity is missing or malformed"
+            )
+    else:
+        try:
+            registry_credential_id = await get_render_ghcr_credential_id()
+        except OrderLeaseOwnershipLost:
+            raise
+        except Exception as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_ghcr_credential"
+            await order_writer.save(order)
+            raise
+        order.render_registry_credential_id = registry_credential_id
+        await order_writer.save(order)
+
+    image_ref = order.container_image_ref
+    image_digest = order.container_image_digest
+    if (
+        not isinstance(image_ref, str)
+        or not re.fullmatch(
+            rf"ghcr.io/{re.escape(repo.split('/', 1)[0].lower())}/grox-generated-projects@sha256:[0-9a-f]{{64}}",
+            image_ref,
+        )
+        or image_digest != image_ref.rsplit("@", 1)[-1]
+    ):
+        raise ProviderOperationRecoveryRequired(
+            "persisted immutable generated image reference is missing or malformed"
+        )
+
     render_operation_identity = {
         "service_name": service_name,
         "repository": repo,
         "branch": project_branch,
         "root_dir": root_dir,
         "project_commit_sha": published_commit_sha,
+        "image_ref": image_ref,
+        "image_digest": image_digest,
+        "registry_credential_id": registry_credential_id,
         "service_type": "web_service",
-        "runtime": "python",
+        "runtime": "image",
         "plan": "free",
         "region": "frankfurt",
         "health_check_path": "/health" if bot2 else "/",
@@ -8347,8 +8386,8 @@ async def build_and_deploy_software_bot(
     render_fingerprint_payload = {
         "identity": render_operation_identity,
         "environment_sha256": render_env_fingerprint,
-        "build_command": "pip install -r requirements.txt",
-        "start_command": "python main.py",
+        "build_command": None,
+        "start_command": "image-entrypoint: python main.py",
     }
     render_request_fingerprint = "sha256:" + hashlib.sha256(
         json.dumps(
@@ -8387,6 +8426,8 @@ async def build_and_deploy_software_bot(
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
+            image_ref=image_ref,
+            registry_credential_id=registry_credential_id,
         )
 
     async def reconcile_render_create():
@@ -8420,6 +8461,8 @@ async def build_and_deploy_software_bot(
                 repo=repo,
                 branch=project_branch,
                 root_dir=root_dir,
+                image_ref=image_ref,
+                registry_credential_id=registry_credential_id,
             )
 
     expected_render_identity = {
@@ -8428,8 +8471,11 @@ async def build_and_deploy_software_bot(
         "branch": project_branch,
         "root_dir": root_dir,
         "project_commit_sha": published_commit_sha,
+        "image_ref": image_ref,
+        "image_digest": image_digest,
+        "registry_credential_id": registry_credential_id,
         "service_type": "web_service",
-        "runtime": "python",
+        "runtime": "image",
         "plan": "free",
         "region": "frankfurt",
         "health_check_path": "/health" if bot2 else "/",
