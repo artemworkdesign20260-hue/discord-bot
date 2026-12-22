@@ -56,23 +56,36 @@ async def fetch_generated_project_image_evidence(
 
     root = api_url.rstrip("/")
     artifacts_url = f"{root}/repos/{repository}/actions/runs/{run_id}/artifacts"
-    async with session.get(
-        artifacts_url,
-        headers=headers,
-        params={"per_page": "100"},
-    ) as response:
-        if response.status != 200:
-            raise GeneratedImageEvidenceError(
-                f"GitHub artifact lookup returned HTTP {response.status}"
-            )
-        payload = await response.json()
+    # Scan every page before accepting exactly one match. Checking only the
+    # first 100 artifacts could miss a duplicate on a later page and would make
+    # the result depend on GitHub's ordering.
+    all_artifacts = []
+    page = 1
+    while True:
+        async with session.get(
+            artifacts_url,
+            headers=headers,
+            params={"per_page": "100", "page": str(page)},
+        ) as response:
+            if response.status != 200:
+                raise GeneratedImageEvidenceError(
+                    f"GitHub artifact lookup returned HTTP {response.status}"
+                )
+            payload = await response.json()
 
-    if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
-        raise GeneratedImageEvidenceError("GitHub returned an invalid artifact list")
+        if not isinstance(payload, dict) or not isinstance(payload.get("artifacts"), list):
+            raise GeneratedImageEvidenceError("GitHub returned an invalid artifact list")
+        page_artifacts = payload["artifacts"]
+        all_artifacts.extend(page_artifacts)
+        if len(page_artifacts) < 100:
+            break
+        page += 1
+        if page > 1000:
+            raise GeneratedImageEvidenceError("GitHub artifact list exceeds the safe page limit")
 
     expected_name = f"grox-image-evidence-{commit_sha}"
     matches = [
-        item for item in payload["artifacts"]
+        item for item in all_artifacts
         if isinstance(item, dict)
         and item.get("name") == expected_name
         and item.get("expired") is False
