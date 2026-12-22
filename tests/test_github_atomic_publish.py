@@ -646,8 +646,8 @@ if __name__ == "__main__":
         files = {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"}
         source_sha = "a" * 40
         child_sha = "b" * 40
-        source_tree = "c" * 40
-        child_tree = "d" * 40
+        source_tree_sha = "c" * 40
+        child_tree_sha = "d" * 40
 
         def blob(path, content):
             raw = content.encode("utf-8")
@@ -665,18 +665,18 @@ if __name__ == "__main__":
             f"{root}/README.md": "# generated\n",
         }
         new_files = {**old_files, f"{root}/main.py": files["main.py"]}
-        parent_tree = [blob(path, content) for path, content in old_files.items()]
-        child_tree = [blob(path, content) for path, content in new_files.items()]
+        parent_tree_entries = [blob(path, content) for path, content in old_files.items()]
+        child_tree_entries = [blob(path, content) for path, content in new_files.items()]
         session = FakeSession([
             FakeResponse(200, {"object": {"sha": child_sha}}),
             FakeResponse(200, {
                 "message": "Grox: repair project for order #41 attempt 1",
                 "parents": [{"sha": source_sha}],
-                "tree": {"sha": child_tree},
+                "tree": {"sha": child_tree_sha},
             }),
-            FakeResponse(200, {"tree": {"sha": source_tree}}),
-            FakeResponse(200, {"truncated": False, "tree": child_tree}),
-            FakeResponse(200, {"truncated": False, "tree": parent_tree}),
+            FakeResponse(200, {"tree": {"sha": source_tree_sha}}),
+            FakeResponse(200, {"truncated": False, "tree": child_tree_entries}),
+            FakeResponse(200, {"truncated": False, "tree": parent_tree_entries}),
         ])
 
         result = await reconcile_published_project_overlay(
