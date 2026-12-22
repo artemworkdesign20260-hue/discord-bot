@@ -166,7 +166,13 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         service.update({
             "imagePath": "ghcr.io/owner/grox-generated-projects@sha256:" + "a" * 64,
             "registryCredential": {"id": "credential", "name": "GHCR"},
-            "serviceDetails": {"runtime": "image"},
+            "autoDeployTrigger": "off",
+            "serviceDetails": {
+                "runtime": "image",
+                "plan": "free",
+                "region": "frankfurt",
+                "healthCheckPath": "/",
+            },
         })
         session = FakeSession([
             (200, [{"id": "srv_exact", "name": service["name"]}]),
@@ -210,7 +216,13 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         service.update({
             "imagePath": "ghcr.io/owner/grox-generated-projects@sha256:" + "a" * 64,
             "registryCredential": {"id": "credential", "name": "GHCR"},
-            "serviceDetails": {"runtime": "image"},
+            "autoDeployTrigger": "off",
+            "serviceDetails": {
+                "runtime": "image",
+                "plan": "free",
+                "region": "frankfurt",
+                "healthCheckPath": "/",
+            },
         })
         session = FakeSession([
             (200, [{"id": "srv_exact", "name": service["name"]}]),
@@ -282,7 +294,13 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         service.update({
             "imagePath": "ghcr.io/owner/grox-generated-projects@sha256:" + "a" * 64,
             "registryCredential": {"id": "credential", "name": "GHCR"},
-            "serviceDetails": {"runtime": "image"},
+            "autoDeployTrigger": "off",
+            "serviceDetails": {
+                "runtime": "image",
+                "plan": "free",
+                "region": "frankfurt",
+                "healthCheckPath": "/",
+            },
         })
         first_env_page = []
         expected = {}
