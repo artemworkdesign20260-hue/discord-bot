@@ -218,7 +218,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "def test_normalize_count():",
-            "def test_normalize_count():\\n    main()",
+            "def test_normalize_count():\n    main()",
         )
         self.assertTrue(any("не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
@@ -226,7 +226,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "def test_normalize_count():",
-            "def test_normalize_count():\\n    bot.start('token')",
+            "def test_normalize_count():\n    bot.start('token')",
         )
         self.assertTrue(any("не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
