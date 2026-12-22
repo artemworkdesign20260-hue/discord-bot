@@ -5997,40 +5997,49 @@ def validate_generated_project(
                     )
 
                 def has_count_bound(test, operator_type, bound):
-                    return any(
-                        isinstance(node, ast.Compare)
-                        and isinstance(node.left, ast.Name)
-                        and node.left.id == "count"
-                        and any(
-                            isinstance(op, operator_type)
-                            and isinstance(value, ast.Constant)
-                            and value.value == bound
-                            for op, value in zip(node.ops, node.comparators)
-                        )
-                        for node in ast.walk(test)
+                    return (
+                        isinstance(test, ast.Compare)
+                        and isinstance(test.left, ast.Name)
+                        and test.left.id == "count"
+                        and len(test.ops) == 1
+                        and isinstance(test.ops[0], operator_type)
+                        and len(test.comparators) == 1
+                        and isinstance(test.comparators[0], ast.Constant)
+                        and test.comparators[0].value == bound
+                    )
+
+                def is_out_of_range_count_test(test):
+                    if not (
+                        isinstance(test, ast.BoolOp)
+                        and isinstance(test.op, ast.Or)
+                        and len(test.values) == 2
+                    ):
+                        return False
+                    return (
+                        has_count_bound(test.values[0], ast.Lt, 1)
+                        and has_count_bound(test.values[1], ast.Gt, 100)
+                    ) or (
+                        has_count_bound(test.values[1], ast.Lt, 1)
+                        and has_count_bound(test.values[0], ast.Gt, 100)
                     )
 
                 count_guard_ok = any(
                     clear_guard_exits(statement)
-                    and has_count_bound(statement.test, ast.Lt, 1)
-                    and has_count_bound(statement.test, ast.Gt, 100)
+                    and is_out_of_range_count_test(statement.test)
                     for statement in clear_handler.body
                 )
                 permission_guard_ok = any(
                     clear_guard_exits(statement)
-                    and any(
-                        isinstance(node, ast.Attribute)
-                        and node.attr == "manage_messages"
-                        and isinstance(node.value, ast.Attribute)
-                        and node.value.attr == "guild_permissions"
-                        and isinstance(node.value.value, ast.Attribute)
-                        and node.value.value.attr == "user"
-                        and isinstance(node.value.value.value, ast.Name)
-                        and node.value.value.value.id == "interaction"
-                        for node in ast.walk(statement.test)
-                    )
                     and isinstance(statement.test, ast.UnaryOp)
                     and isinstance(statement.test.op, ast.Not)
+                    and isinstance(statement.test.operand, ast.Attribute)
+                    and statement.test.operand.attr == "manage_messages"
+                    and isinstance(statement.test.operand.value, ast.Attribute)
+                    and statement.test.operand.value.attr == "guild_permissions"
+                    and isinstance(statement.test.operand.value.value, ast.Attribute)
+                    and statement.test.operand.value.value.attr == "user"
+                    and isinstance(statement.test.operand.value.value.value, ast.Name)
+                    and statement.test.operand.value.value.value.id == "interaction"
                     for statement in clear_handler.body
                 )
                 if not count_guard_ok or not permission_guard_ok:
