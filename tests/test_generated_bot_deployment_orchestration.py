@@ -128,6 +128,12 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                                 order.project_branch, order.render_service_name,
                                 order.render_service_id,
                                 getattr(order, "project_commit_sha", None)))
+        state.setdefault("saved_sandbox_diagnostics", []).append({
+            "artifact_id": getattr(order, "sandbox_diagnostic_artifact_id", None),
+            "exit_code": getattr(order, "sandbox_diagnostic_exit_code", None),
+            "tail": getattr(order, "sandbox_diagnostic_tail", None),
+            "truncated": getattr(order, "sandbox_diagnostic_truncated", False),
+        })
         if state["save_calls"] == persist_error_on_call:
             raise RuntimeError("Neon persistence unavailable")
         if persist_result is LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED:
@@ -380,6 +386,10 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             sandbox_run_id=None,
             sandbox_run_attempt=None,
             sandbox_commit_sha=None,
+            sandbox_diagnostic_artifact_id=None,
+            sandbox_diagnostic_exit_code=None,
+            sandbox_diagnostic_tail=None,
+            sandbox_diagnostic_truncated=False,
             deployment_url=None,
             error_type=None,
             error_stage=None,
@@ -405,6 +415,30 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("sandbox", event_names)
         self.assertNotIn("deploy", event_names)
         self.assertIn("release_token", event_names)
+
+    async def test_failed_sandbox_persists_exact_bounded_diagnostic_metadata(self):
+        state = {"events": [], "notifications": []}
+        diagnostics = {
+            "artifact_id": 789,
+            "exit_code": 1,
+            "diagnostic_tail": "ModuleNotFoundError: example",
+            "truncated": False,
+        }
+        error = __import__("generated_project_sandbox").SandboxRunFailed(
+            "sandbox concluded failure", diagnostics=diagnostics
+        )
+        build = load_build_function(state, sandbox_error=error)
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        self.assertEqual(state["saved_sandbox_diagnostics"][-1], {
+            "artifact_id": 789,
+            "exit_code": 1,
+            "tail": "ModuleNotFoundError: example",
+            "truncated": False,
+        })
+        event_names = [event[0] for event in state["events"]]
+        self.assertLess(event_names.index("save"), event_names.index("release_token"))
+        self.assertNotIn("deploy", event_names)
 
     async def test_sandbox_pass_is_persisted_before_render_create(self):
         state = {"events": [], "notifications": []}
