@@ -91,6 +91,10 @@ def normalize_count(value):
 async def clear_messages(count):
     return normalize_count(count)
 
+@bot.tree.command(name="clear")
+async def clear_command(interaction: discord.Interaction, count: int):
+    await clear_messages(count)
+
 def test_normalize_count():
     assert normalize_count(5) == 5
     assert normalize_count(-1) == 0
