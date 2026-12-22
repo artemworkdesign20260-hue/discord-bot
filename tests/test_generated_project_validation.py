@@ -1548,6 +1548,17 @@ async def clear(interaction, count):
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any("/unban" in error for error in errors))
 
+    def test_rejects_unban_target_rebound_after_lookup(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def unban(interaction, user_id, replacement_id):\\n"
+            "    await interaction.guild.fetch_ban(user_id)\\n"
+            "    user_id = replacement_id\\n"
+            "    await interaction.guild.unban(user_id)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "тому самому користувачу" in error for error in errors))
+
     def test_rejects_unban_lookup_hidden_in_unreachable_branch(self):
         files = self.valid_files()
         files["main.py"] += (
