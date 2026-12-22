@@ -69,11 +69,11 @@ CREATE INDEX IF NOT EXISTS grox_order_operation_observations_history_idx
     ON public.grox_order_operation_observations (operation_id, observed_at);
 
 CREATE OR REPLACE FUNCTION public.grox_reject_operation_observation_mutation()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $obs$
 BEGIN
     RAISE EXCEPTION 'operation observations are append-only';
 END;
-$;
+$obs$;
 
 DROP TRIGGER IF EXISTS grox_order_operation_observations_no_update
     ON public.grox_order_operation_observations;
