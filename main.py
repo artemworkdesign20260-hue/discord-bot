@@ -5959,6 +5959,7 @@ def validate_generated_project(
                     if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
                     and node.func.id in functions
+                    and isinstance(functions[node.func.id], ast.FunctionDef)
                     and not node.func.id.startswith("test_")
                     and node.func.id not in {"run_self_tests"}
                 }
