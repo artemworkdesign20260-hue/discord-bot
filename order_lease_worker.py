@@ -36,6 +36,43 @@ class OrderLeaseWriter:
         )
 
 
+    async def plan_provider_operation(self, *, order_id: int, **operation):
+        if order_id != getattr(self._lease_context, "order_id", None):
+            raise ValueError("provider operation order does not match this lease writer")
+        if self._terminal_status is not None or self._finalization_attempted:
+            raise RuntimeError("provider operations are blocked after finalization")
+        return await self._lease_context.plan_provider_operation(**operation)
+
+    async def authorize_provider_operation(self, *, order_id: int, operation_key: str):
+        if order_id != getattr(self._lease_context, "order_id", None):
+            raise ValueError("provider operation order does not match this lease writer")
+        if self._terminal_status is not None or self._finalization_attempted:
+            raise RuntimeError("provider operations are blocked after finalization")
+        return await self._lease_context.authorize_provider_operation(
+            operation_key=operation_key
+        )
+
+    async def observe_provider_operation(
+        self,
+        *,
+        order_id: int,
+        operation_key: str,
+        expected_state: str,
+        observation_state: str,
+        evidence: dict,
+    ):
+        if order_id != getattr(self._lease_context, "order_id", None):
+            raise ValueError("provider operation order does not match this lease writer")
+        if self._terminal_status is not None or self._finalization_attempted:
+            raise RuntimeError("provider operations are blocked after finalization")
+        return await self._lease_context.observe_provider_operation(
+            operation_key=operation_key,
+            expected_state=expected_state,
+            observation_state=observation_state,
+            evidence=evidence,
+        )
+
+
     async def save(self, order) -> None:
         status = getattr(order, "status", None)
         if status in ACTIVE_ORDER_STATUSES:
