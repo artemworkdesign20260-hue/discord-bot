@@ -945,6 +945,25 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(planned.outcome, OperationOutcome.CREATED)
         self.assertEqual(planned.operation.state, "PLANNED")
 
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.grox_order_operations
+                SET state = 'CONFIRMED', confirmed_at = NOW(), result = '{}'::jsonb
+                WHERE operation_id = $1
+                """,
+                planned.operation.operation_id,
+            )
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.grox_order_operations
+                SET state = 'SUBMISSION_POSSIBLE', submission_possible_at = NOW()
+                WHERE operation_id = $1
+                """,
+                planned.operation.operation_id,
+            )
+
         existing = await ensure_operation_planned(self.connection, **kwargs)
         self.assertIs(existing.outcome, OperationOutcome.ALREADY_EXISTS)
         self.assertEqual(existing.operation.operation_id, planned.operation.operation_id)
