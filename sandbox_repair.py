@@ -256,7 +256,7 @@ def prepare_sandbox_repair_payload(
     }
 
 
-def validate_sandbox_repair_order_state(order) -> dict[str, object] | None:
+def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, object] | None:
     """Validate all persisted repair fields and restore the exact immutable plan.
 
     Returns None for a pristine order, otherwise returns the verified attempt
@@ -285,7 +285,6 @@ def validate_sandbox_repair_order_state(order) -> dict[str, object] | None:
         or not _SHA_RE.fullmatch(fields["commit_sha"])
     ):
         raise ValueError("Persisted sandbox repair commit SHA is invalid.")
-    repository = getattr(order, "project_repository", None)
     if not isinstance(repository, str):
         raise ValueError("Persisted sandbox repair repository is unavailable.")
     branch = getattr(order, "project_branch", None)
