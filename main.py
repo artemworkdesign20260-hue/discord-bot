@@ -109,7 +109,9 @@ BOT2_DEPLOY_WAIT_SECONDS = parse_int_setting(os.getenv("BOT2_DEPLOY_WAIT_SECONDS
 BOT2_HEALTH_POLL_INTERVAL = parse_int_setting(os.getenv("BOT2_HEALTH_POLL_INTERVAL"), 15, minimum=1, maximum=120)
 
 CLIENT_CHANNEL_ID = os.getenv("CLIENT_CHANNEL_ID")
-GROX_OWNER_ID = os.getenv("GROX_OWNER_ID", "").strip()
+GROX_OWNER_ID = parse_int_setting(
+    os.getenv("GROX_OWNER_ID"), 0, minimum=0, maximum=9_223_372_036_854_775_807
+)
 
 # ============================================================
 # SECRET REDACTION
