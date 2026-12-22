@@ -5988,6 +5988,27 @@ def validate_generated_project(
                         "run_self_tests() має запускати всі self-test: "
                         + ", ".join(sorted(missing_tests)) + "."
                     )
+                unsafe_runner_calls = set()
+                for node in ast.walk(runner):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    function = node.func
+                    if isinstance(function, ast.Name) and function.id in {
+                        "main", "start_health_server", "start_database",
+                        "connect_database",
+                    }:
+                        unsafe_runner_calls.add(function.id)
+                    elif isinstance(function, ast.Attribute) and function.attr in {
+                        "start", "run", "run_forever", "connect", "request",
+                        "send", "sync", "create_task",
+                    }:
+                        unsafe_runner_calls.add(function.attr)
+                if unsafe_runner_calls:
+                    errors.append(
+                        "run_self_tests() не може запускати Gateway, HTTP, "
+                        "базу даних або зовнішні API: "
+                        + ", ".join(sorted(unsafe_runner_calls)) + "."
+                    )
 
             self_test_cli_ready = False
             for guard in ast.walk(main_tree):
