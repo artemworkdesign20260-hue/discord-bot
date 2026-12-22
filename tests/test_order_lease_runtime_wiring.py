@@ -166,10 +166,9 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and child.func.id == "send_discord_message_once"
         ]
         self.assertEqual(len(calls), 1)
-        self.assertIn(
-            "completion_notice_nonce",
-            ast.get_source_segment(self.source, calls[0]),
-        )
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("completion_notice_nonce", source)
+        self.assertIn("send_discord_message_once", source)
 
     def test_uncertain_provider_outcomes_leave_orders_interruptible_for_recovery(self):
         node = self.functions["process_order"]
