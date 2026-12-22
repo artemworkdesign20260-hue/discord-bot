@@ -7716,10 +7716,10 @@ async def deploy_project_to_render(
                         image_ref=image_ref,
                         registry_credential_id=registry_credential_id,
                         expected_env_fingerprints=expected_env_fingerprints,
-                    plan=payload["serviceDetails"].get("plan", "free"),
-                    region=payload["serviceDetails"].get("region", "frankfurt"),
-                    health_check_path=payload["serviceDetails"].get("healthCheckPath", "/"),
-                    auto_deploy_trigger=payload.get("autoDeployTrigger", "off"),
+                        plan=payload["serviceDetails"].get("plan", "free"),
+                        region=payload["serviceDetails"].get("region", "frankfurt"),
+                        health_check_path=payload["serviceDetails"].get("healthCheckPath", "/"),
+                        auto_deploy_trigger=payload.get("autoDeployTrigger", "off"),
                     )
                     if recovered is not None:
                         print(
