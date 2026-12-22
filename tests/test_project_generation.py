@@ -352,6 +352,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn(special, captured["prompt"])
         self.assertIn("читай токен лише всередині main()", captured["prompt"])
+        self.assertIn('if "--self-test" in sys.argv:', captured["prompt"])
+        self.assertIn("run_self_tests()", captured["prompt"])
         self.assertNotIn('DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")', captured["prompt"])
         self.assertIn("interaction.guild.fetch_ban(user_id)", captured["prompt"])
         self.assertIn("у тому самому послідовному блоці", captured["prompt"])
