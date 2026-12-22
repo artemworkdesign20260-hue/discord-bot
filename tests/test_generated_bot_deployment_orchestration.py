@@ -110,6 +110,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
         async def observe_provider_operation(self, **kwargs):
             state["events"].append(("observe_provider_operation", kwargs["observation_state"]))
+            if release_error:
+                raise release_error
             state["github_operation_state"] = kwargs["observation_state"]
             state["github_operation_result"] = kwargs["evidence"]
             return None
@@ -248,7 +250,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "request_token", "reserve_token", "save", "publish", "save", "save", "deploy", "save", "readiness"],
+            ["generate", "request_token", "reserve_token", "save", "plan_provider_operation", "authorize_provider_operation", "publish", "observe_provider_operation", "save", "save", "deploy", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
@@ -282,7 +284,41 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertFalse(result)
         names = [event[0] for event in state["events"]]
         self.assertNotIn("deploy", names)
-        self.assertIn("release_token", names)
+        self.assertNotIn("release_token", names)
+        self.assertIn("observe_provider_operation", names)
+        self.assertEqual(state["github_operation_state"], "OUTCOME_UNKNOWN")
+
+    async def test_unknown_github_operation_blocks_a_second_publish_and_render(self):
+        result, state = await self.run_build(
+            github_operation_state="OUTCOME_UNKNOWN"
+        )
+
+        self.assertFalse(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("plan_provider_operation", names)
+        self.assertNotIn("authorize_provider_operation", names)
+        self.assertNotIn("publish", names)
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("release_token", names)
+
+    async def test_confirmed_github_operation_reuses_commit_without_second_publish(self):
+        result, state = await self.run_build(
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 2,
+                "branch": "generated-projects/order_2001_abcdef",
+                "branch_created": True,
+            },
+        )
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("deploy", names)
+        self.assertNotIn("authorize_provider_operation", names)
+        self.assertNotIn("publish", names)
+        self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
 
     async def test_readiness_failure_is_not_reported_as_success(self):
         result, state = await self.run_build(readiness=False)
@@ -313,7 +349,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
-        self.assertEqual(names[:5], ["generate", "request_token", "reserve_token", "save", "publish"])
+        self.assertEqual(names[:7], ["generate", "request_token", "reserve_token", "save", "plan_provider_operation", "authorize_provider_operation", "publish"])
         self.assertNotIn("deploy", names)
         self.assertIn("release_token", names)
         first_save = next(event for event in state["events"] if event[0] == "save")
@@ -376,7 +412,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertNotIn("release_token", names)
 
-    async def test_token_release_ownership_loss_suppresses_failure_notification(self):
+    async def test_operation_observation_ownership_loss_suppresses_failure_notification(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(
             state,
@@ -387,11 +423,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         with self.assertRaises(OrderLeaseOwnershipLost):
             await function(self.make_order(), FakeThread())
 
-        self.assertIn("release_token", [event[0] for event in state["events"]])
-        self.assertFalse(any(
-            "Не вдалося цілісно опублікувати" in message
-            for message in state["notifications"]
-        ))
+        self.assertIn("observe_provider_operation", [event[0] for event in state["events"]])
+        self.assertNotIn("release_token", [event[0] for event in state["events"]])
+        self.assertEqual(state["notifications"], [])
 
     async def test_definitive_render_create_failure_releases_token_reservation(self):
         state = {"events": [], "notifications": []}
