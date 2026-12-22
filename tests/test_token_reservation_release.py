@@ -43,7 +43,7 @@ def load_release_function():
         and node.name == "release_generated_discord_token"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    namespace = {"hashlib": hashlib, "db_pool": None}
+    namespace = {"hashlib": hashlib, "OrderLeaseWriter": object, "db_pool": None}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace
 
@@ -55,6 +55,16 @@ class FakeCleanupConnection:
 
     async def execute(self, query):
         self.query = query
+        return self.result
+
+
+class FakeOrderWriter:
+    def __init__(self, result=True):
+        self.result = result
+        self.calls = []
+
+    async def release_pre_render_token_reservation(self, *, order_id, token_fingerprint):
+        self.calls.append((order_id, token_fingerprint))
         return self.result
 
 
@@ -83,41 +93,41 @@ class TokenReservationReleaseTests(unittest.TestCase):
 
     def test_release_is_scoped_to_matching_fingerprint_and_order(self):
         namespace = load_release_function()
-        connection = FakeConnection("DELETE 1")
-        namespace["db_pool"] = FakePool(connection)
+        writer = FakeOrderWriter()
         token = "x" * 40
 
-        released = asyncio.run(namespace["release_generated_discord_token"](1234, token))
+        released = asyncio.run(
+            namespace["release_generated_discord_token"](1234, token, writer)
+        )
 
         self.assertTrue(released)
-        query, fingerprint, order_id = connection.calls[0]
-        self.assertIn("token_fingerprint = $1 AND order_id = $2", query)
+        order_id, fingerprint = writer.calls[0]
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
         self.assertNotEqual(fingerprint, token)
         self.assertEqual(order_id, 1234)
 
     def test_release_returns_false_when_no_reservation_was_deleted(self):
         namespace = load_release_function()
-        connection = FakeConnection("DELETE 0")
-        namespace["db_pool"] = FakePool(connection)
+        writer = FakeOrderWriter(result=False)
 
-        released = asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40))
+        released = asyncio.run(
+            namespace["release_generated_discord_token"](1234, "x" * 40, writer)
+        )
 
         self.assertFalse(released)
 
-    def test_release_fails_closed_when_database_is_unavailable(self):
+    def test_release_fails_closed_without_a_fenced_writer(self):
         namespace = load_release_function()
-        namespace["db_pool"] = None
 
-        with self.assertRaises(RuntimeError):
-            asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40))
+        with self.assertRaisesRegex(RuntimeError, "fenced order writer"):
+            asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40, None))
 
     def test_release_rejects_invalid_token(self):
         namespace = load_release_function()
-        namespace["db_pool"] = FakePool(FakeConnection())
+        writer = FakeOrderWriter()
 
         with self.assertRaises(RuntimeError):
-            asyncio.run(namespace["release_generated_discord_token"](1234, "short"))
+            asyncio.run(namespace["release_generated_discord_token"](1234, "short", writer))
 
 
 
