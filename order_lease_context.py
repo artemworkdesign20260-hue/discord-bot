@@ -18,6 +18,7 @@ from order_lease_persistence import (
     persist_active_order_snapshot,
 )
 from order_operation_ledger import (
+    OperationLedgerError,
     OperationLeaseLost,
     authorize_operation_submission,
     ensure_operation_planned,
@@ -233,7 +234,7 @@ class OrderLeaseContext:
                 raise OrderLeaseOwnershipLost(
                     "provider operation planning rejected by the order lease fence"
                 ) from error
-            except OrderLeaseOwnershipLost:
+            except (OrderLeaseOwnershipLost, OperationLedgerError):
                 raise
             except Exception as error:
                 raise OrderLeaseOwnershipLost(
@@ -257,7 +258,7 @@ class OrderLeaseContext:
                 raise OrderLeaseOwnershipLost(
                     "provider submission authorization rejected by the order lease fence"
                 ) from error
-            except OrderLeaseOwnershipLost:
+            except (OrderLeaseOwnershipLost, OperationLedgerError):
                 raise
             except Exception as error:
                 raise OrderLeaseOwnershipLost(
@@ -291,7 +292,7 @@ class OrderLeaseContext:
                 raise OrderLeaseOwnershipLost(
                     "provider observation rejected by the order lease fence"
                 ) from error
-            except OrderLeaseOwnershipLost:
+            except (OrderLeaseOwnershipLost, OperationLedgerError):
                 raise
             except Exception as error:
                 raise OrderLeaseOwnershipLost(
