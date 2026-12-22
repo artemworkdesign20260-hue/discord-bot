@@ -1013,6 +1013,16 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             [("SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"), ("OUTCOME_UNKNOWN", "CONFIRMED")],
         )
 
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.grox_order_operation_observations
+                SET evidence = '{"rewritten": true}'::jsonb
+                WHERE operation_id = $1
+                """,
+                planned.operation.operation_id,
+            )
+
         with self.assertRaises(OperationStateConflict):
             await record_operation_observation(
                 self.connection,
@@ -1205,6 +1215,18 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 worker_b, order_id=self.order_id, owner_id=self.owner_b
             )
             self.assertEqual(generation_b, generation_a + 1)
+
+            with self.assertRaises(OperationLeaseLost):
+                await record_operation_observation(
+                    worker_a,
+                    order_id=self.order_id,
+                    operation_key=key,
+                    expected_state="SUBMISSION_POSSIBLE",
+                    observation_state="OUTCOME_UNKNOWN",
+                    evidence={"stale_worker": True},
+                    owner_id=self.owner_a,
+                    generation=generation_a,
+                )
 
             first_lookup = await provider.lookup(identity["service_name"])
             self.assertIsNone(first_lookup)
