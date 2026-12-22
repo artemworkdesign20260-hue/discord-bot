@@ -243,14 +243,14 @@ async def authorize_operation_submission(
             """
             UPDATE public.grox_order_operations
             SET state = 'SUBMISSION_POSSIBLE',
-                attempt_count = $3,
+                attempt_count = $2,
                 submission_possible_at = NOW(),
-                last_owner_generation = $4,
+                last_owner_generation = $3,
                 updated_at = NOW()
             WHERE operation_id = $1 AND state = 'PLANNED'
             RETURNING *
             """,
-            row["operation_id"], order_id, attempt, generation,
+            row["operation_id"], attempt, generation,
         )
         if updated is None:
             raise OperationStateConflict("operation changed before submission authorization")
