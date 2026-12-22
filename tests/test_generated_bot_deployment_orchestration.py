@@ -64,8 +64,9 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
                         persist_result=LegacySnapshotWriteResult.INSERTED_OR_UPDATED,
                         release_error=None, github_operation_state="PLANNED",
-                        github_operation_result=None, github_reconcile_result=None,
-                        github_reconcile_error=None,
+                        github_operation_result=None, github_operation_identity=None,
+                        github_reconcile_result=None, github_reconcile_error=None,
+                        recovered_project_files=None,
                         render_operation_state="PLANNED",
                         render_operation_result=None,
                         render_reconcile_result=None,
@@ -110,6 +111,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     state.setdefault("github_operation_state", github_operation_state)
     state.setdefault("github_operation_result", github_operation_result)
+    state.setdefault("github_operation_identity", github_operation_identity or {})
+    state.setdefault("recovered_project_files", recovered_project_files or {"main.py": "print('recovered')"})
     state.setdefault("render_operation_state", render_operation_state)
     state.setdefault("render_operation_result", render_operation_result)
 
@@ -133,6 +136,15 @@ def load_build_function(state, *, readiness=True, publish_error=None,
     class FakeOrderWriter:
         async def save(self, order):
             return await save_order(order)
+
+        async def get_provider_operation(self, *, order_id, operation_key):
+            state["events"].append(("get_provider_operation", operation_key))
+            current_state, result = operation_state(operation_key)
+            return SimpleNamespace(
+                state=current_state,
+                result=result,
+                provider_identity=state["github_operation_identity"],
+            )
 
         async def plan_provider_operation(self, **kwargs):
             key = kwargs["operation_key"]
@@ -183,6 +195,19 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             order_id=_order_id, token_fingerprint="f" * 64
         )
 
+    async def fetch_recovered_project(*args, **kwargs):
+        state["events"].append(("fetch_recovered_project",))
+        if github_reconcile_error:
+            raise github_reconcile_error
+        if github_reconcile_result is None:
+            return None
+        return {
+            "files": state["recovered_project_files"],
+            "commit": github_reconcile_result["commit"],
+            "tree": github_reconcile_result["tree"],
+            "branch": kwargs.get("branch", "generated-projects/order_2001_abcdef"),
+        }
+
     async def reconcile_github(*args, **kwargs):
         state["events"].append(("reconcile_github",))
         if github_reconcile_error:
@@ -223,6 +248,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "ProviderOperationRejectedNoEffect": __import__("provider_operation_runtime").ProviderOperationRejectedNoEffect,
         "execute_fenced_provider_operation": __import__("provider_operation_runtime").execute_fenced_provider_operation,
         "reconcile_published_project": reconcile_github,
+        "fetch_published_project_files": fetch_recovered_project,
+        "build_github_file_manifest": __import__("github_atomic_publish").build_github_file_manifest,
         "reconcile_render_service": reconcile_render,
         "render_owner_id_from_response": lambda _data: "owner-id",
         "aiohttp": FakeAiohttp(),
