@@ -70,6 +70,14 @@ jobs:
           actual_sha=$(git -C source rev-parse HEAD)
           [[ "$actual_sha" == "$PROJECT_COMMIT_SHA" ]]
 
+          # Render deploys from the branch, not from the SHA supplied to this
+          # workflow. Require the branch tip to still identify the tested commit.
+          remote_branch_sha=$(git ls-remote \
+            https://github.com/artemworkdesign20260-hue/grox-projects.git \
+            "refs/heads/$PROJECT_BRANCH" | cut -f1)
+          [[ "$remote_branch_sha" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$remote_branch_sha" == "$PROJECT_COMMIT_SHA" ]]
+
       - name: Prepare a clean build context
         shell: bash
         env:
