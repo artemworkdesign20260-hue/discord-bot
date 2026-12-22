@@ -5834,32 +5834,109 @@ def validate_generated_project(
             handler = function_map.get(command_name)
             if handler is None:
                 continue
-            handler_source = ast.get_source_segment(main_code, handler) or ""
-            performs_action = any(
-                isinstance(node, ast.Call)
+            action_calls = [
+                node for node in ast.walk(handler)
+                if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == action_name
-                for node in ast.walk(handler)
-            )
-            if not performs_action:
-                continue
-            required_guards = {
-                "actor permission": f"interaction.user.guild_permissions.{permission_name}",
-                "bot permission": f"bot_member.guild_permissions.{permission_name}",
-                "bot role hierarchy": "member.top_role >= bot_member.top_role",
-                "actor role hierarchy": "member.top_role >= interaction.user.top_role",
-                "self/owner/bot protection": "member.id in (",
-            }
-            missing = [
-                label for label, token in required_guards.items()
-                if token not in handler_source
             ]
-            if (
-                "guild.owner_id" not in handler_source
-                or "bot.user.id" not in handler_source
-                or "interaction.user.id" not in handler_source
-            ):
-                missing.append("owner/bot protection")
+            if not action_calls:
+                continue
+
+            def _attribute_path(node):
+                parts = []
+                while isinstance(node, ast.Attribute):
+                    parts.append(node.attr)
+                    node = node.value
+                if isinstance(node, ast.Name):
+                    parts.append(node.id)
+                return ".".join(reversed(parts))
+
+            def _contains_permission_check(test, expected_path):
+                for candidate in ast.walk(test):
+                    if _attribute_path(candidate) != expected_path:
+                        continue
+                    parent_is_negative = (
+                        isinstance(test, ast.UnaryOp)
+                        and isinstance(test.op, ast.Not)
+                        and test.operand is candidate
+                    )
+                    if parent_is_negative:
+                        return True
+                    for comparison in ast.walk(test):
+                        if not isinstance(comparison, ast.Compare):
+                            continue
+                        if comparison.left is candidate and any(
+                            isinstance(op, (ast.Is, ast.Eq))
+                            and isinstance(value, ast.Constant)
+                            and value.value is False
+                            for op, value in zip(comparison.ops, comparison.comparators)
+                        ):
+                            return True
+                return False
+
+            def _contains_role_comparison(test, right_path):
+                for comparison in ast.walk(test):
+                    if not isinstance(comparison, ast.Compare):
+                        continue
+                    if (
+                        _attribute_path(comparison.left) == "member.top_role"
+                        and any(isinstance(op, (ast.GtE, ast.Gt)) for op in comparison.ops)
+                        and any(_attribute_path(value) == right_path for value in comparison.comparators)
+                    ):
+                        return True
+                return False
+
+            def _contains_protected_member_check(test):
+                for comparison in ast.walk(test):
+                    if not isinstance(comparison, ast.Compare):
+                        continue
+                    if (
+                        _attribute_path(comparison.left) == "member.id"
+                        and any(isinstance(op, ast.In) for op in comparison.ops)
+                    ):
+                        values = ast.dump(comparison, include_attributes=False)
+                        if all(token in values for token in (
+                            "interaction", "user", "id", "owner_id", "bot", "user"
+                        )):
+                            return True
+                return False
+
+            def _guard_precedes_action(predicate, action_call):
+                for statement in ast.walk(handler):
+                    if not isinstance(statement, ast.If):
+                        continue
+                    if statement.lineno >= action_call.lineno or not predicate(statement.test):
+                        continue
+                    # A check is protective only when its failure branch exits
+                    # the handler before the moderation API call.
+                    if any(
+                        isinstance(child, (ast.Return, ast.Raise))
+                        for body_statement in statement.body
+                        for child in ast.walk(body_statement)
+                    ):
+                        return True
+                return False
+
+            guard_specs = (
+                ("actor permission", lambda test: _contains_permission_check(
+                    test, f"interaction.user.guild_permissions.{permission_name}"
+                )),
+                ("bot permission", lambda test: _contains_permission_check(
+                    test, f"bot_member.guild_permissions.{permission_name}"
+                )),
+                ("bot role hierarchy", lambda test: _contains_role_comparison(
+                    test, "bot_member.top_role"
+                )),
+                ("actor role hierarchy", lambda test: _contains_role_comparison(
+                    test, "interaction.user.top_role"
+                )),
+                ("self/owner/bot protection", _contains_protected_member_check),
+            )
+            missing = [
+                label for label, predicate in guard_specs
+                if not all(_guard_precedes_action(predicate, call) for call in action_calls)
+            ]
             if missing:
                 errors.append(
                     f"Команда /{command_name} не має повного захисту: "
