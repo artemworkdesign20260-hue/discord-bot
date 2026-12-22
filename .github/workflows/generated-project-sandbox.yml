@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       project_root:
-        description: "Generated project directory under grox-projects/generated_projects"
+        description: "Exact generated_projects/order_<order_id>_<6-hex-suffix> directory"
         required: true
         type: string
 
@@ -56,7 +56,7 @@ jobs:
             echo "Generated project contains symlinks; refusing to build." >&2
             exit 1
           fi
-          if find "source/$PROJECT_ROOT" -type f \\( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \\) -print -quit | grep -q .; then
+          if find "source/$PROJECT_ROOT" -type f \( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \) -print -quit | grep -q .; then
             echo "Generated project contains a credential-like file; refusing to build." >&2
             exit 1
           fi
