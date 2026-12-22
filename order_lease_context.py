@@ -1,8 +1,8 @@
-"""Pool-backed lease context for one active Grox order.
+"""Pool-backed lease context used by one active Grox Discord order worker.
 
-This is an integration boundary, not a runtime hook: callers must explicitly
-claim, start supervision, fence writes, and finalize. It never releases an
-active lease as a generic cleanup action.
+The runtime claims before processing, starts heartbeat supervision, fences
+active writes, and finalizes terminal state. It never releases an active lease
+as a generic cleanup action.
 """
 from __future__ import annotations
 
