@@ -1491,6 +1491,21 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             created = await asyncio.wait_for(create_task, timeout=2)
             self.assertEqual(provider.create_calls, 1)
             self.assertEqual(created["service_id"], "srv_late_sender")
+
+            # The late provider response does not restore A's database
+            # authority. Only the current owner may record confirmation.
+            with self.assertRaises(OperationLeaseLost):
+                await record_operation_observation(
+                    worker_a,
+                    order_id=self.order_id,
+                    operation_key=key,
+                    expected_state="OUTCOME_UNKNOWN",
+                    observation_state="CONFIRMED",
+                    evidence=created,
+                    owner_id=self.owner_a,
+                    generation=generation_a,
+                )
+
             reconciled = await provider.lookup(identity["service_name"])
             self.assertEqual(reconciled, created)
 
