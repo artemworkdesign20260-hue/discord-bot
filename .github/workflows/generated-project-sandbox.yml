@@ -33,7 +33,7 @@ jobs:
           set -euo pipefail
           [[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]
           [[ "$PROJECT_ROOT" != *".."* ]]
-          expected_branch="generated-projects/$PROJECT_ROOT"
+          expected_branch="generated-projects/${PROJECT_ROOT##*/}"
           [[ "$PROJECT_BRANCH" == "$expected_branch" ]]
 
       - name: Check out the exact generated project branch
