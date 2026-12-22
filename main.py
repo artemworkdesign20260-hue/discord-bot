@@ -5882,11 +5882,24 @@ def validate_generated_project(
 
         # Only module functions and class methods can be registered handlers.
         # A nested helper named "ban" must never masquerade as /ban.
-        function_map = {
-            node.name: node for node in ast.walk(main_tree)
+        callable_nodes = [
+            node for node in ast.walk(main_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and not _has_callable_parent(node)
-        }
+        ]
+        function_map = {node.name: node for node in callable_nodes}
+        registered_command_handlers = {}
+        moderation_command_names = {"kick", "ban", "clear", "unban"}
+
+        def _record_registered_handler(command_name, candidate):
+            if command_name not in moderation_command_names:
+                return
+            handlers = registered_command_handlers.setdefault(command_name, [])
+            if all(existing is not candidate for existing in handlers):
+                handlers.append(candidate)
+
+        for candidate in callable_nodes:
+            _record_registered_handler(candidate.name, candidate)
         # Resolve handlers by their registered Discord command name as well as
         # their Python function name. Generated code may legitimately call a
         # handler "remove_member" while registering it as /ban; checking only
@@ -5906,7 +5919,7 @@ def validate_generated_project(
                         imported_name.asname or imported_name.name
                     )
 
-        for candidate in tuple(function_map.values()):
+        for candidate in callable_nodes:
             for decorator in candidate.decorator_list:
                 decorator_target = decorator.func if isinstance(decorator, ast.Call) else decorator
                 is_command_decorator = (
@@ -5940,6 +5953,15 @@ def validate_generated_project(
                     if explicit_name:
                         registered_name = explicit_name
                 function_map[registered_name] = candidate
+                _record_registered_handler(registered_name, candidate)
+
+        for command_name, handlers in registered_command_handlers.items():
+            if len(handlers) > 1:
+                errors.append(
+                    f"Команда /{command_name} має неоднозначні обробники: "
+                    "знайдено кілька зареєстрованих функцій з однаковою назвою."
+                )
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),

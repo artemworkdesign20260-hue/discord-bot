@@ -2032,6 +2032,24 @@ async def clear(interaction, count):
             for error in errors
         ), errors)
 
+    def test_duplicate_registered_ban_handlers_fail_closed(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass FirstModerationCog:\n"
+            "    @bot.tree.command(name=\"ban\")\n"
+            "    async def first_ban(self, interaction, member):\n"
+            "        await member.ban()\n"
+            "class SecondModerationCog:\n"
+            "    @bot.tree.command(name=\"ban\")\n"
+            "    async def second_ban(self, interaction, member):\n"
+            "        await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban має неоднозначні обробники" in error
+            for error in errors
+        ), errors)
+
     def test_nested_function_named_ban_is_not_a_registered_command(self):
         files = self.valid_files()
         files["main.py"] += (
