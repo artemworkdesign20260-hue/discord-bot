@@ -48,6 +48,11 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         readme = _readme("discord.py==2.7.1\\n", bot2=False)
         self.assertIn("GET / повертає", readme)
 
+    def test_regular_bot_readme_documents_autonomous_self_test(self):
+        readme = _readme("discord.py==2.7.1\\n", bot2=False)
+        self.assertIn("python main.py --self-test", readme)
+        self.assertIn("автономні перевірки", readme)
+
 
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
