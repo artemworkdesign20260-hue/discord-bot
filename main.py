@@ -1193,24 +1193,22 @@ async def release_orphaned_generated_discord_tokens() -> int:
     )
 
 
-async def release_generated_discord_token(order_id: int, token: str) -> bool:
-    """Release a token reservation only when no Render service was created."""
-    if db_pool is None:
-        raise RuntimeError("Grox database is not initialized.")
+async def release_generated_discord_token(
+    order_id: int, token: str, order_writer: OrderLeaseWriter
+) -> bool:
+    """Release a pre-Render token reservation under the active order fence."""
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
     if not isinstance(token, str) or len(token) < 30:
         raise RuntimeError("Discord token cannot be normalized for reservation release.")
+    if order_writer is None:
+        raise RuntimeError("A fenced order writer is required for token reservation release.")
 
     fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    async with db_pool.acquire() as connection:
-        result = await connection.execute(
-            """
-            DELETE FROM grox_discord_token_reservations
-            WHERE token_fingerprint = $1 AND order_id = $2
-            """,
-            fingerprint,
-            order_id,
-        )
-    return result.endswith(" 1")
+    return await order_writer.release_pre_render_token_reservation(
+        order_id=order_id,
+        token_fingerprint=fingerprint,
+    )
 
 
 async def save_order(order: Order):
@@ -6696,8 +6694,12 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_project_identity"
         try:
             await release_generated_discord_token(
-                order.order_id, generated_discord_token
+                order.order_id, generated_discord_token, order_writer
             )
+        except OrderLeaseOwnershipLost:
+
+            raise
+
         except Exception as release_error:
             print(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
@@ -6739,6 +6741,10 @@ async def build_and_deploy_software_bot(
             await release_generated_discord_token(
                 order.order_id, generated_discord_token
             )
+        except OrderLeaseOwnershipLost:
+
+            raise
+
         except Exception as release_error:
             print(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
@@ -6758,7 +6764,7 @@ async def build_and_deploy_software_bot(
     ):
         order.error_type = "InvalidPublishedCommitSHA"
         order.error_stage = "github_publish_verification"
-        await release_generated_discord_token(order.order_id, generated_discord_token)
+        await release_generated_discord_token(order.order_id, generated_discord_token, order_writer)
         await retry_discord_request(
             thread.send,
             "❌ GitHub не повернув коректний SHA опублікованого коміту. "
@@ -6787,6 +6793,10 @@ async def build_and_deploy_software_bot(
             await release_generated_discord_token(
                 order.order_id, generated_discord_token
             )
+        except OrderLeaseOwnershipLost:
+
+            raise
+
         except Exception as release_error:
             print(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
@@ -6809,6 +6819,10 @@ async def build_and_deploy_software_bot(
             await release_generated_discord_token(
                 order.order_id, generated_discord_token
             )
+        except OrderLeaseOwnershipLost:
+
+            raise
+
         except Exception as release_error:
             print(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
@@ -6849,6 +6863,10 @@ async def build_and_deploy_software_bot(
                 await release_generated_discord_token(
                     order.order_id, generated_discord_token
                 )
+            except OrderLeaseOwnershipLost:
+
+                raise
+
             except Exception as release_error:
                 print(
                     f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
