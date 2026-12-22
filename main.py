@@ -5979,42 +5979,124 @@ def validate_generated_project(
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
-            clear_source = ast.get_source_segment(main_code, clear_handler) or ""
-            performs_purge = any(
-                isinstance(node, ast.Call)
+            clear_nodes = [
+                node for node in ast.walk(clear_handler)
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
+            ]
+            purge_calls = [
+                node for node in clear_nodes
+                if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "purge"
-                for node in ast.walk(clear_handler)
-            )
-            if performs_purge:
-                for guard in ("count < 1", "count > 100", "manage_messages"):
-                    if guard not in clear_source:
-                        errors.append(
-                            "Команда /clear має перевіряти межі кількості 1–100 "
-                            "та право Manage Messages."
-                        )
-                        break
-                if "bulk=True" in clear_source and "50034" not in clear_source:
-                    errors.append(
-                        "Команда /clear має повторювати видалення по одному "
-                        "лише для Discord error 50034 (повідомлення старші за 14 днів)."
+            ]
+            if purge_calls:
+                def clear_guard_exits(statement):
+                    return isinstance(statement, ast.If) and any(
+                        isinstance(child, (ast.Return, ast.Raise))
+                        for child in statement.body
                     )
+
+                def has_count_bound(test, operator_type, bound):
+                    return any(
+                        isinstance(node, ast.Compare)
+                        and isinstance(node.left, ast.Name)
+                        and node.left.id == "count"
+                        and any(
+                            isinstance(op, operator_type)
+                            and isinstance(value, ast.Constant)
+                            and value.value == bound
+                            for op, value in zip(node.ops, node.comparators)
+                        )
+                        for node in ast.walk(test)
+                    )
+
+                count_guard_ok = any(
+                    clear_guard_exits(statement)
+                    and has_count_bound(statement.test, ast.Lt, 1)
+                    and has_count_bound(statement.test, ast.Gt, 100)
+                    for statement in clear_handler.body
+                )
+                permission_guard_ok = any(
+                    clear_guard_exits(statement)
+                    and any(
+                        isinstance(node, ast.Attribute)
+                        and node.attr == "manage_messages"
+                        and isinstance(node.value, ast.Attribute)
+                        and node.value.attr == "guild_permissions"
+                        and isinstance(node.value.value, ast.Attribute)
+                        and node.value.value.attr == "user"
+                        and isinstance(node.value.value.value, ast.Name)
+                        and node.value.value.value.id == "interaction"
+                        for node in ast.walk(statement.test)
+                    )
+                    and isinstance(statement.test, ast.UnaryOp)
+                    and isinstance(statement.test.op, ast.Not)
+                    for statement in clear_handler.body
+                )
+                if not count_guard_ok or not permission_guard_ok:
+                    errors.append(
+                        "Команда /clear має блокувати кількість поза межами 1–100 "
+                        "та відмовляти без Manage Messages."
+                    )
+
+                bulk_calls = [
+                    node for node in purge_calls
+                    if any(
+                        keyword.arg == "bulk"
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True
+                        for keyword in node.keywords
+                    )
+                ]
+                if bulk_calls:
+                    old_message_fallback = any(
+                        isinstance(node, ast.Compare)
+                        and any(
+                            isinstance(value, ast.Constant)
+                            and value.value == 50034
+                            for value in node.comparators
+                        )
+                        and any(isinstance(op, (ast.Eq, ast.Is)) for op in node.ops)
+                        for node in clear_nodes
+                    )
+                    single_delete_fallback = any(
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "delete"
+                        for node in clear_nodes
+                    )
+                    if not old_message_fallback or not single_delete_fallback:
+                        errors.append(
+                            "Команда /clear має повторювати видалення по одному "
+                            "лише для Discord error 50034 (повідомлення старші за 14 днів)."
+                        )
 
         unban_handler = function_map.get("unban")
         if unban_handler is not None:
-            unban_source = ast.get_source_segment(main_code, unban_handler) or ""
-            performs_unban = any(
-                isinstance(node, ast.Call)
+            unban_nodes = [
+                node for node in ast.walk(unban_handler)
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
+            ]
+            unban_calls = [
+                node for node in unban_nodes
+                if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
-                for node in ast.walk(unban_handler)
-            )
-            if performs_unban and not (
-                "fetch_ban" in unban_source or ".bans(" in unban_source
-            ):
-                errors.append(
-                    "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
-                )
+            ]
+            if unban_calls:
+                fetch_calls = [
+                    node for node in unban_nodes
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "fetch_ban"
+                ]
+                if not fetch_calls or not all(
+                    any(fetch.lineno < action.lineno for fetch in fetch_calls)
+                    for action in unban_calls
+                ):
+                    errors.append(
+                        "Команда /unban має викликати fetch_ban() перед кожною дією unban()."
+                    )
 
     if require_discord and main_code:
         main_tree = python_trees.get("main.py")
