@@ -5,12 +5,12 @@
 Audited `main.py` on the `fix/fenced-order-leases-core` branch after the
 PostgreSQL lease primitives passed their dedicated CI job.
 
-This is an implementation map, not a runtime change. The lease helpers are
-still not called by `main.py`. No production behavior, Neon schema, Render
-service, or deployment is changed by this document.
+This is an implementation map. The original 27-call inventory below is
+a historical baseline; the latest runtime integration checkpoint at the end
+records which calls have moved to lease-fenced persistence. No production
+behavior, Neon schema, Render service, or deployment is changed by this work.
 
-The current source contains 27 calls to `save_order(order)`, grouped below.
-Line numbers are an audit snapshot and will move as the file changes.
+The original source snapshot contained 27 calls to `save_order(order)`.
 
 ## Current persistence behavior
 
@@ -1040,3 +1040,37 @@ A direct source inspection confirms the rollout blocker remains unchanged: `main
 The Render timeout tests currently cover an ambiguous response followed by reconciliation of an existing deterministic service, and orchestration tests cover retaining token reservations on uncertain creation. They do not yet prove the cross-worker late-sender barrier: worker A pauses after durable submission intent, worker B takes over and sees no service, then A resumes. The operation-ledger design explicitly requires that test and forbids retry based only on one negative lookup.
 
 Next safe implementation sequence: (1) finish operation-ledger schema and fenced transition helpers in disposable PostgreSQL; (2) add deterministic two-worker provider barriers, including the late-sender race; (3) integrate the complete worker lifecycle and all 27 persistence sites in an isolated branch with startup/shutdown rollout barriers; (4) only then plan a reviewed migration/deployment. No Neon migration, Render mutation, production change, or PR merge was performed.
+
+
+## Runtime integration checkpoint — 2026-12-22 (PR #264)
+
+The Discord worker lifecycle is now wired to PostgreSQL leases on the feature
+branch:
+- Claim occurs immediately after the unique order insert and before thread
+  creation, client input, or provider activity.
+- Heartbeat supervision starts before the first active snapshot save.
+- `OrderLeaseWriter` fences 16 process-order writes, four requirement
+  discovery writes, and four GitHub/Render deployment identity writes.
+- Terminal status and payload are committed through one fenced CAS; repeated
+  saves of the same terminal status are idempotent in the worker adapter.
+- Startup requires `lease_owner`, `lease_generation`, and
+  `lease_expires_at`; only active rows without a live lease are marked
+  `INTERRUPTED`.
+- Lease ownership loss stops the stale worker's shared cleanup and Discord
+  notification paths.
+
+The three remaining legacy `save_order(order)` calls belong to website-only
+helpers/follow-up code. Website generation is disabled in the active Discord
+order route, but these paths must stay out of any future enabled workflow until
+they receive an explicit persistence policy.
+
+The operation ledger is not yet wired around external GitHub/Render calls.
+The current database fence protects subsequent writes, not an already-sent
+provider request. Provider intent/result reconciliation, lease-fenced token
+reservation cleanup, repeated-cancellation shutdown tests, and mixed-version
+rollout barriers remain required.
+
+Latest head at this checkpoint:
+`0a7dd207f46808951deae1f74f143279f7ffbd74`. CI for this head is pending;
+previous successful runs do not verify these new runtime changes. No Neon
+migration, Render deployment, production change, or PR merge was performed.
