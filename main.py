@@ -8331,7 +8331,19 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
-    if render_operation_recovery:
+    image_ref = order.container_image_ref
+    image_digest = order.container_image_digest
+    legacy_render_recovery = (
+        render_operation_recovery
+        and image_ref in (None, "")
+        and isinstance(recovered_render_operation.provider_identity, dict)
+        and recovered_render_operation.provider_identity.get("runtime") == "python"
+    )
+    if legacy_render_recovery:
+        # Keep read-only reconciliation for older Git-backed orders created
+        # before immutable image artifacts were introduced.
+        registry_credential_id = None
+    elif render_operation_recovery:
         registry_credential_id = order.render_registry_credential_id
         if (
             not isinstance(registry_credential_id, str)
@@ -8353,19 +8365,18 @@ async def build_and_deploy_software_bot(
         order.render_registry_credential_id = registry_credential_id
         await order_writer.save(order)
 
-    image_ref = order.container_image_ref
-    image_digest = order.container_image_digest
-    if (
-        not isinstance(image_ref, str)
-        or not re.fullmatch(
-            rf"ghcr.io/{re.escape(repo.split('/', 1)[0].lower())}/grox-generated-projects@sha256:[0-9a-f]{{64}}",
-            image_ref,
-        )
-        or image_digest != image_ref.rsplit("@", 1)[-1]
-    ):
-        raise ProviderOperationRecoveryRequired(
-            "persisted immutable generated image reference is missing or malformed"
-        )
+    if not legacy_render_recovery:
+        if (
+            not isinstance(image_ref, str)
+            or not re.fullmatch(
+                rf"ghcr.io/{re.escape(repo.split('/', 1)[0].lower())}/grox-generated-projects@sha256:[0-9a-f]{{64}}",
+                image_ref,
+            )
+            or image_digest != image_ref.rsplit("@", 1)[-1]
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "persisted immutable generated image reference is missing or malformed"
+            )
 
     render_operation_identity = {
         "service_name": service_name,
@@ -8373,15 +8384,18 @@ async def build_and_deploy_software_bot(
         "branch": project_branch,
         "root_dir": root_dir,
         "project_commit_sha": published_commit_sha,
-        "image_ref": image_ref,
-        "image_digest": image_digest,
-        "registry_credential_id": registry_credential_id,
         "service_type": "web_service",
-        "runtime": "image",
+        "runtime": "python" if legacy_render_recovery else "image",
         "plan": "free",
         "region": "frankfurt",
         "health_check_path": "/health" if bot2 else "/",
     }
+    if not legacy_render_recovery:
+        render_operation_identity.update({
+            "image_ref": image_ref,
+            "image_digest": image_digest,
+            "registry_credential_id": registry_credential_id,
+        })
     # Never store raw Render environment values in the operation ledger.
     # Hash each value so token/key changes alter the immutable request identity.
     render_env_fingerprint = {
@@ -8395,8 +8409,13 @@ async def build_and_deploy_software_bot(
     render_fingerprint_payload = {
         "identity": render_operation_identity,
         "environment_sha256": render_env_fingerprint,
-        "build_command": None,
-        "start_command": "image-entrypoint: python main.py",
+        "build_command": (
+            "pip install -r requirements.txt" if legacy_render_recovery else None
+        ),
+        "start_command": (
+            "python main.py" if legacy_render_recovery
+            else "image-entrypoint: python main.py"
+        ),
     }
     render_request_fingerprint = "sha256:" + hashlib.sha256(
         json.dumps(
@@ -8474,21 +8493,7 @@ async def build_and_deploy_software_bot(
                 registry_credential_id=registry_credential_id,
             )
 
-    expected_render_identity = {
-        "service_name": service_name,
-        "repository": repo,
-        "branch": project_branch,
-        "root_dir": root_dir,
-        "project_commit_sha": published_commit_sha,
-        "image_ref": image_ref,
-        "image_digest": image_digest,
-        "registry_credential_id": registry_credential_id,
-        "service_type": "web_service",
-        "runtime": "image",
-        "plan": "free",
-        "region": "frankfurt",
-        "health_check_path": "/health" if bot2 else "/",
-    }
+    expected_render_identity = render_operation_identity
     if render_operation_recovery:
         # Match the durable provider identity before any reconciliation call.
         # This is read-only recovery, never a new Render submission.
