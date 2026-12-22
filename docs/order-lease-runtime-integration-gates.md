@@ -1648,8 +1648,15 @@ Remaining gates before production rollout:
    controlled Discord/GitHub/Render fakes, including cancellation, process
    restart, lease expiry, and uncertain provider outcomes.
 
-Verification at this checkpoint is pending for the newest code head
-`0a7dd207f46808951deae1f74f143279f7ffbd74`; do not infer success from the
-earlier lease-helper CI. The migration remains an owner-run SQL file and has
-not been applied to Neon. No Render deployment, production mutation, or PR
-merge was performed.
+Verification for code head
+`460ac46378ac84a7ee618c3edfd4fd236d112076` completed successfully for both
+`push` and `pull_request` events:
+- Generated-project/unit validation: **607 tests passed** on Python 3.12 and
+  **607 tests passed** on Python 3.14 per event.
+- Disposable PostgreSQL 16 lease/operation-ledger integration: **24 tests
+  passed** per event.
+- Python syntax/dependency checks passed on Python 3.12 and 3.14 per event.
+All 10 jobs across the two events succeeded. These checks do not prove live
+Discord/GitHub/Render end-to-end behavior. The migration remains an owner-run
+SQL file and has not been applied to Neon. No Render deployment, production
+mutation, or PR merge was performed.
