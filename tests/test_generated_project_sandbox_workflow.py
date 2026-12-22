@@ -62,8 +62,12 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn('total_bytes=$(du -sb "source/$PROJECT_ROOT" | cut -f1)', self.source)
         self.assertIn("file_count > 25 || total_bytes > 5242880", self.source)
         self.assertLess(
-            self.source.index("file_count=$(find"),
             self.source.index("Prepare a clean build context"),
+            self.source.index("file_count=$(find"),
+        )
+        self.assertLess(
+            self.source.index("file_count=$(find"),
+            self.source.index("Reject unapproved or unpinned Python dependencies"),
         )
 
     def test_runtime_is_networkless_read_only_and_resource_bounded(self):
