@@ -7557,41 +7557,40 @@ async def process_order(
         # PROJECT READY — PAYMENT TEMPORARILY DISABLED
         # ====================================================
 
-        order.status = "COMPLETED"
-        await order_writer.save(order)
-
-        # ====================================================
-        # SITE PREVIEW
-        # ====================================================
-
+        # Keep the order IN_PROGRESS while the completion notice intent and
+        # provider result are recorded. Terminal finalization happens only
+        # after Discord delivery is confirmed or reconciled.
         if order.site_url:
             await retry_discord_request(thread.send,
-                f"🌐 **Готовий результат:**\n"
+                f"🌐 **Готовий результат:**\\n"
                 f"{order.site_url}"
             )
-
-        # ====================================================
-        # COMPLETED
-        # ====================================================
 
         print(
             f"[SUCCESS] "
             f"Order #{order.order_id} "
-            f"completed."
+            "deployment is ready; confirming the completion notice."
+        )
+
+        async def submit_completion_notice(content: str, nonce: str):
+            return await send_discord_message_once(thread, content, nonce)
+
+        await send_order_completion_notice(
+            order_writer,
+            order_id=order.order_id,
+            channel=thread,
+            bot_user_id=bot.user.id,
+            content=completed_message(order),
+            send_once=submit_completion_notice,
+            definitive_no_effect=discord_notification_definitive_no_effect,
         )
 
         order.status = "COMPLETED"
         await order_writer.save(order)
 
-        await retry_discord_request(thread.send,
-            completed_message(
-                order
-            )
-        )
-
         if order.site_url:
             await retry_discord_request(thread.send,
-                f"🔗 **Фінальний сайт:**\n"
+                f"🔗 **Фінальний сайт:**\\n"
                 f"{order.site_url}"
             )
 
