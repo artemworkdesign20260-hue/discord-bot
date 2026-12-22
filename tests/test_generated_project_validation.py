@@ -2272,17 +2272,17 @@ async def ban(interaction, member):
                 "Команда /ban",
             ),
             (
-                'COMMAND_NAME = "ban"\\n'
-                '@bot.tree.command(name=COMMAND_NAME)\\n'
-                'async def remove_member(interaction, member):\\n'
-                '    await member.ban()\\n',
+                'COMMAND_NAME = "ban"\n'
+                '@bot.tree.command(name=COMMAND_NAME)\n'
+                'async def remove_member(interaction, member):\n'
+                '    await member.ban()\n',
                 "динамічну назву неможливо безпечно перевірити",
             ),
             (
-                'COMMAND_NAME = "ban"\\n'
-                '@bot.command(COMMAND_NAME)\\n'
-                'async def remove_member(ctx, member):\\n'
-                '    await member.ban()\\n',
+                'COMMAND_NAME = "ban"\n'
+                '@bot.command(COMMAND_NAME)\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
                 "динамічну назву неможливо безпечно перевірити",
             ),
             (
