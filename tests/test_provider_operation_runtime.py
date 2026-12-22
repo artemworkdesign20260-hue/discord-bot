@@ -95,6 +95,77 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 submit.assert_not_awaited()
                 self.assertEqual([call[0] for call in writer.calls], ["plan"])
 
+    async def test_unknown_operation_reconciles_exact_resource_before_resume(self):
+        evidence = {"commit": "recovered-sha", "files": 2}
+        writer = FakeWriter(state="OUTCOME_UNKNOWN")
+        submit = AsyncMock()
+        reconcile = AsyncMock(return_value=evidence)
+
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="github_publish:project",
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=submit,
+            reconcile=reconcile,
+        )
+
+        self.assertEqual(result, evidence)
+        reconcile.assert_awaited_once()
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "observe"])
+        self.assertEqual(writer.calls[-1][1]["expected_state"], "OUTCOME_UNKNOWN")
+        self.assertEqual(writer.calls[-1][1]["observation_state"], "CONFIRMED")
+
+    async def test_negative_reconciliation_keeps_operation_blocked(self):
+        writer = FakeWriter(state="SUBMISSION_POSSIBLE")
+        submit = AsyncMock()
+        reconcile = AsyncMock(return_value=None)
+
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="github_publish:project",
+                provider="github",
+                operation_kind="publish_repository",
+                provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+                reconcile=reconcile,
+            )
+
+        reconcile.assert_awaited_once()
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan"])
+
+    async def test_reconciliation_api_error_keeps_operation_blocked(self):
+        writer = FakeWriter(state="OUTCOME_UNKNOWN")
+        submit = AsyncMock()
+        reconcile = AsyncMock(side_effect=TimeoutError("GitHub read failed"))
+
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="github_publish:project",
+                provider="github",
+                operation_kind="publish_repository",
+                provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+                reconcile=reconcile,
+            )
+
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan"])
+
     async def test_provider_exception_is_persisted_as_unknown_and_not_retried(self):
         writer = FakeWriter()
         submit = AsyncMock(side_effect=TimeoutError("provider timeout"))

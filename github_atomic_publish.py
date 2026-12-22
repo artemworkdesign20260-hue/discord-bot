@@ -4,6 +4,7 @@ All generated files are written into one tree and one commit. The branch ref is
 updated only after GitHub has accepted the complete commit.
 """
 from pathlib import PurePosixPath
+import hashlib
 from urllib.parse import quote
 import re
 
@@ -260,4 +261,100 @@ async def publish_files_atomically(
         "files": len(entries),
         "branch": branch,
         "branch_created": not branch_exists,
+    }
+
+
+async def reconcile_published_project(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    repo: str,
+    branch: str,
+    root_dir: str,
+    files: dict[str, str],
+    commit_message: str,
+) -> dict | None:
+    """Read-only proof that the exact generated file set reached the exact branch.
+
+    A missing or mismatched branch returns None. API errors and truncated trees
+    raise because absence/content could not be established. This is safe for a
+    successor to call after SUBMISSION_POSSIBLE/OUTCOME_UNKNOWN; a negative
+    result is never permission to submit again because a previous sender may
+    still be in flight.
+    """
+    entries = build_github_tree_entries(root_dir, files)
+    branch = validate_git_branch_name(branch)
+    branch_ref = quote(branch, safe="/")
+    base_url = f"{api_url}/repos/{repo}/git"
+
+    async def get_json(url: str, *, missing_is_none: bool = False):
+        async with session.get(url, headers=headers) as response:
+            body = await response.text()
+            if missing_is_none and response.status == 404:
+                return None
+            if response.status != 200:
+                raise RuntimeError(
+                    f"GitHub reconciliation GET failed HTTP {response.status}."
+                )
+            try:
+                import json
+                return json.loads(body)
+            except (ValueError, TypeError) as error:
+                raise RuntimeError(
+                    "GitHub reconciliation returned invalid JSON."
+                ) from error
+
+    ref_data = await get_json(
+        f"{base_url}/ref/heads/{branch_ref}", missing_is_none=True
+    )
+    if ref_data is None:
+        return None
+
+    commit_sha = (ref_data.get("object") or {}).get("sha")
+    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+        raise RuntimeError("GitHub reconciliation ref has no valid commit SHA.")
+
+    commit_data = await get_json(f"{base_url}/commits/{commit_sha}")
+    if commit_data is None:
+        return None
+    if commit_data.get("message") != commit_message:
+        return None
+
+    tree_sha = (commit_data.get("tree") or {}).get("sha")
+    if not isinstance(tree_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", tree_sha):
+        raise RuntimeError("GitHub reconciliation commit has no valid tree SHA.")
+
+    tree_data = await get_json(
+        f"{base_url}/trees/{tree_sha}?recursive=1"
+    )
+    if tree_data.get("truncated") is True:
+        raise RuntimeError("GitHub reconciliation tree was truncated; exact contents are unproven.")
+
+    expected = {}
+    for entry in entries:
+        content = entry["content"].encode("utf-8")
+        git_blob = b"blob " + str(len(content)).encode("ascii") + b"\0" + content
+        expected[entry["path"]] = hashlib.sha1(git_blob).hexdigest()
+
+    actual = {}
+    prefix = root_dir.rstrip("/") + "/"
+    for entry in tree_data.get("tree", []):
+        path = entry.get("path")
+        if (
+            isinstance(path, str)
+            and path.startswith(prefix)
+            and entry.get("type") == "blob"
+        ):
+            actual[path] = entry.get("sha")
+
+    if actual != expected:
+        return None
+
+    return {
+        "commit": commit_sha,
+        "tree": tree_sha,
+        "files": len(entries),
+        "branch": branch,
+        "branch_created": False,
+        "reconciled": True,
     }

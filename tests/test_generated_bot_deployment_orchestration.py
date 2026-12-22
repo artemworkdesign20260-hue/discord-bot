@@ -48,7 +48,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
                         persist_result=LegacySnapshotWriteResult.INSERTED_OR_UPDATED,
                         release_error=None, github_operation_state="PLANNED",
-                        github_operation_result=None):
+                        github_operation_result=None, github_reconcile_result=None,
+                        github_reconcile_error=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -139,6 +140,12 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             order_id=_order_id, token_fingerprint="f" * 64
         )
 
+    async def reconcile_github(*args, **kwargs):
+        state["events"].append(("reconcile_github",))
+        if github_reconcile_error:
+            raise github_reconcile_error
+        return github_reconcile_result
+
     async def publish(*args, **kwargs):
         state["events"].append(("publish",))
         if publish_error:
@@ -165,6 +172,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "ProviderOperationOutcomeUnknown": __import__("provider_operation_runtime").ProviderOperationOutcomeUnknown,
         "ProviderOperationRecoveryRequired": __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
         "execute_fenced_provider_operation": __import__("provider_operation_runtime").execute_fenced_provider_operation,
+        "reconcile_published_project": reconcile_github,
         "aiohttp": FakeAiohttp(),
         "GITHUB_TOKEN": "test-github-token",
         "GITHUB_REPO": "owner/projects",
@@ -300,6 +308,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertNotIn("publish", names)
         self.assertNotIn("deploy", names)
         self.assertNotIn("release_token", names)
+        self.assertIn("reconcile_github", names)
 
     async def test_confirmed_github_operation_reuses_commit_without_second_publish(self):
         result, state = await self.run_build(
@@ -318,6 +327,28 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("authorize_provider_operation", names)
         self.assertNotIn("publish", names)
+        self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
+
+    async def test_unknown_github_operation_reconciles_exact_commit_before_render(self):
+        result, state = await self.run_build(
+            github_operation_state="OUTCOME_UNKNOWN",
+            github_reconcile_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 2,
+                "branch": "generated-projects/order_2001_abcdef",
+                "branch_created": False,
+                "reconciled": True,
+            },
+        )
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_github", names)
+        self.assertIn("observe_provider_operation", names)
+        self.assertNotIn("authorize_provider_operation", names)
+        self.assertNotIn("publish", names)
+        self.assertIn("deploy", names)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
 
     async def test_readiness_failure_is_not_reported_as_success(self):

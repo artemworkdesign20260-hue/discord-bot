@@ -15,7 +15,11 @@ from urllib.parse import quote
 
 import aiohttp
 from google import genai
-from github_atomic_publish import publish_files_atomically, generated_project_branch
+from github_atomic_publish import (
+    publish_files_atomically,
+    generated_project_branch,
+    reconcile_published_project,
+)
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
@@ -6765,6 +6769,25 @@ async def build_and_deploy_software_bot(
                 base_branch=GITHUB_BRANCH,
             )
 
+    async def reconcile_github_publish():
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=120)
+        ) as github_session:
+            return await reconcile_published_project(
+                github_session,
+                GITHUB_API_URL,
+                {
+                    "Authorization": f"Bearer {GITHUB_TOKEN}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+                repo,
+                project_branch,
+                root_dir,
+                files,
+                github_commit_message,
+            )
+
     try:
         # Acquire the process-local publisher lock BEFORE committing
         # SUBMISSION_POSSIBLE, so lock contention cannot leave an already
@@ -6780,6 +6803,7 @@ async def build_and_deploy_software_bot(
                 fingerprint_version="sha256-json-v1",
                 request_fingerprint=github_request_fingerprint,
                 submit=submit_github_publish,
+                reconcile=reconcile_github_publish,
             )
     except OrderLeaseOwnershipLost:
         raise

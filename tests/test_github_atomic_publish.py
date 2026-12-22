@@ -185,6 +185,118 @@ class FakeSession:
 
 
 class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reconciles_exact_branch_commit_and_file_blob_contents(self):
+        import hashlib
+        from github_atomic_publish import reconcile_published_project
+
+        files = {"main.py": "print('ok')", "requirements.txt": "discord.py\n"}
+        root = "generated/order_41_ab12cd"
+        entries = []
+        for filename, content in files.items():
+            path = f"{root}/{filename}"
+            raw = content.encode("utf-8")
+            blob = b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+            entries.append({
+                "path": path,
+                "type": "blob",
+                "sha": hashlib.sha1(blob).hexdigest(),
+            })
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "a" * 40}}),
+            FakeResponse(200, {
+                "message": "Grox: publish complete project for order #41",
+                "tree": {"sha": "b" * 40},
+            }),
+            FakeResponse(200, {"truncated": False, "tree": entries}),
+        ])
+
+        result = await reconcile_published_project(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            "generated-projects/order_41_ab12cd",
+            root,
+            files,
+            "Grox: publish complete project for order #41",
+        )
+
+        self.assertEqual(result["commit"], "a" * 40)
+        self.assertEqual(result["tree"], "b" * 40)
+        self.assertEqual(result["files"], 2)
+        self.assertTrue(result["reconciled"])
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "GET"])
+
+    async def test_reconciliation_returns_none_for_missing_branch(self):
+        from github_atomic_publish import reconcile_published_project
+
+        session = FakeSession([FakeResponse(404, {"message": "Not Found"})])
+        result = await reconcile_published_project(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            "generated-projects/order_41_ab12cd",
+            "generated/order_41_ab12cd",
+            {"main.py": "print('ok')"},
+            "Grox: publish complete project for order #41",
+        )
+        self.assertIsNone(result)
+        self.assertEqual(len(session.calls), 1)
+
+    async def test_reconciliation_rejects_mismatched_blob_content(self):
+        from github_atomic_publish import reconcile_published_project
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "a" * 40}}),
+            FakeResponse(200, {
+                "message": "Grox: publish complete project for order #41",
+                "tree": {"sha": "b" * 40},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [{
+                    "path": "generated/order_41_ab12cd/main.py",
+                    "type": "blob",
+                    "sha": "f" * 40,
+                }],
+            }),
+        ])
+        result = await reconcile_published_project(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            "generated-projects/order_41_ab12cd",
+            "generated/order_41_ab12cd",
+            {"main.py": "print('ok')"},
+            "Grox: publish complete project for order #41",
+        )
+        self.assertIsNone(result)
+
+    async def test_reconciliation_fails_closed_on_truncated_git_tree(self):
+        from github_atomic_publish import reconcile_published_project
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "a" * 40}}),
+            FakeResponse(200, {
+                "message": "Grox: publish complete project for order #41",
+                "tree": {"sha": "b" * 40},
+            }),
+            FakeResponse(200, {"truncated": True, "tree": []}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "truncated"):
+            await reconcile_published_project(
+                session,
+                "https://api.github.com",
+                {"Authorization": "Bearer test"},
+                "owner/repo",
+                "generated-projects/order_41_ab12cd",
+                "generated/order_41_ab12cd",
+                {"main.py": "print('ok')"},
+                "Grox: publish complete project for order #41",
+            )
+
     async def test_publishes_all_files_in_one_tree_and_one_commit(self):
         from github_atomic_publish import publish_files_atomically
 
