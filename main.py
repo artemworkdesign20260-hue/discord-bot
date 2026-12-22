@@ -7895,6 +7895,30 @@ async def build_and_deploy_software_bot(
     # identity under the current lease before asking Gemini to regenerate code.
     recovered_github_operation = False
     files = None
+    repair_attempt = getattr(order, "sandbox_repair_attempt", 0)
+    repair_state_present = any(
+        getattr(order, field, None) is not None
+        for field in (
+            "sandbox_repair_operation_key",
+            "sandbox_repair_files_json",
+            "sandbox_repair_source_commit_sha",
+            "sandbox_repair_commit_sha",
+        )
+    )
+    if (
+        isinstance(repair_attempt, bool)
+        or not isinstance(repair_attempt, int)
+        or repair_attempt < 0
+        or repair_attempt > 2
+        or (repair_attempt == 0 and repair_state_present)
+        or (repair_attempt > 0)
+    ):
+        # Until the complete repair/publish/restart path is integrated, never
+        # fall through to the original GitHub snapshot and accidentally retest
+        # or deploy stale source after a partially persisted repair attempt.
+        raise ProviderOperationRecoveryRequired(
+            "persisted sandbox repair state requires the dedicated repair recovery path"
+        )
     existing_root_dir = getattr(order, "project_repo_path", None)
     existing_project_branch = getattr(order, "project_branch", None)
     existing_render_name = getattr(order, "render_service_name", None)
