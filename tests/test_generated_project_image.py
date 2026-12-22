@@ -1,0 +1,162 @@
+import io
+import json
+import unittest
+import zipfile
+
+from generated_project_image import (
+    GeneratedImageEvidenceError,
+    fetch_generated_project_image_evidence,
+)
+
+
+REPOSITORY = "artemworkdesign20260-hue/grox-projects"
+BRANCH = "generated-projects/order_2001_abcdef"
+SHA = "a" * 40
+DIGEST = "sha256:" + "b" * 64
+IMAGE = f"ghcr.io/artemworkdesign20260-hue/grox-generated-projects@{DIGEST}"
+
+
+def evidence(**overrides):
+    value = {
+        "schema_version": 1,
+        "repository": REPOSITORY,
+        "project_branch": BRANCH,
+        "project_commit_sha": SHA,
+        "workflow_run_id": 123,
+        "run_attempt": 2,
+        "image_ref": IMAGE,
+        "image_digest": DIGEST,
+        "platform": "linux/amd64",
+        "sandbox_conclusion": "success",
+    }
+    value.update(overrides)
+    return value
+
+
+def archive_bytes(value):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("evidence.json", json.dumps(value))
+    return stream.getvalue()
+
+
+class FakeResponse:
+    def __init__(self, status, payload=None, body=b"", headers=None):
+        self.status = status
+        self.payload = payload
+        self.body = body
+        self.headers = headers or {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def json(self):
+        return self.payload
+
+    async def read(self):
+        return self.body
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def get(self, url, **kwargs):
+        self.requests.append((url, kwargs))
+        if not self.responses:
+            raise AssertionError("unexpected extra HTTP request")
+        return self.responses.pop(0)
+
+
+def artifact(*, download_url=None, run_id=123, expired=False):
+    return {
+        "id": 456,
+        "name": f"grox-image-evidence-{SHA}",
+        "expired": expired,
+        "size_in_bytes": 100,
+        "archive_download_url": download_url or (
+            f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/456/zip"
+        ),
+        "workflow_run": {"id": run_id},
+    }
+
+
+class GeneratedProjectImageEvidenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_accepts_exact_run_artifact_and_digest(self):
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": [artifact()]}),
+            FakeResponse(200, body=archive_bytes(evidence())),
+        ])
+        result = await fetch_generated_project_image_evidence(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            REPOSITORY, BRANCH, SHA, 123, 2,
+        )
+        self.assertEqual(result["image_ref"], IMAGE)
+        self.assertEqual(result["image_digest"], DIGEST)
+        self.assertEqual(result["artifact_id"], 456)
+        self.assertEqual(len(session.requests), 2)
+
+    async def test_rejects_missing_or_ambiguous_artifact(self):
+        for artifacts in ([], [artifact(), artifact()]):
+            session = FakeSession([FakeResponse(200, {"artifacts": artifacts})])
+            with self.subTest(count=len(artifacts)):
+                with self.assertRaises(GeneratedImageEvidenceError):
+                    await fetch_generated_project_image_evidence(
+                        session, "https://api.github.com", {}, REPOSITORY,
+                        BRANCH, SHA, 123, 2,
+                    )
+
+    async def test_rejects_artifact_from_another_run(self):
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": [artifact(run_id=999)]}),
+        ])
+        with self.assertRaises(GeneratedImageEvidenceError):
+            await fetch_generated_project_image_evidence(
+                session, "https://api.github.com", {}, REPOSITORY,
+                BRANCH, SHA, 123, 2,
+            )
+
+    async def test_rejects_untrusted_download_host(self):
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": [artifact(download_url="https://evil.example/evidence.zip")]}),
+        ])
+        with self.assertRaises(GeneratedImageEvidenceError):
+            await fetch_generated_project_image_evidence(
+                session, "https://api.github.com", {}, REPOSITORY,
+                BRANCH, SHA, 123, 2,
+            )
+
+    async def test_rejects_evidence_for_different_commit_or_attempt(self):
+        for payload in (
+            evidence(project_commit_sha="c" * 40),
+            evidence(run_attempt=1),
+            evidence(image_digest="sha256:" + "c" * 64),
+        ):
+            session = FakeSession([
+                FakeResponse(200, {"artifacts": [artifact()]}),
+                FakeResponse(200, body=archive_bytes(payload)),
+            ])
+            with self.subTest(payload=payload):
+                with self.assertRaises(GeneratedImageEvidenceError):
+                    await fetch_generated_project_image_evidence(
+                        session, "https://api.github.com", {}, REPOSITORY,
+                        BRANCH, SHA, 123, 2,
+                    )
+
+    async def test_rejects_oversized_archive(self):
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": [artifact(size=2_000_000)]}),
+        ])
+        with self.assertRaises(GeneratedImageEvidenceError):
+            await fetch_generated_project_image_evidence(
+                session, "https://api.github.com", {}, REPOSITORY,
+                BRANCH, SHA, 123, 2, max_archive_bytes=1_000_000,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
