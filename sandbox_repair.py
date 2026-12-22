@@ -141,6 +141,40 @@ def deserialize_sandbox_repair_files(snapshot: str) -> dict[str, str]:
     return files
 
 
+
+def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
+    """Redact common credentials before diagnostic text is persisted anywhere."""
+    if (
+        not isinstance(tail, str)
+        or len(tail) > 65_536
+        or any(ord(char) < 32 and char not in "\n\r\t" for char in tail)
+    ):
+        raise ValueError("Sandbox diagnostic tail is invalid or exceeds its storage limit.")
+
+    safe_tail = re.sub(
+        r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+",
+        r"\1[REDACTED]",
+        tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
+        "[REDACTED]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
+        "[REDACTED_DISCORD_TOKEN]",
+        safe_tail,
+    )
+    safe_tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", safe_tail)
+    safe_tail = re.sub(
+        r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
+        r"\1\2[REDACTED]",
+        safe_tail,
+    )
+    return re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", safe_tail)
+
+
 def build_sandbox_repair_context(
     *,
     source_commit_sha: str,
@@ -180,28 +214,7 @@ def build_sandbox_repair_context(
     ):
         raise ValueError("Sandbox repair diagnostics are mismatched, truncated, or outside safe limits.")
 
-    safe_tail = re.sub(
-        r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+",
-        r"\1[REDACTED]",
-        tail,
-    )
-    safe_tail = re.sub(
-        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
-        "[REDACTED]",
-        safe_tail,
-    )
-    safe_tail = re.sub(
-        r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
-        "[REDACTED_DISCORD_TOKEN]",
-        safe_tail,
-    )
-    safe_tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", safe_tail)
-    safe_tail = re.sub(
-        r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
-        r"\1\2[REDACTED]",
-        safe_tail,
-    )
-    safe_tail = re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", safe_tail)
+    safe_tail = sanitize_sandbox_diagnostic_tail(tail)
     return {
         "commit_sha": source_commit_sha,
         "files": normalized_files,
