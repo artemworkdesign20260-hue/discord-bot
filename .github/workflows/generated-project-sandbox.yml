@@ -56,6 +56,10 @@ jobs:
             echo "Generated project contains symlinks; refusing to build." >&2
             exit 1
           fi
+          if find "source/$PROJECT_ROOT" -type f \\( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \\) -print -quit | grep -q .; then
+            echo "Generated project contains a credential-like file; refusing to build." >&2
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/grox-project"
           cp -a "source/$PROJECT_ROOT/." "$RUNNER_TEMP/grox-project/"
           rm -f "$RUNNER_TEMP/grox-project/.dockerignore"
