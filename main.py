@@ -5990,7 +5990,37 @@ def validate_generated_project(
                         for node in ast.walk(statement)
                     )
                     if has_self_test_flag and calls_runner:
-                        self_test_cli_ready = True
+                        forbidden_self_test_calls = []
+                        for statement in candidate.body:
+                            for call in (
+                                node for node in ast.walk(statement)
+                                if isinstance(node, ast.Call)
+                            ):
+                                function = call.func
+                                if (
+                                    isinstance(function, ast.Name)
+                                    and function.id in {
+                                        "main", "start_health_server", "start_database",
+                                        "connect_database",
+                                    }
+                                ):
+                                    forbidden_self_test_calls.append(function.id)
+                                elif (
+                                    isinstance(function, ast.Attribute)
+                                    and function.attr in {
+                                        "start", "run", "run_forever", "connect",
+                                        "request", "send", "sync",
+                                    }
+                                ):
+                                    forbidden_self_test_calls.append(function.attr)
+                        if forbidden_self_test_calls:
+                            errors.append(
+                                "Гілка --self-test не може запускати Gateway, HTTP, "
+                                "базу даних або зовнішні API: "
+                                + ", ".join(sorted(set(forbidden_self_test_calls))[:8]) + "."
+                            )
+                        else:
+                            self_test_cli_ready = True
                         break
                 if self_test_cli_ready:
                     break
