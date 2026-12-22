@@ -242,6 +242,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("реальну функцію проєкту" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_async_self_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "async def test_normalize_count():",
+        )
+        self.assertTrue(any("має бути синхронною функцією" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_async_self_test_runner(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():",
+            "async def run_self_tests():",
+        )
+        self.assertTrue(any("run_self_tests() має бути синхронною" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_self_test_runner_that_skips_a_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
