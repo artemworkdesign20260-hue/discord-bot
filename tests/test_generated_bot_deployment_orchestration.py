@@ -643,6 +643,67 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
         self.assertEqual(readiness["expected_bot_id"], "123456789012345678")
 
+    async def test_unknown_render_operation_reconciles_without_token_reentry(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "python",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="OUTCOME_UNKNOWN",
+            render_reconcile_result={
+                "id": "srv-reconciled",
+                "url": "https://reconciled.example",
+                "name": "grox-order-2001-abcdef",
+            },
+            render_operation_identity=render_identity,
+        )
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("get_token_reservation", names)
+        self.assertIn("reconcile_render", names)
+        self.assertIn("observe_provider_operation", names)
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("deploy", names)
+        self.assertIn("readiness", names)
+        self.assertEqual(state["render_operation_state"], "CONFIRMED")
+        readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
+        self.assertEqual(readiness["service_id"], "srv-reconciled")
+        self.assertEqual(readiness["expected_bot_id"], "123456789012345678")
+
     async def test_retry_reuses_persisted_project_identity(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(state)
