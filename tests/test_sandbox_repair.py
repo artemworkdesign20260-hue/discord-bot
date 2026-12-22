@@ -172,6 +172,28 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertNotIn("supersecret", tail)
         self.assertNotIn("user:pass", tail)
 
+    def test_repair_context_redacts_discord_slack_and_aws_tokens(self):
+        sha = "a" * 40
+        discord_token = "A" * 24 + "." + "B" * 6 + "." + "C" * 27
+        mfa_token = "mfa." + "D" * 84
+        slack_token = "xoxb-" + "E" * 30
+        aws_key = "AKIA" + "F" * 16
+        diagnostic = {
+            "artifact_id": 17, "source_commit_sha": sha,
+            "workflow_run_id": 23, "run_attempt": 1, "exit_code": 1,
+            "truncated": False,
+            "diagnostic_tail": " ".join((discord_token, mfa_token, slack_token, aws_key)),
+        }
+        context = build_sandbox_repair_context(
+            source_commit_sha=sha, files=self.files, diagnostic=diagnostic
+        )
+        tail = context["diagnostic"]["diagnostic_tail"]
+        for secret in (discord_token, mfa_token, slack_token, aws_key):
+            self.assertNotIn(secret, tail)
+        self.assertIn("[REDACTED_DISCORD_TOKEN]", tail)
+        self.assertIn("[REDACTED_AWS_KEY]", tail)
+
+
     def test_repair_context_rejects_mismatched_truncated_or_oversized_evidence(self):
         sha = "a" * 40
         base = {
