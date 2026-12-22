@@ -1023,3 +1023,20 @@ external-side-effect coordinator. Runtime integration remains blocked until
 the operation-intent/result state machine and its two-worker recovery tests
 are implemented. No runtime code, Neon schema/data, or Render service was
 changed in this pass.
+
+
+## Verification checkpoint — 2026-12-22 (PR #264)
+
+The current source was re-read after the latest CI completed. This checkpoint is an audit record, not a runtime integration:
+
+- PR #264 remains open as Draft; the current branch head at this checkpoint is `2485aca2e402ae41ce53234f36750f1d80696cef`.
+- Both `push` and `pull_request` workflows completed successfully: 12/12 jobs across the two events.
+- The generated-project validation job ran **583 tests** on Python 3.12 and **583 tests** on Python 3.14 for each event.
+- The disposable PostgreSQL 16 integration job ran **18 tests** for each event, including competing claims, stale-owner fencing, expiry/takeover, finalization CAS, and cancellation behavior.
+- Syntax/dependency consistency checks and full Python module compilation passed on Python 3.12 and 3.14.
+
+A direct source inspection confirms the rollout blocker remains unchanged: `main.py` does not import or call `OrderLeaseContext`, `OrderLeaseHeartbeat`, `persist_active_order_snapshot`, or `finalize_order_lease`. The active worker still calls legacy `save_order(order)`, including its finalizer. The runtime lease primitives and their tests therefore do not yet protect live Grox order processing. The existing inventory of 27 active/terminal save call sites and three direct status updates remains the migration scope.
+
+The Render timeout tests currently cover an ambiguous response followed by reconciliation of an existing deterministic service, and orchestration tests cover retaining token reservations on uncertain creation. They do not yet prove the cross-worker late-sender barrier: worker A pauses after durable submission intent, worker B takes over and sees no service, then A resumes. The operation-ledger design explicitly requires that test and forbids retry based only on one negative lookup.
+
+Next safe implementation sequence: (1) finish operation-ledger schema and fenced transition helpers in disposable PostgreSQL; (2) add deterministic two-worker provider barriers, including the late-sender race; (3) integrate the complete worker lifecycle and all 27 persistence sites in an isolated branch with startup/shutdown rollout barriers; (4) only then plan a reviewed migration/deployment. No Neon migration, Render mutation, production change, or PR merge was performed.
