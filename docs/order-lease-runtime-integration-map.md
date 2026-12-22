@@ -1294,3 +1294,14 @@ match that order's existing reservation. The database uniqueness constraints
 still reject reuse by another order or replacement with a different token.
 This permits a resumed deployment to re-enter the same credential without
 storing the raw token or weakening cross-order identity isolation.
+
+
+An owner-only `/resume-order <order_id>` command now provides an explicit
+recovery entry point. It accepts only INTERRUPTED/lease-free IN_PROGRESS
+orders with unresolved durable provider operations, validates the saved thread,
+reserves the local client slot, and transitions the row back to IN_PROGRESS
+only when no live lease exists. The resumed worker then claims a fresh
+PostgreSQL generation before it reads operation state, restores the exact
+GitHub file manifest, requests the same Discord token again, and continues
+through the fenced Render and completion-notice paths. A second Grox instance
+cannot claim the same order concurrently.
