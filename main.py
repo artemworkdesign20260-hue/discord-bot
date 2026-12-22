@@ -435,6 +435,17 @@ async def resume_order_command(
             ephemeral=True,
         )
         return
+    if (
+        order.order_id != order_id
+        or order.client_id != interaction.user.id
+        or order.discord_message_id <= 0
+        or order.thread_id <= 0
+    ):
+        await interaction.followup.send(
+            "⚠️ Збережена ідентичність замовлення не пройшла перевірку.",
+            ephemeral=True,
+        )
+        return
 
     thread = bot.get_channel(order.thread_id)
     if thread is None:
