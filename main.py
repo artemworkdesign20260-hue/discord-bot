@@ -587,6 +587,11 @@ class Order:
     sandbox_diagnostic_exit_code: int | None = None
     sandbox_diagnostic_tail: str | None = None
     sandbox_diagnostic_truncated: bool = False
+    # Durable bounded-repair state; defaults preserve compatibility with old JSONB payloads.
+    sandbox_repair_attempt: int = 0
+    sandbox_repair_operation_key: str | None = None
+    sandbox_repair_source_commit_sha: str | None = None
+    sandbox_repair_commit_sha: str | None = None
     container_image_ref: str | None = None
     container_image_digest: str | None = None
     render_registry_credential_id: str | None = None
@@ -8400,6 +8405,18 @@ async def build_and_deploy_software_bot(
             raise
         except (SandboxRunFailed, SandboxBranchMoved) as error:
             order.sandbox_status = "FAILED"
+            if isinstance(error, SandboxRunFailed):
+                failed_run_id = getattr(error, "run_id", None)
+                failed_run_attempt = getattr(error, "run_attempt", None)
+                if (
+                    isinstance(failed_run_id, int) and not isinstance(failed_run_id, bool)
+                    and failed_run_id > 0
+                    and isinstance(failed_run_attempt, int)
+                    and not isinstance(failed_run_attempt, bool)
+                    and failed_run_attempt > 0
+                ):
+                    order.sandbox_run_id = failed_run_id
+                    order.sandbox_run_attempt = failed_run_attempt
             order.error_type = type(error).__name__
             order.error_stage = "generated_project_sandbox"
             diagnostics = getattr(error, "diagnostics", None)
