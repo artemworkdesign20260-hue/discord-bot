@@ -245,6 +245,40 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
                 max_task_length=12000,
             )
 
+    async def test_contradictory_groq_approval_with_issues_triggers_gemini_fix(self):
+        generation_prompts = []
+        review_count = 0
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            generation_prompts.append(prompt)
+            return {"content": "import discord\\n", "finish_reason": "stop"}
+
+        async def fake_review(**kwargs):
+            nonlocal review_count
+            review_count += 1
+            if review_count == 1:
+                return {
+                    "approved": True,
+                    "issues": ["Missing a required permission check."],
+                }
+            return {"approved": True, "issues": []}
+
+        await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=lambda *args, **kwargs: None,
+            planning_request=_fake_plan,
+            code_request=fake_gemini,
+            review_request=fake_review,
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+        )
+
+        self.assertEqual(review_count, 2)
+        self.assertEqual(len(generation_prompts), 2)
+        self.assertIn("Missing a required permission check.", generation_prompts[1])
+
     async def test_gemini_generates_and_groq_review_requests_targeted_fix(self):
         generation_prompts = []
         reviewed_sources = []
