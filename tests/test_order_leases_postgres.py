@@ -6,6 +6,7 @@ creates only its own uniquely identified rows and never targets Neon.
 from __future__ import annotations
 
 import asyncio
+import ast
 import os
 import unittest
 import uuid
@@ -440,6 +441,60 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row["lease_owner"])
         self.assertEqual(row["lease_generation"], 1)
         self.assertIsNotNone(row["lease_expires_at"])
+
+    async def test_startup_recovery_preserves_malformed_lease_rows(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        initialize = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "initialize_database"
+        )
+        statements = [
+            node.value
+            for node in ast.walk(initialize)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "UPDATE grox_orders" in node.value
+            and "SET status = 'INTERRUPTED'" in node.value
+        ]
+        self.assertEqual(len(statements), 1)
+        startup_recovery_sql = statements[0]
+
+        malformed_rows = (
+            (self.owner_a, None),
+            (None, "NOW() + INTERVAL '1 hour'"),
+        )
+        for owner, expiry_expression in malformed_rows:
+            with self.subTest(owner_present=owner is not None):
+                await self.connection.execute(
+                    "UPDATE public.grox_orders SET status='IN_PROGRESS', "
+                    "payload='{}'::jsonb, lease_owner=$2, lease_generation=1, "
+                    "lease_expires_at=NULL WHERE order_id=$1",
+                    self.order_id,
+                    owner,
+                )
+                if expiry_expression is not None:
+                    await self.connection.execute(
+                        "UPDATE public.grox_orders SET lease_expires_at="
+                        + expiry_expression
+                        + " WHERE order_id=$1",
+                        self.order_id,
+                    )
+
+                await self.connection.execute(startup_recovery_sql)
+                row = await self.connection.fetchrow(
+                    "SELECT status, lease_owner, lease_generation, lease_expires_at "
+                    "FROM public.grox_orders WHERE order_id=$1",
+                    self.order_id,
+                )
+                self.assertEqual(row["status"], "IN_PROGRESS")
+                self.assertEqual(row["lease_owner"], owner)
+                self.assertEqual(row["lease_generation"], 1)
+                if expiry_expression is None:
+                    self.assertIsNone(row["lease_expires_at"])
+                else:
+                    self.assertIsNotNone(row["lease_expires_at"])
 
     async def test_terminal_finalize_updates_snapshot_and_clears_lease(self):
         generation = await claim_order_lease(
