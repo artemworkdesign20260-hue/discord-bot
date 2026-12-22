@@ -364,6 +364,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "validate_bot2_storage": lambda *_args: None,
         "infer_invite_permissions": lambda _files: 68608,
         "validate_sandbox_repair_order_state": __import__("sandbox_repair").validate_sandbox_repair_order_state,
+        "sanitize_sandbox_diagnostic_tail": __import__("sandbox_repair").sanitize_sandbox_diagnostic_tail,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
 
@@ -487,6 +488,45 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         )
         self.assertLess(last_save_index, event_names.index("release_token"))
         self.assertNotIn("deploy", event_names)
+
+    async def test_failed_sandbox_redacts_credentials_before_order_snapshot_is_saved(self):
+        state = {"events": [], "notifications": []}
+        discord_token = "A" * 24 + "." + "B" * 6 + "." + "C" * 27
+        mfa_token = "mfa." + "D" * 84
+        slack_token = "xoxb-" + "E" * 30
+        aws_key = "AKIA" + "F" * 16
+        raw_tail = " ".join((
+            "Authorization: Bearer bearersecret",
+            "token=plainsecret",
+            "https://user:pass@example.com",
+            discord_token, mfa_token, slack_token, aws_key,
+        ))
+        error = __import__("generated_project_sandbox").SandboxRunFailed(
+            "sandbox concluded failure",
+            diagnostics={
+                "artifact_id": 789,
+                "exit_code": 1,
+                "diagnostic_tail": raw_tail,
+                "truncated": False,
+                "source_commit_sha": "a" * 40,
+                "workflow_run_id": 123,
+                "run_attempt": 2,
+            },
+            run_id=123,
+            run_attempt=2,
+        )
+        build = load_build_function(state, sandbox_error=error)
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        saved_tail = state["saved_sandbox_diagnostics"][-1]["tail"]
+        for secret in (
+            "bearersecret", "plainsecret", "user:pass",
+            discord_token, mfa_token, slack_token, aws_key,
+        ):
+            self.assertNotIn(secret, saved_tail)
+        self.assertIn("[REDACTED_DISCORD_TOKEN]", saved_tail)
+        self.assertIn("[REDACTED_AWS_KEY]", saved_tail)
+        self.assertNotIn("deploy", [event[0] for event in state["events"]])
 
     async def test_failed_sandbox_rejects_diagnostics_for_another_commit(self):
         state = {"events": [], "notifications": []}
