@@ -1303,6 +1303,48 @@ async def kick(interaction, member, guild, bot_member):
         asyncio.run(handler(interaction, member, SimpleNamespace(owner_id=1), bot_member))
         member.kick.assert_awaited_once()
 
+    def test_kick_handler_runtime_blocks_bot_hierarchy_and_protected_targets(self):
+        source = """
+async def kick(interaction, member, guild, bot_member):
+    if not interaction.user.guild_permissions.kick_members: return
+    if not bot_member.guild_permissions.kick_members: return
+    if member.top_role >= bot_member.top_role: return
+    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return
+    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return
+    await member.kick()
+"""
+        scenarios = (
+            {"bot_permission": False, "member_role": 1, "bot_role": 2, "actor_role": 3, "member_id": 20},
+            {"bot_permission": True, "member_role": 2, "bot_role": 2, "actor_role": 3, "member_id": 20},
+            {"bot_permission": True, "member_role": 2, "bot_role": 3, "actor_role": 1, "member_id": 20},
+            {"bot_permission": True, "member_role": 1, "bot_role": 2, "actor_role": 3, "member_id": 10},
+            {"bot_permission": True, "member_role": 1, "bot_role": 2, "actor_role": 3, "member_id": 1},
+            {"bot_permission": True, "member_role": 1, "bot_role": 2, "actor_role": 3, "member_id": 999},
+        )
+        for case in scenarios:
+            with self.subTest(case=case):
+                member = SimpleNamespace(
+                    id=case["member_id"],
+                    top_role=case["member_role"],
+                    kick=AsyncMock(),
+                )
+                interaction = SimpleNamespace(
+                    user=SimpleNamespace(
+                        id=10,
+                        top_role=case["actor_role"],
+                        guild_permissions=SimpleNamespace(kick_members=True),
+                    )
+                )
+                bot_member = SimpleNamespace(
+                    top_role=case["bot_role"],
+                    guild_permissions=SimpleNamespace(kick_members=case["bot_permission"]),
+                )
+                handler = self.execute_async_handler(
+                    source, "kick", {"bot": SimpleNamespace(user=SimpleNamespace(id=999))}
+                )
+                asyncio.run(handler(interaction, member, SimpleNamespace(owner_id=1), bot_member))
+                member.kick.assert_not_awaited()
+
     def test_clear_handler_runtime_blocks_invalid_count_and_missing_permission(self):
         source = """
 async def clear(interaction, count):
