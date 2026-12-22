@@ -6463,8 +6463,12 @@ def validate_generated_project(
                             )
                         ]
                         exclusive_dispatch = (
-                            len(guard.body) == 1
-                            and guard.body[0] is candidate
+                            bool(guard.body)
+                            and guard.body[-1] is candidate
+                            and all(
+                                isinstance(statement, (ast.Import, ast.ImportFrom))
+                                for statement in guard.body[:-1]
+                            )
                             and is_exact_normal_startup
                             and len(main_start_calls) == 1
                             and main_start_calls[0] is normal_startup_call
