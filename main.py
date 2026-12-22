@@ -7475,7 +7475,7 @@ async def reconcile_render_service(
     registry_credential_id: str | None = None,
     expected_env_fingerprints: dict[str, str] | None = None,
 ) -> dict | None:
-    """Find one exact Render service after an ambiguous create response; never create.""
+    """Find one exact Render service after an ambiguous create response; never create."""
     async with session.get(
         f"{api_url}/services",
         headers=headers,
