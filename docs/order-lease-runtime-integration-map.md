@@ -1286,3 +1286,11 @@ re-enter the same token through the private token form before Render can be
 created or resumed. The Render operation fingerprint will reject a changed
 token for an existing uncertain Render operation; no secret is persisted to
 work around that constraint.
+
+
+The private Discord token form may be used again for the same interrupted order
+only when the submitted token fingerprint and Discord application ID exactly
+match that order's existing reservation. The database uniqueness constraints
+still reject reuse by another order or replacement with a different token.
+This permits a resumed deployment to re-enter the same credential without
+storing the raw token or weakening cross-order identity isolation.
