@@ -365,7 +365,8 @@ async def fetch_published_project_files(
         if blob_data.get("encoding") != "base64" or not isinstance(blob_data.get("content"), str):
             raise RuntimeError("GitHub project recovery blob is not base64 encoded.")
         try:
-            raw = base64.b64decode(blob_data["content"], validate=True)
+            encoded_content = "".join(blob_data["content"].split())
+            raw = base64.b64decode(encoded_content, validate=True)
             content = raw.decode("utf-8")
         except (ValueError, UnicodeDecodeError) as error:
             raise RuntimeError("GitHub project recovery blob content is invalid.") from error
