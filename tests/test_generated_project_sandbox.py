@@ -124,6 +124,61 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
                 monotonic=lambda: next(ticks),
             )
 
+    async def test_finds_exact_sandbox_run_after_first_page(self):
+        digest = "sha256:" + "b" * 64
+        image_ref = f"ghcr.io/owner/grox-generated-projects@{digest}"
+        evidence = {
+            "schema_version": 1,
+            "repository": REPOSITORY,
+            "project_branch": BRANCH,
+            "project_commit_sha": SHA,
+            "workflow_run_id": 123,
+            "run_attempt": 1,
+            "image_ref": image_ref,
+            "image_digest": digest,
+            "platform": "linux/amd64",
+            "sandbox_conclusion": "success",
+        }
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("evidence.json", json.dumps(evidence))
+        artifact = {
+            "id": 456,
+            "name": f"grox-image-evidence-{SHA}",
+            "expired": False,
+            "size_in_bytes": 100,
+            "archive_download_url": (
+                f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/456/zip"
+            ),
+            "workflow_run": {"id": 123},
+        }
+        fillers = [{"id": index} for index in range(100)]
+        session = FakeSession([
+            (200, {"workflow_runs": fillers}),
+            (200, {"workflow_runs": [run()]}),
+            (200, {"object": {"sha": SHA}}),
+            (200, {"artifacts": [artifact]}),
+            (200, stream.getvalue()),
+        ])
+        result = await wait_for_generated_project_sandbox(
+            session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
+        )
+        self.assertEqual(result["run_id"], 123)
+        self.assertEqual(session.requests[0][1]["params"]["page"], "1")
+        self.assertEqual(session.requests[1][1]["params"]["page"], "2")
+
+    async def test_rejects_duplicate_sandbox_run_on_later_page(self):
+        first_page = [run(), *({"id": index} for index in range(99))]
+        session = FakeSession([
+            (200, {"workflow_runs": first_page}),
+            (200, {"workflow_runs": [run()]}),
+        ])
+        with self.assertRaises(SandboxGateError):
+            await wait_for_generated_project_sandbox(
+                session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
+            )
+        self.assertEqual(len(session.requests), 2)
+
     async def test_rejects_failed_run(self):
         session = FakeSession([(200, {"workflow_runs": [run(conclusion="failure")]})])
         with self.assertRaises(SandboxRunFailed):
