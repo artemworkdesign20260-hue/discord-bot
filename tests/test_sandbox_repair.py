@@ -4,6 +4,7 @@ from sandbox_repair import (
     MAX_SANDBOX_REPAIR_ATTEMPTS,
     normalize_sandbox_repair_files,
     build_sandbox_repair_context,
+    sanitize_sandbox_diagnostic_tail,
     sandbox_repair_fingerprint,
     sandbox_repair_operation_key,
     serialize_sandbox_repair_files,
@@ -139,6 +140,34 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
                 source_commit_sha="not-a-sha",
                 files=self.files,
             )
+
+    def test_sanitizes_diagnostic_tail_before_persistence(self):
+        discord_token = "A" * 24 + "." + "B" * 6 + "." + "C" * 27
+        mfa_token = "mfa." + "D" * 84
+        slack_token = "xoxb-" + "E" * 30
+        aws_key = "AKIA" + "F" * 16
+        raw = " ".join((
+            "Authorization: Bearer bearersecret",
+            "token=plainsecret",
+            "https://user:pass@example.com",
+            discord_token,
+            mfa_token,
+            slack_token,
+            aws_key,
+        ))
+        safe = sanitize_sandbox_diagnostic_tail(raw)
+        for secret in (
+            "bearersecret", "plainsecret", "user:pass",
+            discord_token, mfa_token, slack_token, aws_key,
+        ):
+            self.assertNotIn(secret, safe)
+        self.assertIn("[REDACTED_DISCORD_TOKEN]", safe)
+        self.assertIn("[REDACTED_AWS_KEY]", safe)
+
+    def test_diagnostic_tail_sanitizer_rejects_oversized_or_control_data(self):
+        for raw in ("x" * 65_537, "bad\x00log"):
+            with self.subTest(raw_length=len(raw)), self.assertRaises(ValueError):
+                sanitize_sandbox_diagnostic_tail(raw)
 
     def test_builds_repair_context_only_from_exact_untruncated_diagnostics(self):
         sha = "a" * 40
