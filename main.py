@@ -5894,12 +5894,19 @@ def validate_generated_project(
                     if (
                         _attribute_path(comparison.left) == "member.id"
                         and any(isinstance(op, ast.In) for op in comparison.ops)
+                        and comparison.comparators
                     ):
-                        values = ast.dump(comparison, include_attributes=False)
-                        if all(token in values for token in (
-                            "interaction", "user", "id", "owner_id", "bot", "user"
-                        )):
-                            return True
+                        protected_values = comparison.comparators[0]
+                        if isinstance(protected_values, (ast.Tuple, ast.List, ast.Set)):
+                            protected_paths = {
+                                _attribute_path(value) for value in protected_values.elts
+                            }
+                            if {
+                                "interaction.user.id",
+                                "guild.owner_id",
+                                "bot.user.id",
+                            }.issubset(protected_paths):
+                                return True
                 return False
 
             def _guard_precedes_action(predicate, action_call):
