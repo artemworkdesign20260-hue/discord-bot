@@ -6320,10 +6320,20 @@ def validate_generated_project(
                 for candidate in guard.body:
                     if not isinstance(candidate, ast.If):
                         continue
-                    has_self_test_flag = any(
-                        isinstance(node, ast.Constant)
-                        and node.value == "--self-test"
-                        for node in ast.walk(candidate.test)
+                    # The flag must be the actual membership condition.
+                    # Merely mentioning the string (or checking its absence)
+                    # must not satisfy the executable CLI contract.
+                    has_self_test_flag = (
+                        isinstance(candidate.test, ast.Compare)
+                        and isinstance(candidate.test.left, ast.Constant)
+                        and candidate.test.left.value == "--self-test"
+                        and len(candidate.test.ops) == 1
+                        and isinstance(candidate.test.ops[0], ast.In)
+                        and len(candidate.test.comparators) == 1
+                        and isinstance(candidate.test.comparators[0], ast.Attribute)
+                        and candidate.test.comparators[0].attr == "argv"
+                        and isinstance(candidate.test.comparators[0].value, ast.Name)
+                        and candidate.test.comparators[0].value.id == "sys"
                     )
                     calls_runner = any(
                         isinstance(statement, ast.Expr)
