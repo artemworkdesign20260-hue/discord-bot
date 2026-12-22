@@ -65,6 +65,68 @@ jobs:
           cp -a "source/$PROJECT_ROOT/." "$RUNNER_TEMP/grox-project/"
           rm -f "$RUNNER_TEMP/grox-project/.dockerignore"
 
+      - name: Reject unapproved or unpinned Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/grox-project/requirements.txt" <<'PY'
+          import pathlib
+          import sys
+
+          allowed = {
+              "discord.py==2.7.1",
+              "aiohttp==3.14.5",
+              "asyncpg==0.32.0",
+              "requests==2.32.5",
+              "httpx==0.28.1",
+              "openai==2.8.1",
+              "groq==0.37.1",
+              "python-dotenv==1.2.1",
+              "Pillow==12.0.0",
+              "PyYAML==6.0.3",
+              "beautifulsoup4==4.14.2",
+              "SQLAlchemy==2.0.44",
+              "psycopg[binary]==3.2.12",
+              "psycopg2-binary==2.9.11",
+              "redis==7.0.1",
+              "numpy==2.3.5",
+              "pandas==2.3.3",
+              "playwright==1.65.3",
+              "fastapi==0.121.2",
+              "Flask==3.1.2",
+              "aiogram==3.22.0",
+              "Telethon==1.42.0",
+              "tweepy==4.16.1",
+              "websockets==15.0.1",
+              "pymongo==4.15.3",
+              "motor==3.7.1",
+              "cryptography==46.0.3",
+              "PyJWT==2.10.1",
+              "APScheduler==3.11.1",
+              "python-dateutil==2.9.0.post0",
+              "lxml==6.0.2",
+              "pyserial==3.5",
+              "pycryptodome==3.23.0",
+              "scikit-learn==1.7.2",
+              "opencv-python-headless==4.12.0.88",
+          }
+          path = pathlib.Path(sys.argv[1])
+          raw = path.read_text(encoding="utf-8")
+          lines = raw.splitlines()
+          if not lines or len(lines) > 40 or len(raw) > 4000:
+              raise SystemExit("Requirements file is empty or exceeds safe limits.")
+          if any(not line or line != line.strip() for line in lines):
+              raise SystemExit("Requirements must contain only clean, pinned package lines.")
+          if len(lines) != len(set(lines)):
+              raise SystemExit("Duplicate dependencies are not allowed.")
+          unexpected = sorted(set(lines) - allowed)
+          if unexpected:
+              raise SystemExit("Unapproved or unpinned dependencies: " + ", ".join(unexpected))
+          required = {"discord.py==2.7.1", "aiohttp==3.14.5"}
+          if not required.issubset(lines):
+              raise SystemExit("Required Discord runtime dependencies are missing.")
+          PY
+
       - name: Build disposable test image
         shell: bash
         run: |
