@@ -614,11 +614,27 @@ os.getenv("DISCORD_TOKEN").
                 ) from error
             if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
                 raise RuntimeError("Groq reviewer повернув некоректний результат; проєкт не опубліковано.")
-            if not review["approved"]:
-                review_issues = review.get("issues")
-                if not isinstance(review_issues, list) or not review_issues:
-                    review_issues = ["Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."]
-                errors = [f"Перевірка Groq: {str(item)[:500]}" for item in review_issues[:20]]
+            review_issues = review.get("issues")
+            if (
+                not isinstance(review_issues, list)
+                or any(not isinstance(item, str) or not item.strip() for item in review_issues)
+            ):
+                raise RuntimeError(
+                    "Groq reviewer повернув некоректний список issues; проєкт не опубліковано."
+                )
+            normalized_issues = [item.strip()[:500] for item in review_issues[:20]]
+            if review["approved"] and normalized_issues:
+                # A contradictory approval must never bypass the independent
+                # reviewer: feed its findings into the narrow Gemini fix loop.
+                errors = [
+                    "Groq reviewer позначив код approved, але одночасно повідомив про проблеми:"
+                ] + [f"Перевірка Groq: {item}" for item in normalized_issues]
+            elif not review["approved"]:
+                if not normalized_issues:
+                    normalized_issues = [
+                        "Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."
+                    ]
+                errors = [f"Перевірка Groq: {item}" for item in normalized_issues]
         if not errors:
             return files
     raise RuntimeError(f"Проєкт не пройшов перевірку після {max_generation_attempts} спроб; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))
