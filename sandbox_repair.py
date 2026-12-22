@@ -97,3 +97,45 @@ def sandbox_repair_fingerprint(
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest(), normalized
+
+
+def serialize_sandbox_repair_files(files: Mapping[str, str]) -> str:
+    """Return a canonical, bounded JSON snapshot suitable for durable order state."""
+    normalized = normalize_sandbox_repair_files(files)
+    encoded = json.dumps(
+        {"schema_version": 1, "files": normalized},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    if len(encoded) > MAX_SANDBOX_REPAIR_TOTAL_CHARS + 256:
+        raise ValueError("Sandbox repair snapshot exceeds its storage limit.")
+    return encoded
+
+
+def deserialize_sandbox_repair_files(snapshot: str) -> dict[str, str]:
+    """Validate a persisted repair snapshot before it is reused after a restart."""
+    if (
+        not isinstance(snapshot, str)
+        or not snapshot
+        or len(snapshot) > MAX_SANDBOX_REPAIR_TOTAL_CHARS + 256
+    ):
+        raise ValueError("Sandbox repair snapshot is missing or oversized.")
+    try:
+        payload = json.loads(snapshot)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Sandbox repair snapshot is not valid JSON.") from error
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"schema_version", "files"}
+        or payload.get("schema_version") != 1
+        or isinstance(payload.get("schema_version"), bool)
+    ):
+        raise ValueError("Sandbox repair snapshot schema is unsupported.")
+    files = normalize_sandbox_repair_files(payload.get("files"))
+    # Reject non-canonical or duplicate-key JSON rather than silently accepting
+    # a different byte representation for a durable operation payload.
+    if serialize_sandbox_repair_files(files) != snapshot:
+        raise ValueError("Sandbox repair snapshot is not canonical.")
+    return files
