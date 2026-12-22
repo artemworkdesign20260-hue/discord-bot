@@ -189,6 +189,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def main():",
             extra + "\nasync def main():",
         )
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\n    test_normalize_count()",
+            "def run_self_tests():\n"
+            "    test_lead_classification()\n"
+            "    test_deduplication()\n"
+            "    test_minimum_member_filter()\n"
+            "    test_moderator_authorization()\n"
+            "    test_normalize_count()",
+        )
         return files
 
     def test_accepts_minimal_wired_discord_project(self):
@@ -210,6 +219,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "    assert normalize_count(5) == 5\n",
             "    normalize_count(5)\n",
+        ).replace(
+            "    assert normalize_count(-1) == 0\n",
+            "    normalize_count(-1)\n",
+        ).replace(
+            "    assert normalize_count(101) == 100\n",
+            "    normalize_count(101)\n",
         )
         self.assertTrue(any("assert-перевірки" in error for error in validate_generated_project(files, require_discord=True)))
 
