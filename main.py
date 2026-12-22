@@ -6201,12 +6201,44 @@ def validate_generated_project(
                 name: node for name, node in functions.items()
                 if name.startswith("test_")
             }
+            discord_entrypoints = set()
+            for function_name, function_node in functions.items():
+                if function_name.startswith("on_"):
+                    discord_entrypoints.add(function_name)
+                    continue
+                for decorator in function_node.decorator_list:
+                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if isinstance(target, ast.Attribute) and target.attr in {
+                        "event", "command", "hybrid_command", "listener"
+                    }:
+                        discord_entrypoints.add(function_name)
+                        break
+
+            reachable_functions = set()
+            pending_functions = list(discord_entrypoints)
+            while pending_functions:
+                function_name = pending_functions.pop()
+                if function_name in reachable_functions:
+                    continue
+                reachable_functions.add(function_name)
+                function_node = functions.get(function_name)
+                if function_node is None:
+                    continue
+                for node in _function_body_nodes(function_node):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id in functions
+                        and not node.func.id.startswith("test_")
+                        and node.func.id != "run_self_tests"
+                        and node.func.id not in reachable_functions
+                    ):
+                        pending_functions.append(node.func.id)
+
             production_logic_calls = {
                 node.func.id
-                for function_name, function_node in functions.items()
-                if not function_name.startswith("test_")
-                and function_name != "run_self_tests"
-                for node in _function_body_nodes(function_node)
+                for function_name in reachable_functions
+                for node in _function_body_nodes(functions[function_name])
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id in functions
