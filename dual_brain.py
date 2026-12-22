@@ -30,8 +30,10 @@ def parse_review_response(content: str) -> dict:
     if not isinstance(issues, list) or any(not isinstance(item, str) for item in issues):
         raise ValueError("Groq reviewer повернув некоректний список issues.")
     clean_issues = [item.strip()[:500] for item in issues if item.strip()][:20]
+    # Contradictory approval is a rejection with actionable findings, not
+    # a transport/schema failure: let Gemini attempt a targeted correction.
     if data["approved"] and clean_issues:
-        raise ValueError("Groq reviewer не може схвалити код із невиправленими issues.")
+        return {"approved": False, "issues": clean_issues}
     if not data["approved"] and not clean_issues:
         raise ValueError(
             "Groq reviewer відхилив код, але не надав жодної причини; "
