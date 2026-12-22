@@ -1278,6 +1278,16 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/unban" in error and "перед кожною" in error for error in errors))
 
+    def test_rejects_unban_lookup_for_different_user(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def unban(interaction, user, other_user):\\n"
+            "    await interaction.guild.fetch_ban(other_user)\\n"
+            "    await interaction.guild.unban(user)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "того самого користувача" in error for error in errors))
+
     def test_accepts_unban_lookup_before_action(self):
         files = self.valid_files()
         files["main.py"] += (
