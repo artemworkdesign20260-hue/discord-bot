@@ -25,9 +25,18 @@ class SandboxGateError(RuntimeError):
 class SandboxRunFailed(SandboxGateError):
     """The exact sandbox run completed without success."""
 
-    def __init__(self, message: str, *, diagnostics: dict | None = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        diagnostics: dict | None = None,
+        run_id: int | None = None,
+        run_attempt: int | None = None,
+    ):
         super().__init__(message)
         self.diagnostics = diagnostics
+        self.run_id = run_id
+        self.run_attempt = run_attempt
 
 
 class SandboxWaitTimeout(SandboxGateError):
@@ -334,6 +343,8 @@ async def wait_for_generated_project_sandbox(
                     raise SandboxRunFailed(
                         f"the exact sandbox run concluded with {run.get('conclusion')!r}",
                         diagnostics=diagnostics,
+                        run_id=run_id,
+                        run_attempt=attempt,
                     )
                 branch_url = (
                     f"{root}/repos/{repository}/git/ref/heads/"
