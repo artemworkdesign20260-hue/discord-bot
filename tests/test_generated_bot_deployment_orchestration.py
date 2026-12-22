@@ -489,6 +489,37 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(saved["failed_run_id"], 123)
         self.assertNotIn("deploy", [event[0] for event in state["events"]])
 
+    async def test_failed_sandbox_rejects_diagnostics_for_another_run_identity(self):
+        for diagnostic_run_id, diagnostic_attempt in ((124, 2), (123, 3)):
+            with self.subTest(
+                diagnostic_run_id=diagnostic_run_id,
+                diagnostic_attempt=diagnostic_attempt,
+            ):
+                state = {"events": [], "notifications": []}
+                diagnostics = {
+                    "artifact_id": 789,
+                    "exit_code": 1,
+                    "diagnostic_tail": "ModuleNotFoundError: example",
+                    "truncated": False,
+                    "source_commit_sha": "a" * 40,
+                    "workflow_run_id": diagnostic_run_id,
+                    "run_attempt": diagnostic_attempt,
+                }
+                error = __import__("generated_project_sandbox").SandboxRunFailed(
+                    "sandbox concluded failure",
+                    diagnostics=diagnostics,
+                    run_id=123,
+                    run_attempt=2,
+                )
+                build = load_build_function(state, sandbox_error=error)
+                result = await build(self.make_order(), FakeThread())
+                self.assertFalse(result)
+                saved = state["saved_sandbox_diagnostics"][-1]
+                self.assertIsNone(saved["artifact_id"])
+                self.assertIsNone(saved["diagnostic_run_id"])
+                self.assertEqual(saved["failed_run_id"], 123)
+                self.assertEqual(saved["failed_run_attempt"], 2)
+
     async def test_sandbox_pass_is_persisted_before_render_create(self):
         state = {"events": [], "notifications": []}
         build = load_build_function(state)
