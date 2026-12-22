@@ -551,3 +551,27 @@ guarantee before any retry is allowed.
 
 Do not integrate these helpers into `main.py`, add production calls, run a
 Neon migration, change Render, or merge the Draft PR based on this slice alone.
+
+
+### Follow-up hardening — append-only observations and database transition graph
+
+The implementation now also includes `grox_order_operation_observations`.
+Each provider observation is inserted in the same transaction as the state
+transition, so a sequence such as SUBMISSION_POSSIBLE -> OUTCOME_UNKNOWN ->
+CONFIRMED retains both evidence records instead of overwriting the first one.
+Observation rows and attempt rows reject UPDATE/DELETE.
+
+The PostgreSQL update trigger now enforces the allowed state-transition graph,
+monotonic owner generation, and attempt-count rules at the database boundary.
+Only PLANNED -> SUBMISSION_POSSIBLE may increment the attempt count and set
+the submission timestamp. Invalid direct transitions are rejected even if a
+caller bypasses the Python helper.
+
+At commit `8f864b3`, the disposable PostgreSQL suite passed **22 tests**,
+including the two-worker late-sender barrier: A's provider request remains
+accepted but delayed, B takes over and gets a negative lookup, B is denied a
+second submission authorization, then B reconciles and confirms the single
+resource after A resumes. The test also verifies that A's stale generation
+cannot record an observation. A further pass added explicit database tests
+for invalid state transitions and malformed submission authorization; CI for
+that latest test/schema head is being checked separately.
