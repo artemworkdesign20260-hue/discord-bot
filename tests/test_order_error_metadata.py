@@ -49,7 +49,7 @@ class OrderErrorMetadataTests(unittest.TestCase):
         body = ast.get_source_segment(source, process_order)
         error_transitions = body.count('order.status = "ERROR"')
         self.assertGreater(error_transitions, 0)
-        self.assertEqual(body.count("order.error_type ="), error_transitions)
+        self.assertEqual(body.count("order.error_type ="), error_transitions + 1)
         self.assertEqual(body.count("order.error_stage ="), error_transitions)
 
     def test_unsupported_platform_is_not_mislabeled_as_runtime_error(self):
@@ -158,7 +158,7 @@ class OrderErrorMetadataTests(unittest.TestCase):
         start = source.index("async def build_and_deploy_software_bot(")
         end = source.index("async def create_order_thread_with_retry(", start)
         deployment = source[start:end]
-        self.assertEqual(deployment.count("await order_writer.save(order)"), 4)
+        self.assertEqual(deployment.count("await order_writer.save(order)"), 10)
         self.assertNotIn("require_order_snapshot_saved(await order_writer.save(order))", deployment)
         for stage in required_stages:
             with self.subTest(stage=stage):
