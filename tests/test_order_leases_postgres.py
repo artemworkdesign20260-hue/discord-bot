@@ -1155,6 +1155,55 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(authorized[0].operation.last_owner_generation, second_generation)
 
+    async def test_submission_state_and_attempt_history_roll_back_together(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        key = "github_publish:attempt-rollback"
+        planned = await ensure_operation_planned(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=key,
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/attempt-rollback", "branch": "main"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:attempt-rollback",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "force outer rollback"):
+            async with self.connection.transaction():
+                authorized = await authorize_operation_submission(
+                    self.connection,
+                    order_id=self.order_id,
+                    operation_key=key,
+                    owner_id=self.owner_a,
+                    generation=generation,
+                )
+                self.assertIsNotNone(authorized)
+                raise RuntimeError("force outer rollback")
+
+        row = await self.connection.fetchrow(
+            """
+            SELECT state, attempt_count
+            FROM public.grox_order_operations
+            WHERE operation_id = $1
+            """,
+            planned.operation.operation_id,
+        )
+        attempt_count = await self.connection.fetchval(
+            """
+            SELECT COUNT(*) FROM public.grox_order_operation_attempts
+            WHERE operation_id = $1
+            """,
+            planned.operation.operation_id,
+        )
+        self.assertEqual(row["state"], "PLANNED")
+        self.assertEqual(row["attempt_count"], 0)
+        self.assertEqual(attempt_count, 0)
+
     async def test_no_effect_operation_cannot_be_retried_without_quiescence_gate(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
