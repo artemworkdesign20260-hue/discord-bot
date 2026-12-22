@@ -223,6 +223,8 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
             "Traceback: ModuleNotFoundError: example",
         )
         self.assertEqual(raised.exception.diagnostics["artifact_id"], 789)
+        self.assertEqual(raised.exception.run_id, 123)
+        self.assertEqual(raised.exception.run_attempt, 1)
         self.assertEqual(len(session.requests), 3)
         self.assertIn("/actions/runs/123/artifacts", session.requests[1][0])
 
