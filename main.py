@@ -947,17 +947,20 @@ LIMIT 100
                     "branch": identity["branch"],
                     "root_dir": identity["root_dir"],
                     "project_commit_sha": expected_commit_sha,
-                    "image_ref": identity["image_ref"],
-                    "image_digest": identity["image_digest"],
-                    "registry_credential_id": identity["registry_credential_id"],
                     "service_type": "web_service",
-                    "runtime": "image",
+                    "runtime": "image" if identity.get("image_ref") else "python",
                     "plan": "free",
                     "region": "frankfurt",
                     "health_check_path": (
                         "/health" if is_bot2_project(payload.get("task", "")) else "/"
                     ),
                 }
+                if identity.get("image_ref"):
+                    expected_operation_identity.update({
+                        "image_ref": identity["image_ref"],
+                        "image_digest": identity["image_digest"],
+                        "registry_credential_id": identity["registry_credential_id"],
+                    })
                 operation_identity = row["provider_identity"]
                 if isinstance(operation_identity, str):
                     try:
@@ -999,8 +1002,8 @@ LIMIT 100
                         repo=repo,
                         branch=identity["branch"],
                         root_dir=identity["root_dir"],
-                        image_ref=identity["image_ref"],
-                        registry_credential_id=identity["registry_credential_id"],
+                        image_ref=identity.get("image_ref"),
+                        registry_credential_id=identity.get("registry_credential_id"),
                     )
                     if recovered is None:
                         continue
