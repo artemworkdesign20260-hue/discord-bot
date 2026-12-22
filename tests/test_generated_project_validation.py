@@ -1527,15 +1527,15 @@ async def clear(interaction, count):
     def test_rejects_helper_used_only_by_unreachable_wrapper(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\ndef fake_helper():\\n"
-            "    return True\\n"
-            "def unused_wrapper():\\n"
-            "    return fake_helper()\\n"
-            "def test_fake_helper():\\n"
-            "    assert fake_helper()\\n"
-            "def run_self_tests():\\n"
-            "    test_normalize_count()\\n"
-            "    test_fake_helper()\\n"
+            "\ndef fake_helper():\n"
+            "    return True\n"
+            "def unused_wrapper():\n"
+            "    return fake_helper()\n"
+            "def test_fake_helper():\n"
+            "    assert fake_helper()\n"
+            "def run_self_tests():\n"
+            "    test_normalize_count()\n"
+            "    test_fake_helper()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("використовується робочою логікою" in error for error in errors))
