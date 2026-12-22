@@ -248,7 +248,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "    assert normalize_count(5) == 5",
-            "    normalize_count(5)\\n    assert True",
+            "    normalize_count(5)\n    assert True",
         )
         self.assertTrue(any("Кожен assert" in error for error in validate_generated_project(files, require_discord=True)))
 
