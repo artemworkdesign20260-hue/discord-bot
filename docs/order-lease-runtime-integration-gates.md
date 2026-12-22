@@ -1660,3 +1660,33 @@ All 10 jobs across the two events succeeded. These checks do not prove live
 Discord/GitHub/Render end-to-end behavior. The migration remains an owner-run
 SQL file and has not been applied to Neon. No Render deployment, production
 mutation, or PR merge was performed.
+
+
+## Lease-fenced pre-Render token reservation release — 2026-12-22
+
+PR #266 replaces the former order/token-only DELETE with a lease-authorized
+release path:
+
+- The worker must still have an active heartbeat and the exact owner UUID and
+  generation.
+- PostgreSQL locks the active order row with `FOR UPDATE`, checks that the
+  lease is live using database time, then deletes only the matching order and
+  token fingerprint in the same transaction.
+- If the lease cannot be proven, the reservation is retained and the failure
+  is converted to typed ownership uncertainty. The worker must not send a
+  follow-up notification or start another provider action.
+- All release call sites in the Discord deployment helper pass the same
+  `OrderLeaseWriter`. They are limited to paths before Render submission or
+  a Render error explicitly classified as certain no-effect. Uncertain Render
+  creation continues to retain the reservation.
+
+Disposable PostgreSQL tests cover release by the live owner, rejection of an
+expired owner, and rejection of an old generation after successor takeover.
+Unit tests cover the context/writer delegation and fail-closed behavior on
+database errors.
+
+This narrows the shared-token cleanup risk but does not complete the external
+provider operation protocol. GitHub/Render submission intent, late-sender
+reconciliation, and mixed-version rollout barriers remain separate gates.
+No Neon migration, Render mutation, production change, or PR merge was
+performed.
