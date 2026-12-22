@@ -1306,3 +1306,10 @@ PostgreSQL generation before it reads operation state, restores the exact
 GitHub file manifest, requests the same Discord token again, and continues
 through the fenced Render and completion-notice paths. A second Grox instance
 cannot claim the same order concurrently.
+
+
+The explicit resume command also accepts `DEPLOYMENT_RECOVERED` orders when a
+Discord completion-notice operation remains unresolved. It reclaims the order
+under a fresh lease and repeats only read-only provider reconciliation; if
+Discord history still cannot prove delivery, the operation remains blocked
+rather than issuing a duplicate message.
