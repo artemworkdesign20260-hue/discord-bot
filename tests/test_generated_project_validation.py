@@ -1919,14 +1919,14 @@ async def clear(interaction, count):
                 "    await perform_ban(member)\n"
             ),
             (
-                "async def first_helper(member):\\n"
-                "    await second_helper(member)\\n"
-                "async def second_helper(member):\\n"
-                "    await first_helper(member)\\n"
-                "    await member.ban()\\n"
-                "@bot.tree.command(name=\\\"ban\\\")\\n"
-                "async def ban(interaction, member):\\n"
-                "    await first_helper(member)\\n"
+                "async def first_helper(member):\n"
+                "    await second_helper(member)\n"
+                "async def second_helper(member):\n"
+                "    await first_helper(member)\n"
+                "    await member.ban()\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await first_helper(member)\n"
             ),
         )
         for source in cases:
@@ -1942,11 +1942,11 @@ async def clear(interaction, count):
     def test_moderation_validation_ignores_safe_helper_calls(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\ndef format_audit_entry(member):\\n"
-            "    return str(member.id)\\n"
-            "@bot.tree.command(name=\\\"ban\\\")\\n"
-            "async def ban(interaction, member):\\n"
-            "    format_audit_entry(member)\\n"
+            "\ndef format_audit_entry(member):\n"
+            "    return str(member.id)\n"
+            "@bot.tree.command(name=\"ban\")\n"
+            "async def ban(interaction, member):\n"
+            "    format_audit_entry(member)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertFalse(any(
@@ -1957,11 +1957,11 @@ async def clear(interaction, count):
     def test_clear_validation_traces_purge_through_helper_calls(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nasync def purge_messages(channel):\\n"
-            "    await channel.purge(limit=10, bulk=True)\\n"
-            "@bot.tree.command(name=\\\"clear\\\")\\n"
-            "async def clear(interaction, channel):\\n"
-            "    await purge_messages(channel)\\n"
+            "\nasync def purge_messages(channel):\n"
+            "    await channel.purge(limit=10, bulk=True)\n"
+            "@bot.tree.command(name=\"clear\")\n"
+            "async def clear(interaction, channel):\n"
+            "    await purge_messages(channel)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
