@@ -5953,14 +5953,32 @@ def validate_generated_project(
                         "HTTP, базу даних або зовнішні API: "
                         + ", ".join(sorted(unsafe_test_calls)) + "."
                     )
-                calls_project_logic = any(
-                    isinstance(node, ast.Call)
+                project_logic_calls = {
+                    node.func.id
+                    for node in ast.walk(test_node)
+                    if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
                     and node.func.id in functions
                     and not node.func.id.startswith("test_")
                     and node.func.id not in {"run_self_tests"}
-                    for node in ast.walk(test_node)
-                )
+                }
+                for assertion in (
+                    node for node in ast.walk(test_node)
+                    if isinstance(node, ast.Assert)
+                ):
+                    assertion_calls = {
+                        node.func.id
+                        for node in ast.walk(assertion.test)
+                        if isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                    }
+                    if not project_logic_calls.intersection(assertion_calls):
+                        errors.append(
+                            f"Кожен assert у self-test {test_name}() має перевіряти "
+                            "результат реальної функції проєкту."
+                        )
+                        break
+                calls_project_logic = bool(project_logic_calls)
                 if not calls_project_logic:
                     errors.append(
                         f"Self-test {test_name}() має перевіряти реальну функцію проєкту."
