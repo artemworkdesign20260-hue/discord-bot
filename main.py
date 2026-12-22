@@ -535,7 +535,7 @@ async def request_generated_discord_token(order, thread) -> tuple[str, str] | No
         )
         return await pending_discord_token_requests.wait(order.order_id, GENERATED_BOT_TOKEN_WAIT_SECONDS)
     except asyncio.TimeoutError:
-        await retry_discord_request(thread.send, "⌛ Час очікування токена минув. Жоден токен не збережено, публікацію та Render-розгортання не виконано.")
+        await retry_discord_request(thread.send, "⌛ Час очікування токена минув. Токен не збережено, подальше розгортання зупинено; раніше підтверджені кроки залишаються збереженими.")
         return None
     finally:
         pending_discord_token_requests.cancel(order.order_id)
@@ -6948,6 +6948,8 @@ async def build_and_deploy_software_bot(
     # and avoids asking for a secret when generation cannot proceed.
     generated_token_result = await request_generated_discord_token(order, thread)
     if not generated_token_result:
+        order.error_type = order.error_type or "DiscordTokenInputRequired"
+        order.error_stage = "discord_token_input"
         return False
     generated_discord_token, generated_bot_id = generated_token_result
     if generated_discord_token == DISCORD_TOKEN or (
@@ -7528,11 +7530,17 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
             order_writer=order_writer,
         )
         if not success:
-            order.status = "ERROR"
-            if not order.error_type:
-                order.error_type = "DeploymentResumeFailed"
-            if not order.error_stage:
-                order.error_stage = "resume_deployment"
+            if order.error_stage == "discord_token_input":
+                # Missing owner re-entry is recoverable; keep the confirmed
+                # provider operation available for another explicit resume.
+                order.status = "INTERRUPTED"
+                order.error_type = order.error_type or "DiscordTokenInputRequired"
+            else:
+                order.status = "ERROR"
+                if not order.error_type:
+                    order.error_type = "DeploymentResumeFailed"
+                if not order.error_stage:
+                    order.error_stage = "resume_deployment"
             await order_writer.save(order)
             return
 
