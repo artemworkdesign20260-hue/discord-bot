@@ -255,6 +255,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_self_test_assertion_comparing_helper_to_itself(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "assert normalize_count(5) == 5",
+            "assert normalize_count(5) == normalize_count(5)",
+        )
+        self.assertTrue(any(
+            "безпосередньо порівнювати результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_nested_helper_call_in_self_test_assertion(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
