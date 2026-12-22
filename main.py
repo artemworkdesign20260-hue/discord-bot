@@ -1396,6 +1396,33 @@ async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str
         return False, fingerprint
 
 
+async def get_generated_discord_token_reservation(order_id: int) -> tuple[str, str] | None:
+    """Read the non-secret token fingerprint and Discord bot ID for recovery."""
+    if db_pool is None:
+        raise RuntimeError("Grox database is not initialized.")
+    async with db_pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """
+            SELECT token_fingerprint, bot_id
+            FROM grox_discord_token_reservations
+            WHERE order_id = $1
+            """,
+            order_id,
+        )
+    if row is None:
+        return None
+    fingerprint = row["token_fingerprint"]
+    bot_id = row["bot_id"]
+    if (
+        not isinstance(fingerprint, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+        or not isinstance(bot_id, str)
+        or not re.fullmatch(r"[0-9]{17,20}", bot_id)
+    ):
+        raise RuntimeError("Stored Discord token reservation is malformed.")
+    return fingerprint, bot_id
+
+
 async def release_orphaned_generated_discord_tokens() -> int:
     """Refuse automatic cleanup until worker ownership can be proven.
 
@@ -6943,23 +6970,77 @@ async def build_and_deploy_software_bot(
             )
             return False
 
-    # Collect the credential only after code generation and its prerequisites
-    # succeed. This minimizes how long the raw token remains in process memory
-    # and avoids asking for a secret when generation cannot proceed.
-    generated_token_result = await request_generated_discord_token(order, thread)
-    if not generated_token_result:
-        order.error_type = order.error_type or "DiscordTokenInputRequired"
-        order.error_stage = "discord_token_input"
-        return False
-    generated_discord_token, generated_bot_id = generated_token_result
-    if generated_discord_token == DISCORD_TOKEN or (
-        bot.user is not None and generated_bot_id == str(bot.user.id)
-    ):
-        await retry_discord_request(
-            thread.send,
-            "🔒 Токен належить самому Discord-застосунку Grox. Потрібен окремий застосунок.",
+    # A confirmed Render create is durable evidence that the service already
+    # exists. Recover its result and the non-secret Discord bot ID from Neon;
+    # do not ask the owner to re-enter a raw token that is neither needed nor
+    # stored by Grox. Unresolved Render operations still follow the normal
+    # token/reconciliation path and remain fail-closed.
+    recovered_render_operation = None
+    recovered_render_info = None
+    recovered_bot_id = None
+    recovered_token_fingerprint = None
+    if isinstance(existing_root_dir, str) and isinstance(existing_render_name, str):
+        root_match = re.fullmatch(
+            rf"generated_projects/order_{order.order_id}_([0-9a-f]{{6}})",
+            existing_root_dir,
         )
-        return False
+        if root_match is None:
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render identity has no valid deterministic project root"
+            )
+        expected_service_name = f"grox-order-{order.order_id}-{root_match.group(1)}"
+        if existing_render_name != expected_service_name:
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render service name does not match the project identity"
+            )
+        recovered_render_operation = await order_writer.get_provider_operation(
+            f"render_create:{expected_service_name}"
+        )
+        if (
+            recovered_render_operation is not None
+            and recovered_render_operation.state == "CONFIRMED"
+        ):
+            if (
+                recovered_render_operation.provider != "render"
+                or recovered_render_operation.operation_kind != "create_service"
+                or not isinstance(recovered_render_operation.result, dict)
+                or not isinstance(recovered_render_operation.result.get("id"), str)
+                or not recovered_render_operation.result.get("id")
+                or not isinstance(recovered_render_operation.result.get("url"), str)
+                or not recovered_render_operation.result["url"].startswith("https://")
+            ):
+                raise ProviderOperationRecoveryRequired(
+                    "confirmed Render operation has incomplete service evidence"
+                )
+            reservation = await get_generated_discord_token_reservation(order.order_id)
+            if reservation is None:
+                raise ProviderOperationRecoveryRequired(
+                    "confirmed Render service has no durable Discord token reservation"
+                )
+            recovered_token_fingerprint, recovered_bot_id = reservation
+            recovered_render_info = recovered_render_operation.result
+
+    # Collect the credential only when a new Render submission or unresolved
+    # reconciliation needs the original request identity. A confirmed create
+    # can proceed directly to exact-commit and Discord readiness verification.
+    generated_discord_token = None
+    if recovered_render_info is not None:
+        generated_bot_id = recovered_bot_id
+    else:
+        generated_token_result = await request_generated_discord_token(order, thread)
+        if not generated_token_result:
+            order.error_type = order.error_type or "DiscordTokenInputRequired"
+            order.error_stage = "discord_token_input"
+            return False
+        generated_discord_token, generated_bot_id = generated_token_result
+        if generated_discord_token == DISCORD_TOKEN or (
+            bot.user is not None and generated_bot_id == str(bot.user.id)
+        ):
+            await retry_discord_request(
+                thread.send,
+                "🔒 Токен належить самому Discord-застосунку Grox. Потрібен окремий застосунок.",
+            )
+            return False
 
     # Reuse a previously persisted GitHub identity after an interrupted
     # publication. The Render name is derived from the same suffix but is not
@@ -6999,17 +7080,18 @@ async def build_and_deploy_software_bot(
 
     # The per-order token was supplied through a private modal and is held only
     # in memory here. Reserve its fingerprint before publishing or deploying.
-    token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-        order.order_id, generated_discord_token, generated_bot_id
-    )
-    if not token_reserved:
-        await retry_discord_request(thread.send,
-            "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
-            "Я зупинив створення до публікації в GitHub і запуску в Render. "
-            "Для нового бота потрібен окремий токен його Discord-застосунку. "
-            "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
+    if recovered_render_info is None:
+        token_reserved, _token_fingerprint = await reserve_generated_discord_token(
+            order.order_id, generated_discord_token, generated_bot_id
         )
-        return False
+        if not token_reserved:
+            await retry_discord_request(thread.send,
+                "🔒 **Цей Discord-токен уже закріплений за іншим проєктом.**\n\n"
+                "Я зупинив створення до публікації в GitHub і запуску Render. "
+                "Для нового бота потрібен окремий токен його Discord-застосунку. "
+                "Створи нове замовлення та передай новий токен лише через приватну форму Grox."
+            )
+            return False
 
     # Persist the deterministic retry identity BEFORE GitHub publication.
     # If Neon is unavailable, no external project is published. If the
@@ -7262,7 +7344,7 @@ async def build_and_deploy_software_bot(
     if generated_groq_key:
         render_env["GROQ_API_KEY"] = generated_groq_key
 
-    if generated_platform == "Discord":
+    if generated_platform == "Discord" and generated_discord_token is not None:
         render_env["DISCORD_TOKEN"] = generated_discord_token
     if bot2:
         render_env.update({
@@ -7290,6 +7372,10 @@ async def build_and_deploy_software_bot(
         key: hashlib.sha256(value.encode("utf-8")).hexdigest()
         for key, value in sorted(render_env.items())
     }
+    if recovered_render_info is not None:
+        # The raw Discord token is intentionally unavailable during recovery;
+        # its previously stored SHA-256 fingerprint is the immutable evidence.
+        render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint
     render_fingerprint_payload = {
         "identity": render_operation_identity,
         "environment_sha256": render_env_fingerprint,
@@ -7349,64 +7435,86 @@ async def build_and_deploy_software_bot(
                 root_dir=root_dir,
             )
 
-    try:
-        render_info = await execute_fenced_provider_operation(
-            order_writer,
-            order_id=order.order_id,
-            operation_key=render_operation_key,
-            provider="render",
-            operation_kind="create_service",
-            provider_identity=render_operation_identity,
-            fingerprint_version="sha256-json-v1",
-            request_fingerprint=render_request_fingerprint,
-            submit=submit_render_create,
-            reconcile=reconcile_render_create,
-            definitive_no_effect=lambda error: (
-                isinstance(error, RenderServiceCreationError)
-                and not error.creation_uncertain
-            ),
-        )
-    except OrderLeaseOwnershipLost:
-        raise
-    except ProviderOperationRejectedNoEffect as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "render_create"
+    if recovered_render_info is not None:
+        # The operation key is order-scoped and the service name is
+        # deterministic. Require the exact persisted identity before trusting
+        # the confirmed result; never submit a second Render create.
+        expected_render_identity = {
+            "service_name": service_name,
+            "repository": repo,
+            "branch": project_branch,
+            "root_dir": root_dir,
+            "project_commit_sha": published_commit_sha,
+            "service_type": "web_service",
+            "runtime": "python",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/health" if bot2 else "/",
+        }
+        if recovered_render_operation.provider_identity != expected_render_identity:
+            raise ProviderOperationRecoveryRequired(
+                "confirmed Render operation identity does not match the recovered project"
+            )
+        render_info = recovered_render_info
+    else:
         try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer
+            render_info = await execute_fenced_provider_operation(
+                order_writer,
+                order_id=order.order_id,
+                operation_key=render_operation_key,
+                provider="render",
+                operation_kind="create_service",
+                provider_identity=render_operation_identity,
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint=render_request_fingerprint,
+                submit=submit_render_create,
+                reconcile=reconcile_render_create,
+                definitive_no_effect=lambda error: (
+                    isinstance(error, RenderServiceCreationError)
+                    and not error.creation_uncertain
+                ),
             )
         except OrderLeaseOwnershipLost:
             raise
-        except Exception as release_error:
+            except ProviderOperationRejectedNoEffect as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_create"
+            try:
+                await release_generated_discord_token(
+                    order.order_id, generated_discord_token, order_writer
+                )
+            except OrderLeaseOwnershipLost:
+                raise
+            except Exception as release_error:
+                print(
+                    f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                    "reservation retained for manual review."
+                )
+            raise
+        except ProviderOperationOutcomeUnknown as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_create_outcome_unknown"
             print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
+                "[RENDER CREATE OUTCOME UNKNOWN] Durable intent and Discord token "
+                "reservation retained; automatic retry is blocked."
             )
-        raise
-    except ProviderOperationOutcomeUnknown as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "render_create_outcome_unknown"
-        print(
-            "[RENDER CREATE OUTCOME UNKNOWN] Durable intent and Discord token "
-            "reservation retained; automatic retry is blocked."
-        )
-        raise
-    except ProviderOperationRecoveryRequired as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "render_create_reconciliation_required"
-        print(
-            "[RENDER CREATE RECOVERY REQUIRED] Exact service identity is not "
-            "yet confirmed; token reservation retained and no second create sent."
-        )
-        raise
-    except Exception as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "render_create_operation_intent"
-        print(
-            f"[RENDER CREATE BLOCKED] {type(error).__name__}; "
-            "no unjournaled Render create was attempted."
-        )
-        raise
+            raise
+        except ProviderOperationRecoveryRequired as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_create_reconciliation_required"
+            print(
+                "[RENDER CREATE RECOVERY REQUIRED] Exact service identity is not "
+                "yet confirmed; token reservation retained and no second create sent."
+            )
+            raise
+        except Exception as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_create_operation_intent"
+            print(
+                f"[RENDER CREATE BLOCKED] {type(error).__name__}; "
+                "no unjournaled Render create was attempted."
+            )
+            raise
 
 
     order.render_service_id = render_info.get("id")
