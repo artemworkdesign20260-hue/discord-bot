@@ -769,6 +769,13 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "malformed"):
             _normalize_repair_context(malformed)
 
+        truncated_context = dict(context)
+        truncated_context["diagnostic"] = dict(
+            context["diagnostic"], truncated=True
+        )
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            _normalize_repair_context(truncated_context)
+
         malformed_control = dict(context)
         malformed_control["diagnostic"] = dict(
             context["diagnostic"],
