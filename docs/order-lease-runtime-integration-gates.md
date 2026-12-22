@@ -1,10 +1,10 @@
 # Lease runtime integration audit — verified blockers
 
-Status: audit/design only. Rechecked on the lease branch on 2026-12-21 after the maintenance-admission gate, PostgreSQL disconnect/idempotency tests, paused-worker takeover test, and cancellation-suppression test were added.
+Status: runtime lease integration is now partially implemented on the lease branch (2026-12-22). Earlier sections are historical audit findings; the latest implementation and remaining rollout gates are recorded at the end of this document.
 
-This document records why the PostgreSQL lease primitives must not yet be
-connected to `main.py`. It does not authorize a Neon migration, Render
-change, production rollout, or PR merge.
+This document tracks the remaining safety gates for the PostgreSQL lease
+runtime. It does not authorize a Neon migration, Render change, production
+rollout, or PR merge.
 
 ## Verified CI at the reviewed head
 
@@ -1604,3 +1604,52 @@ GitHub Actions runs for that exact code head completed successfully for both `pu
 - Python syntax/dependency consistency checks passed on Python 3.12 and 3.14 in both event runs.
 
 All six workflow runs (three per event) and every job/step were reported successful. A subsequent documentation-only commit records this evidence; fresh CI for that new PR head must still complete before the updated head is considered verified. These results do not authorize PR merge, Neon migration, Render deployment, production changes, or lease integration into the live order-worker lifecycle. The documented rollout and provider-side-effect gates below remain in force.
+
+
+## Runtime integration checkpoint — 2026-12-22 (PR #264)
+
+The Discord order worker now uses the lease primitives on the feature branch.
+This supersedes earlier audit statements that `main.py` had no lease runtime
+integration; those statements remain as historical snapshots.
+
+Implemented on the current branch:
+- `process_order()` inserts the order, claims a PostgreSQL lease before
+  thread creation or client interaction, and starts heartbeat supervision.
+- `OrderLeaseWriter` routes active snapshots to the exact owner/generation
+  fence and terminal states to the one-shot terminal CAS.
+- All 16 persistence calls in `process_order()`, four in
+  `discover_requirements()`, and four in
+  `build_and_deploy_software_bot()` now use the same writer.
+- Repeated persistence of the same terminal state is a no-op; a different
+  terminal state or a second ambiguous finalization attempt is rejected.
+- Startup verifies the three lease columns exist before enabling the bot.
+  Startup marks only active rows with no live lease as `INTERRUPTED`, and
+  leaves another process's live lease untouched.
+- Typed lease-ownership loss bypasses deployment token-release handlers and
+  Discord failure notifications. The process finalizer also skips stale
+  writes when ownership has been lost.
+- Legacy `save_order()` calls remain only in website-specific code paths,
+  which are not part of the current Discord-only order flow.
+
+Remaining gates before production rollout:
+1. The operation-intent ledger is not yet integrated with GitHub/Render
+   submission boundaries. A lease cannot revoke a request already accepted
+   by an external provider; late-sender and provider reconciliation must be
+   enforced through the durable operation protocol.
+2. Review and test token reservation release as a lease-fenced state
+   transition, including ownership loss at every GitHub/Render boundary.
+3. Revisit shutdown coordinator cancellation: Neon must not close while a
+   cancellation-resistant worker or detached heartbeat renewal can still use
+   the pool.
+4. Test mixed-version deployment and prove the old worker is drained before
+   enabling the lease-aware runtime. Startup schema checks are fail-closed,
+   but do not by themselves establish a rollout barrier.
+5. Exercise the full Discord lifecycle against disposable PostgreSQL and
+   controlled Discord/GitHub/Render fakes, including cancellation, process
+   restart, lease expiry, and uncertain provider outcomes.
+
+Verification at this checkpoint is pending for the newest code head
+`0a7dd207f46808951deae1f74f143279f7ffbd74`; do not infer success from the
+earlier lease-helper CI. The migration remains an owner-run SQL file and has
+not been applied to Neon. No Render deployment, production mutation, or PR
+merge was performed.
