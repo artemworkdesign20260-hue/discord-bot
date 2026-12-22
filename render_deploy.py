@@ -273,7 +273,7 @@ def render_recovery_operation_matches(
     if (
         operation.get("provider") != "render"
         or operation.get("operation_kind") != "create_service"
-        or state not in {"SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN", "CONFIRMED"}
+        or state != "CONFIRMED"
         or operation.get("provider_identity") != expected_identity
         or operation.get("fingerprint_version") != "sha256-json-v1"
         or not isinstance(operation.get("request_fingerprint"), str)
