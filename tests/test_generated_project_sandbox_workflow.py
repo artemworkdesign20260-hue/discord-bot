@@ -68,7 +68,10 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             "--cpus 1",
             "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m",
             "--user 65532:65532",
-            "timeout --signal=KILL 120s",
+            "timeout --signal=TERM --kill-after=10s 120s",
+            'container_name="grox-generated-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"',
+            "trap cleanup EXIT",
+            'docker rm -f "$container_name"',
         ):
             with self.subTest(required=required):
                 self.assertIn(required, self.source)
