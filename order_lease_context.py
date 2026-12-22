@@ -22,6 +22,7 @@ from order_leases import (
     claim_order_lease,
     finalize_order_lease,
     renew_order_lease,
+    release_pre_render_token_reservation,
 )
 
 
@@ -172,6 +173,42 @@ class OrderLeaseContext:
                     owner_id=self.owner_id,
                     generation=self.generation,
                 )
+
+
+    async def release_pre_render_token_reservation(self, token_fingerprint: str) -> bool:
+        """Release shared token state only while this exact live lease is locked."""
+        async with self._write_lock:
+            if self._finalized or self._finalization_started:
+                raise RuntimeError("cannot release a token reservation after finalization")
+            if self._heartbeat is None or not self._heartbeat_active or self.lost:
+                raise OrderLeaseOwnershipLost(
+                    "cannot prove active lease ownership for token reservation release"
+                )
+            try:
+                async with self._pool.acquire() as connection:
+                    released = await release_pre_render_token_reservation(
+                        connection,
+                        order_id=self.order_id,
+                        token_fingerprint=token_fingerprint,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                    )
+            except OrderLeaseOwnershipLost:
+                raise
+            except Exception as error:
+                # A database error cannot prove that this worker still owns
+                # shared state. Treat the outcome as ownership-uncertain and
+                # stop all later notifications/provider actions.
+                raise OrderLeaseOwnershipLost(
+                    "could not verify lease ownership for token reservation release"
+                ) from error
+
+            if released is None:
+                raise OrderLeaseOwnershipLost(
+                    "token reservation release rejected by the order lease fence"
+                )
+            return released
+
 
     async def finalize(self, order) -> None:
         """Stop renewals, then CAS the terminal snapshot under this fence."""
