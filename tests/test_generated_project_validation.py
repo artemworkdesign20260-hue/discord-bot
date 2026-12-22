@@ -1915,6 +1915,20 @@ async def clear(interaction, count):
                 "Команда /ban",
             ),
             (
+                'from discord.ext.commands import command\n'
+                '@command(name="ban")\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                'from discord.ext.commands import hybrid_command\n'
+                '@hybrid_command("ban")\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
                 '@bot.tree.command(name="unban")\n'
                 'async def restore_member(interaction, user_id):\n'
                 '    await interaction.guild.unban(user_id)\n',
