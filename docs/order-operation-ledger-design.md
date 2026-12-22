@@ -627,3 +627,31 @@ The same-state update guard now also prevents changing
 `last_owner_generation` without a state transition. Regression tests verify
 that attempt rows cannot be updated/deleted and that a caller cannot silently
 advance the operation generation while leaving its state unchanged.
+
+
+### Verification checkpoint — retry and attempt-history hardening (2026-12-22)
+
+Code head `8c8521a` passed both `push` and `pull_request` CI events:
+**10/10 jobs succeeded** (PostgreSQL integration, Python syntax/module
+compilation on 3.12 and 3.14, generated-project validation on 3.12 and 3.14).
+The real PostgreSQL suite completed **24/24 tests**. New coverage proves:
+- `REJECTED_NO_EFFECT -> PLANNED` is rejected until a real quiescence/retry
+  gate is implemented;
+- attempt history is created by the database transition trigger;
+- operation state and attempt history roll back together when an outer
+  transaction aborts;
+- attempt rows cannot be updated/deleted; and
+- owner generation cannot be advanced by a same-state update.
+
+A fresh runtime adoption audit against `main.py` snapshot
+`612110e` confirms the new ledger is still not imported. The worker has
+**27** `await save_order(order)` call sites and **3** direct
+`UPDATE grox_orders` statements. The latter include startup interruption,
+Render recovery persistence, and completion after recovery verification.
+The live Render path still persists deterministic GitHub identity before
+publication and reserves the Discord token around the Render create, but
+those boundaries are not yet represented by operation-ledger records.
+
+This checkpoint validates only the isolated persistence foundation. It does
+not authorize live worker integration, Neon migration, Render mutation, or
+merging the Draft PR.
