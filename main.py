@@ -5923,27 +5923,32 @@ def validate_generated_project(
         # Without this, @register_moderation(name="ban") could hide a handler
         # whose Python function has an unrelated name from the policy checks.
         decorator_aliases = set(command_decorator_names)
-        for _ in range(len(main_tree.body) + 1):
+        decorator_alias_scopes = [main_tree.body] + [
+            node.body for node in ast.walk(main_tree)
+            if isinstance(node, ast.ClassDef)
+        ]
+        for _ in range(sum(len(scope) for scope in decorator_alias_scopes) + 1):
             aliases_before = len(decorator_aliases)
-            for statement in main_tree.body:
-                if isinstance(statement, ast.Assign):
-                    targets, value = statement.targets, statement.value
-                elif isinstance(statement, ast.AnnAssign):
-                    targets, value = [statement.target], statement.value
-                else:
-                    continue
-                is_command_factory = (
-                    isinstance(value, ast.Attribute)
-                    and value.attr in {"command", "hybrid_command"}
-                ) or (
-                    isinstance(value, ast.Name)
-                    and value.id in decorator_aliases
-                )
-                if is_command_factory:
-                    decorator_aliases.update(
-                        target.id for target in targets
-                        if isinstance(target, ast.Name)
+            for scope in decorator_alias_scopes:
+                for statement in scope:
+                    if isinstance(statement, ast.Assign):
+                        targets, value = statement.targets, statement.value
+                    elif isinstance(statement, ast.AnnAssign):
+                        targets, value = [statement.target], statement.value
+                    else:
+                        continue
+                    is_command_factory = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr in {"command", "hybrid_command"}
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in decorator_aliases
                     )
+                    if is_command_factory:
+                        decorator_aliases.update(
+                            target.id for target in targets
+                            if isinstance(target, ast.Name)
+                        )
             if len(decorator_aliases) == aliases_before:
                 break
         command_decorator_names.update(decorator_aliases)
