@@ -1111,5 +1111,116 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await second.close()
 
 
+    async def test_late_sender_barrier_prevents_retry_after_negative_lookup(self):
+        class BarrierProvider:
+            def __init__(self):
+                self.accepted = asyncio.Event()
+                self.finish = asyncio.Event()
+                self.create_calls = 0
+                self.resources = {}
+
+            async def create(self, identity):
+                self.create_calls += 1
+                self.accepted.set()
+                await self.finish.wait()
+                self.resources[identity["service_name"]] = {
+                    "service_id": "srv_late_sender",
+                    "service_name": identity["service_name"],
+                }
+                return self.resources[identity["service_name"]]
+
+            async def lookup(self, service_name):
+                return self.resources.get(service_name)
+
+        worker_a = await asyncpg.connect(DATABASE_URL)
+        worker_b = await asyncpg.connect(DATABASE_URL)
+        provider = BarrierProvider()
+        create_task = None
+        try:
+            generation_a = await claim_order_lease(
+                worker_a, order_id=self.order_id, owner_id=self.owner_a
+            )
+            self.assertEqual(generation_a, 1)
+            key = "render_create:late-sender"
+            identity = {"service_name": "grox-late-sender"}
+            await ensure_operation_planned(
+                worker_a,
+                order_id=self.order_id,
+                operation_key=key,
+                provider="render",
+                operation_kind="create_service",
+                provider_identity=identity,
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:late-sender",
+                owner_id=self.owner_a,
+                generation=generation_a,
+            )
+            authorized_a = await authorize_operation_submission(
+                worker_a,
+                order_id=self.order_id,
+                operation_key=key,
+                owner_id=self.owner_a,
+                generation=generation_a,
+            )
+            self.assertIsNotNone(authorized_a)
+            create_task = asyncio.create_task(provider.create(identity))
+            await asyncio.wait_for(provider.accepted.wait(), timeout=2)
+
+            # A's provider request has been accepted but resource creation is
+            # deliberately delayed. Fence A and let B take over meanwhile.
+            await self.connection.execute(
+                """
+                UPDATE public.grox_orders
+                SET lease_expires_at = NOW() - INTERVAL '1 second'
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            generation_b = await claim_order_lease(
+                worker_b, order_id=self.order_id, owner_id=self.owner_b
+            )
+            self.assertEqual(generation_b, generation_a + 1)
+
+            first_lookup = await provider.lookup(identity["service_name"])
+            self.assertIsNone(first_lookup)
+            # A negative lookup is not permission to issue another create:
+            # the durable state is still SUBMISSION_POSSIBLE.
+            retry_authorization = await authorize_operation_submission(
+                worker_b,
+                order_id=self.order_id,
+                operation_key=key,
+                owner_id=self.owner_b,
+                generation=generation_b,
+            )
+            self.assertIsNone(retry_authorization)
+            self.assertEqual(provider.create_calls, 1)
+
+            provider.finish.set()
+            created = await asyncio.wait_for(create_task, timeout=2)
+            self.assertEqual(created["service_id"], "srv_late_sender")
+            reconciled = await provider.lookup(identity["service_name"])
+            self.assertEqual(reconciled, created)
+
+            confirmed = await record_operation_observation(
+                worker_b,
+                order_id=self.order_id,
+                operation_key=key,
+                expected_state="SUBMISSION_POSSIBLE",
+                observation_state="CONFIRMED",
+                evidence=reconciled,
+                owner_id=self.owner_b,
+                generation=generation_b,
+            )
+            self.assertEqual(confirmed.operation.state, "CONFIRMED")
+            self.assertEqual(confirmed.operation.attempt_count, 1)
+            self.assertEqual(provider.create_calls, 1)
+        finally:
+            provider.finish.set()
+            if create_task is not None:
+                await asyncio.gather(create_task, return_exceptions=True)
+            await worker_a.close()
+            await worker_b.close()
+
+
 if __name__ == "__main__":
     unittest.main()
