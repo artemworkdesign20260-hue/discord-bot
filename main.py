@@ -6789,7 +6789,7 @@ async def build_and_deploy_software_bot(
         )
         await retry_discord_request(
             thread.send,
-            "⚠️ **GitHub не підтвердив результат публікації.**\\n\\n"
+            "⚠️ **GitHub не підтвердив результат публікації.**\n\n"
             "Я зберіг ідентичність проєкту та резервування Discord-токена. "
             "Render не запускався, а повторну публікацію автоматично заблоковано "
             "до перевірки точної гілки GitHub."
@@ -6804,7 +6804,7 @@ async def build_and_deploy_software_bot(
         )
         await retry_discord_request(
             thread.send,
-            "🔒 **Для цього проєкту вже є незавершена операція GitHub.**\\n\\n"
+            "🔒 **Для цього проєкту вже є незавершена операція GitHub.**\n\n"
             "Я не надсилатиму повторний запит і не створюватиму Render-сервіс, "
             "поки не буде перевірено точну гілку та коміт."
         )
@@ -6818,7 +6818,7 @@ async def build_and_deploy_software_bot(
         )
         await retry_discord_request(
             thread.send,
-            "🔒 **Не вдалося безпечно підтвердити дозвіл на публікацію GitHub.**\\n\\n"
+            "🔒 **Не вдалося безпечно підтвердити дозвіл на публікацію GitHub.**\n\n"
             "Я зупинив розгортання, зберіг резервування токена та не запускав Render."
         )
         return False
