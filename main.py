@@ -1161,7 +1161,7 @@ async def release_generated_discord_token(order_id: int, token: str) -> bool:
 
 
 async def save_order(order: Order):
-    """Persist a complete order snapshot; fail loudly if storage is unavailable."""
+    """Persist a complete order snapshot without retrying ambiguous SQL outcomes."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
 
@@ -1169,34 +1169,40 @@ async def save_order(order: Order):
     last_error = None
     for attempt in range(1, 4):
         try:
-            async with db_pool.acquire() as connection:
-                return await persist_legacy_order_snapshot(
-                    connection,
-                    order_id=order.order_id,
-                    discord_message_id=order.discord_message_id,
-                    client_id=order.client_id,
-                    status=order.status,
-                    payload=payload,
-                )
+            connection = await db_pool.acquire()
         except asyncio.CancelledError:
             raise
-        except UnexpectedOrderSnapshotCommandTag:
-            # The SQL may already have executed; repeating an unrecognized
-            # command-tag outcome would be an unsafe blind retry.
-            raise
         except Exception as error:
+            # Retrying is safe only before a connection is obtained: no SQL
+            # has been submitted, so the database cannot have committed this
+            # snapshot. Once execute() starts, any failure may have an
+            # ambiguous commit outcome and must never trigger a blind replay.
             last_error = error
             if attempt >= 3:
                 break
             delay = attempt * 2
             print(
-                f"[DATABASE] Order save attempt {attempt}/3 failed "
+                f"[DATABASE] Order connection attempt {attempt}/3 failed "
                 f"({type(error).__name__}); retrying in {delay}s."
             )
             await asyncio.sleep(delay)
+            continue
+
+        try:
+            return await persist_legacy_order_snapshot(
+                connection,
+                order_id=order.order_id,
+                discord_message_id=order.discord_message_id,
+                client_id=order.client_id,
+                status=order.status,
+                payload=payload,
+            )
+        finally:
+            await db_pool.release(connection)
 
     raise RuntimeError(
-        f"Не вдалося зберегти замовлення після 3 спроб: {type(last_error).__name__}"
+        f"Не вдалося отримати з'єднання для збереження замовлення після 3 спроб: "
+        f"{type(last_error).__name__}"
     )
 
 
