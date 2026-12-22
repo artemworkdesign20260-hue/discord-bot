@@ -541,3 +541,129 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 if is_os_environ and is_groq_key_expression(key):
                     return True
     return False
+
+
+def build_render_image_service_payload(
+    *,
+    service_name: str,
+    owner_id: str,
+    repository: str,
+    image_ref: str,
+    registry_credential_id: str,
+    extra_env: dict[str, str] | None = None,
+    is_bot2_service: bool = False,
+) -> dict:
+    """Build a Render image-backed service request pinned to one immutable digest."""
+    if not isinstance(service_name, str) or not re.fullmatch(
+        r"[a-z0-9][a-z0-9-]{2,62}", service_name
+    ):
+        raise ValueError("Некоректна назва Render-сервісу.")
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("Render ownerId відсутній.")
+    if not isinstance(repository, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
+    ):
+        raise ValueError("Некоректний GitHub repository.")
+    if not isinstance(registry_credential_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,128}", registry_credential_id
+    ):
+        raise ValueError("Render GHCR credential ID відсутній або некоректний.")
+
+    repo_owner = repository.split("/", 1)[0].lower()
+    expected_prefix = f"ghcr.io/{repo_owner}/grox-generated-projects@"
+    if (
+        not isinstance(image_ref, str)
+        or not image_ref.startswith(expected_prefix)
+        or not re.fullmatch(
+            re.escape(expected_prefix) + r"sha256:[0-9a-f]{64}", image_ref
+        )
+    ):
+        raise ValueError("Render image must be the trusted GHCR image pinned by SHA-256 digest.")
+
+    supplied = extra_env or {}
+    if not isinstance(supplied, dict):
+        raise ValueError("Render env має бути словником.")
+    unknown = set(supplied) - _ALLOWED_GENERATED_ENV
+    if unknown:
+        raise ValueError("Заборонені змінні середовища: " + ", ".join(sorted(unknown)))
+    if any(not isinstance(value, str) for value in supplied.values()):
+        raise ValueError("Усі значення Render env мають бути рядками.")
+
+    bot2_env_keys = {"BOT2_MODE", "BOT2_MIN_GUILD_MEMBERS", "DATABASE_URL"}
+    supplied_bot2_keys = set(supplied) & bot2_env_keys
+    if not is_bot2_service and supplied_bot2_keys:
+        raise ValueError("Змінні середовища Bot 2 заборонені для звичайних Discord-ботів.")
+    if is_bot2_service:
+        if supplied.get("BOT2_MODE") != "1":
+            raise ValueError("Для Bot 2 потрібно явно встановити BOT2_MODE=1.")
+        min_members = supplied.get("BOT2_MIN_GUILD_MEMBERS")
+        if (
+            not isinstance(min_members, str)
+            or not re.fullmatch(r"\\d{1,7}", min_members)
+            or int(min_members) > 1_000_000
+        ):
+            raise ValueError("BOT2_MIN_GUILD_MEMBERS має бути цілим числом від 0 до 1000000.")
+        validate_bot2_storage(True, supplied.get("DATABASE_URL"))
+
+    if "DISCORD_TOKEN" not in supplied:
+        raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
+    supplied = dict(supplied)
+    token = normalize_discord_token(supplied["DISCORD_TOKEN"])
+    if not token:
+        raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
+    supplied["DISCORD_TOKEN"] = token
+    if is_bot2_service:
+        supplied["DATABASE_URL"] = supplied["DATABASE_URL"].strip()
+
+    env_vars = [{"key": "PORT", "value": "10000"}]
+    env_vars.extend(
+        {"key": key, "value": value}
+        for key, value in sorted(supplied.items())
+        if value
+    )
+    return {
+        "type": "web_service",
+        "name": service_name,
+        "ownerId": owner_id,
+        "autoDeployTrigger": "off",
+        "image": {
+            "imagePath": image_ref,
+            "ownerId": owner_id,
+            "registryCredentialId": registry_credential_id,
+        },
+        "envVars": env_vars,
+        "serviceDetails": {
+            "runtime": "image",
+            "plan": "free",
+            "region": "frankfurt",
+            "healthCheckPath": "/health" if is_bot2_service else "/",
+            "envSpecificDetails": {"dockerCommand": "python main.py"},
+        },
+    }
+
+
+def render_image_service_matches_request(
+    service: dict,
+    *,
+    service_name: str,
+    owner_id: str,
+    image_ref: str,
+    registry_credential_id: str,
+) -> bool:
+    """Accept recovery only when the exact immutable image and registry credential match."""
+    if not isinstance(service, dict):
+        return False
+    details = service.get("serviceDetails")
+    credential = service.get("registryCredential")
+    if not isinstance(details, dict) or not isinstance(credential, dict):
+        return False
+    return (
+        isinstance(service.get("id"), str)
+        and bool(service["id"].strip())
+        and service.get("name") == service_name
+        and service.get("ownerId") == owner_id
+        and service.get("type") == "web_service"
+        and service.get("imagePath") == image_ref
+        and credential.get("id") == registry_credential_id
+        and details.get("runtime") == "image"
+    )
