@@ -6654,6 +6654,18 @@ async def build_and_deploy_software_bot(
     existing_root_dir = getattr(order, "project_repo_path", None)
     existing_project_branch = getattr(order, "project_branch", None)
     if isinstance(existing_root_dir, str) and isinstance(existing_project_branch, str):
+        existing_root_match = re.fullmatch(
+            rf"generated_projects/order_{order.order_id}_([0-9a-f]{{6}})",
+            existing_root_dir,
+        )
+        if (
+            not existing_root_match
+            or generated_project_branch(existing_root_dir, GROX_PROJECTS_BRANCH)
+            != existing_project_branch
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "persisted GitHub identity does not match the order's deterministic branch"
+            )
         existing_operation_key = (
             f"github_publish:{existing_root_dir}:{existing_project_branch}"
         )
