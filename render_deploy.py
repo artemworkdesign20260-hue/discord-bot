@@ -717,7 +717,10 @@ def select_render_ghcr_credential_id(
         and item.get("registry") == "GITHUB"
         and (
             expected_username is None
-            or item.get("username", "").casefold() == expected_username.casefold()
+            or (
+                isinstance(item.get("username"), str)
+                and item["username"].casefold() == expected_username.casefold()
+            )
         )
         and isinstance(item.get("id"), str)
         and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item["id"])
