@@ -244,6 +244,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("assert-перевірки" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_self_test_assertion_weakened_by_boolean_short_circuit(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "assert normalize_count(5) == 5",
+            "assert normalize_count(5) == 5 or True",
+        )
+        self.assertTrue(any(
+            "безпосередньо порівнювати результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_nested_helper_call_in_self_test_assertion(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "assert normalize_count(5) == 5",
+            "assert bool(normalize_count(5)) == True",
+        )
+        self.assertTrue(any(
+            "безпосередньо порівнювати результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_assertion_unrelated_to_project_logic(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
