@@ -134,6 +134,7 @@ async def publish_files_atomically(
     *,
     create_branch_if_missing: bool = False,
     base_branch: str | None = None,
+    expected_base_commit_sha: str | None = None,
 ) -> dict:
     """Create one tree and one commit, then atomically advance/create its branch ref."""
     entries = build_github_tree_entries(root_dir, files)
@@ -185,6 +186,17 @@ async def publish_files_atomically(
     base_sha = (ref_data.get("object") or {}).get("sha")
     if not isinstance(base_sha, str) or not base_sha:
         raise RuntimeError("GitHub не повернув SHA поточного коміту гілки.")
+    if expected_base_commit_sha is not None:
+        if (
+            not isinstance(expected_base_commit_sha, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", expected_base_commit_sha)
+        ):
+            raise ValueError("expected_base_commit_sha must be a lowercase 40-character SHA.")
+        if not branch_exists or base_sha != expected_base_commit_sha:
+            raise RuntimeError(
+                "GitHub repair branch moved from its verified source commit; "
+                "no repair commit was published."
+            )
 
     commit_data = await request_json(
         "GET", f"{base_url}/commits/{base_sha}"
@@ -476,3 +488,150 @@ async def reconcile_published_project(
         "branch_created": False,
         "reconciled": True,
     }
+
+async def reconcile_published_project_overlay(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    repo: str,
+    branch: str,
+    root_dir: str,
+    files: dict[str, str],
+    commit_message: str,
+    source_commit_sha: str,
+) -> dict | None:
+    """Prove an exact repair commit overlays only the permitted project files.
+
+    The repair snapshot intentionally contains only main.py and
+    requirements.txt. Reconciliation therefore proves the child commit has
+    the exact source commit as its sole parent, that its complete repository
+    tree differs from that parent only at those paths, and that both resulting
+    blobs match the durable repair snapshot. This also proves every other
+    project file remained unchanged without persisting a second full project
+    copy in the order payload.
+    """
+    if not isinstance(repo, str) or not re.fullmatch(
+        r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/"
+        r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?",
+        repo,
+    ):
+        raise ValueError("repository must be owner/name")
+    branch = validate_git_branch_name(branch)
+    if not isinstance(source_commit_sha, str) or not re.fullmatch(
+        r"[0-9a-f]{40}", source_commit_sha
+    ):
+        raise ValueError("source_commit_sha must be a lowercase 40-character SHA")
+    if not isinstance(commit_message, str) or not commit_message.strip():
+        raise ValueError("repair commit message is required")
+    if not isinstance(files, dict) or set(files) != {"main.py", "requirements.txt"}:
+        raise ValueError("repair overlay must contain exactly main.py and requirements.txt")
+
+    entries = build_github_tree_entries(root_dir, files)
+    expected_paths = {entry["path"] for entry in entries}
+    expected_blobs = {
+        entry["path"]: git_blob_sha(entry["content"])
+        for entry in entries
+    }
+    branch_url = (
+        f"{api_url.rstrip('/')}/repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"
+    )
+
+    async def get_json(url: str):
+        async with session.get(url, headers=headers) as response:
+            body = await response.text()
+            if response.status != 200:
+                if response.status == 404:
+                    return None
+                raise RuntimeError(
+                    f"GitHub repair reconciliation GET failed HTTP {response.status}."
+                )
+            try:
+                import json
+                return json.loads(body)
+            except (ValueError, TypeError) as error:
+                raise RuntimeError(
+                    "GitHub repair reconciliation returned invalid JSON."
+                ) from error
+
+    ref_data = await get_json(branch_url)
+    if ref_data is None:
+        return None
+    commit_sha = (ref_data.get("object") or {}).get("sha")
+    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+        raise RuntimeError("GitHub repair branch has no valid commit SHA.")
+
+    root_url = f"{api_url.rstrip('/')}/repos/{repo}/git"
+    commit_data = await get_json(f"{root_url}/commits/{commit_sha}")
+    if commit_data is None or commit_data.get("message") != commit_message:
+        return None
+    parents = commit_data.get("parents")
+    if (
+        not isinstance(parents, list)
+        or len(parents) != 1
+        or not isinstance(parents[0], dict)
+        or parents[0].get("sha") != source_commit_sha
+    ):
+        return None
+
+    child_tree_sha = (commit_data.get("tree") or {}).get("sha")
+    parent_data = await get_json(f"{root_url}/commits/{source_commit_sha}")
+    if parent_data is None:
+        return None
+    parent_tree_sha = (parent_data.get("tree") or {}).get("sha")
+    for tree_sha in (child_tree_sha, parent_tree_sha):
+        if not isinstance(tree_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", tree_sha):
+            raise RuntimeError("GitHub repair commit has no valid tree SHA.")
+
+    child_tree = await get_json(f"{root_url}/trees/{child_tree_sha}?recursive=1")
+    parent_tree = await get_json(f"{root_url}/trees/{parent_tree_sha}?recursive=1")
+
+    def blob_map(payload):
+        if (
+            not isinstance(payload, dict)
+            or payload.get("truncated") is not False
+            or not isinstance(payload.get("tree"), list)
+        ):
+            raise RuntimeError(
+                "GitHub repair tree is missing, malformed, or truncated."
+            )
+        result = {}
+        for item in payload["tree"]:
+            if not isinstance(item, dict):
+                raise RuntimeError("GitHub repair tree contains a malformed entry.")
+            if item.get("type") != "blob":
+                continue
+            path = item.get("path")
+            sha = item.get("sha")
+            if (
+                not isinstance(path, str)
+                or not path
+                or not isinstance(sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                or path in result
+            ):
+                raise RuntimeError("GitHub repair tree contains an invalid blob entry.")
+            result[path] = sha
+        return result
+
+    child_blobs = blob_map(child_tree)
+    parent_blobs = blob_map(parent_tree)
+    changed_paths = {
+        path
+        for path in set(child_blobs) | set(parent_blobs)
+        if child_blobs.get(path) != parent_blobs.get(path)
+    }
+    if not changed_paths.issubset(expected_paths):
+        return None
+    if any(child_blobs.get(path) != sha for path, sha in expected_blobs.items()):
+        return None
+
+    return {
+        "commit": commit_sha,
+        "tree": child_tree_sha,
+        "parent": source_commit_sha,
+        "files": len(expected_paths),
+        "changed_files": len(changed_paths),
+        "branch": branch,
+        "reconciled": True,
+    }
+

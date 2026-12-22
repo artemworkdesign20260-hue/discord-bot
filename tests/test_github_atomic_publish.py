@@ -637,3 +637,141 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    async def test_reconciles_exact_repair_overlay_and_preserves_every_other_path(self):
+        import hashlib
+        from github_atomic_publish import reconcile_published_project_overlay
+
+        root = "generated_projects/order_41_ab12cd"
+        files = {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"}
+        source_sha = "a" * 40
+        child_sha = "b" * 40
+        source_tree = "c" * 40
+        child_tree = "d" * 40
+
+        def blob(path, content):
+            raw = content.encode("utf-8")
+            return {
+                "path": path,
+                "type": "blob",
+                "sha": hashlib.sha1(
+                    b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+                ).hexdigest(),
+            }
+
+        old_files = {
+            f"{root}/main.py": "print('old')\n",
+            f"{root}/requirements.txt": "discord.py\n",
+            f"{root}/README.md": "# generated\n",
+        }
+        new_files = {**old_files, f"{root}/main.py": files["main.py"]}
+        parent_tree = [blob(path, content) for path, content in old_files.items()]
+        child_tree = [blob(path, content) for path, content in new_files.items()]
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": child_sha}}),
+            FakeResponse(200, {
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": child_tree},
+            }),
+            FakeResponse(200, {"tree": {"sha": source_tree}}),
+            FakeResponse(200, {"truncated": False, "tree": child_tree}),
+            FakeResponse(200, {"truncated": False, "tree": parent_tree}),
+        ])
+
+        result = await reconcile_published_project_overlay(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_41_ab12cd", root, files,
+            "Grox: repair project for order #41 attempt 1", source_sha,
+        )
+
+        self.assertEqual(result["commit"], child_sha)
+        self.assertEqual(result["parent"], source_sha)
+        self.assertEqual(result["changed_files"], 1)
+        self.assertTrue(result["reconciled"])
+        self.assertEqual([call[0] for call in session.calls], ["GET"] * 5)
+
+    async def test_repair_overlay_rejects_changes_outside_the_allowed_file_pair(self):
+        import hashlib
+        from github_atomic_publish import reconcile_published_project_overlay
+
+        root = "generated_projects/order_41_ab12cd"
+        files = {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"}
+        source_sha = "a" * 40
+
+        def blob(path, content):
+            raw = content.encode("utf-8")
+            return {
+                "path": path, "type": "blob",
+                "sha": hashlib.sha1(
+                    b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+                ).hexdigest(),
+            }
+
+        parent_tree = [
+            blob(f"{root}/main.py", "print('old')\n"),
+            blob(f"{root}/requirements.txt", "discord.py\n"),
+            blob(f"{root}/README.md", "# old\n"),
+        ]
+        child_tree = [
+            blob(f"{root}/main.py", files["main.py"]),
+            blob(f"{root}/requirements.txt", files["requirements.txt"]),
+            blob(f"{root}/README.md", "# tampered\n"),
+        ]
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "b" * 40}}),
+            FakeResponse(200, {
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": "d" * 40},
+            }),
+            FakeResponse(200, {"tree": {"sha": "c" * 40}}),
+            FakeResponse(200, {"truncated": False, "tree": child_tree}),
+            FakeResponse(200, {"truncated": False, "tree": parent_tree}),
+        ])
+
+        result = await reconcile_published_project_overlay(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_41_ab12cd", root, files,
+            "Grox: repair project for order #41 attempt 1", source_sha,
+        )
+        self.assertIsNone(result)
+
+    async def test_repair_overlay_rejects_wrong_parent_without_fetching_trees(self):
+        from github_atomic_publish import reconcile_published_project_overlay
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "b" * 40}}),
+            FakeResponse(200, {
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": "e" * 40}],
+                "tree": {"sha": "d" * 40},
+            }),
+        ])
+        result = await reconcile_published_project_overlay(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_41_ab12cd",
+            "generated_projects/order_41_ab12cd",
+            {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"},
+            "Grox: repair project for order #41 attempt 1", "a" * 40,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(len(session.calls), 2)
+
+    async def test_publish_repair_requires_branch_to_remain_at_verified_source(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "b" * 40}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "moved"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "generated-projects/order_41_ab12cd",
+                "generated_projects/order_41_ab12cd",
+                {"main.py": "print('fixed')", "requirements.txt": "discord.py"},
+                "Grox: repair project for order #41 attempt 1",
+                expected_base_commit_sha="a" * 40,
+            )
+        self.assertEqual(len(session.calls), 1)
+
