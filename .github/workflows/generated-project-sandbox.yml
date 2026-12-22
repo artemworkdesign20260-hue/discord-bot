@@ -16,12 +16,16 @@ on:
         description: "Exact generated_projects/order_<order_id>_<6-hex-suffix> directory"
         required: true
         type: string
+      project_commit_sha:
+        description: "Exact 40-character commit SHA published by Grox"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
+  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}-${{ inputs.project_commit_sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -34,20 +38,37 @@ jobs:
         env:
           PROJECT_BRANCH: ${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
           PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha || '' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           [[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]
           [[ "$PROJECT_ROOT" != *".."* ]]
           expected_branch="generated-projects/${PROJECT_ROOT##*/}"
           [[ "$PROJECT_BRANCH" == "$expected_branch" ]]
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ "$PROJECT_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          else
+            [[ -z "$PROJECT_COMMIT_SHA" ]]
+          fi
 
       - name: Check out the exact generated project branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: artemworkdesign20260-hue/grox-projects
-          ref: ${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
+          ref: ${{ inputs.project_commit_sha || inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
           persist-credentials: false
           path: source
+
+      - name: Verify the exact generated project commit
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha=$(git -C source rev-parse HEAD)
+          [[ "$actual_sha" == "$PROJECT_COMMIT_SHA" ]]
 
       - name: Prepare a clean build context
         shell: bash
