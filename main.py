@@ -974,12 +974,17 @@ async def verify_recovered_render_orders():
                                     break
 
                             if not already_notified:
-                                # A Discord failure leaves the order retryable.
-                                # The stable order ID is a nonce for rapid retry deduplication.
-                                await retry_discord_request(
-                                    thread.send,
+                                # Use the same deterministic nonce as the normal
+                                # completion path. Discord's enforce_nonce protects
+                                # rapid retries; history is the durable recovery check.
+                                nonce = completion_notice_nonce(
+                                    order_id=order_id,
+                                    channel_id=thread.id,
+                                )
+                                await send_discord_message_once(
+                                    thread,
                                     expected_notice,
-                                    nonce=int(order_id),
+                                    nonce,
                                 )
                             result = await connection.execute(
                                 """
