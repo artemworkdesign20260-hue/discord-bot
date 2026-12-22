@@ -108,7 +108,6 @@ BEGIN
                 AND NEW.state IN ('OUTCOME_UNKNOWN', 'CONFIRMED', 'REJECTED_NO_EFFECT'))
             OR (OLD.state = 'OUTCOME_UNKNOWN'
                 AND NEW.state IN ('CONFIRMED', 'REJECTED_NO_EFFECT'))
-            OR (OLD.state = 'REJECTED_NO_EFFECT' AND NEW.state = 'PLANNED')
         ) THEN
             RAISE EXCEPTION 'invalid operation state transition: % -> %', OLD.state, NEW.state;
         END IF;
