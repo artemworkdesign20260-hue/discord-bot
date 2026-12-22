@@ -5923,6 +5923,11 @@ def validate_generated_project(
                     "для перевірки реальної логіки бота."
                 )
             for test_name, test_node in test_functions.items():
+                if not isinstance(test_node, ast.FunctionDef):
+                    errors.append(
+                        f"Self-test {test_name}() має бути синхронною функцією, "
+                        "щоб assert-перевірки виконувалися без event loop."
+                    )
                 if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
                     errors.append(
                         f"Self-test {test_name}() має містити assert-перевірки."
@@ -5944,6 +5949,10 @@ def validate_generated_project(
             if runner is None:
                 errors.append(
                     "Discord-проєкт має містити run_self_tests() для запуску всіх self-test."
+                )
+            elif not isinstance(runner, ast.FunctionDef):
+                errors.append(
+                    "run_self_tests() має бути синхронною функцією, яку CLI може виконати напряму."
                 )
             else:
                 called_tests = {
