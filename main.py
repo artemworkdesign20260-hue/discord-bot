@@ -5834,8 +5834,17 @@ def validate_generated_project(
             handler = function_map.get(command_name)
             if handler is None:
                 continue
+            def _handler_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    yield node
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(node))
+
             action_calls = [
-                node for node in ast.walk(handler)
+                node for node in _handler_nodes(handler)
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == action_name
@@ -5910,7 +5919,7 @@ def validate_generated_project(
                 return False
 
             def _guard_precedes_action(predicate, action_call):
-                for statement in ast.walk(handler):
+                for statement in _handler_nodes(handler):
                     if not isinstance(statement, ast.If):
                         continue
                     if statement.lineno >= action_call.lineno or not predicate(statement.test):
@@ -5918,9 +5927,8 @@ def validate_generated_project(
                     # A check is protective only when its failure branch exits
                     # the handler before the moderation API call.
                     if any(
-                        isinstance(child, (ast.Return, ast.Raise))
+                        isinstance(body_statement, (ast.Return, ast.Raise))
                         for body_statement in statement.body
-                        for child in ast.walk(body_statement)
                     ):
                         return True
                 return False
