@@ -1418,6 +1418,29 @@ async def clear(interaction, count):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
 
+    def test_rejects_clear_guards_after_purge(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    await interaction.channel.purge(limit=count)\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_second_purge_without_preceding_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+            "    await interaction.channel.purge(limit=count)\n"
+            "    await interaction.channel.purge(limit=1)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
     def test_accepts_clear_with_exiting_bounds_and_permission_guards(self):
         files = self.valid_files()
         files["main.py"] += (
