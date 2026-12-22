@@ -347,6 +347,23 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertNotIn("release_token", names)
 
+    async def test_token_release_ownership_loss_suppresses_failure_notification(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            publish_error=RuntimeError("ambiguous GitHub response"),
+            release_error=OrderLeaseOwnershipLost("successor owns the order"),
+        )
+
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await function(self.make_order(), FakeThread())
+
+        self.assertIn("release_token", [event[0] for event in state["events"]])
+        self.assertFalse(any(
+            "Не вдалося цілісно опублікувати" in message
+            for message in state["notifications"]
+        ))
+
     async def test_definitive_render_create_failure_releases_token_reservation(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(
