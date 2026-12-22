@@ -130,7 +130,13 @@ class RenderImagePayloadTests(unittest.TestCase):
             "type": "web_service",
             "imagePath": IMAGE_REF,
             "registryCredential": {"id": CREDENTIAL_ID, "name": "Grox GHCR"},
-            "serviceDetails": {"runtime": "image"},
+            "autoDeployTrigger": "off",
+            "serviceDetails": {
+                "runtime": "image",
+                "plan": "free",
+                "region": "frankfurt",
+                "healthCheckPath": "/",
+            },
         }
         expected = {
             "service_name": service["name"],
@@ -145,6 +151,16 @@ class RenderImagePayloadTests(unittest.TestCase):
         self.assertFalse(render_image_service_matches_request(
             service, **{**expected, "registry_credential_id": "other"}
         ))
+        for field, value in (
+            ("plan", "starter"),
+            ("region", "oregon"),
+            ("health_check_path", "/health"),
+            ("auto_deploy_trigger", "commit"),
+        ):
+            with self.subTest(field=field):
+                self.assertFalse(render_image_service_matches_request(
+                    service, **{**expected, field: value}
+                ))
 
 
 if __name__ == "__main__":
