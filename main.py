@@ -7574,8 +7574,6 @@ async def process_order(
         # a negative lookup into a second create request.
         if "order" in locals() and order is not None:
             order.status = "INTERRUPTED"
-            order.error_type = type(error).__name__
-            order.error_stage = order.error_stage or current_stage
         print(
             f"[PROVIDER RECOVERY REQUIRED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
             f"{type(error).__name__}; order retained as INTERRUPTED for read-only reconciliation."
