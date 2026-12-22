@@ -438,6 +438,7 @@ async def fetch_published_project_files_at_commit(
             not isinstance(path, str)
             or not path.startswith(prefix)
             or path[len(prefix):].startswith("/")
+            or "\\" in path[len(prefix):]
             or any(part in {"", ".", ".."} for part in path[len(prefix):].split("/"))
             or not isinstance(sha, str)
             or not re.fullmatch(r"[0-9a-f]{40}", sha)
