@@ -2257,6 +2257,21 @@ async def ban(interaction, member):
                 "Команда /ban",
             ),
             (
+                'register_moderation = bot.tree.command\n'
+                '@register_moderation(name="ban")\n'
+                'async def remove_member(interaction, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                'register_moderation = bot.command\n'
+                'register_alias = register_moderation\n'
+                '@register_alias("ban")\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
                 '@bot.tree.command(name="unban")\n'
                 'async def restore_member(interaction, user_id):\n'
                 '    await interaction.guild.unban(user_id)\n',
