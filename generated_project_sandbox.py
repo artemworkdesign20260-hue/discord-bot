@@ -93,7 +93,7 @@ async def wait_for_generated_project_sandbox(
             if isinstance(run, dict)
             and run.get("display_title") == expected_title
             and run.get("event") == "workflow_run"
-            and run.get("path") == WORKFLOW_PATH
+            and run.get("path") == f"{WORKFLOW_PATH}@main"
         ]
         if len(matches) > 1:
             raise SandboxGateError("multiple sandbox runs match the same project SHA")
