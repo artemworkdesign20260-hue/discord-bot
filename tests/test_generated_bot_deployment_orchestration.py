@@ -135,6 +135,9 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             "truncated": getattr(order, "sandbox_diagnostic_truncated", False),
             "failed_run_id": getattr(order, "sandbox_run_id", None),
             "failed_run_attempt": getattr(order, "sandbox_run_attempt", None),
+            "source_commit_sha": getattr(order, "sandbox_diagnostic_source_commit_sha", None),
+            "diagnostic_run_id": getattr(order, "sandbox_diagnostic_workflow_run_id", None),
+            "diagnostic_run_attempt": getattr(order, "sandbox_diagnostic_run_attempt", None),
         })
         if state["save_calls"] == persist_error_on_call:
             raise RuntimeError("Neon persistence unavailable")
@@ -429,6 +432,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             "exit_code": 1,
             "diagnostic_tail": "ModuleNotFoundError: example",
             "truncated": False,
+            "source_commit_sha": "a" * 40,
+            "workflow_run_id": 123,
+            "run_attempt": 2,
         }
         error = __import__("generated_project_sandbox").SandboxRunFailed(
             "sandbox concluded failure",
@@ -446,6 +452,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             "truncated": False,
             "failed_run_id": 123,
             "failed_run_attempt": 2,
+            "source_commit_sha": "a" * 40,
+            "diagnostic_run_id": 123,
+            "diagnostic_run_attempt": 2,
         })
         event_names = [event[0] for event in state["events"]]
         last_save_index = max(
