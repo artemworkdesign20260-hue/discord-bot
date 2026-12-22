@@ -22,6 +22,7 @@ class FakeResponse:
     def __init__(self, status, payload):
         self.status = status
         self.payload = payload
+        self.headers = {}
 
     async def __aenter__(self):
         return self
