@@ -5,6 +5,8 @@ from sandbox_repair import (
     normalize_sandbox_repair_files,
     sandbox_repair_fingerprint,
     sandbox_repair_operation_key,
+    serialize_sandbox_repair_files,
+    deserialize_sandbox_repair_files,
 )
 
 
@@ -99,6 +101,29 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
                     source_commit_sha="a" * 40,
                     files=self.files,
                 )
+
+
+    def test_durable_snapshot_round_trips_exact_files_canonically(self):
+        snapshot = serialize_sandbox_repair_files(self.files)
+        self.assertEqual(deserialize_sandbox_repair_files(snapshot), self.files)
+        self.assertEqual(snapshot, serialize_sandbox_repair_files(dict(reversed(list(self.files.items())))))
+
+    def test_durable_snapshot_rejects_corruption_and_unsupported_schema(self):
+        invalid = (
+            "",
+            "{",
+            '{"schema_version":2,"files":{"main.py":"x","requirements.txt":"y"}}',
+            '{"schema_version":true,"files":{"main.py":"x","requirements.txt":"y"}}',
+            '{"schema_version":1,"files":{"main.py":"x","requirements.txt":"y","extra.py":"z"}}',
+            '{"schema_version":1,"files":{"main.py":"x","main.py":"y","requirements.txt":"z"}}',
+        )
+        for snapshot in invalid:
+            with self.subTest(snapshot=snapshot), self.assertRaises(ValueError):
+                deserialize_sandbox_repair_files(snapshot)
+
+    def test_durable_snapshot_rejects_oversized_storage_payload(self):
+        with self.assertRaises(ValueError):
+            deserialize_sandbox_repair_files(" " * 53_257)
 
     def test_rejects_malformed_source_sha(self):
         with self.assertRaises(ValueError):
