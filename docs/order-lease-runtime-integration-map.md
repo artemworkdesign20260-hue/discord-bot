@@ -1146,3 +1146,42 @@ lock is held. It does not create branches, commits, or refs. Render creation
 is still not connected to the operation ledger, and production rollout remains
 blocked on the owner-reviewed Neon migration and coordinated worker-version
 drain.
+
+
+## Render service creation runtime integration — 2026-12-22 (Draft follow-up)
+
+Render creation now uses the same durable provider-operation wrapper:
+
+- The immutable operation identity includes the deterministic service name,
+  repository, generated branch, project root, published Git commit, service
+  type/runtime/plan/region, and health-check path.
+- The request fingerprint includes SHA-256 digests of each Render environment
+  value. Raw Discord tokens, API keys, and database URLs are not written to the
+  operation ledger.
+- The exact live order lease authorizes the one Render submission before the
+  provider call. The provider result is recorded as CONFIRMED before the order
+  snapshot stores the returned service ID/URL.
+- If the provider explicitly classifies the request as certain no-effect,
+  the ledger records REJECTED_NO_EFFECT and the token reservation may be
+  released under the same live order fence. This state is terminal for
+  automatic retry.
+- Ambiguous errors become OUTCOME_UNKNOWN and retain the Discord token
+  reservation. A successor performs read-only owner/service lookup and
+  validates the complete deterministic service identity before recording
+  CONFIRMED.
+- A negative or failed lookup does not authorize another POST. The old worker
+  may still be a late sender; a later reconciliation can confirm the service
+  once it becomes visible.
+- A confirmed Render result is reused after restart without another service
+  creation. If evidence cannot be written because the lease was lost, the stale
+  worker stops before further order writes or readiness checks.
+
+The owner lookup used by recovery is read-only. The existing
+`deploy_project_to_render` helper still performs its own bounded
+reconciliation after ambiguous responses; the outer operation ledger now
+covers crashes before submission, lost responses, and successor recovery.
+
+Discord completion notices are not yet operation-ledger-backed. The owner-run
+Neon migration remains unapplied, and no Render or production mutation was
+performed. A coordinated mixed-version drain is still required before
+runtime rollout.
