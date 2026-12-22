@@ -1070,7 +1070,11 @@ provider request. Provider intent/result reconciliation, lease-fenced token
 reservation cleanup, repeated-cancellation shutdown tests, and mixed-version
 rollout barriers remain required.
 
-Latest head at this checkpoint:
-`0a7dd207f46808951deae1f74f143279f7ffbd74`. CI for this head is pending;
-previous successful runs do not verify these new runtime changes. No Neon
-migration, Render deployment, production change, or PR merge was performed.
+Latest verified head at this checkpoint:
+`460ac46378ac84a7ee618c3edfd4fd236d112076`. Both `push` and
+`pull_request` workflows passed: 607 unit/generated-project tests on each
+Python version (3.12 and 3.14), 24 disposable PostgreSQL 16 integration tests,
+and syntax/dependency checks on both Python versions. All 10 jobs succeeded.
+These checks do not prove live Discord/GitHub/Render end-to-end behavior. No
+Neon migration, Render deployment, production change, or PR merge was
+performed.
