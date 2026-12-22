@@ -5962,23 +5962,35 @@ def validate_generated_project(
                     continue
                 registered_name = candidate.name
                 if isinstance(decorator, ast.Call):
-                    explicit_name = next(
-                        (
-                            keyword.value.value
-                            for keyword in decorator.keywords
-                            if keyword.arg == "name"
-                            and isinstance(keyword.value, ast.Constant)
-                            and isinstance(keyword.value.value, str)
-                        ),
+                    name_keyword = next(
+                        (keyword for keyword in decorator.keywords if keyword.arg == "name"),
                         None,
                     )
-                    if explicit_name is None and decorator.args:
+                    if name_keyword is not None:
+                        if (
+                            not isinstance(name_keyword.value, ast.Constant)
+                            or not isinstance(name_keyword.value.value, str)
+                        ):
+                            errors.append(
+                                "Назва зареєстрованої Discord-команди має бути "
+                                "статичним рядком; динамічну назву неможливо безпечно перевірити."
+                            )
+                            continue
+                        explicit_name = name_keyword.value.value
+                    elif decorator.args:
                         first_argument = decorator.args[0]
                         if (
-                            isinstance(first_argument, ast.Constant)
-                            and isinstance(first_argument.value, str)
+                            not isinstance(first_argument, ast.Constant)
+                            or not isinstance(first_argument.value, str)
                         ):
-                            explicit_name = first_argument.value
+                            errors.append(
+                                "Назва зареєстрованої Discord-команди має бути "
+                                "статичним рядком; динамічну назву неможливо безпечно перевірити."
+                            )
+                            continue
+                        explicit_name = first_argument.value
+                    else:
+                        explicit_name = None
                     if explicit_name:
                         registered_name = explicit_name
                 function_map[registered_name] = candidate
