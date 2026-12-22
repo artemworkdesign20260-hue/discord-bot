@@ -6395,11 +6395,11 @@ def validate_generated_project(
                     and isinstance(guard.test, ast.Compare)
                     and isinstance(guard.test.left, ast.Name)
                     and guard.test.left.id == "__name__"
-                    and any(
-                        isinstance(comparator, ast.Constant)
-                        and comparator.value == "__main__"
-                        for comparator in guard.test.comparators
-                    )
+                    and len(guard.test.ops) == 1
+                    and isinstance(guard.test.ops[0], ast.Eq)
+                    and len(guard.test.comparators) == 1
+                    and isinstance(guard.test.comparators[0], ast.Constant)
+                    and guard.test.comparators[0].value == "__main__"
                 )
                 if not is_main_guard:
                     continue
