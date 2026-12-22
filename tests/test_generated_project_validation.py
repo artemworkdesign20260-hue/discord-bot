@@ -1346,6 +1346,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertFalse(any("asyncio.Lock" in error for error in errors))
 
 
+    def test_rejects_ban_without_separate_bot_permission_check(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def ban(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\n"
+            "    await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("bot permission" in error for error in errors if "Команда /ban не має повного захисту" in error))
+
+    def test_accepts_ban_with_all_exit_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def ban(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\n"
+            "    await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Команда /ban не має повного захисту" in error for error in errors))
+
     def test_rejects_kick_without_separate_bot_permission_check(self):
         files = self.valid_files()
         files["main.py"] += (
