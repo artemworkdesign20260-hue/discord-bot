@@ -1979,6 +1979,36 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_fails_closed_when_action_callable_is_passed_to_helper(self):
+        cases = (
+            "async def invoke(callback):\\n"
+            "    await callback()\\n"
+            "@bot.tree.command(name=\\\"ban\\\")\\n"
+            "async def ban(interaction, member):\\n"
+            "    await invoke(member.ban)\\n",
+            "import functools\\n"
+            "async def invoke(callback):\\n"
+            "    await callback()\\n"
+            "@bot.tree.command(name=\\\"ban\\\")\\n"
+            "async def ban(interaction, member):\\n"
+            "    await invoke(functools.partial(member.ban))\\n",
+            "async def invoke(callback=None):\\n"
+            "    await callback()\\n"
+            "@bot.tree.command(name=\\\"ban\\\")\\n"
+            "async def ban(interaction, member):\\n"
+            "    callback = member.ban\\n"
+            "    await invoke(callback=callback)\\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_traces_default_action_alias_inside_nested_helper(self):
         files = self.valid_files()
         files["main.py"] += (
