@@ -1918,6 +1918,16 @@ async def clear(interaction, count):
                 "async def ban(interaction, member):\n"
                 "    await perform_ban(member)\n"
             ),
+            (
+                "async def first_helper(member):\\n"
+                "    await second_helper(member)\\n"
+                "async def second_helper(member):\\n"
+                "    await first_helper(member)\\n"
+                "    await member.ban()\\n"
+                "@bot.tree.command(name=\\\"ban\\\")\\n"
+                "async def ban(interaction, member):\\n"
+                "    await first_helper(member)\\n"
+            ),
         )
         for source in cases:
             with self.subTest(source=source):

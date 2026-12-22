@@ -5979,7 +5979,11 @@ def validate_generated_project(
                         reaches_action = True
                         break
                 visiting.remove(helper_name)
-                memo[helper_name] = reaches_action
+                # Cache positive reachability only. A negative result reached
+                # through a recursion cycle is provisional: another entry
+                # point into the same cycle may still reach a direct action.
+                if reaches_action:
+                    memo[helper_name] = True
                 return reaches_action
 
             def _reachable_action_sites(entry_handler):
