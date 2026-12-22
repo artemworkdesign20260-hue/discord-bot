@@ -5,6 +5,7 @@ import unittest
 
 from order_snapshot_persistence import LegacySnapshotWriteResult
 from order_lease_persistence import OrderLeaseOwnershipLost
+from provider_operation_runtime import ProviderOperationRecoveryRequired
 
 
 class AsyncLock:
