@@ -2057,6 +2057,11 @@ async def ban(interaction, member):
     callbacks = (member.ban,)
     await invoke(callbacks[0])
 """,
+            """@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callbacks = [member.ban]
+    callbacks.pop()()
+""",
         )
         for source in cases:
             with self.subTest(source=source):
