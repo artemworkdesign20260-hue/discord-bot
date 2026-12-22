@@ -1,0 +1,180 @@
+name: Generated project isolated smoke test
+
+on:
+  # Feature-branch validation runs are limited to edits of this workflow file.
+  # The fallback target is a synthetic fixture, never a customer project.
+  push:
+    paths:
+      - ".github/workflows/generated-project-sandbox.yml"
+  workflow_dispatch:
+    inputs:
+      project_branch:
+        description: "Exact branch containing the generated project"
+        required: true
+        type: string
+      project_root:
+        description: "Exact generated_projects/order_<order_id>_<6-hex-suffix> directory"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Validate requested project location
+        shell: bash
+        env:
+          PROJECT_BRANCH: ${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
+          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
+        run: |
+          set -euo pipefail
+          [[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]
+          [[ "$PROJECT_ROOT" != *".."* ]]
+          expected_branch="generated-projects/${PROJECT_ROOT##*/}"
+          [[ "$PROJECT_BRANCH" == "$expected_branch" ]]
+
+      - name: Check out the exact generated project branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: artemworkdesign20260-hue/grox-projects
+          ref: ${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
+          persist-credentials: false
+          path: source
+
+      - name: Prepare a clean build context
+        shell: bash
+        env:
+          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
+        run: |
+          set -euo pipefail
+          test -d "source/$PROJECT_ROOT"
+          test -f "source/$PROJECT_ROOT/main.py"
+          test -f "source/$PROJECT_ROOT/requirements.txt"
+          if find "source/$PROJECT_ROOT" -type l -print -quit | grep -q .; then
+            echo "Generated project contains symlinks; refusing to build." >&2
+            exit 1
+          fi
+          if find "source/$PROJECT_ROOT" -type f \( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \) -print -quit | grep -q .; then
+            echo "Generated project contains a credential-like file; refusing to build." >&2
+            exit 1
+          fi
+          file_count=$(find "source/$PROJECT_ROOT" -type f | wc -l)
+          total_bytes=$(du -sb "source/$PROJECT_ROOT" | cut -f1)
+          if (( file_count > 25 || total_bytes > 5242880 )); then
+            echo "Generated project exceeds the sandbox file-count or 5 MiB build-context limit." >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/grox-project"
+          cp -a "source/$PROJECT_ROOT/." "$RUNNER_TEMP/grox-project/"
+          rm -f "$RUNNER_TEMP/grox-project/.dockerignore"
+
+      - name: Reject unapproved or unpinned Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/grox-project/requirements.txt" <<'PY'
+          import pathlib
+          import sys
+
+          allowed = {
+              "discord.py==2.7.1",
+              "aiohttp==3.14.5",
+              "asyncpg==0.32.0",
+              "requests==2.32.5",
+              "httpx==0.28.1",
+              "openai==2.8.1",
+              "groq==0.37.1",
+              "python-dotenv==1.2.1",
+              "Pillow==12.0.0",
+              "PyYAML==6.0.3",
+              "beautifulsoup4==4.14.2",
+              "SQLAlchemy==2.0.44",
+              "psycopg[binary]==3.2.12",
+              "psycopg2-binary==2.9.11",
+              "redis==7.0.1",
+              "numpy==2.3.5",
+              "pandas==2.3.3",
+              "playwright==1.65.3",
+              "fastapi==0.121.2",
+              "Flask==3.1.2",
+              "aiogram==3.22.0",
+              "Telethon==1.42.0",
+              "tweepy==4.16.0",
+              "websockets==15.0.1",
+              "pymongo==4.15.3",
+              "motor==3.7.1",
+              "cryptography==46.0.3",
+              "PyJWT==2.10.1",
+              "APScheduler==3.11.1",
+              "python-dateutil==2.9.0.post0",
+              "lxml==6.0.2",
+              "pyserial==3.5",
+              "pycryptodome==3.23.0",
+              "scikit-learn==1.7.2",
+              "opencv-python-headless==4.12.0.88",
+          }
+          path = pathlib.Path(sys.argv[1])
+          raw = path.read_text(encoding="utf-8")
+          lines = raw.splitlines()
+          if not lines or len(lines) > 40 or len(raw) > 4000:
+              raise SystemExit("Requirements file is empty or exceeds safe limits.")
+          if any(not line or line != line.strip() for line in lines):
+              raise SystemExit("Requirements must contain only clean, pinned package lines.")
+          if len(lines) != len(set(lines)):
+              raise SystemExit("Duplicate dependencies are not allowed.")
+          unexpected = sorted(set(lines) - allowed)
+          if unexpected:
+              raise SystemExit("Unapproved or unpinned dependencies: " + ", ".join(unexpected))
+          required = {"discord.py==2.7.1", "aiohttp==3.14.5"}
+          if not required.issubset(lines):
+              raise SystemExit("Required Discord runtime dependencies are missing.")
+          PY
+
+      - name: Build disposable test image
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/Grox.Dockerfile" <<'DOCKER'
+          FROM python:3.12-slim
+          ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+          WORKDIR /app
+          COPY requirements.txt ./requirements.txt
+          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt
+          COPY . .
+          USER 65532:65532
+          ENTRYPOINT ["python", "main.py", "--self-test"]
+          DOCKER
+          docker build --pull --tag grox-generated-smoke --file "$RUNNER_TEMP/Grox.Dockerfile" "$RUNNER_TEMP/grox-project"
+
+      - name: Run self-test without network or secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          container_name="grox-generated-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          timeout --signal=TERM --kill-after=10s 120s docker run \
+            --name "$container_name" \
+            --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --pids-limit 64 \
+            --memory 512m \
+            --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --user 65532:65532 \
+            --env HOME=/tmp \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            grox-generated-smoke

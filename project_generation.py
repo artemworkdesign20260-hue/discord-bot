@@ -203,11 +203,6 @@ def _readme(requirements, *, bot2=False, source=""):
             "адміністраторам сервера та вже авторизованим модераторам; не роби "
             "всіх учасників модераторами. Кандидати на замовлення мають проходити "
             "ручне підтвердження; бот не повинен самостійно писати потенційним клієнтам.\n\n"
-            "## Self-test\n\n"
-            "Перед розгортанням виконай python main.py --self-test. "
-            "Це перевіряє класифікацію заявок, дедуплікацію, фільтр мінімальної "
-            "кількості учасників і права модераторів без підключення до Discord "
-            "або зовнішніх сервісів.\n\n"
             "## Render deployment\n\n"
             "Build command: pip install -r requirements.txt. Start command: "
             "python main.py. Додай усі змінні з розділу Environment Variables "
@@ -229,6 +224,10 @@ def _readme(requirements, *, bot2=False, source=""):
         + "\n\n## Health check\n\n"
         f"GET {health_path} повертає status, discord_ready, фактичний bot_id та guild_count.\n"
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
+        "## Self-test\n\n"
+        "Перед розгортанням виконай python main.py --self-test. "
+        "Ця команда запускає автономні перевірки бізнес-логіки без підключення "
+        "до Discord Gateway або зовнішніх сервісів.\n\n"
         "## Залежності\n\n" + deps
         + "\n"
         + bot2_section
@@ -327,7 +326,7 @@ async def generate_discord_project(client_task, groq_request, validate_project,
     rules = """
 Створи лише повний файл main.py для робочого Discord-бота на discord.py.
 Код завершений, самодостатній і компактний (орієнтир до 200 рядків).
-Імпортуй asyncio, os, discord та aiohttp.web лише за потреби.
+Імпортуй asyncio, os, sys, discord та aiohttp.web лише за потреби.
 Токен лише через os.getenv("DISCORD_TOKEN"), не виводь секрети.
 Використовуй discord.Intents.default(); вмикай message_content=True лише
 коли читаєш message.content; передай intents у commands.Bot.
@@ -388,6 +387,24 @@ await bot.start(token, reconnect=True), де token прочитаний чере
 os.getenv("DISCORD_TOKEN").
 Реалізуй функції ТЗ, не вигадуй інтеграцій. Без TODO, placeholder, тестових
 даних, секретів, subprocess, eval або exec. HTTP лише для health.
+ОБОВ'ЯЗКОВО додай автономний self-test контракт для звичайного Discord-бота:
+- Винеси ключові детерміновані правила бізнес-логіки в окремі функції без
+  мережевих викликів, Discord API, читання секретів або змін production-стану.
+- Для кожної такої ключової функції створи test_*() з assert-перевірками
+  нормальних, граничних і некоректних вхідних даних; тест має викликати
+  реальну функцію проєкту, а не дублювати її логіку.
+- Кожна функція, яку перевіряє self-test, має також викликатися
+  робочою логікою Discord-бота поза test_*() і run_self_tests();
+  не створюй окремі тестові helper-и, які не використовуються ботом.
+- Кожен assert має безпосередньо перевіряти результат виклику реальної
+  детермінованої функції проєкту; не використовуй assert True, assert
+  констант або окремий виклик функції поза assert як заміну перевірки.
+- Створи синхронні def test_*() і def run_self_tests(); run_self_tests()
+  викликає кожну test_*() функцію без запуску event loop.
+- У main entrypoint підтримай python main.py --self-test: виконай лише
+  run_self_tests() і заверши процес без запуску Discord Gateway,
+  HTTP-сервера, бази даних чи зовнішніх API; не вимагай токенів.
+- README.md має містити точну команду python main.py --self-test.
 Для slash-команд дотримуйся таких правил:
 - Кожна команда має перевірити вхідні дані до будь-якої зміни стану.
 - Кожна гілка команди має завершитися рівно однією початковою відповіддю
@@ -399,7 +416,7 @@ os.getenv("DISCORD_TOKEN").
 - Для clear обмежуй кількість 1–100, перевіряй Manage Messages і права бота.
   Якщо bulk purge повертає Discord error 50034 (старі повідомлення),
   повторюй по одному; для інших HTTP-помилок не запускай повторне видалення.
-- Для unban перевіряй формат ID і існування бану через fetch_ban або bans.
+- Для unban перевіряй формат ID; виконуй await interaction.guild.fetch_ban(user_id) для того самого ID безпосередньо перед interaction.guild.unban(user_id) у тому самому послідовному блоці; не ховай lookup в умовах або вкладених функціях.
 - Для зовнішніх HTTP API використовуй тайм-аути й максимум 3 повторні спроби
   лише для тимчасових помилок 429/5xx/мережі; враховуй Retry-After.
 - Для ботів із CHAT_HISTORY використовуй фіксований набір asyncio.Lock (наприклад,
@@ -597,11 +614,27 @@ os.getenv("DISCORD_TOKEN").
                 ) from error
             if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
                 raise RuntimeError("Groq reviewer повернув некоректний результат; проєкт не опубліковано.")
-            if not review["approved"]:
-                review_issues = review.get("issues")
-                if not isinstance(review_issues, list) or not review_issues:
-                    review_issues = ["Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."]
-                errors = [f"Перевірка Groq: {str(item)[:500]}" for item in review_issues[:20]]
+            review_issues = review.get("issues")
+            if (
+                not isinstance(review_issues, list)
+                or any(not isinstance(item, str) or not item.strip() for item in review_issues)
+            ):
+                raise RuntimeError(
+                    "Groq reviewer повернув некоректний список issues; проєкт не опубліковано."
+                )
+            normalized_issues = [item.strip()[:500] for item in review_issues[:20]]
+            if review["approved"] and normalized_issues:
+                # A contradictory approval must never bypass the independent
+                # reviewer: feed its findings into the narrow Gemini fix loop.
+                errors = [
+                    "Groq reviewer позначив код approved, але одночасно повідомив про проблеми:"
+                ] + [f"Перевірка Groq: {item}" for item in normalized_issues]
+            elif not review["approved"]:
+                if not normalized_issues:
+                    normalized_issues = [
+                        "Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."
+                    ]
+                errors = [f"Перевірка Groq: {item}" for item in normalized_issues]
         if not errors:
             return files
     raise RuntimeError(f"Проєкт не пройшов перевірку після {max_generation_attempts} спроб; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))

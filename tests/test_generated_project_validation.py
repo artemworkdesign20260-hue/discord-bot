@@ -1,6 +1,9 @@
 import ast
+import asyncio
 import re
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from pathlib import Path
 
 
@@ -82,8 +85,30 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
+def normalize_count(value):
+    return max(0, min(int(value), 100))
+
+async def clear_messages(count):
+    return normalize_count(count)
+
+@bot.tree.command(name="clear")
+async def clear_command(interaction: discord.Interaction, count: int):
+    await clear_messages(count)
+
+def test_normalize_count():
+    assert normalize_count(5) == 5
+    assert normalize_count(-1) == 0
+    assert normalize_count(101) == 100
+
+def run_self_tests():
+    test_normalize_count()
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    import sys
+    if "--self-test" in sys.argv:
+        run_self_tests()
+    else:
+        asyncio.run(main())
 '''
 
 
@@ -92,7 +117,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         return {
             "main.py": VALID_DISCORD_MAIN,
             "requirements.txt": "discord.py==2.7.1\naiohttp==3.14.5\n",
-            "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n",
+            "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n\nSelf-test: python main.py --self-test.\n",
         }
 
     def bot2_files(self, database_driver):
@@ -125,7 +150,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'DATABASE_URL = os.getenv("DATABASE_URL")\n'
             "@bot.event\n"
             "async def on_message(message):\n"
-            "    print(message.content)\n"
+            "    process_lead(message.content, str(message.id), set(), len(message.guild.members), set())\n"
         )
         extra += (
             "def classify_lead(text):\n"
@@ -136,6 +161,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    return member_count >= (minimum or BOT2_MIN_GUILD_MEMBERS)\n"
             "def is_authorized_moderator(user_id, role_ids, moderator_user_ids, moderator_role_ids, is_guild_admin=False):\n"
             "    return is_guild_admin or user_id in moderator_user_ids or bool(set(role_ids) & set(moderator_role_ids))\n"
+            "def process_lead(text, lead_key, existing_keys, member_count, role_ids):\n"
+            "    return (classify_lead(text), is_duplicate_lead(lead_key, existing_keys), meets_minimum_member_filter(member_count), is_authorized_moderator(1, role_ids, {1}, set()))\n"
             "def test_lead_classification():\n"
             "    assert classify_lead('discord bot request')\n"
             "def test_deduplication():\n"
@@ -149,6 +176,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    test_deduplication()\n"
             "    test_minimum_member_filter()\n"
             "    test_moderator_authorization()\n"
+            "    test_normalize_count()\n"
         )
         files["main.py"] = files["main.py"].replace(
             'if __name__ == "__main__":\n    asyncio.run(main())',
@@ -173,10 +201,236 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "async def main():",
             extra + "\nasync def main():",
         )
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\n    test_normalize_count()",
+            "def run_self_tests():\n"
+            "    test_lead_classification()\n"
+            "    test_deduplication()\n"
+            "    test_minimum_member_filter()\n"
+            "    test_moderator_authorization()\n"
+            "    test_normalize_count()",
+        )
         return files
 
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
+
+    def test_rejects_discord_project_without_self_tests(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def normalize_count(value):\n    return max(0, min(int(value), 100))\n\n"
+            "async def clear_messages(count):\n    return normalize_count(count)\n\n"
+            "@bot.tree.command(name=\"clear\")\n"
+            "async def clear_command(interaction: discord.Interaction, count: int):\n"
+            "    await clear_messages(count)\n\n"
+            "def test_normalize_count():\n    assert normalize_count(5) == 5\n"
+            "    assert normalize_count(-1) == 0\n    assert normalize_count(101) == 100\n\n"
+            "def run_self_tests():\n    test_normalize_count()\n",
+            "",
+        )
+        self.assertTrue(any("test_*()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_that_starts_the_gateway(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "def test_normalize_count():\n    main()",
+        )
+        self.assertTrue(any("не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_that_starts_network_client(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "def test_normalize_count():\n    bot.start('token')",
+        )
+        self.assertTrue(any("не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_without_assertions(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5\n",
+            "    normalize_count(5)\n",
+        ).replace(
+            "    assert normalize_count(-1) == 0\n",
+            "    normalize_count(-1)\n",
+        ).replace(
+            "    assert normalize_count(101) == 100\n",
+            "    normalize_count(101)\n",
+        )
+        self.assertTrue(any("assert-перевірки" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_assertion_weakened_by_boolean_short_circuit(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "assert normalize_count(5) == 5",
+            "assert normalize_count(5) == 5 or True",
+        )
+        self.assertTrue(any(
+            "безпосередньо порівнювати результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_accepts_direct_truthy_project_helper_assertion(self):
+        files = self.bot2_files("asyncpg")
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_rejects_truthy_assertion_on_async_project_helper(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "async def fetch_remote_value():\n    return True\n\n"
+            "def test_normalize_count():\n    assert fetch_remote_value()",
+        )
+        self.assertTrue(any(
+            "реальну функцію проєкту" in error
+            or "безпосередньо порівнювати результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_self_test_assertion_comparing_helper_to_itself(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "assert normalize_count(5) == 5",
+            "assert normalize_count(5) == normalize_count(5)",
+        )
+        self.assertTrue(any(
+            "безпосередньо порівнювати результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_nested_helper_call_in_self_test_assertion(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "assert normalize_count(5) == 5",
+            "assert bool(normalize_count(5)) == True",
+        )
+        self.assertTrue(any(
+            "безпосередньо порівнювати результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_assertion_unrelated_to_project_logic(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5",
+            "    normalize_count(5)\n    assert True",
+        )
+        self.assertTrue(any("Кожен assert" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_that_does_not_call_project_logic(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5\n",
+            "    assert 5 == 5\n",
+        ).replace(
+            "    assert normalize_count(-1) == 0\n",
+            "",
+        ).replace(
+            "    assert normalize_count(101) == 100\n",
+            "",
+        )
+        self.assertTrue(any("реальну функцію проєкту" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_async_self_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "async def test_normalize_count():",
+        )
+        self.assertTrue(any("має бути синхронною функцією" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_async_self_test_runner(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():",
+            "async def run_self_tests():",
+        )
+        self.assertTrue(any("run_self_tests() має бути синхронною" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_runner_that_starts_the_gateway(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\n    test_normalize_count()",
+            "def run_self_tests():\n    test_normalize_count()\n    main()",
+        )
+        self.assertTrue(any("run_self_tests() не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_runner_that_skips_a_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    test_normalize_count()\n",
+            "    pass\n",
+        )
+        self.assertTrue(any("запускати всі self-test" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_runner_that_only_calls_tests_inside_nested_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\n    test_normalize_count()",
+            "def run_self_tests():\n"
+            "    def never_executed():\n"
+            "        test_normalize_count()",
+        )
+        self.assertTrue(any(
+            "запускати всі self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_cli_self_test_branch_hidden_inside_nested_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'if __name__ == "__main__":\n'
+            '    import sys\n'
+            '    if "--self-test" in sys.argv:\n'
+            '        run_self_tests()\n'
+            '    else:\n'
+            '        asyncio.run(main())',
+            'if __name__ == "__main__":\n'
+            '    def hidden_cli():\n'
+            '        if "--self-test" in sys.argv:\n'
+            '            run_self_tests()\n'
+            '    asyncio.run(main())',
+        )
+        self.assertTrue(any(
+            "python main.py --self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_inverted_self_test_flag_condition(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '"--self-test" in sys.argv',
+            '"--self-test" not in sys.argv',
+        )
+        self.assertTrue(any(
+            "python main.py --self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_self_test_flag_mentioned_in_unrelated_boolean_condition(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '"--self-test" in sys.argv',
+            'False and "--self-test" in sys.argv',
+        )
+        self.assertTrue(any(
+            "python main.py --self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_discord_readme_without_self_test_command(self):
+        files = self.valid_files()
+        files["README.md"] = "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n"
+        self.assertTrue(any("--self-test" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_that_starts_discord_gateway(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "        run_self_tests()\n",
+            "        run_self_tests()\n        asyncio.run(main())\n",
+        )
+        self.assertTrue(any("не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_blocking_bot_run_instead_of_async_start(self):
         files = self.valid_files()
@@ -547,7 +801,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_unguarded_asyncio_main_invocation(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'if __name__ == "__main__":' + chr(10) + '    asyncio.run(main())',
+            'if __name__ == "__main__":' + chr(10)
+            + '    import sys' + chr(10)
+            + '    if "--self-test" in sys.argv:' + chr(10)
+            + '        run_self_tests()' + chr(10)
+            + '    else:' + chr(10)
+            + '        asyncio.run(main())',
             'asyncio.run(main())',
         )
         errors = validate_generated_project(files, require_discord=True)
@@ -556,7 +815,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_direct_main_call_without_asyncio_entrypoint(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'if __name__ == "__main__":' + chr(10) + '    asyncio.run(main())',
+            'if __name__ == "__main__":' + chr(10)
+            + '    import sys' + chr(10)
+            + '    if "--self-test" in sys.argv:' + chr(10)
+            + '        run_self_tests()' + chr(10)
+            + '    else:' + chr(10)
+            + '        asyncio.run(main())',
             'main()',
         )
         errors = validate_generated_project(files, require_discord=True)
@@ -1041,6 +1305,327 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("/unban" in error and "fetch_ban" in error for error in errors))
 
 
+    def execute_async_handler(self, source, handler_name, namespace):
+        tree = ast.parse(source)
+        handler = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == handler_name
+        )
+        isolated = ast.Module(body=[handler], type_ignores=[])
+        exec(compile(isolated, "<generated-handler>", "exec"), namespace)
+        return namespace[handler_name]
+
+    def test_kick_handler_runtime_blocks_actor_without_permission(self):
+        source = """
+async def kick(interaction, member, guild, bot_member):
+    if not interaction.user.guild_permissions.kick_members: return
+    if not bot_member.guild_permissions.kick_members: return
+    if member.top_role >= bot_member.top_role: return
+    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return
+    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return
+    await member.kick()
+"""
+        files = self.valid_files()
+        files["main.py"] += source
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Команда /kick не має повного захисту" in error for error in errors))
+        member = SimpleNamespace(id=20, top_role=1, kick=AsyncMock())
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(
+                id=10, top_role=3,
+                guild_permissions=SimpleNamespace(kick_members=False),
+            )
+        )
+        bot_member = SimpleNamespace(
+            top_role=2, guild_permissions=SimpleNamespace(kick_members=True)
+        )
+        handler = self.execute_async_handler(
+            source, "kick", {"bot": SimpleNamespace(user=SimpleNamespace(id=999))}
+        )
+        asyncio.run(handler(interaction, member, SimpleNamespace(owner_id=1), bot_member))
+        member.kick.assert_not_awaited()
+
+    def test_kick_handler_runtime_allows_authorized_target(self):
+        source = """
+async def kick(interaction, member, guild, bot_member):
+    if not interaction.user.guild_permissions.kick_members: return
+    if not bot_member.guild_permissions.kick_members: return
+    if member.top_role >= bot_member.top_role: return
+    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return
+    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return
+    await member.kick()
+"""
+        member = SimpleNamespace(id=20, top_role=1, kick=AsyncMock())
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(
+                id=10, top_role=3,
+                guild_permissions=SimpleNamespace(kick_members=True),
+            )
+        )
+        bot_member = SimpleNamespace(
+            top_role=2, guild_permissions=SimpleNamespace(kick_members=True)
+        )
+        handler = self.execute_async_handler(
+            source, "kick", {"bot": SimpleNamespace(user=SimpleNamespace(id=999))}
+        )
+        asyncio.run(handler(interaction, member, SimpleNamespace(owner_id=1), bot_member))
+        member.kick.assert_awaited_once()
+
+    def test_kick_handler_runtime_blocks_bot_hierarchy_and_protected_targets(self):
+        source = """
+async def kick(interaction, member, guild, bot_member):
+    if not interaction.user.guild_permissions.kick_members: return
+    if not bot_member.guild_permissions.kick_members: return
+    if member.top_role >= bot_member.top_role: return
+    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return
+    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return
+    await member.kick()
+"""
+        scenarios = (
+            {"bot_permission": False, "member_role": 1, "bot_role": 2, "actor_role": 3, "member_id": 20},
+            {"bot_permission": True, "member_role": 2, "bot_role": 2, "actor_role": 3, "member_id": 20},
+            {"bot_permission": True, "member_role": 2, "bot_role": 3, "actor_role": 1, "member_id": 20},
+            {"bot_permission": True, "member_role": 1, "bot_role": 2, "actor_role": 3, "member_id": 10},
+            {"bot_permission": True, "member_role": 1, "bot_role": 2, "actor_role": 3, "member_id": 1},
+            {"bot_permission": True, "member_role": 1, "bot_role": 2, "actor_role": 3, "member_id": 999},
+        )
+        for case in scenarios:
+            with self.subTest(case=case):
+                member = SimpleNamespace(
+                    id=case["member_id"],
+                    top_role=case["member_role"],
+                    kick=AsyncMock(),
+                )
+                interaction = SimpleNamespace(
+                    user=SimpleNamespace(
+                        id=10,
+                        top_role=case["actor_role"],
+                        guild_permissions=SimpleNamespace(kick_members=True),
+                    )
+                )
+                bot_member = SimpleNamespace(
+                    top_role=case["bot_role"],
+                    guild_permissions=SimpleNamespace(kick_members=case["bot_permission"]),
+                )
+                handler = self.execute_async_handler(
+                    source, "kick", {"bot": SimpleNamespace(user=SimpleNamespace(id=999))}
+                )
+                asyncio.run(handler(interaction, member, SimpleNamespace(owner_id=1), bot_member))
+                member.kick.assert_not_awaited()
+
+    def test_clear_handler_runtime_blocks_invalid_count_and_missing_permission(self):
+        source = """
+async def clear(interaction, count):
+    if count < 1 or count > 100: return
+    if not interaction.user.guild_permissions.manage_messages: return
+    await interaction.channel.purge(limit=count)
+"""
+        files = self.valid_files()
+        files["main.py"] += source
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("/clear" in error for error in errors))
+        handler = self.execute_async_handler(source, "clear", {})
+        purge = AsyncMock()
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(
+                guild_permissions=SimpleNamespace(manage_messages=True)
+            ),
+            channel=SimpleNamespace(purge=purge),
+        )
+        asyncio.run(handler(interaction, 101))
+        purge.assert_not_awaited()
+        interaction.user.guild_permissions.manage_messages = False
+        asyncio.run(handler(interaction, 10))
+        purge.assert_not_awaited()
+        interaction.user.guild_permissions.manage_messages = True
+        asyncio.run(handler(interaction, 10))
+        purge.assert_awaited_once_with(limit=10)
+
+    def test_rejects_clear_guards_that_only_contain_tokens(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    if count < 1 or count > 100: print('bad count')\n"
+            "    if not interaction.user.guild_permissions.manage_messages: print('denied')\n"
+            "    await interaction.channel.purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_clear_permission_check_hidden_in_nested_branch(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if interaction.guild:\n"
+            "        if not interaction.user.guild_permissions.manage_messages: return\n"
+            "    await interaction.channel.purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_clear_count_bounds_combined_with_and(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    if count < 1 and count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+            "    await interaction.channel.purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_clear_permission_check_with_compound_negation(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not (interaction.user.guild_permissions.manage_messages and interaction.guild): return\n"
+            "    await interaction.channel.purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_clear_guards_after_purge(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    await interaction.channel.purge(limit=count)\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_purge_before_guards_even_when_later_purge_is_guarded(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count, should_purge):\n"
+            "    if should_purge:\n"
+            "        await interaction.channel.purge(limit=1)\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+            "    await interaction.channel.purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_accepts_clear_with_exiting_bounds_and_permission_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def clear(interaction, count):\n"
+            "    if count < 1 or count > 100: return\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\n"
+            "    await interaction.channel.purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_unban_check_after_unban_action(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user):\n"
+            "    await interaction.guild.unban(user)\n"
+            "    await interaction.guild.fetch_ban(user)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "перед кожною" in error for error in errors))
+
+    def test_rejects_helper_used_only_by_unreachable_wrapper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\ndef fake_helper():\n"
+            "    return True\n"
+            "def unused_wrapper():\n"
+            "    return fake_helper()\n"
+            "def test_fake_helper():\n"
+            "    assert fake_helper()\n"
+            "def run_self_tests():\n"
+            "    test_normalize_count()\n"
+            "    test_fake_helper()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("використовується робочою логікою" in error for error in errors))
+
+    def test_rejects_self_test_helper_not_used_by_bot_logic(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\ndef fake_helper():\n"
+            "    return True\n"
+            "def test_fake_helper():\n"
+            "    assert fake_helper()\n"
+            "def run_self_tests():\n"
+            "    test_normalize_count()\n"
+            "    test_fake_helper()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("використовується робочою логікою" in error for error in errors))
+
+    def test_rejects_unban_lookup_for_different_user(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user, other_user):\n"
+            "    await interaction.guild.fetch_ban(other_user)\n"
+            "    await interaction.guild.unban(user)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "того самого користувача" in error for error in errors))
+
+    def test_rejects_unban_lookup_on_different_guild(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user, other_guild):\n"
+            "    await other_guild.fetch_ban(user)\n"
+            "    await interaction.guild.unban(user)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "перед кожною" in error for error in errors))
+
+    def test_accepts_unban_lookup_before_action(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user):\n"
+            "    await interaction.guild.fetch_ban(user)\n"
+            "    await interaction.guild.unban(user)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("/unban" in error for error in errors))
+
+    def test_rejects_unban_target_rebound_after_lookup(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user_id, replacement_id):\n"
+            "    await interaction.guild.fetch_ban(user_id)\n"
+            "    user_id = replacement_id\n"
+            "    await interaction.guild.unban(user_id)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "того самого користувача" in error for error in errors))
+
+    def test_rejects_unban_lookup_hidden_in_unreachable_branch(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user):\n"
+            "    if False:\n"
+            "        await interaction.guild.fetch_ban(user)\n"
+            "    await interaction.guild.unban(user)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "тому самому блоці" in error for error in errors), repr(errors))
+
+    def test_accepts_unban_lookup_and_action_in_same_try_block(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unban(interaction, user):\n"
+            "    try:\n"
+            "        await interaction.guild.fetch_ban(user)\n"
+            "        await interaction.guild.unban(user)\n"
+            "    except Exception:\n"
+            "        return\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("/unban" in error for error in errors))
+
     def test_rejects_chat_history_without_async_lock(self):
         files = self.valid_files()
         files["main.py"] += (
@@ -1067,6 +1652,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertFalse(any("asyncio.Lock" in error for error in errors))
 
 
+    def test_rejects_ban_without_separate_bot_permission_check(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def ban(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\n"
+            "    await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("bot permission" in error for error in errors if "Команда /ban не має повного захисту" in error))
+
+    def test_accepts_ban_with_all_exit_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def ban(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.ban_members: return\n"
+            "    if not bot_member.guild_permissions.ban_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\n"
+            "    await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Команда /ban не має повного захисту" in error for error in errors))
+
     def test_rejects_kick_without_separate_bot_permission_check(self):
         files = self.valid_files()
         files["main.py"] += (
@@ -1078,6 +1690,95 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("bot permission" in error for error in errors))
+
+    def test_rejects_moderation_guard_tokens_that_do_not_block_action(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.kick_members: print('denied')\n"
+            "    if not bot_member.guild_permissions.kick_members: print('denied')\n"
+            "    if member.top_role >= bot_member.top_role: print('denied')\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: print('denied')\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): print('denied')\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            and "actor permission" in error
+            and "bot permission" in error
+            and "bot role hierarchy" in error
+            and "actor role hierarchy" in error
+            and "self/owner/bot protection" in error
+            for error in errors
+        ))
+
+    def test_accepts_moderation_guards_that_exit_before_action(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.kick_members: return\n"
+            "    if not bot_member.guild_permissions.kick_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Команда /kick не має повного захисту" in error for error in errors))
+
+    def test_rejects_unrelated_identity_tokens_in_protection_guard(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.kick_members: return\n"
+            "    if not bot_member.guild_permissions.kick_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (1, 2, 3) or interaction.user.id == -1 or guild.owner_id == -1 or bot.user.id == -1: return\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "self/owner/bot protection" in error
+            for error in errors if "Команда /kick не має повного захисту" in error
+        ))
+
+    def test_rejects_nested_conditional_return_as_permission_guard(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    if not interaction.user.guild_permissions.kick_members:\n"
+            "        if interaction.user.id == -1: return\n"
+            "    if not bot_member.guild_permissions.kick_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "actor permission" in error
+            for error in errors if "Команда /kick не має повного захисту" in error
+        ))
+
+    def test_rejects_guards_nested_under_unrelated_conditions(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    if bot.is_ready():\n"
+            "        if not interaction.user.guild_permissions.kick_members: return\n"
+            "    if not bot_member.guild_permissions.kick_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "actor permission" in error
+            for error in errors if "Команда /kick не має повного захисту" in error
+        ))
 
     
     def test_rejects_hardcoded_google_api_key_pattern(self):

@@ -23,11 +23,14 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_review_response('{"issues": []}')
 
-    def test_rejects_approved_review_with_unresolved_issues(self):
-        with self.assertRaises(ValueError):
-            parse_review_response(
-                '{"approved": true, "issues": ["Still broken"]}'
-            )
+    def test_contradictory_approval_becomes_rejection_with_actionable_issues(self):
+        result = parse_review_response(
+            '{"approved": true, "issues": ["Still broken"]}'
+        )
+        self.assertEqual(
+            result,
+            {"approved": False, "issues": ["Still broken"]},
+        )
 
     def test_rejects_negative_review_without_explanation(self):
         with self.assertRaisesRegex(ValueError, "не надав"):
@@ -39,6 +42,25 @@ class DualBrainReviewTests(unittest.TestCase):
 
 
 class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_contradictory_approval_is_returned_as_fixable_rejection(self):
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return {
+                "content": '{"approved": true, "issues": ["Missing permission guard"]}'
+            }
+
+        result = await review_generated_project(
+            client_task="Create a Discord bot.",
+            files={"main.py": "import discord\\n"},
+            bot2=False,
+            special_requirements="",
+            groq_request=fake_groq,
+        )
+        self.assertFalse(result["approved"])
+        self.assertEqual(
+            result["issues"],
+            ["main.py, фрагмент 1/1: Missing permission guard"],
+        )
+
     async def test_groq_reviewer_receives_the_technical_plan(self):
         prompts = []
 

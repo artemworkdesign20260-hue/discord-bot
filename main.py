@@ -5834,32 +5834,143 @@ def validate_generated_project(
             handler = function_map.get(command_name)
             if handler is None:
                 continue
-            handler_source = ast.get_source_segment(main_code, handler) or ""
-            performs_action = any(
-                isinstance(node, ast.Call)
+            def _handler_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    yield node
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(node))
+
+            action_calls = [
+                node for node in _handler_nodes(handler)
+                if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == action_name
-                for node in ast.walk(handler)
-            )
-            if not performs_action:
-                continue
-            required_guards = {
-                "actor permission": f"interaction.user.guild_permissions.{permission_name}",
-                "bot permission": f"bot_member.guild_permissions.{permission_name}",
-                "bot role hierarchy": "member.top_role >= bot_member.top_role",
-                "actor role hierarchy": "member.top_role >= interaction.user.top_role",
-                "self/owner/bot protection": "member.id in (",
-            }
-            missing = [
-                label for label, token in required_guards.items()
-                if token not in handler_source
             ]
-            if (
-                "guild.owner_id" not in handler_source
-                or "bot.user.id" not in handler_source
-                or "interaction.user.id" not in handler_source
-            ):
-                missing.append("owner/bot protection")
+            if not action_calls:
+                continue
+
+            def _attribute_path(node):
+                parts = []
+                while isinstance(node, ast.Attribute):
+                    parts.append(node.attr)
+                    node = node.value
+                if isinstance(node, ast.Name):
+                    parts.append(node.id)
+                return ".".join(reversed(parts))
+
+            def _contains_permission_check(test, expected_path):
+                for candidate in ast.walk(test):
+                    if _attribute_path(candidate) != expected_path:
+                        continue
+                    parent_is_negative = (
+                        isinstance(test, ast.UnaryOp)
+                        and isinstance(test.op, ast.Not)
+                        and test.operand is candidate
+                    )
+                    if parent_is_negative:
+                        return True
+                    if isinstance(test, ast.Compare) and test.left is candidate and any(
+                        isinstance(op, (ast.Is, ast.Eq))
+                        and isinstance(value, ast.Constant)
+                        and value.value is False
+                        for op, value in zip(test.ops, test.comparators)
+                    ):
+                        return True
+                return False
+
+            def _is_role_comparison(comparison, right_path):
+                return (
+                    isinstance(comparison, ast.Compare)
+                    and _attribute_path(comparison.left) == "member.top_role"
+                    and any(isinstance(op, (ast.GtE, ast.Gt)) for op in comparison.ops)
+                    and any(_attribute_path(value) == right_path for value in comparison.comparators)
+                )
+
+            def _contains_role_comparison(test, right_path):
+                if isinstance(test, ast.Compare):
+                    return _is_role_comparison(test, right_path)
+                if (
+                    right_path == "interaction.user.top_role"
+                    and isinstance(test, ast.BoolOp)
+                    and isinstance(test.op, ast.And)
+                ):
+                    has_role_check = any(
+                        _is_role_comparison(value, right_path)
+                        for value in test.values
+                    )
+                    has_owner_exemption = any(
+                        isinstance(value, ast.Compare)
+                        and _attribute_path(value.left) == "interaction.user.id"
+                        and any(isinstance(op, ast.NotEq) for op in value.ops)
+                        and any(_attribute_path(item) == "guild.owner_id" for item in value.comparators)
+                        for value in test.values
+                    )
+                    return has_role_check and has_owner_exemption
+                return False
+
+            def _contains_protected_member_check(test):
+                for comparison in ast.walk(test):
+                    if not isinstance(comparison, ast.Compare):
+                        continue
+                    if (
+                        isinstance(test, ast.Compare)
+                        and comparison is test
+                        and _attribute_path(comparison.left) == "member.id"
+                        and any(isinstance(op, ast.In) for op in comparison.ops)
+                        and comparison.comparators
+                    ):
+                        protected_values = comparison.comparators[0]
+                        if isinstance(protected_values, (ast.Tuple, ast.List, ast.Set)):
+                            protected_paths = {
+                                _attribute_path(value) for value in protected_values.elts
+                            }
+                            if {
+                                "interaction.user.id",
+                                "guild.owner_id",
+                                "bot.user.id",
+                            }.issubset(protected_paths):
+                                return True
+                return False
+
+            def _guard_precedes_action(predicate, action_call):
+                # Only top-level guards dominate a later action reliably;
+                # a check nested under an unrelated condition can be skipped.
+                for statement in handler.body:
+                    if not isinstance(statement, ast.If):
+                        continue
+                    if statement.lineno >= action_call.lineno or not predicate(statement.test):
+                        continue
+                    # A check is protective only when its failure branch exits
+                    # the handler before the moderation API call.
+                    if any(
+                        isinstance(body_statement, (ast.Return, ast.Raise))
+                        for body_statement in statement.body
+                    ):
+                        return True
+                return False
+
+            guard_specs = (
+                ("actor permission", lambda test: _contains_permission_check(
+                    test, f"interaction.user.guild_permissions.{permission_name}"
+                )),
+                ("bot permission", lambda test: _contains_permission_check(
+                    test, f"bot_member.guild_permissions.{permission_name}"
+                )),
+                ("bot role hierarchy", lambda test: _contains_role_comparison(
+                    test, "bot_member.top_role"
+                )),
+                ("actor role hierarchy", lambda test: _contains_role_comparison(
+                    test, "interaction.user.top_role"
+                )),
+                ("self/owner/bot protection", _contains_protected_member_check),
+            )
+            missing = [
+                label for label, predicate in guard_specs
+                if not all(_guard_precedes_action(predicate, call) for call in action_calls)
+            ]
             if missing:
                 errors.append(
                     f"Команда /{command_name} не має повного захисту: "
@@ -5868,42 +5979,501 @@ def validate_generated_project(
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
-            clear_source = ast.get_source_segment(main_code, clear_handler) or ""
-            performs_purge = any(
-                isinstance(node, ast.Call)
+            clear_nodes = [
+                node for node in ast.walk(clear_handler)
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
+            ]
+            purge_calls = [
+                node for node in clear_nodes
+                if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "purge"
-                for node in ast.walk(clear_handler)
-            )
-            if performs_purge:
-                for guard in ("count < 1", "count > 100", "manage_messages"):
-                    if guard not in clear_source:
-                        errors.append(
-                            "Команда /clear має перевіряти межі кількості 1–100 "
-                            "та право Manage Messages."
-                        )
-                        break
-                if "bulk=True" in clear_source and "50034" not in clear_source:
-                    errors.append(
-                        "Команда /clear має повторювати видалення по одному "
-                        "лише для Discord error 50034 (повідомлення старші за 14 днів)."
+            ]
+            if purge_calls:
+                def clear_guard_exits(statement):
+                    return isinstance(statement, ast.If) and any(
+                        isinstance(child, (ast.Return, ast.Raise))
+                        for child in statement.body
                     )
+
+                def has_count_bound(test, operator_type, bound):
+                    return (
+                        isinstance(test, ast.Compare)
+                        and isinstance(test.left, ast.Name)
+                        and test.left.id == "count"
+                        and len(test.ops) == 1
+                        and isinstance(test.ops[0], operator_type)
+                        and len(test.comparators) == 1
+                        and isinstance(test.comparators[0], ast.Constant)
+                        and test.comparators[0].value == bound
+                    )
+
+                def is_out_of_range_count_test(test):
+                    if not (
+                        isinstance(test, ast.BoolOp)
+                        and isinstance(test.op, ast.Or)
+                        and len(test.values) == 2
+                    ):
+                        return False
+                    return (
+                        has_count_bound(test.values[0], ast.Lt, 1)
+                        and has_count_bound(test.values[1], ast.Gt, 100)
+                    ) or (
+                        has_count_bound(test.values[1], ast.Lt, 1)
+                        and has_count_bound(test.values[0], ast.Gt, 100)
+                    )
+
+                def guard_precedes_purge(predicate, purge_call):
+                    return any(
+                        isinstance(statement, ast.If)
+                        and statement.lineno < purge_call.lineno
+                        and predicate(statement.test)
+                        and clear_guard_exits(statement)
+                        for statement in clear_handler.body
+                    )
+
+                def is_manage_messages_denial(test):
+                    return (
+                        isinstance(test, ast.UnaryOp)
+                        and isinstance(test.op, ast.Not)
+                        and isinstance(test.operand, ast.Attribute)
+                        and test.operand.attr == "manage_messages"
+                        and isinstance(test.operand.value, ast.Attribute)
+                        and test.operand.value.attr == "guild_permissions"
+                        and isinstance(test.operand.value.value, ast.Attribute)
+                        and test.operand.value.value.attr == "user"
+                        and isinstance(test.operand.value.value.value, ast.Name)
+                        and test.operand.value.value.value.id == "interaction"
+                    )
+
+                count_guard_ok = all(
+                    guard_precedes_purge(is_out_of_range_count_test, purge_call)
+                    for purge_call in purge_calls
+                )
+                permission_guard_ok = all(
+                    guard_precedes_purge(is_manage_messages_denial, purge_call)
+                    for purge_call in purge_calls
+                )
+                if not count_guard_ok or not permission_guard_ok:
+                    errors.append(
+                        "Команда /clear має блокувати кількість поза межами 1–100 "
+                        "та відмовляти без Manage Messages."
+                    )
+
+                bulk_calls = [
+                    node for node in purge_calls
+                    if any(
+                        keyword.arg == "bulk"
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True
+                        for keyword in node.keywords
+                    )
+                ]
+                if bulk_calls:
+                    old_message_fallback = any(
+                        isinstance(node, ast.Compare)
+                        and any(
+                            isinstance(value, ast.Constant)
+                            and value.value == 50034
+                            for value in node.comparators
+                        )
+                        and any(isinstance(op, (ast.Eq, ast.Is)) for op in node.ops)
+                        for node in clear_nodes
+                    )
+                    single_delete_fallback = any(
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "delete"
+                        for node in clear_nodes
+                    )
+                    if not old_message_fallback or not single_delete_fallback:
+                        errors.append(
+                            "Команда /clear має повторювати видалення по одному "
+                            "лише для Discord error 50034 (повідомлення старші за 14 днів)."
+                        )
 
         unban_handler = function_map.get("unban")
         if unban_handler is not None:
-            unban_source = ast.get_source_segment(main_code, unban_handler) or ""
-            performs_unban = any(
-                isinstance(node, ast.Call)
+            def _direct_awaited_guild_call(statement, method_name):
+                if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Await):
+                    return None
+                call = statement.value.value
+                if (
+                    not isinstance(call, ast.Call)
+                    or not isinstance(call.func, ast.Attribute)
+                    or call.func.attr != method_name
+                ):
+                    return None
+                receiver = call.func.value
+                is_interaction_guild = (
+                    isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "guild"
+                    and isinstance(receiver.value, ast.Name)
+                    and receiver.value.id == "interaction"
+                )
+                return call if is_interaction_guild else None
+
+            # Only accept a lookup that is an executed statement in the same
+            # straight-line block before the corresponding unban. A lookup
+            # hidden in "if False", an unrelated branch, or a nested helper
+            # must not authorize an unban elsewhere.
+            executable_blocks = [unban_handler.body]
+            executable_blocks.extend(
+                statement.body
+                for statement in unban_handler.body
+                if isinstance(statement, ast.Try)
+            )
+            block_calls = []
+            for block in executable_blocks:
+                fetches = []
+                actions = []
+                for index, statement in enumerate(block):
+                    fetch = _direct_awaited_guild_call(statement, "fetch_ban")
+                    action = _direct_awaited_guild_call(statement, "unban")
+                    if fetch is not None:
+                        fetches.append((index, fetch))
+                    if action is not None:
+                        actions.append((index, action))
+                block_calls.append((block, fetches, actions))
+
+            unban_nodes = [
+                node for node in ast.walk(unban_handler)
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
+            ]
+            all_unban_calls = [
+                node for node in unban_nodes
+                if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
-                for node in ast.walk(unban_handler)
-            )
-            if performs_unban and not (
-                "fetch_ban" in unban_source or ".bans(" in unban_source
-            ):
+            ]
+            def _call_argument_name(call):
+                if not call.args:
+                    return None
+                argument = call.args[0]
+                return argument.id if isinstance(argument, ast.Name) else None
+
+            if all_unban_calls:
+                safe_actions = [
+                    (index, action)
+                    for block, fetches, actions in block_calls
+                    for index, action in actions
+                    if any(
+                        fetch_index < index
+                        and _call_argument_name(fetch) == _call_argument_name(action)
+                        and _call_argument_name(action) is not None
+                        and not any(
+                            isinstance(node, ast.Name)
+                            and node.id == _call_argument_name(action)
+                            and isinstance(node.ctx, (ast.Store, ast.Del))
+                            for statement in block[fetch_index + 1:index]
+                            for node in ast.walk(statement)
+                        )
+                        for fetch_index, fetch in fetches
+                    )
+                ]
+                if len(safe_actions) != len(all_unban_calls):
+                    errors.append(
+                        "Команда /unban має виконати interaction.guild.fetch_ban() "
+                        "для того самого користувача в тому самому блоці перед кожною "
+                        "дією interaction.guild.unban()."
+                    )
+
+    if require_discord and main_code:
+        main_tree = python_trees.get("main.py")
+        if main_tree is not None:
+            # Only module-level functions are executable self-test entrypoints.
+            # Nested definitions are not visible to the module-level runner.
+            functions = {
+                node.name: node
+                for node in main_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+
+            def _function_body_nodes(function_node):
+                pending = list(function_node.body)
+                while pending:
+                    node = pending.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    yield node
+                    pending.extend(ast.iter_child_nodes(node))
+            test_functions = {
+                name: node for name, node in functions.items()
+                if name.startswith("test_")
+            }
+            discord_entrypoints = set()
+            for function_name, function_node in functions.items():
+                if function_name.startswith("on_"):
+                    discord_entrypoints.add(function_name)
+                    continue
+                for decorator in function_node.decorator_list:
+                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if isinstance(target, ast.Attribute) and target.attr in {
+                        "event", "command", "hybrid_command", "listener"
+                    }:
+                        discord_entrypoints.add(function_name)
+                        break
+
+            reachable_functions = set()
+            pending_functions = list(discord_entrypoints)
+            while pending_functions:
+                function_name = pending_functions.pop()
+                if function_name in reachable_functions:
+                    continue
+                reachable_functions.add(function_name)
+                function_node = functions.get(function_name)
+                if function_node is None:
+                    continue
+                for node in _function_body_nodes(function_node):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id in functions
+                        and not node.func.id.startswith("test_")
+                        and node.func.id != "run_self_tests"
+                        and node.func.id not in reachable_functions
+                    ):
+                        pending_functions.append(node.func.id)
+
+            production_logic_calls = {
+                node.func.id
+                for function_name in reachable_functions
+                for node in _function_body_nodes(functions[function_name])
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in functions
+                and not node.func.id.startswith("test_")
+                and node.func.id != "run_self_tests"
+            }
+            if not test_functions:
                 errors.append(
-                    "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
+                    "Discord-проєкт має містити self-test функції test_*() "
+                    "для перевірки реальної логіки бота."
                 )
+            for test_name, test_node in test_functions.items():
+                if not isinstance(test_node, ast.FunctionDef):
+                    errors.append(
+                        f"Self-test {test_name}() має бути синхронною функцією, "
+                        "щоб assert-перевірки виконувалися без event loop."
+                    )
+                if not any(isinstance(node, ast.Assert) for node in _function_body_nodes(test_node)):
+                    errors.append(
+                        f"Self-test {test_name}() має містити assert-перевірки."
+                    )
+                unsafe_test_calls = set()
+                for node in _function_body_nodes(test_node):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    function = node.func
+                    if isinstance(function, ast.Name) and function.id in {
+                        "main", "start_health_server", "start_database",
+                        "connect_database",
+                    }:
+                        unsafe_test_calls.add(function.id)
+                    elif isinstance(function, ast.Attribute) and function.attr in {
+                        "start", "run", "run_forever", "connect", "request",
+                        "send", "sync", "create_task",
+                    }:
+                        unsafe_test_calls.add(function.attr)
+                if unsafe_test_calls:
+                    errors.append(
+                        f"Self-test {test_name}() не може запускати Gateway, "
+                        "HTTP, базу даних або зовнішні API: "
+                        + ", ".join(sorted(unsafe_test_calls)) + "."
+                    )
+                project_logic_calls = {
+                    node.func.id
+                    for node in _function_body_nodes(test_node)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in functions
+                    and isinstance(functions[node.func.id], ast.FunctionDef)
+                    and not node.func.id.startswith("test_")
+                    and node.func.id not in {"run_self_tests"}
+                }
+                for assertion in (
+                    node for node in _function_body_nodes(test_node)
+                    if isinstance(node, ast.Assert)
+                ):
+                    direct_truthy_call = (
+                        isinstance(assertion.test, ast.Call)
+                        and isinstance(assertion.test.func, ast.Name)
+                        and assertion.test.func.id in project_logic_calls
+                    )
+                    project_call_operands = (
+                        [
+                            operand
+                            for operand in (
+                                [assertion.test.left] + list(assertion.test.comparators)
+                            )
+                            if isinstance(operand, ast.Call)
+                            and isinstance(operand.func, ast.Name)
+                            and operand.func.id in project_logic_calls
+                        ]
+                        if isinstance(assertion.test, ast.Compare)
+                        else []
+                    )
+                    direct_project_call = direct_truthy_call or (
+                        len(project_call_operands) == 1
+                        and not any(
+                            isinstance(node, ast.BoolOp)
+                            for node in ast.walk(assertion.test)
+                        )
+                    )
+                    if not direct_project_call:
+                        errors.append(
+                            f"Кожен assert у self-test {test_name}() має безпосередньо "
+                            "порівнювати результат виклику реальної функції проєкту; "
+                            "логічні обхідні вирази та вкладені виклики заборонені."
+                        )
+                        break
+                calls_project_logic = bool(project_logic_calls)
+                if not calls_project_logic:
+                    errors.append(
+                        f"Self-test {test_name}() має перевіряти реальну функцію проєкту."
+                    )
+                elif not (project_logic_calls & production_logic_calls):
+                    errors.append(
+                        f"Self-test {test_name}() має перевіряти функцію, яка також "
+                        "використовується робочою логікою Discord-бота, а не лише тестом."
+                    )
+
+            runner = functions.get("run_self_tests")
+            if runner is None:
+                errors.append(
+                    "Discord-проєкт має містити run_self_tests() для запуску всіх self-test."
+                )
+            elif not isinstance(runner, ast.FunctionDef):
+                errors.append(
+                    "run_self_tests() має бути синхронною функцією, яку CLI може виконати напряму."
+                )
+            else:
+                # Require each test to be called as an executed top-level
+                # statement; calls hidden in nested or unreachable definitions
+                # must not satisfy the runner contract.
+                called_tests = {
+                    statement.value.func.id
+                    for statement in runner.body
+                    if isinstance(statement, ast.Expr)
+                    and isinstance(statement.value, ast.Call)
+                    and isinstance(statement.value.func, ast.Name)
+                }
+                missing_tests = set(test_functions) - called_tests
+                if missing_tests:
+                    errors.append(
+                        "run_self_tests() має запускати всі self-test: "
+                        + ", ".join(sorted(missing_tests)) + "."
+                    )
+                unsafe_runner_calls = set()
+                for node in _function_body_nodes(runner):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    function = node.func
+                    if isinstance(function, ast.Name) and function.id in {
+                        "main", "start_health_server", "start_database",
+                        "connect_database",
+                    }:
+                        unsafe_runner_calls.add(function.id)
+                    elif isinstance(function, ast.Attribute) and function.attr in {
+                        "start", "run", "run_forever", "connect", "request",
+                        "send", "sync", "create_task",
+                    }:
+                        unsafe_runner_calls.add(function.attr)
+                if unsafe_runner_calls:
+                    errors.append(
+                        "run_self_tests() не може запускати Gateway, HTTP, "
+                        "базу даних або зовнішні API: "
+                        + ", ".join(sorted(unsafe_runner_calls)) + "."
+                    )
+
+            self_test_cli_ready = False
+            for guard in (
+                node for node in main_tree.body if isinstance(node, ast.If)
+            ):
+                is_main_guard = (
+                    isinstance(guard, ast.If)
+                    and isinstance(guard.test, ast.Compare)
+                    and isinstance(guard.test.left, ast.Name)
+                    and guard.test.left.id == "__name__"
+                    and any(
+                        isinstance(comparator, ast.Constant)
+                        and comparator.value == "__main__"
+                        for comparator in guard.test.comparators
+                    )
+                )
+                if not is_main_guard:
+                    continue
+                for candidate in guard.body:
+                    if not isinstance(candidate, ast.If):
+                        continue
+                    # The flag must be the actual membership condition.
+                    # Merely mentioning the string (or checking its absence)
+                    # must not satisfy the executable CLI contract.
+                    has_self_test_flag = (
+                        isinstance(candidate.test, ast.Compare)
+                        and isinstance(candidate.test.left, ast.Constant)
+                        and candidate.test.left.value == "--self-test"
+                        and len(candidate.test.ops) == 1
+                        and isinstance(candidate.test.ops[0], ast.In)
+                        and len(candidate.test.comparators) == 1
+                        and isinstance(candidate.test.comparators[0], ast.Attribute)
+                        and candidate.test.comparators[0].attr == "argv"
+                        and isinstance(candidate.test.comparators[0].value, ast.Name)
+                        and candidate.test.comparators[0].value.id == "sys"
+                    )
+                    calls_runner = any(
+                        isinstance(statement, ast.Expr)
+                        and isinstance(statement.value, ast.Call)
+                        and isinstance(statement.value.func, ast.Name)
+                        and statement.value.func.id == "run_self_tests"
+                        for statement in candidate.body
+                    )
+                    if has_self_test_flag and calls_runner:
+                        forbidden_self_test_calls = []
+                        for statement in candidate.body:
+                            for call in (
+                                node for node in ast.walk(statement)
+                                if isinstance(node, ast.Call)
+                            ):
+                                function = call.func
+                                if (
+                                    isinstance(function, ast.Name)
+                                    and function.id in {
+                                        "main", "start_health_server", "start_database",
+                                        "connect_database",
+                                    }
+                                ):
+                                    forbidden_self_test_calls.append(function.id)
+                                elif (
+                                    isinstance(function, ast.Attribute)
+                                    and function.attr in {
+                                        "start", "run", "run_forever", "connect",
+                                        "request", "send", "sync",
+                                    }
+                                ):
+                                    forbidden_self_test_calls.append(function.attr)
+                        if forbidden_self_test_calls:
+                            errors.append(
+                                "Гілка --self-test не може запускати Gateway, HTTP, "
+                                "базу даних або зовнішні API: "
+                                + ", ".join(sorted(set(forbidden_self_test_calls))[:8]) + "."
+                            )
+                        else:
+                            self_test_cli_ready = True
+                        break
+                if self_test_cli_ready:
+                    break
+            if not self_test_cli_ready:
+                errors.append(
+                    "Discord-проєкт має запускати run_self_tests() за командою "
+                    "python main.py --self-test у main entrypoint."
+                )
+
+        readme_text = files.get("README.md", "")
+        if "--self-test" not in readme_text:
+            errors.append(
+                "README.md має пояснювати запуск python main.py --self-test."
+            )
 
     if not bot2 or not main_code:
         return errors
@@ -6104,7 +6674,7 @@ def validate_generated_project(
                     f"Bot 2 має містити self-test {test_name}()."
                 )
                 continue
-            if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
+            if not any(isinstance(node, ast.Assert) for node in _function_body_nodes(test_node)):
                 errors.append(
                     f"Self-test {test_name}() має містити assert-перевірки."
                 )
@@ -6112,7 +6682,7 @@ def validate_generated_project(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id == helper_name
-                for node in ast.walk(test_node)
+                for node in _function_body_nodes(test_node)
             ):
                 errors.append(
                     f"Self-test {test_name}() має перевіряти реальну функцію {helper_name}()."

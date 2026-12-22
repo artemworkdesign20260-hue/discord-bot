@@ -48,6 +48,11 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         readme = _readme("discord.py==2.7.1\\n", bot2=False)
         self.assertIn("GET / повертає", readme)
 
+    def test_regular_bot_readme_documents_autonomous_self_test(self):
+        readme = _readme("discord.py==2.7.1\\n", bot2=False)
+        self.assertIn("python main.py --self-test", readme)
+        self.assertIn("автономні перевірки", readme)
+
 
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
@@ -240,6 +245,40 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
                 max_task_length=12000,
             )
 
+    async def test_contradictory_groq_approval_with_issues_triggers_gemini_fix(self):
+        generation_prompts = []
+        review_count = 0
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            generation_prompts.append(prompt)
+            return {"content": "import discord\n", "finish_reason": "stop"}
+
+        async def fake_review(**kwargs):
+            nonlocal review_count
+            review_count += 1
+            if review_count == 1:
+                return {
+                    "approved": True,
+                    "issues": ["Missing a required permission check."],
+                }
+            return {"approved": True, "issues": []}
+
+        await generate_discord_project(
+            client_task="Створи Discord-бота.",
+            groq_request=lambda *args, **kwargs: None,
+            planning_request=_fake_plan,
+            code_request=fake_gemini,
+            review_request=fake_review,
+            validate_project=lambda files, **kwargs: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=5000,
+        )
+
+        self.assertEqual(review_count, 2)
+        self.assertEqual(len(generation_prompts), 2)
+        self.assertIn("Missing a required permission check.", generation_prompts[1])
+
     async def test_gemini_generates_and_groq_review_requests_targeted_fix(self):
         generation_prompts = []
         reviewed_sources = []
@@ -312,6 +351,11 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             max_task_length=5000,
         )
         self.assertIn(special, captured["prompt"])
+        self.assertIn("interaction.guild.fetch_ban(user_id)", captured["prompt"])
+        self.assertIn("у тому самому послідовному блоці", captured["prompt"])
+        self.assertIn("робочою логікою Discord-бота", captured["prompt"])
+        self.assertIn("не створюй окремі тестові helper-и", captured["prompt"])
+        self.assertNotIn("через fetch_ban або bans", captured["prompt"])
 
     async def test_oversized_special_requirements_fail_instead_of_truncating(self):
         async def unused_code(*args, **kwargs):

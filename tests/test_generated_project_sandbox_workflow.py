@@ -1,0 +1,119 @@
+from pathlib import Path
+import re
+import unittest
+
+from github_atomic_publish import generated_project_branch
+
+
+WORKFLOW = (
+    Path(__file__).resolve().parents[1]
+    / ".github"
+    / "workflows"
+    / "generated-project-sandbox.yml"
+)
+
+
+class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = WORKFLOW.read_text(encoding="utf-8")
+
+    def test_workflow_is_manual_and_read_only(self):
+        self.assertIn("workflow_dispatch:", self.source)
+        self.assertIn("permissions:\n  contents: read", self.source)
+        self.assertIn("persist-credentials: false", self.source)
+
+    def test_checkout_targets_grox_generated_projects_repository(self):
+        self.assertIn(
+            "repository: artemworkdesign20260-hue/grox-projects",
+            self.source,
+        )
+
+    def test_project_branch_and_root_are_constrained(self):
+        self.assertIn('[[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]', self.source)
+        self.assertIn('expected_branch="generated-projects/${PROJECT_ROOT##*/}"', self.source)
+        self.assertIn('[[ "$PROJECT_BRANCH" == "$expected_branch" ]]', self.source)
+        self.assertIn('[[ "$PROJECT_ROOT" != *".."* ]]', self.source)
+
+    def test_project_branch_matches_grox_generated_project_branch(self):
+        root = "generated_projects/order_1036_5f93a8"
+        self.assertEqual(
+            generated_project_branch(root),
+            "generated-projects/order_1036_5f93a8",
+        )
+
+    def test_project_root_matches_grox_publication_identity(self):
+        pattern = r"generated_projects/order_[0-9]+_[0-9a-f]{6}"
+        self.assertIsNotNone(re.fullmatch(pattern, "generated_projects/order_1036_5f93a8"))
+        self.assertIsNone(re.fullmatch(pattern, "grox-projects/generated_projects/order_1036_5f93a8"))
+        self.assertIsNone(re.fullmatch(pattern, "generated_projects/../secrets"))
+
+    def test_build_context_rejects_symlinks_and_credential_files(self):
+        self.assertIn('find "source/$PROJECT_ROOT" -type l', self.source)
+        self.assertIn(r'find "source/$PROJECT_ROOT" -type f \(', self.source)
+        self.assertNotIn(r'\\(', self.source)
+        self.assertIn("-name '.env'", self.source)
+        self.assertIn("-name '*.pem'", self.source)
+        self.assertIn("-name '*.key'", self.source)
+        self.assertIn('rm -f "$RUNNER_TEMP/grox-project/.dockerignore"', self.source)
+
+    def test_build_context_has_file_count_and_size_limits(self):
+        self.assertIn('file_count=$(find "source/$PROJECT_ROOT" -type f | wc -l)', self.source)
+        self.assertIn('total_bytes=$(du -sb "source/$PROJECT_ROOT" | cut -f1)', self.source)
+        self.assertIn("file_count > 25 || total_bytes > 5242880", self.source)
+        self.assertLess(
+            self.source.index("Prepare a clean build context"),
+            self.source.index("file_count=$(find"),
+        )
+        self.assertLess(
+            self.source.index("file_count=$(find"),
+            self.source.index("Reject unapproved or unpinned Python dependencies"),
+        )
+
+    def test_runtime_is_networkless_read_only_and_resource_bounded(self):
+        for required in (
+            "--network none",
+            "--read-only",
+            "--cap-drop ALL",
+            "--security-opt no-new-privileges:true",
+            "--pids-limit 64",
+            "--memory 512m",
+            "--cpus 1",
+            "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m",
+            "--user 65532:65532",
+            "timeout --signal=TERM --kill-after=10s 120s",
+            'container_name="grox-generated-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"',
+            "trap cleanup EXIT",
+            'docker rm -f "$container_name"',
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, self.source)
+
+    def test_build_uses_wheels_only_for_untrusted_dependencies(self):
+        self.assertIn(
+            "RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt",
+            self.source,
+        )
+
+    def test_dependencies_are_allowlisted_and_exactly_pinned_before_build(self):
+        self.assertIn("Reject unapproved or unpinned Python dependencies", self.source)
+        self.assertIn('unexpected = sorted(set(lines) - allowed)', self.source)
+        self.assertIn('len(lines) != len(set(lines))', self.source)
+        self.assertIn('"discord.py==2.7.1"', self.source)
+        self.assertIn('"aiohttp==3.14.5"', self.source)
+        self.assertLess(
+            self.source.index("Reject unapproved or unpinned Python dependencies"),
+            self.source.index("Build disposable test image"),
+        )
+
+    def test_self_test_receives_no_discord_or_database_secrets(self):
+        self.assertIn('ENTRYPOINT ["python", "main.py", "--self-test"]', self.source)
+        self.assertIn("--env HOME=/tmp", self.source)
+        self.assertNotIn("DISCORD_TOKEN", self.source)
+        self.assertNotIn("DATABASE_URL", self.source)
+        self.assertNotIn("GROQ_API_KEY", self.source)
+        self.assertNotIn("GEMINI_API_KEY", self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()
