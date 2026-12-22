@@ -568,7 +568,7 @@ class RenderRecoveryOperationTests(unittest.TestCase):
         return {
             "provider": "render",
             "operation_kind": "create_service",
-            "state": "OUTCOME_UNKNOWN",
+            "state": "CONFIRMED",
             "provider_identity": {
                 "service_name": "grox-order-1001-ab12cd",
                 "repository": "owner/grox-projects",
@@ -583,21 +583,12 @@ class RenderRecoveryOperationTests(unittest.TestCase):
             },
             "fingerprint_version": "sha256-json-v1",
             "request_fingerprint": "sha256:" + "b" * 64,
-            "result": None,
+            "result": {"id": "srv_123", "url": "https://example.onrender.com"},
         }
 
-    def test_accepts_exact_uncertain_render_operation(self):
+    def test_accepts_confirmed_render_operation_with_service_evidence(self):
         from render_deploy import render_recovery_operation_matches
         operation = self.valid_operation()
-        self.assertTrue(render_recovery_operation_matches(
-            operation, expected_identity=operation["provider_identity"]
-        ))
-
-    def test_accepts_confirmed_operation_only_with_service_evidence(self):
-        from render_deploy import render_recovery_operation_matches
-        operation = self.valid_operation()
-        operation["state"] = "CONFIRMED"
-        operation["result"] = {"id": "srv_123", "url": "https://example.onrender.com"}
         self.assertTrue(render_recovery_operation_matches(
             operation, expected_identity=operation["provider_identity"]
         ))
@@ -605,6 +596,16 @@ class RenderRecoveryOperationTests(unittest.TestCase):
         self.assertFalse(render_recovery_operation_matches(
             operation, expected_identity=operation["provider_identity"]
         ))
+
+    def test_startup_recovery_rejects_unresolved_render_operations(self):
+        from render_deploy import render_recovery_operation_matches
+        for state in ("PLANNED", "SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN", "REJECTED_NO_EFFECT"):
+            with self.subTest(state=state):
+                operation = self.valid_operation()
+                operation["state"] = state
+                self.assertFalse(render_recovery_operation_matches(
+                    operation, expected_identity=operation["provider_identity"]
+                ))
 
     def test_rejects_missing_or_mismatched_operation_evidence(self):
         from render_deploy import render_recovery_operation_matches
