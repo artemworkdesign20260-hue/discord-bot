@@ -207,6 +207,23 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsInstance(assignment.value.func, ast.Name)
         self.assertEqual(assignment.value.func.id, "parse_int_setting")
 
+    def test_owner_resume_command_requires_unresolved_operation_and_prepares_order(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("interaction.user.id != GROX_OWNER_ID", source)
+        self.assertIn("unresolved_count", source)
+        self.assertIn("prepare_order_for_resume", source)
+        self.assertIn("resume_interrupted_deployment", source)
+
+    def test_resume_worker_claims_lease_before_replaying_build_and_completion(self):
+        node = self.functions["resume_interrupted_deployment"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("OrderLeaseContext.claim", source)
+        self.assertIn("build_and_deploy_software_bot", source)
+        self.assertIn("send_order_completion_notice", source)
+        self.assertIn('order.status = "COMPLETED"', source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
+
     def test_interrupted_github_operation_is_read_before_regenerating_project(self):
         node = self.functions["build_and_deploy_software_bot"]
         operation_reads = [
