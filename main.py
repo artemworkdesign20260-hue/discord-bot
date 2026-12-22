@@ -7201,6 +7201,11 @@ async def process_order(
                     order_writer=order_writer,
                 )
 
+            except OrderLeaseOwnershipLost:
+                # The deployment helper may surface a lost database fence.
+                # Never turn it into a client-visible failure or continue
+                # with shared side effects from this stale worker.
+                raise
             except Exception as error:
                 print(
                     "========================================"
