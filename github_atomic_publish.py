@@ -394,6 +394,129 @@ async def fetch_published_project_files(
     }
 
 
+
+async def fetch_published_project_files_at_commit(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    repo: str,
+    root_dir: str,
+    expected_blob_shas: dict[str, str],
+    commit_sha: str,
+    commit_message: str,
+) -> dict | None:
+    """Recover a published project from an immutable commit, not a moving branch.
+
+    This is required after a repair commit advances the branch: the original
+    publish operation must still be recoverable from its own immutable SHA.
+    Every leaf under the project root must be an expected regular blob with
+    mode 100644, and each downloaded blob is re-hashed before being returned.
+    """
+    if not isinstance(repo, str) or not re.fullmatch(
+        r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/"
+        r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?",
+        repo,
+    ):
+        raise ValueError("repository must be owner/name")
+    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+        raise ValueError("commit_sha must be a lowercase 40-character SHA")
+    if not isinstance(commit_message, str) or not commit_message.strip():
+        raise ValueError("commit_message is required")
+    if not isinstance(root_dir, str) or not root_dir.strip():
+        raise ValueError("root_dir is required")
+    prefix = root_dir.rstrip("/") + "/"
+    if (
+        root_dir.startswith("/")
+        or "\\" in root_dir
+        or any(part in {"", ".", ".."} for part in root_dir.split("/"))
+    ):
+        raise ValueError("root_dir is invalid")
+    if (
+        not isinstance(expected_blob_shas, dict)
+        or not expected_blob_shas
+        or any(
+            not isinstance(path, str)
+            or not path.startswith(prefix)
+            or path[len(prefix):].startswith("/")
+            or any(part in {"", ".", ".."} for part in path[len(prefix):].split("/"))
+            or not isinstance(sha, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            for path, sha in expected_blob_shas.items()
+        )
+    ):
+        raise ValueError("expected blob manifest is invalid")
+
+    base_url = f"{api_url.rstrip('/')}/repos/{repo}/git"
+
+    async def get_json(url: str):
+        async with session.get(url, headers=headers) as response:
+            body = await response.text()
+            if response.status == 404:
+                return None
+            if response.status != 200:
+                raise RuntimeError(
+                    f"GitHub immutable project recovery GET failed HTTP {response.status}."
+                )
+            try:
+                import json
+                return json.loads(body)
+            except (ValueError, TypeError) as error:
+                raise RuntimeError(
+                    "GitHub immutable project recovery returned invalid JSON."
+                ) from error
+
+    commit_data = await get_json(f"{base_url}/commits/{commit_sha}")
+    if commit_data is None or commit_data.get("message") != commit_message:
+        return None
+    tree_sha = (commit_data.get("tree") or {}).get("sha")
+    if not isinstance(tree_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", tree_sha):
+        raise RuntimeError("GitHub immutable project recovery commit has no valid tree SHA.")
+    tree_data = await get_json(f"{base_url}/trees/{tree_sha}?recursive=1")
+    if tree_data is None:
+        return None
+    if tree_data.get("truncated") is True or not isinstance(tree_data.get("tree"), list):
+        raise RuntimeError("GitHub immutable project recovery tree is incomplete.")
+
+    actual = {}
+    for entry in tree_data["tree"]:
+        if not isinstance(entry, dict):
+            raise RuntimeError("GitHub immutable project recovery tree has an invalid entry.")
+        path = entry.get("path")
+        if not isinstance(path, str) or not path.startswith(prefix):
+            continue
+        if (
+            entry.get("type") != "blob"
+            or entry.get("mode") != "100644"
+            or path in actual
+            or not isinstance(entry.get("sha"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", entry["sha"])
+        ):
+            return None
+        actual[path] = entry["sha"]
+    if actual != expected_blob_shas:
+        return None
+
+    recovered_files = {}
+    for full_path, expected_sha in sorted(expected_blob_shas.items()):
+        blob_data = await get_json(f"{base_url}/blobs/{expected_sha}")
+        if (
+            not isinstance(blob_data, dict)
+            or blob_data.get("encoding") != "base64"
+            or not isinstance(blob_data.get("content"), str)
+        ):
+            raise RuntimeError("GitHub immutable project recovery blob is not base64 encoded.")
+        try:
+            raw = base64.b64decode("".join(blob_data["content"].split()), validate=True)
+            content = raw.decode("utf-8")
+        except (ValueError, UnicodeDecodeError) as error:
+            raise RuntimeError("GitHub immutable project recovery blob content is invalid.") from error
+        if git_blob_sha(content) != expected_sha:
+            raise RuntimeError("GitHub immutable project recovery blob SHA did not match its manifest.")
+        recovered_files[full_path[len(prefix):]] = content
+
+    return {"files": recovered_files, "commit": commit_sha, "tree": tree_sha}
+
+
 async def reconcile_published_project(
     session,
     api_url: str,

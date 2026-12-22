@@ -239,6 +239,87 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered["commit"], "a" * 40)
         self.assertEqual(recovered["tree"], "b" * 40)
 
+    async def test_immutable_commit_recovery_survives_branch_advancement(self):
+        import base64
+        from github_atomic_publish import (
+            build_github_file_manifest,
+            fetch_published_project_files_at_commit,
+        )
+
+        files = {"main.py": "print('original')\\n", "requirements.txt": "discord.py\\n"}
+        root = "generated_projects/order_41_ab12cd"
+        manifest = build_github_file_manifest(root, files)
+        blob_responses = [
+            FakeResponse(200, {
+                "encoding": "base64",
+                "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+            })
+            for _, content in sorted(files.items())
+        ]
+        tree = [
+            {"path": path, "type": "blob", "mode": "100644", "sha": sha}
+            for path, sha in manifest.items()
+        ]
+        session = FakeSession([
+            FakeResponse(200, {
+                "message": "Grox: publish complete project for order #41",
+                "tree": {"sha": "b" * 40},
+            }),
+            FakeResponse(200, {"truncated": False, "tree": tree}),
+            *blob_responses,
+        ])
+        recovered = await fetch_published_project_files_at_commit(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            root,
+            manifest,
+            "a" * 40,
+            "Grox: publish complete project for order #41",
+        )
+        self.assertEqual(recovered["files"], files)
+        self.assertEqual(recovered["commit"], "a" * 40)
+        self.assertEqual(len(session.calls), 4)
+
+    async def test_immutable_commit_recovery_rejects_unexpected_leaf_modes_and_types(self):
+        from github_atomic_publish import (
+            build_github_file_manifest,
+            fetch_published_project_files_at_commit,
+        )
+
+        files = {"main.py": "print('original')\\n"}
+        root = "generated_projects/order_41_ab12cd"
+        manifest = build_github_file_manifest(root, files)
+        cases = (
+            [{"path": f"{root}/main.py", "type": "blob", "mode": "100755", "sha": next(iter(manifest.values()))}],
+            [
+                {"path": f"{root}/main.py", "type": "blob", "mode": "100644", "sha": next(iter(manifest.values()))},
+                {"path": f"{root}/vendor", "type": "commit", "mode": "160000", "sha": "c" * 40},
+            ],
+        )
+        for tree in cases:
+            session = FakeSession([
+                FakeResponse(200, {
+                    "message": "Grox: publish complete project for order #41",
+                    "tree": {"sha": "b" * 40},
+                }),
+                FakeResponse(200, {"truncated": False, "tree": tree}),
+            ])
+            with self.subTest(tree=tree):
+                recovered = await fetch_published_project_files_at_commit(
+                    session,
+                    "https://api.github.com",
+                    {"Authorization": "Bearer test"},
+                    "owner/repo",
+                    root,
+                    manifest,
+                    "a" * 40,
+                    "Grox: publish complete project for order #41",
+                )
+                self.assertIsNone(recovered)
+                self.assertEqual(len(session.calls), 2)
+
     async def test_manifest_recovery_rejects_a_different_commit_sha(self):
         from github_atomic_publish import fetch_published_project_files
 
