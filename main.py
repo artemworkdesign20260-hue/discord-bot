@@ -5870,6 +5870,33 @@ def validate_generated_project(
             node.name: node for node in ast.walk(main_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+        # Resolve handlers by their registered Discord command name as well as
+        # their Python function name. Generated code may legitimately call a
+        # handler "remove_member" while registering it as /ban; checking only
+        # the Python identifier would silently skip the moderation policy.
+        for candidate in function_map.values():
+            for decorator in candidate.decorator_list:
+                decorator_target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if not (
+                    isinstance(decorator_target, ast.Attribute)
+                    and decorator_target.attr in {"command", "hybrid_command"}
+                ):
+                    continue
+                registered_name = candidate.name
+                if isinstance(decorator, ast.Call):
+                    explicit_name = next(
+                        (
+                            keyword.value.value
+                            for keyword in decorator.keywords
+                            if keyword.arg == "name"
+                            and isinstance(keyword.value, ast.Constant)
+                            and isinstance(keyword.value.value, str)
+                        ),
+                        None,
+                    )
+                    if explicit_name:
+                        registered_name = explicit_name
+                function_map.setdefault(registered_name, candidate)
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
