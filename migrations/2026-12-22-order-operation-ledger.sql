@@ -82,7 +82,7 @@ BEFORE UPDATE OR DELETE ON public.grox_order_operation_observations
 FOR EACH ROW EXECUTE FUNCTION public.grox_reject_operation_observation_mutation();
 
 CREATE OR REPLACE FUNCTION public.grox_guard_order_operation_update()
-RETURNS trigger LANGUAGE plpgsql AS $$
+RETURNS trigger LANGUAGE plpgsql AS $
 BEGIN
     IF OLD.state = 'CONFIRMED' THEN
         RAISE EXCEPTION 'confirmed operation rows are immutable';
@@ -98,9 +98,42 @@ BEGIN
        OR NEW.intent_at IS DISTINCT FROM OLD.intent_at THEN
         RAISE EXCEPTION 'operation identity fields are immutable';
     END IF;
+    IF NEW.last_owner_generation < OLD.last_owner_generation THEN
+        RAISE EXCEPTION 'operation owner generation cannot move backwards';
+    END IF;
+    IF NEW.state IS DISTINCT FROM OLD.state THEN
+        IF NOT (
+            (OLD.state = 'PLANNED' AND NEW.state = 'SUBMISSION_POSSIBLE')
+            OR (OLD.state = 'SUBMISSION_POSSIBLE'
+                AND NEW.state IN ('OUTCOME_UNKNOWN', 'CONFIRMED', 'REJECTED_NO_EFFECT'))
+            OR (OLD.state = 'OUTCOME_UNKNOWN'
+                AND NEW.state IN ('CONFIRMED', 'REJECTED_NO_EFFECT'))
+            OR (OLD.state = 'REJECTED_NO_EFFECT' AND NEW.state = 'PLANNED')
+        ) THEN
+            RAISE EXCEPTION 'invalid operation state transition: % -> %', OLD.state, NEW.state;
+        END IF;
+        IF OLD.state = 'PLANNED' AND NEW.state = 'SUBMISSION_POSSIBLE' THEN
+            IF NEW.attempt_count <> OLD.attempt_count + 1
+               OR NEW.submission_possible_at IS NULL THEN
+                RAISE EXCEPTION 'submission authorization must increment attempt count and timestamp';
+            END IF;
+        ELSE
+            IF NEW.attempt_count <> OLD.attempt_count
+               OR NEW.submission_possible_at IS DISTINCT FROM OLD.submission_possible_at THEN
+                RAISE EXCEPTION 'only submission authorization may change attempt metadata';
+            END IF;
+        END IF;
+    ELSE
+        IF NEW.result IS DISTINCT FROM OLD.result
+           OR NEW.confirmed_at IS DISTINCT FROM OLD.confirmed_at
+           OR NEW.attempt_count IS DISTINCT FROM OLD.attempt_count
+           OR NEW.submission_possible_at IS DISTINCT FROM OLD.submission_possible_at THEN
+            RAISE EXCEPTION 'operation evidence changes require a state transition';
+        END IF;
+    END IF;
     RETURN NEW;
 END;
-$$;
+$;
 
 DROP TRIGGER IF EXISTS grox_order_operations_immutable_update
     ON public.grox_order_operations;
