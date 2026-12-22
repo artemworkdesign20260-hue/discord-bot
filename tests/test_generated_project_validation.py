@@ -215,6 +215,72 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
 
+    def test_rejects_discord_token_required_at_module_import(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'PORT = int(os.getenv("PORT", "10000"))',
+            'TOKEN = os.getenv("DISCORD_TOKEN")\n'
+            'if not TOKEN:\n'
+            '    raise RuntimeError("Missing Discord token")\n\n'
+            'PORT = int(os.getenv("PORT", "10000"))',
+        )
+        self.assertTrue(any(
+            "не повинен вимагати DISCORD_TOKEN під час імпорту" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_discord_token_in_function_default_evaluated_at_import(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            'async def main(token=os.getenv("DISCORD_TOKEN")):',
+        )
+        self.assertTrue(any(
+            "не повинен вимагати DISCORD_TOKEN під час імпорту" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_inverted_main_module_guard(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'if __name__ == "__main__":',
+            'if __name__ != "__main__":',
+        )
+        self.assertTrue(any(
+            "python main.py --self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_unconditional_main_start_after_self_test_branch(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    else:\n        asyncio.run(main())',
+            '    asyncio.run(main())',
+        )
+        self.assertTrue(any(
+            "взаємовиключними" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_unconditional_main_start_after_main_guard(self):
+        files = self.valid_files()
+        files["main.py"] += "\nasyncio.run(main())\n"
+        self.assertTrue(any(
+            "взаємовиключними" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_self_test_without_exact_normal_startup_else(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    else:\n        asyncio.run(main())',
+            '    else:\n        print("normal startup missing")',
+        )
+        self.assertTrue(any(
+            "взаємовиключними" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_discord_project_without_self_tests(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
