@@ -2141,13 +2141,14 @@ FINAL_TZ:
 async def discover_requirements(
     order: Order,
     thread: discord.Thread,
-    first_message: str
+    first_message: str,
+    order_writer: OrderLeaseWriter,
 ):
     conversation = (
         f"Клієнт: {first_message.strip()}"
     )
     order.task = conversation
-    await save_order(order)
+    await order_writer.save(order)
 
     await retry_discord_request(thread.send,
         "🧠 **Добре, спочатку розберімося із завданням.**\n\n"
@@ -2196,7 +2197,7 @@ async def discover_requirements(
             )
         except asyncio.TimeoutError:
             order.status = "EXPIRED"
-            await save_order(order)
+            await order_writer.save(order)
             await retry_discord_request(thread.send,
                 "⏰ Час очікування відповіді минув.\n\n"
                 "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове."
@@ -2208,7 +2209,7 @@ async def discover_requirements(
         control_action = requirement_control_action(answer)
         if control_action == "cancel":
             order.status = "CANCELLED"
-            await save_order(order)
+            await order_writer.save(order)
             await retry_discord_request(thread.send,
                 "🛑 **Уточнення зупинено.** Замовлення скасовано; "
                 "це повідомлення не було додане до технічного завдання."
@@ -2261,7 +2262,7 @@ async def discover_requirements(
 
         conversation = updated_conversation
         order.task = conversation
-        await save_order(order)
+        await order_writer.save(order)
 
         await retry_discord_request(thread.send,
             "✅ **Зрозумів.**"
@@ -6495,7 +6496,8 @@ async def deploy_project_to_render(
 
 async def build_and_deploy_software_bot(
     order: Order,
-    thread: discord.Thread
+    thread: discord.Thread,
+    order_writer: OrderLeaseWriter,
 ):
     if not GITHUB_TOKEN or not GITHUB_REPO:
         await retry_discord_request(thread.send,
@@ -6654,7 +6656,7 @@ async def build_and_deploy_software_bot(
     # with a stale commit identifier.
     order.project_commit_sha = None
     try:
-        require_order_snapshot_saved(await save_order(order))
+        require_order_snapshot_saved(await order_writer.save(order))
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_project_identity"
@@ -6740,7 +6742,7 @@ async def build_and_deploy_software_bot(
     # The identity was already persisted before publication. This second
     # snapshot binds it to the exact Git commit before Render is contacted.
     try:
-        require_order_snapshot_saved(await save_order(order))
+        require_order_snapshot_saved(await order_writer.save(order))
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_published_commit"
@@ -6759,7 +6761,7 @@ async def build_and_deploy_software_bot(
     # assume Render may have accepted the request even if the process stops.
     order.render_service_name = service_name
     try:
-        require_order_snapshot_saved(await save_order(order))
+        require_order_snapshot_saved(await order_writer.save(order))
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_service_name"
@@ -6822,7 +6824,7 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     try:
-        require_order_snapshot_saved(await save_order(order))
+        require_order_snapshot_saved(await order_writer.save(order))
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_identity"
@@ -7098,7 +7100,8 @@ async def process_order(
         final_task = await discover_requirements(
             order,
             thread,
-            first_task
+            first_task,
+            order_writer,
         )
 
         if not final_task:
@@ -7180,7 +7183,8 @@ async def process_order(
             try:
                 success = await build_and_deploy_software_bot(
                     order,
-                    thread
+                    thread,
+                    order_writer,
                 )
 
             except Exception as error:
