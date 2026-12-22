@@ -2286,6 +2286,14 @@ async def ban(interaction, member):
                 "динамічну назву неможливо безпечно перевірити",
             ),
             (
+                'class ModerationCog:\\n'
+                '    register = bot.tree.command\\n'
+                '    @register(name="ban")\\n'
+                '    async def remove_member(self, interaction, member):\\n'
+                '        await member.ban()\\n',
+                "Команда /ban",
+            ),
+            (
                 '@bot.tree.command(name="unban")\n'
                 'async def restore_member(interaction, user_id):\n'
                 '    await interaction.guild.unban(user_id)\n',
