@@ -38,6 +38,11 @@ from order_lease_context import OrderLeaseContext
 from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
+from provider_operation_runtime import (
+    ProviderOperationOutcomeUnknown,
+    ProviderOperationRecoveryRequired,
+    execute_fenced_provider_operation,
+)
 import asyncpg
 from aiohttp import web
 
@@ -6707,12 +6712,44 @@ async def build_and_deploy_software_bot(
 
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
-    try:
+    github_commit_message = (
+        f"Grox: publish complete project for order #{order.order_id}"
+    )
+    github_file_manifest = {
+        filename: hashlib.sha256(content.encode("utf-8")).hexdigest()
+        for filename, content in sorted(files.items())
+    }
+    github_fingerprint_payload = {
+        "repository": repo,
+        "branch": project_branch,
+        "root_dir": root_dir,
+        "base_branch": GITHUB_BRANCH,
+        "commit_message": github_commit_message,
+        "files": github_file_manifest,
+    }
+    github_request_fingerprint = "sha256:" + hashlib.sha256(
+        json.dumps(
+            github_fingerprint_payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    github_operation_key = f"github_publish:{root_dir}:{project_branch}"
+    github_operation_identity = {
+        "repository": repo,
+        "branch": project_branch,
+        "root_dir": root_dir,
+        "base_branch": GITHUB_BRANCH,
+    }
+
+    async def submit_github_publish():
         async with GITHUB_WRITE_LOCK:
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=120)
             ) as github_session:
-                publish_result = await publish_files_atomically(
+                return await publish_files_atomically(
                     github_session,
                     GITHUB_API_URL,
                     {
@@ -6724,32 +6761,65 @@ async def build_and_deploy_software_bot(
                     project_branch,
                     root_dir,
                     files,
-                    f"Grox: publish complete project for order #{order.order_id}",
+                    github_commit_message,
                     create_branch_if_missing=True,
                     base_branch=GITHUB_BRANCH,
                 )
+
+    try:
+        publish_result = await execute_fenced_provider_operation(
+            order_writer,
+            order_id=order.order_id,
+            operation_key=github_operation_key,
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity=github_operation_identity,
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint=github_request_fingerprint,
+            submit=submit_github_publish,
+        )
+    except OrderLeaseOwnershipLost:
+        raise
+    except ProviderOperationOutcomeUnknown as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "github_publish_outcome_unknown"
+        print(
+            "[GITHUB PUBLISH OUTCOME UNKNOWN] Durable intent retained; "
+            "token reservation retained and Render was not contacted."
+        )
+        await retry_discord_request(
+            thread.send,
+            "⚠️ **GitHub не підтвердив результат публікації.**\\n\\n"
+            "Я зберіг ідентичність проєкту та резервування Discord-токена. "
+            "Render не запускався, а повторну публікацію автоматично заблоковано "
+            "до перевірки точної гілки GitHub."
+        )
+        return False
+    except ProviderOperationRecoveryRequired as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "github_publish_reconciliation_required"
+        print(
+            "[GITHUB PUBLISH RECOVERY REQUIRED] Existing durable operation "
+            "blocks a second publication attempt."
+        )
+        await retry_discord_request(
+            thread.send,
+            "🔒 **Для цього проєкту вже є незавершена операція GitHub.**\\n\\n"
+            "Я не надсилатиму повторний запит і не створюватиму Render-сервіс, "
+            "поки не буде перевірено точну гілку та коміт."
+        )
+        return False
     except Exception as error:
         order.error_type = type(error).__name__
-        order.error_stage = "github_publish"
+        order.error_stage = "github_publish_intent"
         print(
-            f"[GITHUB ATOMIC PUBLISH ERROR] {type(error).__name__}; "
-            "project was not sent to Render."
+            f"[GITHUB PUBLISH BLOCKED] {type(error).__name__}; "
+            "no new GitHub submission was authorized and the token reservation is retained."
         )
-        try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer
-            )
-        except OrderLeaseOwnershipLost:
-            raise
-        except Exception as release_error:
-            print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
-            )
-        await retry_discord_request(thread.send,
-            "❌ **Не вдалося цілісно опублікувати проєкт у GitHub.**\n\n"
-            "Я не створював Render-сервіс. Перевір GitHub та повтори спробу "
-            "лише після з'ясування стану гілки."
+        await retry_discord_request(
+            thread.send,
+            "🔒 **Не вдалося безпечно підтвердити дозвіл на публікацію GitHub.**\\n\\n"
+            "Я зупинив розгортання, зберіг резервування токена та не запускав Render."
         )
         return False
 
