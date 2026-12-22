@@ -730,6 +730,8 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
             },
             "diagnostic": {
                 "artifact_id": 789,
+                "source_commit_sha": "a" * 40,
+                "truncated": False,
                 "exit_code": 1,
                 "workflow_run_id": 123,
                 "run_attempt": 2,
@@ -769,6 +771,8 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
             },
             "diagnostic": {
                 "artifact_id": 789,
+                "source_commit_sha": "a" * 40,
+                "truncated": False,
                 "exit_code": 1,
                 "workflow_run_id": 123,
                 "run_attempt": 1,
@@ -821,6 +825,8 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                     "files": {"main.py": "import discord\\n", "requirements.txt": "discord.py\\n"},
                     "diagnostic": {
                         "artifact_id": 789,
+                        "source_commit_sha": "a" * 40,
+                        "truncated": False,
                         "exit_code": 1,
                         "workflow_run_id": 123,
                         "run_attempt": 1,
