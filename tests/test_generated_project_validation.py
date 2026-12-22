@@ -1954,6 +1954,21 @@ async def clear(interaction, count):
             for error in errors
         ), errors)
 
+    def test_clear_validation_traces_purge_through_helper_calls(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def purge_messages(channel):\\n"
+            "    await channel.purge(limit=10, bulk=True)\\n"
+            "@bot.tree.command(name=\\\"clear\\\")\\n"
+            "async def clear(interaction, channel):\\n"
+            "    await purge_messages(channel)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
     def test_moderation_validation_uses_registered_command_name_not_python_name(self):
         cases = (
             (

@@ -6139,16 +6139,73 @@ def validate_generated_project(
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
-            clear_nodes = [
-                node for node in ast.walk(clear_handler)
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
-            ]
-            purge_calls = [
-                node for node in clear_nodes
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "purge"
-            ]
+            def _clear_handler_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    yield node
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(node))
+
+            clear_module_functions = {
+                node.name: node for node in main_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+
+            def _reachable_clear_helper_nodes(entry_helper):
+                pending = [entry_helper]
+                visited = set()
+                reachable_nodes = []
+                reachable_purges = []
+                while pending:
+                    current = pending.pop()
+                    if current.name in visited:
+                        continue
+                    visited.add(current.name)
+                    current_nodes = list(_clear_handler_nodes(current))
+                    reachable_nodes.extend(current_nodes)
+                    for node in current_nodes:
+                        if not isinstance(node, ast.Call):
+                            continue
+                        if (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "purge"
+                        ):
+                            reachable_purges.append(node)
+                        elif (
+                            isinstance(node.func, ast.Name)
+                            and node.func.id in clear_module_functions
+                        ):
+                            pending.append(clear_module_functions[node.func.id])
+                return reachable_nodes, reachable_purges
+
+            clear_nodes = list(_clear_handler_nodes(clear_handler))
+            purge_calls = []
+            purge_action_nodes = []
+            for node in clear_nodes:
+                if not isinstance(node, ast.Call):
+                    continue
+                if (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "purge"
+                ):
+                    purge_calls.append(node)
+                    purge_action_nodes.append(node)
+                elif (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in clear_module_functions
+                ):
+                    helper_nodes, helper_purges = _reachable_clear_helper_nodes(
+                        clear_module_functions[node.func.id]
+                    )
+                    if helper_purges:
+                        # Check guards at the handler's callsite, not at the
+                        # helper's definition line; inspect helper bodies for
+                        # the purge options and Discord fallback behavior.
+                        purge_calls.append(node)
+                        purge_action_nodes.extend(helper_purges)
+                        clear_nodes.extend(helper_nodes)
             if purge_calls:
                 def clear_guard_exits(statement):
                     return isinstance(statement, ast.If) and any(
@@ -6221,7 +6278,7 @@ def validate_generated_project(
                     )
 
                 bulk_calls = [
-                    node for node in purge_calls
+                    node for node in purge_action_nodes
                     if any(
                         keyword.arg == "bulk"
                         and isinstance(keyword.value, ast.Constant)
