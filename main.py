@@ -6122,16 +6122,48 @@ def validate_generated_project(
                 aliased_action_calls = {
                     id(node) for node in _aliased_action_calls(entry_handler)
                 }
+
+                def _is_action_callable(value):
+                    if (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ):
+                        return True
+                    if (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id == "getattr"
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == action_name
+                    ):
+                        return True
+                    # functools.partial(member.ban) still creates a callable
+                    # that performs the moderation action when invoked.
+                    if (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id == "partial"
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "partial"
+                            )
+                        )
+                        and value.args
+                    ):
+                        return _is_action_callable(value.args[0])
+                    return False
+
                 for node in _handler_nodes(entry_handler):
                     if not isinstance(node, ast.Call):
                         continue
                     if id(node) in aliased_action_calls:
                         sites.append(node)
                         continue
-                    if (
-                        isinstance(node.func, ast.Attribute)
-                        and node.func.attr == action_name
-                    ):
+                    if _is_action_callable(node.func):
                         sites.append(node)
                         continue
                     if isinstance(node.func, ast.Name):
@@ -6139,7 +6171,21 @@ def validate_generated_project(
                             local_functions.get(node.func.id)
                             or module_functions.get(node.func.id)
                         )
-                        if target is not None and _helper_reaches_action(
+                        if target is None:
+                            continue
+                        # Passing a moderation callable into a helper is
+                        # conservatively treated as an action site. The AST
+                        # cannot prove how arbitrary helper code uses it;
+                        # fail closed rather than let callback dispatch bypass
+                        # permission and hierarchy guards.
+                        passed_action = any(
+                            _is_action_callable(argument)
+                            for argument in node.args
+                        ) or any(
+                            _is_action_callable(keyword.value)
+                            for keyword in node.keywords
+                        )
+                        if passed_action or _helper_reaches_action(
                             target, memo=memo
                         ):
                             sites.append(node)
