@@ -1001,6 +1001,24 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 generation=generation,
             )
 
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.grox_order_operations
+                SET result = '{"rewritten": true}'::jsonb
+                WHERE operation_id = $1
+                """,
+                planned.operation.operation_id,
+            )
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                DELETE FROM public.grox_order_operations
+                WHERE operation_id = $1
+                """,
+                planned.operation.operation_id,
+            )
+
     async def test_operation_ledger_rejects_stale_owner_and_identity_reuse(self):
         first_generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
