@@ -194,6 +194,19 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('order.status = "INTERRUPTED"', source)
         self.assertNotIn('order.status = "ERROR"', source)
 
+    def test_grox_owner_id_is_parsed_as_discord_snowflake_integer(self):
+        assignment = next(
+            node for node in ast.walk(ast.parse(self.source))
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "GROX_OWNER_ID"
+                for target in node.targets
+            )
+        )
+        self.assertIsInstance(assignment.value, ast.Call)
+        self.assertIsInstance(assignment.value.func, ast.Name)
+        self.assertEqual(assignment.value.func.id, "parse_int_setting")
+
     def test_interrupted_github_operation_is_read_before_regenerating_project(self):
         node = self.functions["build_and_deploy_software_bot"]
         operation_reads = [
