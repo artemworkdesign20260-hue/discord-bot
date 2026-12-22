@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import unittest
 
 
@@ -25,6 +26,12 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn('[[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]', self.source)
         self.assertIn('[[ "$PROJECT_BRANCH" != *".."* ]]', self.source)
         self.assertIn('[[ "$PROJECT_ROOT" != *".."* ]]', self.source)
+
+    def test_project_root_matches_grox_publication_identity(self):
+        pattern = r"generated_projects/order_[0-9]+_[0-9a-f]{6}"
+        self.assertIsNotNone(re.fullmatch(pattern, "generated_projects/order_1036_5f93a8"))
+        self.assertIsNone(re.fullmatch(pattern, "grox-projects/generated_projects/order_1036_5f93a8"))
+        self.assertIsNone(re.fullmatch(pattern, "generated_projects/../secrets"))
 
     def test_build_context_rejects_symlinks_and_credential_files(self):
         self.assertIn('find "source/$PROJECT_ROOT" -type l', self.source)
