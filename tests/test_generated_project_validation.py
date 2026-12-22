@@ -219,9 +219,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             'PORT = int(os.getenv("PORT", "10000"))',
-            'TOKEN = os.getenv("DISCORD_TOKEN")\\n'
-            'if not TOKEN:\\n'
-            '    raise RuntimeError("Missing Discord token")\\n\\n'
+            'TOKEN = os.getenv("DISCORD_TOKEN")\n'
+            'if not TOKEN:\n'
+            '    raise RuntimeError("Missing Discord token")\n\n'
             'PORT = int(os.getenv("PORT", "10000"))',
         )
         self.assertTrue(any(
