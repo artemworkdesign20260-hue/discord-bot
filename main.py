@@ -6739,7 +6739,7 @@ async def build_and_deploy_software_bot(
         )
         try:
             await release_generated_discord_token(
-                order.order_id, generated_discord_token
+                order.order_id, generated_discord_token, order_writer
             )
         except OrderLeaseOwnershipLost:
 
@@ -6791,7 +6791,7 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_published_commit"
         try:
             await release_generated_discord_token(
-                order.order_id, generated_discord_token
+                order.order_id, generated_discord_token, order_writer
             )
         except OrderLeaseOwnershipLost:
 
@@ -6817,7 +6817,7 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_render_service_name"
         try:
             await release_generated_discord_token(
-                order.order_id, generated_discord_token
+                order.order_id, generated_discord_token, order_writer
             )
         except OrderLeaseOwnershipLost:
 
@@ -6861,7 +6861,7 @@ async def build_and_deploy_software_bot(
         if not error.creation_uncertain:
             try:
                 await release_generated_discord_token(
-                    order.order_id, generated_discord_token
+                    order.order_id, generated_discord_token, order_writer
                 )
             except OrderLeaseOwnershipLost:
 
