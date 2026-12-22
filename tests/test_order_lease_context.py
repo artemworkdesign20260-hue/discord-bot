@@ -113,6 +113,74 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         renew.assert_not_awaited()
         self.assertEqual(self.pool.acquisitions, 0)
 
+    async def test_token_reservation_release_uses_exact_live_fence(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=8,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        with patch.object(
+            order_lease_context,
+            "release_pre_render_token_reservation",
+            new=AsyncMock(return_value=True),
+        ) as release:
+            result = await context.release_pre_render_token_reservation("a" * 64)
+        self.assertTrue(result)
+        release.assert_awaited_once_with(
+            self.pool.connection,
+            order_id=41,
+            token_fingerprint="a" * 64,
+            owner_id=self.owner,
+            generation=8,
+        )
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_token_reservation_release_fails_closed_after_heartbeat_loss(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=8,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        context._heartbeat._lost.set()
+        with patch.object(
+            order_lease_context,
+            "release_pre_render_token_reservation",
+            new=AsyncMock(return_value=True),
+        ) as release:
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await context.release_pre_render_token_reservation("a" * 64)
+        release.assert_not_awaited()
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_token_reservation_database_error_becomes_ownership_uncertain(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=8,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        with patch.object(
+            order_lease_context,
+            "release_pre_render_token_reservation",
+            new=AsyncMock(side_effect=ConnectionError("database unavailable")),
+        ):
+            with self.assertRaisesRegex(
+                OrderLeaseOwnershipLost, "could not verify lease ownership"
+            ):
+                await context.release_pre_render_token_reservation("a" * 64)
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_finalize_stops_heartbeat_before_terminal_cas(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
