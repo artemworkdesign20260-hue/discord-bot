@@ -27,7 +27,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         invalid = (
             {"main.py": "", "requirements.txt": "discord.py"},
             {"main.py": "x" * 48_001, "requirements.txt": "discord.py"},
-            {"main.py": "print('x')\\x00", "requirements.txt": "discord.py"},
+            {"main.py": "print('x')\x00", "requirements.txt": "discord.py"},
         )
         for files in invalid:
             with self.subTest(files=files), self.assertRaises(ValueError):
