@@ -75,6 +75,18 @@ def load_reconcile_function():
             and service.get("branch") == expected["branch"]
             and service.get("rootDir") == expected["root_dir"]
         ),
+        "render_image_service_matches_request": lambda service, **expected: (
+            isinstance(service, dict)
+            and service.get("id") == "srv_exact"
+            and service.get("name") == expected["service_name"]
+            and service.get("ownerId") == expected["owner_id"]
+            and service.get("type") == "web_service"
+            and service.get("imagePath") == expected["image_ref"]
+            and isinstance(service.get("registryCredential"), dict)
+            and service["registryCredential"].get("id") == expected["registry_credential_id"]
+            and isinstance(service.get("serviceDetails"), dict)
+            and service["serviceDetails"].get("runtime") == "image"
+        ),
         "render_environment_matches_fingerprints": lambda env_vars, expected: (
             isinstance(env_vars, list)
             and isinstance(expected, dict)
@@ -136,6 +148,11 @@ class RenderReconciliationFlowTests(unittest.TestCase):
     def test_fetches_details_and_returns_only_exact_identity_match(self):
         function = load_reconcile_function()
         service = self.service()
+        service.update({
+            "imagePath": "ghcr.io/owner/grox-generated-projects@sha256:" + "a" * 64,
+            "registryCredential": {"id": "credential", "name": "GHCR"},
+            "serviceDetails": {"runtime": "image"},
+        })
         session = FakeSession([
             (200, [{"id": "srv_exact", "name": service["name"]}]),
             (200, service),

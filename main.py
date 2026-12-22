@@ -7751,6 +7751,7 @@ async def deploy_project_to_render(
                     root_dir=root_dir,
                     image_ref=image_ref,
                     registry_credential_id=registry_credential_id,
+                    expected_env_fingerprints=expected_env_fingerprints,
                 )
                 if recovered is not None:
                     print(
