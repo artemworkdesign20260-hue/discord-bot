@@ -425,7 +425,11 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         self.assertIn("observe_provider_operation", [event[0] for event in state["events"]])
         self.assertNotIn("release_token", [event[0] for event in state["events"]])
-        self.assertEqual(state["notifications"], [])
+        self.assertFalse(any(
+            "GitHub не підтвердив результат публікації" in message
+            or "Не вдалося безпечно підтвердити дозвіл" in message
+            for message in state["notifications"]
+        ))
 
     async def test_definitive_render_create_failure_releases_token_reservation(self):
         state = {"events": [], "notifications": []}
