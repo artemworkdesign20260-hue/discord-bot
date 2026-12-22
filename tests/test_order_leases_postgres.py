@@ -993,6 +993,33 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempt["attempt_number"], 1)
         self.assertEqual(attempt["owner_generation"], generation)
 
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.grox_order_operations
+                SET last_owner_generation = $2
+                WHERE operation_id = $1
+                """,
+                planned.operation.operation_id, generation + 1,
+            )
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.grox_order_operation_attempts
+                SET owner_generation = $2
+                WHERE operation_id = $1 AND attempt_number = 1
+                """,
+                planned.operation.operation_id, generation + 1,
+            )
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                DELETE FROM public.grox_order_operation_attempts
+                WHERE operation_id = $1 AND attempt_number = 1
+                """,
+                planned.operation.operation_id,
+            )
+
         unknown = await record_operation_observation(
             self.connection,
             order_id=self.order_id,
