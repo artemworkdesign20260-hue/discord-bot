@@ -606,6 +606,7 @@ RECOVERABLE_DEPLOYMENT_ERROR_STAGES = frozenset({
     "generated_project_sandbox_pending",
     "generated_project_sandbox_lookup",
     "generated_project_sandbox_evidence",
+    "render_ghcr_credential",
     "render_readiness",
 })
 
@@ -8172,6 +8173,8 @@ async def build_and_deploy_software_bot(
         order.sandbox_run_id = None
         order.sandbox_run_attempt = None
         order.sandbox_commit_sha = published_commit_sha
+        order.container_image_ref = None
+        order.container_image_digest = None
         try:
             await order_writer.save(order)
         except OrderLeaseOwnershipLost:
@@ -8244,6 +8247,12 @@ async def build_and_deploy_software_bot(
             or isinstance(sandbox_result.get("run_attempt"), bool)
             or not isinstance(sandbox_result.get("run_attempt"), int)
             or sandbox_result["run_attempt"] <= 0
+            or not isinstance(sandbox_result.get("image_ref"), str)
+            or not re.fullmatch(
+                rf"ghcr.io/{re.escape(repo.split('/', 1)[0].lower())}/grox-generated-projects@sha256:[0-9a-f]{{64}}",
+                sandbox_result["image_ref"],
+            )
+            or sandbox_result.get("image_digest") != sandbox_result["image_ref"].rsplit("@", 1)[-1]
         ):
             order.sandbox_status = "PENDING"
             order.error_type = "InvalidSandboxEvidence"
@@ -8260,6 +8269,8 @@ async def build_and_deploy_software_bot(
         order.sandbox_run_id = sandbox_result["run_id"]
         order.sandbox_run_attempt = sandbox_result["run_attempt"]
         order.sandbox_commit_sha = published_commit_sha
+        order.container_image_ref = sandbox_result["image_ref"]
+        order.container_image_digest = sandbox_result["image_digest"]
         try:
             await order_writer.save(order)
         except OrderLeaseOwnershipLost:
