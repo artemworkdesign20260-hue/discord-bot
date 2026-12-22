@@ -139,3 +139,73 @@ def deserialize_sandbox_repair_files(snapshot: str) -> dict[str, str]:
     if serialize_sandbox_repair_files(files) != snapshot:
         raise ValueError("Sandbox repair snapshot is not canonical.")
     return files
+
+
+def build_sandbox_repair_context(
+    *,
+    source_commit_sha: str,
+    files: Mapping[str, str],
+    diagnostic: Mapping[str, object],
+) -> dict[str, object]:
+    """Build a bounded Gemini repair context from exact, matching sandbox evidence.
+
+    Diagnostics are untrusted even after the sandbox workflow has sanitized them.
+    Oversized logs are rejected rather than silently truncated because truncation
+    could remove the failure cause or evidence needed to review the repair.
+    """
+    if not isinstance(source_commit_sha, str) or not _SHA_RE.fullmatch(source_commit_sha):
+        raise ValueError("Sandbox repair source commit SHA is invalid.")
+    normalized_files = normalize_sandbox_repair_files(files)
+    if not isinstance(diagnostic, Mapping):
+        raise ValueError("Sandbox repair diagnostics must be an object.")
+
+    artifact_id = diagnostic.get("artifact_id")
+    diagnostic_sha = diagnostic.get("source_commit_sha")
+    run_id = diagnostic.get("workflow_run_id")
+    run_attempt = diagnostic.get("run_attempt")
+    exit_code = diagnostic.get("exit_code")
+    truncated = diagnostic.get("truncated")
+    tail = diagnostic.get("diagnostic_tail")
+    if (
+        diagnostic_sha != source_commit_sha
+        or isinstance(artifact_id, bool) or not isinstance(artifact_id, int) or artifact_id <= 0
+        or isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0
+        or isinstance(run_attempt, bool) or not isinstance(run_attempt, int) or run_attempt <= 0
+        or isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code == 0
+        or not isinstance(truncated, bool)
+        or truncated
+        or not isinstance(tail, str) or not tail.strip()
+        or len(tail) > 8_000
+        or any(ord(char) < 32 and char not in "\\n\\r\\t" for char in tail)
+    ):
+        raise ValueError("Sandbox repair diagnostics are mismatched, truncated, or outside safe limits.")
+
+    safe_tail = re.sub(
+        r"(?i)(authorization\\s*[:=]\\s*bearer\\s+)\\S+",
+        r"\\1[REDACTED]",
+        tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\\b",
+        "[REDACTED]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)(token|password|secret|api[_-]?key)(\\s*[:=]\\s*)([^\\s,;]+)",
+        r"\\1\\2[REDACTED]",
+        safe_tail,
+    )
+    safe_tail = re.sub(r"(https?://)[^/@\\s:]+:[^/@\\s]+@", r"\\1[REDACTED]@", safe_tail)
+    return {
+        "commit_sha": source_commit_sha,
+        "files": normalized_files,
+        "diagnostic": {
+            "artifact_id": artifact_id,
+            "source_commit_sha": source_commit_sha,
+            "workflow_run_id": run_id,
+            "run_attempt": run_attempt,
+            "exit_code": exit_code,
+            "truncated": truncated,
+            "diagnostic_tail": safe_tail,
+        },
+    }
