@@ -5896,7 +5896,7 @@ def validate_generated_project(
                     )
                     if explicit_name:
                         registered_name = explicit_name
-                function_map.setdefault(registered_name, candidate)
+                function_map[registered_name] = candidate
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
