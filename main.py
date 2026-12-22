@@ -5877,10 +5877,14 @@ def validate_generated_project(
         for candidate in tuple(function_map.values()):
             for decorator in candidate.decorator_list:
                 decorator_target = decorator.func if isinstance(decorator, ast.Call) else decorator
-                if not (
+                is_command_decorator = (
                     isinstance(decorator_target, ast.Attribute)
                     and decorator_target.attr in {"command", "hybrid_command"}
-                ):
+                ) or (
+                    isinstance(decorator_target, ast.Name)
+                    and decorator_target.id in {"command", "hybrid_command"}
+                )
+                if not is_command_decorator:
                     continue
                 registered_name = candidate.name
                 if isinstance(decorator, ast.Call):
