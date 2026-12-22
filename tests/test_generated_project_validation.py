@@ -408,6 +408,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_inverted_main_module_guard(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'if __name__ == "__main__":',
+            'if __name__ != "__main__":',
+        )
+        self.assertTrue(any(
+            "python main.py --self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_self_test_flag_mentioned_in_unrelated_boolean_condition(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
