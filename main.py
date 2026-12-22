@@ -584,6 +584,9 @@ class Order:
     sandbox_commit_sha: str | None = None
     # Bounded and sanitized sandbox output; treat it as untrusted diagnostic data.
     sandbox_diagnostic_artifact_id: int | None = None
+    sandbox_diagnostic_source_commit_sha: str | None = None
+    sandbox_diagnostic_workflow_run_id: int | None = None
+    sandbox_diagnostic_run_attempt: int | None = None
     sandbox_diagnostic_exit_code: int | None = None
     sandbox_diagnostic_tail: str | None = None
     sandbox_diagnostic_truncated: bool = False
@@ -8425,6 +8428,9 @@ async def build_and_deploy_software_bot(
                 exit_code = diagnostics.get("exit_code")
                 diagnostic_tail = diagnostics.get("diagnostic_tail")
                 truncated = diagnostics.get("truncated")
+                diagnostic_source_sha = diagnostics.get("source_commit_sha")
+                diagnostic_run_id = diagnostics.get("workflow_run_id")
+                diagnostic_run_attempt = diagnostics.get("run_attempt")
                 if (
                     isinstance(artifact_id, int) and not isinstance(artifact_id, bool)
                     and artifact_id > 0
@@ -8433,8 +8439,21 @@ async def build_and_deploy_software_bot(
                     and isinstance(diagnostic_tail, str)
                     and len(diagnostic_tail) <= 65_536
                     and isinstance(truncated, bool)
+                    and isinstance(published_commit_sha, str)
+                    and diagnostic_source_sha == published_commit_sha
+                    and isinstance(diagnostic_run_id, int)
+                    and not isinstance(diagnostic_run_id, bool)
+                    and diagnostic_run_id > 0
+                    and diagnostic_run_id == getattr(error, "run_id", None)
+                    and isinstance(diagnostic_run_attempt, int)
+                    and not isinstance(diagnostic_run_attempt, bool)
+                    and diagnostic_run_attempt > 0
+                    and diagnostic_run_attempt == getattr(error, "run_attempt", None)
                 ):
                     order.sandbox_diagnostic_artifact_id = artifact_id
+                    order.sandbox_diagnostic_source_commit_sha = diagnostic_source_sha
+                    order.sandbox_diagnostic_workflow_run_id = diagnostic_run_id
+                    order.sandbox_diagnostic_run_attempt = diagnostic_run_attempt
                     order.sandbox_diagnostic_exit_code = exit_code
                     order.sandbox_diagnostic_tail = diagnostic_tail
                     order.sandbox_diagnostic_truncated = truncated
