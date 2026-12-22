@@ -190,7 +190,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             result = await request(*args, **kwargs)
             notifications.append((args[0], kwargs))
             return result
-\n        async def send_discord_message_once(thread, content, nonce):
+
+        async def send_discord_message_once(thread, content, nonce):
             if thread.send_error:
                 raise thread.send_error
             thread.sent.append((content, {"nonce": nonce, "enforce_nonce": True}))
