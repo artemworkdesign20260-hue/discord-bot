@@ -48,10 +48,16 @@ from provider_operation_runtime import (
     ProviderOperationRejectedNoEffect,
     execute_fenced_provider_operation,
 )
+from discord_completion_runtime import (
+    completion_notice_nonce,
+    send_order_completion_notice,
+    send_discord_message_once as discord_rest_send_once,
+)
 import asyncpg
 from aiohttp import web
 
 import discord
+from discord.http import Route
 from discord import app_commands
 from discord.ext import commands
 from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
@@ -959,22 +965,53 @@ async def verify_recovered_render_orders():
                             # notice but Grox stopped before persisting COMPLETED.
                             # Search recent thread history before attempting another send.
                             expected_notice = completed_message(order)
-                            already_notified = False
-                            async for message in thread.history(limit=100):
-                                if (
-                                    message.author.id == bot.user.id
-                                    and message.content == expected_notice
-                                ):
-                                    already_notified = True
-                                    break
+                            operation_key = f"discord_completion_notice:{thread.id}"
+                            notification_state = await connection.fetchval(
+                                """
+                                SELECT state
+                                FROM public.grox_order_operations
+                                WHERE order_id = $1 AND operation_key = $2
+                                """,
+                                order_id,
+                                operation_key,
+                            )
+                            already_notified = notification_state == "CONFIRMED"
+                            if not already_notified:
+                                async for message in thread.history(limit=1000):
+                                    if (
+                                        message.author.id == bot.user.id
+                                        and message.content == expected_notice
+                                    ):
+                                        already_notified = True
+                                        break
+
+                            if (
+                                not already_notified
+                                and notification_state in {
+                                    "SUBMISSION_POSSIBLE",
+                                    "OUTCOME_UNKNOWN",
+                                    "REJECTED_NO_EFFECT",
+                                }
+                            ):
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} has "
+                                    "an unresolved completion-notice operation; "
+                                    "no second Discord send was attempted."
+                                )
+                                continue
 
                             if not already_notified:
-                                # A Discord failure leaves the order retryable.
-                                # The stable order ID is a nonce for rapid retry deduplication.
-                                await retry_discord_request(
-                                    thread.send,
+                                # Use the same deterministic nonce as the normal
+                                # completion path. Discord's enforce_nonce protects
+                                # rapid retries; history is the durable recovery check.
+                                nonce = completion_notice_nonce(
+                                    order_id=order_id,
+                                    channel_id=thread.id,
+                                )
+                                await send_discord_message_once(
+                                    thread,
                                     expected_notice,
-                                    nonce=int(order_id),
+                                    nonce,
                                 )
                             result = await connection.execute(
                                 """
@@ -1472,6 +1509,23 @@ def completed_message(order: Order):
         f"🟢 **Замовлення #{order.order_id} завершене!**\n\n"
         f"✅ Проєкт виконано."
     )
+
+
+async def send_discord_message_once(channel, content: str, nonce: str) -> dict:
+    return await discord_rest_send_once(
+        bot.http,
+        Route,
+        channel,
+        content,
+        nonce,
+    )
+
+def discord_notification_definitive_no_effect(error: Exception) -> bool:
+    if isinstance(error, (discord.Forbidden, discord.NotFound)):
+        return True
+    if isinstance(error, discord.HTTPException):
+        return error.status in {400, 401, 403, 404, 429}
+    return False
 
 
 # ============================================================
@@ -7511,37 +7565,36 @@ async def process_order(
         # PROJECT READY — PAYMENT TEMPORARILY DISABLED
         # ====================================================
 
-        order.status = "COMPLETED"
-        await order_writer.save(order)
-
-        # ====================================================
-        # SITE PREVIEW
-        # ====================================================
-
+        # Keep the order IN_PROGRESS while the completion notice intent and
+        # provider result are recorded. Terminal finalization happens only
+        # after Discord delivery is confirmed or reconciled.
         if order.site_url:
             await retry_discord_request(thread.send,
                 f"🌐 **Готовий результат:**\n"
                 f"{order.site_url}"
             )
 
-        # ====================================================
-        # COMPLETED
-        # ====================================================
-
         print(
             f"[SUCCESS] "
             f"Order #{order.order_id} "
-            f"completed."
+            "deployment is ready; confirming the completion notice."
+        )
+
+        async def submit_completion_notice(content: str, nonce: str):
+            return await send_discord_message_once(thread, content, nonce)
+
+        await send_order_completion_notice(
+            order_writer,
+            order_id=order.order_id,
+            channel=thread,
+            bot_user_id=bot.user.id,
+            content=completed_message(order),
+            send_once=submit_completion_notice,
+            definitive_no_effect=discord_notification_definitive_no_effect,
         )
 
         order.status = "COMPLETED"
         await order_writer.save(order)
-
-        await retry_discord_request(thread.send,
-            completed_message(
-                order
-            )
-        )
 
         if order.site_url:
             await retry_discord_request(thread.send,
@@ -7574,6 +7627,10 @@ async def process_order(
         # a negative lookup into a second create request.
         if "order" in locals() and order is not None:
             order.status = "INTERRUPTED"
+            if not getattr(order, "error_type", None):
+                setattr(order, "error_type", type(error).__name__)
+            if not getattr(order, "error_stage", None):
+                setattr(order, "error_stage", current_stage)
         print(
             f"[PROVIDER RECOVERY REQUIRED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
             f"{type(error).__name__}; order retained as INTERRUPTED for read-only reconciliation."

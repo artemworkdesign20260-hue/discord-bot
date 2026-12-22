@@ -132,6 +132,53 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsInstance(handlers[1].type, ast.Name)
         self.assertEqual(handlers[1].type.id, "Exception")
 
+    def test_recovered_order_does_not_resend_unresolved_completion_notice(self):
+        node = self.functions["verify_recovered_render_orders"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("SELECT state", source)
+        self.assertIn('"SUBMISSION_POSSIBLE"', source)
+        self.assertIn('"OUTCOME_UNKNOWN"', source)
+        self.assertIn('"REJECTED_NO_EFFECT"', source)
+        self.assertIn("no second Discord send was attempted", source)
+
+    def test_completion_notice_is_confirmed_before_terminal_order_save(self):
+        node = self.functions["process_order"]
+        notice_calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "send_order_completion_notice"
+        ]
+        completed_assignments = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Assign)
+            and any(
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "order"
+                and target.attr == "status"
+                for target in child.targets
+            )
+            and isinstance(child.value, ast.Constant)
+            and child.value.value == "COMPLETED"
+        ]
+        self.assertEqual(len(notice_calls), 1)
+        self.assertEqual(len(completed_assignments), 1)
+        self.assertLess(notice_calls[0].lineno, completed_assignments[0].lineno)
+
+    def test_recovered_completion_notice_uses_same_enforced_nonce_sender(self):
+        node = self.functions["verify_recovered_render_orders"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "send_discord_message_once"
+        ]
+        self.assertEqual(len(calls), 1)
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("completion_notice_nonce", source)
+        self.assertIn("send_discord_message_once", source)
+
     def test_uncertain_provider_outcomes_leave_orders_interruptible_for_recovery(self):
         node = self.functions["process_order"]
         handlers = [
