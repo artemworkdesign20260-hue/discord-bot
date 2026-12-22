@@ -880,7 +880,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
     async def test_neon_failure_after_render_preserves_token_and_skips_readiness(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state, persist_error_on_call=11)
+        function = load_build_function(state, persist_error_on_call=7)
 
         with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
             await function(self.make_order(), FakeThread())
@@ -889,7 +889,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("readiness", names)
         self.assertNotIn("release_token", names)
-        self.assertEqual(names.count("save"), 11)
+        self.assertEqual(names.count("save"), 7)
 
     async def test_neon_failure_persisting_sandbox_pending_keeps_token_and_skips_render(self):
         state = {"events": [], "notifications": []}
