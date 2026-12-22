@@ -1272,6 +1272,42 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("bot permission" in error for error in errors))
 
+    def test_rejects_moderation_guard_tokens_that_do_not_block_action(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def kick(interaction, member, guild, bot_member):\\n"
+            "    if not interaction.user.guild_permissions.kick_members: print('denied')\\n"
+            "    if not bot_member.guild_permissions.kick_members: print('denied')\\n"
+            "    if member.top_role >= bot_member.top_role: print('denied')\\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: print('denied')\\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): print('denied')\\n"
+            "    await member.kick()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            and "actor permission" in error
+            and "bot permission" in error
+            and "bot role hierarchy" in error
+            and "actor role hierarchy" in error
+            and "self/owner/bot protection" in error
+            for error in errors
+        ))
+
+    def test_accepts_moderation_guards_that_exit_before_action(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def kick(interaction, member, guild, bot_member):\\n"
+            "    if not interaction.user.guild_permissions.kick_members: return\\n"
+            "    if not bot_member.guild_permissions.kick_members: return\\n"
+            "    if member.top_role >= bot_member.top_role: return\\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\\n"
+            "    await member.kick()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Команда /kick не має повного захисту" in error for error in errors))
+
     
     def test_rejects_hardcoded_google_api_key_pattern(self):
         files = self.valid_files()
