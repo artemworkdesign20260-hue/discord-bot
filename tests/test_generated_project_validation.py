@@ -1895,6 +1895,8 @@ async def clear(interaction, count):
     def test_moderation_validation_uses_registered_command_name_not_python_name(self):
         cases = (
             (
+                'async def ban():\n'
+                '    return None\n'
                 '@bot.tree.command(name="ban")\n'
                 'async def remove_member(interaction, member):\n'
                 '    await member.ban()\n',
