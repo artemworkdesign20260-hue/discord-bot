@@ -412,7 +412,7 @@ async def resume_order_command(
             order_id,
         )
 
-    if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS"}:
+    if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}:
         await interaction.followup.send(
             "ℹ️ Це замовлення не перебуває у стані, який можна відновити.",
             ephemeral=True,
