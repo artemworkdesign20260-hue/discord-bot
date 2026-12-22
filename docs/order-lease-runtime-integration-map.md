@@ -1241,3 +1241,13 @@ the broader interrupted-GitHub resume workflow remain rollout gates.
 
 No production Discord message was sent by this change. No Neon migration,
 Render mutation/deployment, secret change, or PR merge was performed.
+
+
+The recovered-Render finalizer also checks the durable completion-notice
+operation state while holding its PostgreSQL advisory lock. If the operation is
+already SUBMISSION_POSSIBLE, OUTCOME_UNKNOWN, or REJECTED_NO_EFFECT and no exact
+bot-authored notice is found in thread history, it leaves the order
+DEPLOYMENT_RECOVERED and does not send again. A history match is sufficient to
+finish the order without another Discord request. Backfilling that recovered
+history evidence into the operation-observation table remains a follow-up
+cleanup; the order cannot be re-sent once it is finalized.
