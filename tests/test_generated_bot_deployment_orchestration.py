@@ -3,11 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-from order_snapshot_persistence import (
-    LegacySnapshotWriteResult,
-    OrderSnapshotWriteRejected,
-    require_order_snapshot_saved,
-)
+from order_snapshot_persistence import LegacySnapshotWriteResult
+from order_lease_persistence import OrderLeaseOwnershipLost
 
 
 class AsyncLock:
@@ -84,7 +81,13 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                                 getattr(order, "project_commit_sha", None)))
         if state["save_calls"] == persist_error_on_call:
             raise RuntimeError("Neon persistence unavailable")
-        return persist_result
+        if persist_result is LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED:
+            raise OrderLeaseOwnershipLost("order lease fence rejected the snapshot")
+        return None
+
+    class FakeOrderWriter:
+        async def save(self, order):
+            return await save_order(order)
 
     async def generate(_task):
         state["events"].append(("generate",))
@@ -139,8 +142,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "RenderServiceCreationError": FakeCreationError,
         "notify_order_progress": notify,
         "retry_discord_request": retry_send,
-        "save_order": save_order,
-        "require_order_snapshot_saved": require_order_snapshot_saved,
+        "OrderLeaseOwnershipLost": OrderLeaseOwnershipLost,
         "generate_software_project": generate,
         "request_generated_discord_token": request_token,
         "reserve_generated_discord_token": reserve,
@@ -157,7 +159,13 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "infer_invite_permissions": lambda _files: 68608,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
-    return namespace["build_and_deploy_software_bot"]
+
+    async def invoke(order, thread):
+        return await namespace["build_and_deploy_software_bot"](
+            order, thread, FakeOrderWriter()
+        )
+
+    return invoke
 
 
 class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase):
@@ -187,13 +195,13 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             state,
             persist_result=LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED,
         )
-        with self.assertRaises(OrderSnapshotWriteRejected):
+        with self.assertRaises(OrderLeaseOwnershipLost):
             await build(self.make_order(), FakeThread())
         event_names = [event[0] for event in state["events"]]
         self.assertIn("save", event_names)
         self.assertNotIn("publish", event_names)
         self.assertNotIn("deploy", event_names)
-        self.assertIn("release_token", event_names)
+        self.assertNotIn("release_token", event_names)
 
     async def test_happy_path_orders_generation_publish_persist_deploy_and_readiness(self):
         result, state = await self.run_build()
