@@ -158,7 +158,7 @@ class OrderErrorMetadataTests(unittest.TestCase):
         start = source.index("async def build_and_deploy_software_bot(")
         end = source.index("async def create_order_thread_with_retry(", start)
         deployment = source[start:end]
-        self.assertEqual(deployment.count("await order_writer.save(order)"), 10)
+        self.assertEqual(deployment.count("await order_writer.save(order)"), 12)
         self.assertNotIn("require_order_snapshot_saved(await order_writer.save(order))", deployment)
         for stage in required_stages:
             with self.subTest(stage=stage):
