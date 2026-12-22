@@ -12,7 +12,7 @@ from generated_project_sandbox import (
 SHA = "a" * 40
 BRANCH = "generated-projects/order_2001_abcdef"
 REPOSITORY = "owner/projects"
-WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml"
+WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml@main"
 
 
 class FakeResponse:
