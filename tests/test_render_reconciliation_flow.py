@@ -86,6 +86,10 @@ def load_reconcile_function():
             and service["registryCredential"].get("id") == expected["registry_credential_id"]
             and isinstance(service.get("serviceDetails"), dict)
             and service["serviceDetails"].get("runtime") == "image"
+            and service["serviceDetails"].get("plan") == expected["plan"]
+            and service["serviceDetails"].get("region") == expected["region"]
+            and service["serviceDetails"].get("healthCheckPath") == expected["health_check_path"]
+            and service.get("autoDeployTrigger") == expected["auto_deploy_trigger"]
         ),
         "render_environment_matches_fingerprints": lambda env_vars, expected: (
             isinstance(env_vars, list)
@@ -119,6 +123,10 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             "repo": "owner/projects",
             "branch": "generated-projects/order_2001_ab12cd",
             "root_dir": "generated_projects/order_2001_ab12cd",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+            "auto_deploy_trigger": "off",
         }
 
     def service(self):
@@ -131,6 +139,13 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             "branch": "generated-projects/order_2001_ab12cd",
             "rootDir": "generated_projects/order_2001_ab12cd",
             "url": "https://grox-order-2001-ab12cd.onrender.com",
+            "autoDeployTrigger": "off",
+            "serviceDetails": {
+                "runtime": "image",
+                "plan": "free",
+                "region": "frankfurt",
+                "healthCheckPath": "/",
+            },
         }
 
     def test_returns_none_when_no_exact_name_is_listed(self):
