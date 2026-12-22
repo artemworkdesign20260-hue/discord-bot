@@ -1234,6 +1234,60 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("/unban" in error and "fetch_ban" in error for error in errors))
 
 
+    def test_rejects_clear_guards_that_only_contain_tokens(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def clear(interaction, count):\\n"
+            "    if count < 1 or count > 100: print('bad count')\\n"
+            "    if not interaction.user.guild_permissions.manage_messages: print('denied')\\n"
+            "    await interaction.channel.purge(limit=count)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_clear_permission_check_hidden_in_nested_branch(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def clear(interaction, count):\\n"
+            "    if count < 1 or count > 100: return\\n"
+            "    if interaction.guild:\\n"
+            "        if not interaction.user.guild_permissions.manage_messages: return\\n"
+            "    await interaction.channel.purge(limit=count)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_accepts_clear_with_exiting_bounds_and_permission_guards(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def clear(interaction, count):\\n"
+            "    if count < 1 or count > 100: return\\n"
+            "    if not interaction.user.guild_permissions.manage_messages: return\\n"
+            "    await interaction.channel.purge(limit=count)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("/clear" in error and "блокувати кількість" in error for error in errors))
+
+    def test_rejects_unban_check_after_unban_action(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def unban(interaction, user):\\n"
+            "    await interaction.guild.unban(user)\\n"
+            "    await interaction.guild.fetch_ban(user)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("/unban" in error and "перед кожною" in error for error in errors))
+
+    def test_accepts_unban_lookup_before_action(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def unban(interaction, user):\\n"
+            "    await interaction.guild.fetch_ban(user)\\n"
+            "    await interaction.guild.unban(user)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("/unban" in error for error in errors))
+
     def test_rejects_chat_history_without_async_lock(self):
         files = self.valid_files()
         files["main.py"] += (
