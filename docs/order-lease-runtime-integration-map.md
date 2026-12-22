@@ -1209,3 +1209,35 @@ reconciliation helper is available when the operation is resumed, but startup
 does not yet regenerate the lost in-memory Discord token or automatically
 continue from GitHub to Render. That recovery path remains an explicit
 pre-production gate; no duplicate provider request is made to compensate.
+
+
+## Discord completion notice runtime integration — 2026-12-22 (Draft follow-up)
+
+The final order-completed notice is now sent while the order is still
+`IN_PROGRESS`. Only after the operation ledger records CONFIRMED evidence does
+the worker persist the terminal `COMPLETED` status and release the order lease.
+
+- The operation identity binds order ID, Discord thread/channel ID, bot user
+  ID, notice kind, exact content SHA-256, and a stable 25-character nonce.
+  Message contents are not copied into the ledger.
+- The send path uses discord.py's own rate-limit-aware HTTP client and the
+  Discord Create Message REST field `enforce_nonce=true`. The library's
+  high-level `Messageable.send` API does not expose that field in the pinned
+  discord.py version.
+- If the send response is lost, the successor searches recent thread history
+  for the exact bot-authored completion content. A match is recorded as
+  CONFIRMED; a negative or failed lookup blocks another send.
+- Discord's enforced nonce window is short, so it is only an additional guard
+  for rapid retries, not the durable correctness mechanism. The operation
+  ledger and exact history reconciliation remain authoritative.
+- The recovered-Render finalizer uses the same deterministic nonce and an
+  expanded history scan before sending. It remains protected by the existing
+  PostgreSQL advisory lock across Grox instances.
+
+This closes the normal crash window between Discord accepting the completion
+message and Grox saving `COMPLETED`. The recovered-Render finalizer is still a
+separate recovery path; its durable operation-ledger state reconciliation and
+the broader interrupted-GitHub resume workflow remain rollout gates.
+
+No production Discord message was sent by this change. No Neon migration,
+Render mutation/deployment, secret change, or PR merge was performed.
