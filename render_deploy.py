@@ -666,3 +666,40 @@ def render_image_service_matches_request(
         and credential.get("id") == registry_credential_id
         and details.get("runtime") == "image"
     )
+
+
+def select_render_ghcr_credential_id(
+    credentials,
+    *,
+    credential_name: str = "Grox GHCR",
+    expected_username: str | None = None,
+) -> str:
+    """Select exactly one preconfigured GitHub Container Registry credential."""
+    if isinstance(credentials, dict):
+        credentials = credentials.get("items", credentials.get("credentials"))
+    if not isinstance(credentials, list):
+        raise ValueError("Render registry credential list is malformed.")
+    if not isinstance(credential_name, str) or not credential_name.strip():
+        raise ValueError("Render GHCR credential name is missing.")
+    if expected_username is not None and (
+        not isinstance(expected_username, str) or not expected_username.strip()
+    ):
+        raise ValueError("Expected GitHub registry username is invalid.")
+
+    matches = [
+        item for item in credentials
+        if isinstance(item, dict)
+        and item.get("name") == credential_name
+        and item.get("registry") == "GITHUB"
+        and (
+            expected_username is None
+            or item.get("username", "").casefold() == expected_username.casefold()
+        )
+        and isinstance(item.get("id"), str)
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item["id"])
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            "Render must contain exactly one matching GitHub Container Registry credential."
+        )
+    return matches[0]["id"]
