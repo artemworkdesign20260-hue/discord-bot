@@ -101,7 +101,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
         ]
-        self.assertEqual(len(handlers), 11)
+        self.assertEqual(len(handlers), 14)
         for handler in handlers:
             source = ast.get_source_segment(self.source, handler)
             self.assertIn("raise", source)
@@ -276,11 +276,17 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             "discord_token_input",
             "github_publish_outcome_unknown",
             "github_publish_reconciliation_required",
+            "generated_project_sandbox_pending",
+            "generated_project_sandbox_lookup",
+            "generated_project_sandbox_evidence",
             "render_readiness",
         ):
             with self.subTest(stage=stage):
-                self.assertIn(f'"{stage}"', source)
-        self.assertIn("if order.error_stage in recoverable_stages", source)
+                self.assertIn(f'"{stage}"', self.source)
+        self.assertIn(
+            "if order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES",
+            source,
+        )
         self.assertIn('order.status = "INTERRUPTED"', source)
         self.assertIn('order.status = "ERROR"', source)
 
@@ -378,7 +384,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.func, ast.Name)
             and child.func.id == "release_generated_discord_token"
         ]
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 6)
         for call in calls:
             with self.subTest(line=call.lineno):
                 self.assertEqual(len(call.args), 3)
