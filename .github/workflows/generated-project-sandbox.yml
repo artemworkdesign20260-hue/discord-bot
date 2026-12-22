@@ -1,0 +1,95 @@
+name: Generated project isolated smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      project_branch:
+        description: "Exact branch containing the generated project"
+        required: true
+        type: string
+      project_root:
+        description: "Generated project directory under grox-projects/generated_projects"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch }}-${{ inputs.project_root }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Validate requested project location
+        shell: bash
+        env:
+          PROJECT_BRANCH: ${{ inputs.project_branch }}
+          PROJECT_ROOT: ${{ inputs.project_root }}
+        run: |
+          set -euo pipefail
+          [[ "$PROJECT_BRANCH" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]
+          [[ "$PROJECT_BRANCH" != *".."* ]]
+          [[ "$PROJECT_ROOT" =~ ^grox-projects/generated_projects/[A-Za-z0-9._-]{1,120}$ ]]
+          [[ "$PROJECT_ROOT" != *".."* ]]
+
+      - name: Check out the exact generated project branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.project_branch }}
+          persist-credentials: false
+          path: source
+
+      - name: Prepare a clean build context
+        shell: bash
+        env:
+          PROJECT_ROOT: ${{ inputs.project_root }}
+        run: |
+          set -euo pipefail
+          test -d "source/$PROJECT_ROOT"
+          test -f "source/$PROJECT_ROOT/main.py"
+          test -f "source/$PROJECT_ROOT/requirements.txt"
+          if find "source/$PROJECT_ROOT" -type l -print -quit | grep -q .; then
+            echo "Generated project contains symlinks; refusing to build." >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/grox-project"
+          cp -a "source/$PROJECT_ROOT/." "$RUNNER_TEMP/grox-project/"
+          rm -f "$RUNNER_TEMP/grox-project/.dockerignore"
+
+      - name: Build disposable test image
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/Grox.Dockerfile" <<'DOCKER'
+          FROM python:3.12-slim
+          ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+          WORKDIR /app
+          COPY requirements.txt ./requirements.txt
+          RUN python -m pip install --no-cache-dir -r requirements.txt
+          COPY . .
+          USER 65532:65532
+          ENTRYPOINT ["python", "main.py", "--self-test"]
+          DOCKER
+          docker build --pull --tag grox-generated-smoke --file "$RUNNER_TEMP/Grox.Dockerfile" "$RUNNER_TEMP/grox-project"
+
+      - name: Run self-test without network or secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --signal=KILL 120s docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --pids-limit 64 \
+            --memory 512m \
+            --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --user 65532:65532 \
+            --env HOME=/tmp \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            grox-generated-smoke
