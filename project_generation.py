@@ -46,15 +46,20 @@ def _normalize_repair_context(repair_context):
     run_id = diagnostic.get("workflow_run_id")
     run_attempt = diagnostic.get("run_attempt")
     artifact_id = diagnostic.get("artifact_id")
+    diagnostic_source_sha = diagnostic.get("source_commit_sha")
+    truncated = diagnostic.get("truncated")
     tail = diagnostic.get("diagnostic_tail")
     if (
-        isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code == 0
+        diagnostic_source_sha != commit_sha
+        or not isinstance(truncated, bool)
+        or isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code == 0
         or isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0
         or isinstance(run_attempt, bool) or not isinstance(run_attempt, int) or run_attempt <= 0
         or isinstance(artifact_id, bool) or not isinstance(artifact_id, int) or artifact_id <= 0
         or not isinstance(tail, str)
         or not tail.strip()
         or len(tail) > MAX_REPAIR_DIAGNOSTIC_CHARS
+        or any(ord(char) < 32 and char not in "\\n\\r\\t" for char in tail)
     ):
         raise ValueError("Sandbox repair diagnostics are malformed or exceed safe limits.")
 
@@ -86,6 +91,8 @@ def _normalize_repair_context(repair_context):
         "files": {"main.py": source, "requirements.txt": requirements},
         "diagnostic": {
             "artifact_id": artifact_id,
+            "source_commit_sha": diagnostic_source_sha,
+            "truncated": truncated,
             "exit_code": exit_code,
             "workflow_run_id": run_id,
             "run_attempt": run_attempt,
