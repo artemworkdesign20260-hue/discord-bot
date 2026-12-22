@@ -31,10 +31,10 @@ jobs:
           PROJECT_ROOT: ${{ inputs.project_root }}
         run: |
           set -euo pipefail
-          [[ "$PROJECT_BRANCH" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]
-          [[ "$PROJECT_BRANCH" != *".."* ]]
           [[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]
           [[ "$PROJECT_ROOT" != *".."* ]]
+          expected_branch="generated-projects/$PROJECT_ROOT"
+          [[ "$PROJECT_BRANCH" == "$expected_branch" ]]
 
       - name: Check out the exact generated project branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -73,7 +73,7 @@ jobs:
           ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
           WORKDIR /app
           COPY requirements.txt ./requirements.txt
-          RUN python -m pip install --no-cache-dir -r requirements.txt
+          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt
           COPY . .
           USER 65532:65532
           ENTRYPOINT ["python", "main.py", "--self-test"]
