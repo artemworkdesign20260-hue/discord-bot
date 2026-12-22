@@ -20,6 +20,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
 
     def test_workflow_is_manual_and_read_only(self):
         self.assertIn("workflow_dispatch:", self.source)
+        self.assertIn("run-name: Grox sandbox ${{ inputs.project_commit_sha || 'synthetic' }}", self.source)
         self.assertIn("project_commit_sha:", self.source)
         self.assertIn('required: true\n        type: string', self.source)
         self.assertIn('PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha || \'\' }}', self.source)
