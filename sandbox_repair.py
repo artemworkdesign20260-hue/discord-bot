@@ -44,9 +44,13 @@ def sandbox_repair_operation_key(root_dir: str, branch: str, attempt: int) -> st
         not isinstance(root_dir, str)
         or not re.fullmatch(r"generated_projects/order_[0-9]+_[0-9a-f]{6}", root_dir)
         or not isinstance(branch, str)
-        or not branch.strip()
+        or not branch
         or len(branch) > 200
-        or any(ord(char) < 33 for char in branch)
+        or any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", part)
+            or part.endswith(".lock")
+            for part in branch.split("/")
+        )
         or isinstance(attempt, bool)
         or not isinstance(attempt, int)
         or not 1 <= attempt <= MAX_SANDBOX_REPAIR_ATTEMPTS
@@ -66,7 +70,10 @@ def sandbox_repair_fingerprint(
 ) -> tuple[str, dict[str, str]]:
     """Bind the repair operation to exact source SHA, attempt, and file contents."""
     normalized = normalize_sandbox_repair_files(files)
-    if not isinstance(repository, str) or not repository.strip():
+    if (
+        not isinstance(repository, str)
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+    ):
         raise ValueError("Sandbox repair repository is invalid.")
     if not isinstance(source_commit_sha, str) or not _SHA_RE.fullmatch(source_commit_sha):
         raise ValueError("Sandbox repair source commit SHA is invalid.")
