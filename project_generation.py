@@ -59,7 +59,7 @@ def _normalize_repair_context(repair_context):
         or not isinstance(tail, str)
         or not tail.strip()
         or len(tail) > MAX_REPAIR_DIAGNOSTIC_CHARS
-        or any(ord(char) < 32 and char not in "\\n\\r\\t" for char in tail)
+        or any(ord(char) < 32 and char not in "\n\r\t" for char in tail)
     ):
         raise ValueError("Sandbox repair diagnostics are malformed or exceed safe limits.")
 
