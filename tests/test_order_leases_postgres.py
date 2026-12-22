@@ -24,7 +24,6 @@ from order_operation_ledger import (
     OperationLeaseLost,
     OperationOutcome,
     OperationStateConflict,
-    OperationStateConflict,
     authorize_operation_submission,
     ensure_operation_planned,
     record_operation_observation,
