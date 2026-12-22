@@ -1592,15 +1592,15 @@ lease-aware worker lifecycle and heartbeat shutdown, not as an isolated
 best-effort cleanup tweak.
 
 
-## Verification refresh — current PR head 5caeff75402c78fc5cfeefa4ea90063c8c76aa8c (2026-12-22)
+## Verification refresh — predecessor head 5caeff75402c78fc5cfeefa4ea90063c8c76aa8c (2026-12-22)
 
-This section supersedes the earlier CI snapshot above (head a302d6b / 13 PostgreSQL tests). The live GitHub PR #264 currently points to head `5caeff75402c78fc5cfeefa4ea90063c8c76aa8c` on `fix/fenced-order-leases-core`, based on `fix/paginate-recovered-render-verification`.
+The following CI evidence applies to the predecessor code head `5caeff75402c78fc5cfeefa4ea90063c8c76aa8c`, before this documentation-only refresh. It supersedes the earlier CI snapshot above (head a302d6b / 13 PostgreSQL tests). That code head was the PR head at the time these runs completed.
 
-Fresh GitHub Actions runs for this exact head completed successfully for both `pull_request` and `push` events:
+GitHub Actions runs for that exact code head completed successfully for both `pull_request` and `push` events:
 
 - PostgreSQL 16 lease integration: **18 tests passed** (`Ran 18 tests ... OK`). This uses the disposable Actions PostgreSQL service, not Neon.
 - Generated-project/unit validation on Python 3.12: **583 tests passed**.
 - Generated-project/unit validation on Python 3.14: **583 tests passed**.
 - Python syntax/dependency consistency checks passed on Python 3.12 and 3.14 in both event runs.
 
-All six workflow runs (three per event) and every job/step were reported successful. These results validate the current branch test suite only. They do not authorize PR merge, Neon migration, Render deployment, production changes, or lease integration into the live order-worker lifecycle. The documented rollout and provider-side-effect gates below remain in force.
+All six workflow runs (three per event) and every job/step were reported successful. A subsequent documentation-only commit records this evidence; fresh CI for that new PR head must still complete before the updated head is considered verified. These results do not authorize PR merge, Neon migration, Render deployment, production changes, or lease integration into the live order-worker lifecycle. The documented rollout and provider-side-effect gates below remain in force.
