@@ -1118,3 +1118,31 @@ from `OUTCOME_UNKNOWN`.
 Render creation and Discord completion notices are not yet wired to this
 runtime helper. No live Neon migration, production deployment, secret change,
 Render mutation, or PR merge was performed.
+
+
+## Exact GitHub reconciliation — 2026-12-22 (Draft follow-up)
+
+The GitHub recovery callback now performs read-only verification against the
+persisted repository, generated branch, project root, and immutable request
+fingerprint context:
+
+- Read the exact branch ref and its current commit.
+- Require the expected commit message.
+- Read the commit tree recursively and fail closed if GitHub marks it truncated.
+- Compute canonical Git blob SHA-1 values for every expected generated file and
+  compare the complete set of blobs under the unique project root. Extra,
+  missing, or mismatched files do not count as a match.
+- Only a fully matching tree is recorded as CONFIRMED evidence under the
+  successor's current live order fence.
+- A missing branch or negative/mismatched lookup leaves the operation in its
+  unresolved state. It is not permission to publish again: the previous worker
+  may still be a late sender. A later attempt can reconcile again after the
+  provider has had time to expose the accepted commit.
+- Read errors, invalid JSON, invalid SHAs, or truncated trees are treated as
+  recovery-required, never as proof of absence.
+
+The recovery callback is read-only and runs while the local GitHub publisher
+lock is held. It does not create branches, commits, or refs. Render creation
+is still not connected to the operation ledger, and production rollout remains
+blocked on the owner-reviewed Neon migration and coordinated worker-version
+drain.
