@@ -637,7 +637,6 @@ def build_render_image_service_payload(
             "plan": "free",
             "region": "frankfurt",
             "healthCheckPath": "/health" if is_bot2_service else "/",
-            "envSpecificDetails": {"dockerCommand": "python main.py"},
         },
     }
 
