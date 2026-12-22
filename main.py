@@ -7414,6 +7414,13 @@ async def build_and_deploy_software_bot(
             allow_nan=False,
         ).encode("utf-8")
     ).hexdigest()
+    if render_operation_recovery and (
+        recovered_render_operation.fingerprint_version != "sha256-json-v1"
+        or recovered_render_operation.request_fingerprint != render_request_fingerprint
+    ):
+        raise ProviderOperationRecoveryRequired(
+            "persisted Render request fingerprint does not match the recovered token and deployment configuration"
+        )
     render_operation_key = f"render_create:{service_name}"
 
     async def submit_render_create():
