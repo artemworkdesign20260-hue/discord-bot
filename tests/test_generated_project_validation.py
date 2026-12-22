@@ -88,6 +88,9 @@ async def main():
 def normalize_count(value):
     return max(0, min(int(value), 100))
 
+async def clear_messages(count):
+    return normalize_count(count)
+
 def test_normalize_count():
     assert normalize_count(5) == 5
     assert normalize_count(-1) == 0
@@ -143,7 +146,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             'DATABASE_URL = os.getenv("DATABASE_URL")\n'
             "@bot.event\n"
             "async def on_message(message):\n"
-            "    print(message.content)\n"
+            "    process_lead(message.content, str(message.id), set(), len(message.guild.members), set())\n"
         )
         extra += (
             "def classify_lead(text):\n"
@@ -154,6 +157,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    return member_count >= (minimum or BOT2_MIN_GUILD_MEMBERS)\n"
             "def is_authorized_moderator(user_id, role_ids, moderator_user_ids, moderator_role_ids, is_guild_admin=False):\n"
             "    return is_guild_admin or user_id in moderator_user_ids or bool(set(role_ids) & set(moderator_role_ids))\n"
+            "def process_lead(text, lead_key, existing_keys, member_count, role_ids):\n"
+            "    return (classify_lead(text), is_duplicate_lead(lead_key, existing_keys), meets_minimum_member_filter(member_count), is_authorized_moderator(1, role_ids, {1}, set()))\n"
             "def test_lead_classification():\n"
             "    assert classify_lead('discord bot request')\n"
             "def test_deduplication():\n"
@@ -1517,6 +1522,20 @@ async def clear(interaction, count):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/unban" in error and "перед кожною" in error for error in errors))
+
+    def test_rejects_self_test_helper_not_used_by_bot_logic(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\ndef fake_helper():\\n"
+            "    return True\\n"
+            "def test_fake_helper():\\n"
+            "    assert fake_helper()\\n"
+            "def run_self_tests():\\n"
+            "    test_normalize_count()\\n"
+            "    test_fake_helper()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("використовується робочою логікою" in error for error in errors))
 
     def test_rejects_unban_lookup_for_different_user(self):
         files = self.valid_files()
