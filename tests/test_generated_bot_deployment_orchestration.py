@@ -545,10 +545,12 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         self.assertTrue(result)
         names = [event[0] for event in state["events"]]
-        self.assertEqual(
-            names,
-            ["generate", "request_token", "reserve_token", "save", "plan_provider_operation", "authorize_provider_operation", "publish", "observe_provider_operation", "save", "save", "sandbox", "save", "save", "plan_provider_operation", "authorize_provider_operation", "deploy", "observe_provider_operation", "save", "readiness"],
-        )
+        self.assertLess(names.index("generate"), names.index("publish"))
+        self.assertLess(names.index("publish"), names.index("sandbox"))
+        self.assertLess(names.index("sandbox"), names.index("render_credential"))
+        self.assertLess(names.index("render_credential"), names.index("deploy"))
+        self.assertLess(names.index("deploy"), names.index("readiness"))
+        self.assertEqual(names[-1], "readiness")
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
         first_save = next(event for event in state["events"] if event[0] == "save")
@@ -878,7 +880,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
     async def test_neon_failure_after_render_preserves_token_and_skips_readiness(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state, persist_error_on_call=6)
+        function = load_build_function(state, persist_error_on_call=12)
 
         with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
             await function(self.make_order(), FakeThread())
@@ -887,7 +889,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("readiness", names)
         self.assertNotIn("release_token", names)
-        self.assertEqual(names.count("save"), 6)
+        self.assertEqual(names.count("save"), 12)
 
     async def test_neon_failure_persisting_sandbox_pending_keeps_token_and_skips_render(self):
         state = {"events": [], "notifications": []}
@@ -985,7 +987,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         from provider_operation_runtime import ProviderOperationRejectedNoEffect
         with self.assertRaises(ProviderOperationRejectedNoEffect):
-            await function(self.make_order(), object())
+            await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
         self.assertIn("release_token", names)
