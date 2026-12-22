@@ -52,6 +52,35 @@ CREATE TABLE IF NOT EXISTS public.grox_order_operation_attempts (
     PRIMARY KEY (operation_id, attempt_number)
 );
 
+CREATE TABLE IF NOT EXISTS public.grox_order_operation_observations (
+    observation_id UUID PRIMARY KEY,
+    operation_id UUID NOT NULL
+        REFERENCES public.grox_order_operations(operation_id) ON DELETE RESTRICT,
+    from_state TEXT NOT NULL,
+    to_state TEXT NOT NULL CHECK (to_state IN (
+        'CONFIRMED', 'OUTCOME_UNKNOWN', 'REJECTED_NO_EFFECT'
+    )),
+    evidence JSONB NOT NULL CHECK (jsonb_typeof(evidence) = 'object'),
+    owner_generation BIGINT NOT NULL CHECK (owner_generation > 0),
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS grox_order_operation_observations_history_idx
+    ON public.grox_order_operation_observations (operation_id, observed_at);
+
+CREATE OR REPLACE FUNCTION public.grox_reject_operation_observation_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+    RAISE EXCEPTION 'operation observations are append-only';
+END;
+$;
+
+DROP TRIGGER IF EXISTS grox_order_operation_observations_no_update
+    ON public.grox_order_operation_observations;
+CREATE TRIGGER grox_order_operation_observations_no_update
+BEFORE UPDATE OR DELETE ON public.grox_order_operation_observations
+FOR EACH ROW EXECUTE FUNCTION public.grox_reject_operation_observation_mutation();
+
 CREATE OR REPLACE FUNCTION public.grox_guard_order_operation_update()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
