@@ -5966,16 +5966,26 @@ def validate_generated_project(
                     node for node in ast.walk(test_node)
                     if isinstance(node, ast.Assert)
                 ):
-                    assertion_calls = {
-                        node.func.id
-                        for node in ast.walk(assertion.test)
-                        if isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                    }
-                    if not project_logic_calls.intersection(assertion_calls):
+                    direct_project_call = (
+                        isinstance(assertion.test, ast.Compare)
+                        and not any(
+                            isinstance(node, ast.BoolOp)
+                            for node in ast.walk(assertion.test)
+                        )
+                        and any(
+                            isinstance(operand, ast.Call)
+                            and isinstance(operand.func, ast.Name)
+                            and operand.func.id in project_logic_calls
+                            for operand in (
+                                [assertion.test.left] + list(assertion.test.comparators)
+                            )
+                        )
+                    )
+                    if not direct_project_call:
                         errors.append(
-                            f"Кожен assert у self-test {test_name}() має перевіряти "
-                            "результат реальної функції проєкту."
+                            f"Кожен assert у self-test {test_name}() має безпосередньо "
+                            "порівнювати результат виклику реальної функції проєкту; "
+                            "логічні обхідні вирази та вкладені виклики заборонені."
                         )
                         break
                 calls_project_logic = bool(project_logic_calls)
