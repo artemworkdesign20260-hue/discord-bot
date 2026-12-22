@@ -147,7 +147,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          timeout --signal=KILL 120s docker run --rm \
+          container_name="grox-generated-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          timeout --signal=TERM --kill-after=10s 120s docker run \
+            --name "$container_name" \
+            --rm \
             --network none \
             --read-only \
             --cap-drop ALL \
