@@ -930,6 +930,12 @@ LIMIT 100
                         "/health" if is_bot2_project(payload.get("task", "")) else "/"
                     ),
                 }
+                operation_identity = row["provider_identity"]
+                if isinstance(operation_identity, str):
+                    try:
+                        operation_identity = json.loads(operation_identity)
+                    except json.JSONDecodeError:
+                        operation_identity = None
                 operation_result = row["operation_result"]
                 if isinstance(operation_result, str):
                     try:
@@ -940,7 +946,7 @@ LIMIT 100
                     "provider": row["provider"],
                     "operation_kind": row["operation_kind"],
                     "state": row["operation_state"],
-                    "provider_identity": row["provider_identity"],
+                    "provider_identity": operation_identity,
                     "fingerprint_version": row["fingerprint_version"],
                     "request_fingerprint": row["request_fingerprint"],
                     "result": operation_result,
