@@ -966,7 +966,7 @@ async def verify_recovered_render_orders():
                             # Search recent thread history before attempting another send.
                             expected_notice = completed_message(order)
                             already_notified = False
-                            async for message in thread.history(limit=100):
+                            async for message in thread.history(limit=1000):
                                 if (
                                     message.author.id == bot.user.id
                                     and message.content == expected_notice
