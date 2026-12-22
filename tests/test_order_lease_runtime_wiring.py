@@ -132,6 +132,29 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsInstance(handlers[1].type, ast.Name)
         self.assertEqual(handlers[1].type.id, "Exception")
 
+    def test_startup_render_recovery_requires_matching_durable_operation_and_token(self):
+        node = self.functions["recover_unlinked_render_services"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "JOIN grox_order_operations",
+            "render_create:",
+            "reservation_count",
+            "token_fingerprint",
+            "render_recovery_operation_matches",
+            "operation_result.get",
+            "'SUBMISSION_POSSIBLE'",
+            "'OUTCOME_UNKNOWN'",
+            "'CONFIRMED'",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        recovery_check = source.index("render_recovery_operation_matches")
+        render_lookup = source.index("reconcile_render_service")
+        persist = source.index("UPDATE grox_orders")
+        self.assertLess(recovery_check, render_lookup)
+        self.assertLess(render_lookup, persist)
+        self.assertIn("confirmed ledger", source)
+
     def test_recovered_order_does_not_resend_unresolved_completion_notice(self):
         node = self.functions["verify_recovered_render_orders"]
         source = ast.get_source_segment(self.source, node)
