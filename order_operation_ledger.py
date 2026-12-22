@@ -254,14 +254,8 @@ async def authorize_operation_submission(
         )
         if updated is None:
             raise OperationStateConflict("operation changed before submission authorization")
-        await connection.execute(
-            """
-            INSERT INTO public.grox_order_operation_attempts
-                (operation_id, attempt_number, owner_generation)
-            VALUES ($1, $2, $3)
-            """,
-            row["operation_id"], attempt, generation,
-        )
+        # PostgreSQL records the append-only attempt row from the
+        # PLANNED -> SUBMISSION_POSSIBLE transition trigger in this transaction.
         record = _record(updated)
         authorization = SubmissionAuthorization(
             operation_id=record.operation_id,
