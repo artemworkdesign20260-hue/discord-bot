@@ -6429,6 +6429,53 @@ def validate_generated_project(
                         for statement in candidate.body
                     )
                     if has_self_test_flag and calls_runner:
+                        # Keep test execution and normal startup mutually exclusive.
+                        normal_startup = candidate.orelse[0] if len(candidate.orelse) == 1 else None
+                        normal_startup_call = (
+                            normal_startup.value if isinstance(normal_startup, ast.Expr) else None
+                        )
+                        is_exact_normal_startup = (
+                            isinstance(normal_startup_call, ast.Call)
+                            and isinstance(normal_startup_call.func, ast.Attribute)
+                            and normal_startup_call.func.attr == "run"
+                            and isinstance(normal_startup_call.func.value, ast.Name)
+                            and normal_startup_call.func.value.id == "asyncio"
+                            and len(normal_startup_call.args) == 1
+                            and not normal_startup_call.keywords
+                            and isinstance(normal_startup_call.args[0], ast.Call)
+                            and isinstance(normal_startup_call.args[0].func, ast.Name)
+                            and normal_startup_call.args[0].func.id == "main"
+                            and not normal_startup_call.args[0].args
+                            and not normal_startup_call.args[0].keywords
+                        )
+                        main_start_calls = [
+                            node for node in ast.walk(main_tree)
+                            if (
+                                isinstance(node, ast.Call)
+                                and isinstance(node.func, ast.Attribute)
+                                and node.func.attr == "run"
+                                and isinstance(node.func.value, ast.Name)
+                                and node.func.value.id == "asyncio"
+                                and node.args
+                                and isinstance(node.args[0], ast.Call)
+                                and isinstance(node.args[0].func, ast.Name)
+                                and node.args[0].func.id == "main"
+                            )
+                        ]
+                        exclusive_dispatch = (
+                            len(guard.body) == 1
+                            and guard.body[0] is candidate
+                            and is_exact_normal_startup
+                            and len(main_start_calls) == 1
+                            and main_start_calls[0] is normal_startup_call
+                        )
+                        if not exclusive_dispatch:
+                            errors.append(
+                                "Гілка --self-test і звичайний запуск мають бути "
+                                "взаємовиключними: додай єдиний asyncio.run(main()) "
+                                "безпосередньо в else та не запускай main() поза ним."
+                            )
+
                         forbidden_self_test_calls = []
                         for statement in candidate.body:
                             for call in (
@@ -6459,7 +6506,7 @@ def validate_generated_project(
                                 + ", ".join(sorted(set(forbidden_self_test_calls))[:8]) + "."
                             )
                         else:
-                            self_test_cli_ready = True
+                            self_test_cli_ready = exclusive_dispatch
                         break
                 if self_test_cli_ready:
                     break
