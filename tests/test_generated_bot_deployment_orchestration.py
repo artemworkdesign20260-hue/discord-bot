@@ -494,12 +494,15 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         discord_token = "A" * 24 + "." + "B" * 6 + "." + "C" * 27
         mfa_token = "mfa." + "D" * 84
         slack_token = "xoxb-" + "E" * 30
+        groq_key = "gsk_" + "G" * 40
+        gemini_key = "AIza" + "H" * 35
+        render_key = "rnd_" + "I" * 35
         aws_key = "AKIA" + "F" * 16
         raw_tail = " ".join((
             "Authorization: Bearer bearersecret",
             "token=plainsecret",
             "https://user:pass@example.com",
-            discord_token, mfa_token, slack_token, aws_key,
+            discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
         ))
         error = __import__("generated_project_sandbox").SandboxRunFailed(
             "sandbox concluded failure",
@@ -521,7 +524,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         saved_tail = state["saved_sandbox_diagnostics"][-1]["tail"]
         for secret in (
             "bearersecret", "plainsecret", "user:pass",
-            discord_token, mfa_token, slack_token, aws_key,
+            discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
         ):
             self.assertNotIn(secret, saved_tail)
         self.assertIn("[REDACTED_DISCORD_TOKEN]", saved_tail)
