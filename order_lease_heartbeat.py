@@ -1,8 +1,7 @@
-"""Fail-closed heartbeat supervision for a single fenced order worker.
+"""Fail-closed heartbeat supervision for a single fenced Discord order worker.
 
-This module is deliberately independent of the runtime until the complete
-worker lifecycle is migrated. A renewal failure means ownership is uncertain:
-the supervised worker is cancelled rather than allowed to continue.
+A renewal failure means ownership is uncertain: the supervised worker is
+cancelled rather than allowed to continue with more writes or side effects.
 """
 from __future__ import annotations
 
