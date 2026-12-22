@@ -177,6 +177,8 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         self.assertIn("AND COALESCE(payload->>'render_service_name', '') = $4", query)
         self.assertIn("AND COALESCE(payload->>'project_repo_path', '') = $5", query)
         self.assertIn("AND COALESCE(payload->>'project_branch', '') = $6", query)
+        self.assertIn("container_image_ref", query)
+        self.assertIn("render_registry_credential_id", query)
 
         execute_calls = [
             node for node in ast.walk(function)
@@ -192,7 +194,7 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         arguments = execute_calls[0].args[1:]
         self.assertEqual(len(arguments), 8)
         self.assertEqual(
-            [ast.unparse(argument) for argument in arguments[-3:]],
+            [ast.unparse(argument) for argument in arguments[3:6]],
             [
                 "identity['service_name']",
                 "identity['root_dir']",
