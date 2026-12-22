@@ -185,6 +185,73 @@ class FakeSession:
 
 
 class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_manifest_recovery_fetches_exact_published_file_contents(self):
+        import base64
+        from github_atomic_publish import (
+            build_github_file_manifest,
+            fetch_published_project_files,
+        )
+
+        files = {"main.py": "print('resume')\\n", "requirements.txt": "discord.py"}
+        root = "generated_projects/order_41_ab12cd"
+        manifest = build_github_file_manifest(root, files)
+        blob_responses = []
+        for filename, content in sorted(files.items()):
+            raw = content.encode("utf-8")
+            blob_responses.append(FakeResponse(200, {
+                "encoding": "base64",
+                "content": base64.b64encode(raw).decode("ascii"),
+            }))
+        tree = [
+            {"path": path, "type": "blob", "sha": sha}
+            for path, sha in manifest.items()
+        ]
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "a" * 40}}),
+            FakeResponse(200, {
+                "message": "Grox: publish complete project for order #41",
+                "tree": {"sha": "b" * 40},
+            }),
+            FakeResponse(200, {"truncated": False, "tree": tree}),
+            *blob_responses,
+        ])
+
+        recovered = await fetch_published_project_files(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            "generated-projects/order_41_ab12cd",
+            root,
+            manifest,
+            "Grox: publish complete project for order #41",
+            expected_commit_sha="a" * 40,
+        )
+
+        self.assertEqual(recovered["files"], files)
+        self.assertEqual(recovered["commit"], "a" * 40)
+        self.assertEqual(recovered["tree"], "b" * 40)
+
+    async def test_manifest_recovery_rejects_a_different_commit_sha(self):
+        from github_atomic_publish import fetch_published_project_files
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "a" * 40}}),
+        ])
+        recovered = await fetch_published_project_files(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            "generated-projects/order_41_ab12cd",
+            "generated_projects/order_41_ab12cd",
+            {"generated_projects/order_41_ab12cd/main.py": "c" * 40},
+            "Grox: publish complete project for order #41",
+            expected_commit_sha="b" * 40,
+        )
+        self.assertIsNone(recovered)
+        self.assertEqual(len(session.calls), 1)
+
     async def test_reconciles_exact_branch_commit_and_file_blob_contents(self):
         import hashlib
         from github_atomic_publish import reconcile_published_project
