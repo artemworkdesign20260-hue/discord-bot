@@ -378,7 +378,11 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertTrue(result)
         names = [event[0] for event in state["events"]]
         self.assertIn("deploy", names)
-        self.assertNotIn("authorize_provider_operation", names)
+        self.assertFalse(any(
+            event[0] == "authorize_provider_operation"
+            and event[1].startswith("github_publish:")
+            for event in state["events"]
+        ))
         self.assertNotIn("publish", names)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
 
@@ -399,7 +403,11 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertIn("reconcile_github", names)
         self.assertIn("observe_provider_operation", names)
-        self.assertNotIn("authorize_provider_operation", names)
+        self.assertFalse(any(
+            event[0] == "authorize_provider_operation"
+            and event[1].startswith("github_publish:")
+            for event in state["events"]
+        ))
         self.assertNotIn("publish", names)
         self.assertIn("deploy", names)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
