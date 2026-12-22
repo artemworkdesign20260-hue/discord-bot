@@ -24,6 +24,7 @@ from order_operation_ledger import (
     OperationLeaseLost,
     OperationOutcome,
     OperationStateConflict,
+    OperationStateConflict,
     authorize_operation_submission,
     ensure_operation_planned,
     record_operation_observation,
@@ -988,7 +989,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(confirmed.operation.state, "CONFIRMED")
         self.assertEqual(confirmed.operation.attempt_count, 1)
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(OperationStateConflict):
             await record_operation_observation(
                 self.connection,
                 order_id=self.order_id,
