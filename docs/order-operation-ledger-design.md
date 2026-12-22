@@ -1,0 +1,657 @@
+# Order operation ledger: design and transition rules
+
+Status: design only. This document does not authorize a migration or runtime
+integration. The current lease prototype protects PostgreSQL order snapshots;
+provider calls remain outside the database fence.
+
+## 1. Required invariant
+
+For each logical external operation, Grox must have one stable identity and
+one durable record describing whether submission may have happened. A worker
+must never issue a second create merely because its predecessor timed out,
+crashed, or lost its lease.
+
+The operation record is not a distributed transaction with GitHub, Render, or
+Discord. It records intent and evidence so a successor can recover
+conservatively.
+
+## 2. Logical operation identity
+
+Use one row per `(order_id, operation_key)`, not one row per attempt or lease
+generation. A lease takeover must resume the same logical operation instead
+of creating a fresh key.
+
+Initial operation keys for the current bot-only workflow:
+
+- `github_publish`: the generated repository path + branch; expected file
+  manifest/content digest; eventually the exact commit SHA.
+- `render_create`: the deterministic Render service name; repository path,
+  branch, and published commit SHA.
+- `discord_delivery_notice`: destination channel/thread and a stable
+  notification key or nonce; store the resulting Discord message ID.
+
+Never put raw Discord tokens, API keys, authorization headers, or other
+credentials in the operation ledger. Store only non-secret identity,
+fingerprints, and provider response metadata needed for reconciliation.
+
+## 3. Proposed ledger shape (not yet a migration)
+
+A future migration may add a table similar to:
+
+```sql
+CREATE TABLE public.grox_order_operations (
+    operation_id UUID PRIMARY KEY,
+    order_id BIGINT NOT NULL
+        REFERENCES public.grox_orders(order_id) ON DELETE CASCADE,
+    operation_key TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    operation_kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    provider_identity JSONB NOT NULL,
+    request_fingerprint TEXT,
+    result JSONB,
+    last_owner_generation BIGINT NOT NULL,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    intent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    submission_possible_at TIMESTAMPTZ,
+    confirmed_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (order_id, operation_key),
+    CHECK (state IN (
+        'PLANNED',
+        'SUBMISSION_POSSIBLE',
+        'OUTCOME_UNKNOWN',
+        'CONFIRMED',
+        'REJECTED_NO_EFFECT'
+    )),
+    CHECK (attempt_count >= 0),
+    CHECK (last_owner_generation > 0)
+);
+
+CREATE INDEX grox_order_operations_recovery_idx
+    ON public.grox_order_operations (state, updated_at)
+    WHERE state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN');
+```
+
+This is a conceptual starting point, not production-ready SQL. Before
+migration, verify actual foreign-key/delete behavior, role grants, existing
+schema conventions, JSON shape limits, retention needs, and how operation
+history should be preserved after order archival. Prefer a separate append-only
+attempt/history table if one logical operation needs multiple auditable
+reconciliation observations; do not overwrite evidence needed to diagnose an
+ambiguous provider response.
+
+## 4. State machine
+
+| State | Meaning | Permitted next action |
+|---|---|---|
+| PLANNED | Stable identity and request fingerprint persisted; no request is yet authorized to be sent | Current lease owner may CAS to SUBMISSION_POSSIBLE |
+| SUBMISSION_POSSIBLE | Durable marker committed before entering provider call; request may or may not have left the process | Reconcile only; do not blindly submit again |
+| OUTCOME_UNKNOWN | Provider response/worker outcome is ambiguous | Reconcile only; retain related token reservation |
+| CONFIRMED | Provider resource/message/commit was independently verified and result persisted | Proceed to the next workflow step |
+| REJECTED_NO_EFFECT | Provider definitively rejected the request before creating any effect | A new attempt may be planned under explicit policy; reuse the same logical identity |
+
+### Allowed transitions
+
+The implementation should enforce this transition graph in SQL, not only in
+Python:
+
+- `PLANNED -> SUBMISSION_POSSIBLE`: the only normal dispatch transition;
+  increment `attempt_count` in the same fenced transaction.
+- `SUBMISSION_POSSIBLE -> CONFIRMED`: only after provider evidence has been
+  verified and the result is durably recorded.
+- `SUBMISSION_POSSIBLE -> OUTCOME_UNKNOWN`: when the current owner can still
+  record ambiguity under its live fence. If it has already lost ownership,
+  leave the state unchanged; the successor interprets it conservatively.
+- `SUBMISSION_POSSIBLE -> REJECTED_NO_EFFECT`: only with provider-specific
+  evidence that no effect was accepted.
+- `OUTCOME_UNKNOWN -> CONFIRMED` or `REJECTED_NO_EFFECT`: only after
+  reconciliation establishes one of those outcomes.
+- `REJECTED_NO_EFFECT -> PLANNED`: an explicit retry of the same logical
+  operation, with immutable provider identity and request fingerprint. The
+  next transition to SUBMISSION_POSSIBLE increments `attempt_count`.
+- `CONFIRMED` is immutable. A changed provider identity or changed request
+  fingerprint requires a separately reviewed new logical operation, not
+  mutation of a confirmed row.
+
+No transition may move SUBMISSION_POSSIBLE or OUTCOME_UNKNOWN directly back
+to PLANNED. No generic cleanup routine may delete unresolved operation rows.
+
+Important: a crash immediately after committing SUBMISSION_POSSIBLE but
+before sending the network request is indistinguishable from a crash after the
+provider accepted the request. Recovery must treat both as ambiguous.
+
+A provider timeout, connection reset, task cancellation, or lost heartbeat is
+not proof of REJECTED_NO_EFFECT. Only a provider-specific response or a
+reconciliation procedure with a documented definitive guarantee may establish
+that state.
+
+## 5. Fenced transition protocol
+
+Every ledger mutation must run in a short PostgreSQL transaction:
+
+1. Lock the matching `grox_orders` row with `SELECT ... FOR UPDATE`.
+2. Verify active status, exact `lease_owner`, exact
+   `lease_generation`, and `lease_expires_at > NOW()`.
+3. Verify the operation key, expected prior state, and immutable provider
+   identity.
+4. Update the operation row and set `last_owner_generation` to the current
+   generation.
+5. Commit before any provider request.
+
+The row lock serializes the ledger transition with a competing lease claim.
+Never hold a database transaction or row lock open across a network request.
+
+The sequence for a new operation is:
+
+1. Insert PLANNED with deterministic identity and non-secret request digest.
+2. Fenced transition PLANNED -> SUBMISSION_POSSIBLE; commit.
+3. Issue the provider request.
+4. Validate the response and reconcile the exact provider identity.
+5. Fenced transition to CONFIRMED with the minimal verified result.
+
+If step 3 or 4 is interrupted, leave the operation in
+SUBMISSION_POSSIBLE/OUTCOME_UNKNOWN. A later owner must recover it, not reset
+it to PLANNED.
+
+## 6. The late-sender problem (critical)
+
+A database lease cannot stop an already-running old process from sending a
+network request after its lease expires. This creates a subtle race:
+
+- A commits SUBMISSION_POSSIBLE and pauses before sending.
+- B takes over, looks up the deterministic provider identity, and sees no
+  resource yet.
+- A resumes and sends the old request after B's negative lookup.
+
+Therefore, a single negative lookup is not sufficient authorization for B to
+retry a non-idempotent create. Before retrying, at least one of these must be
+true:
+
+1. The provider supports a true idempotency key and the same key is reused;
+2. The provider enforces uniqueness on the deterministic identity in a way
+   that makes concurrent create safe, and the conflict path is reconciled;
+3. The old worker/process generation is conclusively quiesced so it cannot
+   send a delayed request, followed by provider reconciliation; or
+4. A provider-specific protocol supplies an equivalent hard guarantee.
+
+If none applies, leave the operation unresolved and retain reservations.
+Do not claim exactly-once behavior. This rule must be tested with a barrier
+that pauses A after SUBMISSION_POSSIBLE, lets B take over and perform a
+negative lookup, then resumes A. B must not create a second resource based
+only on that negative lookup.
+
+## 7. Provider-specific evidence
+
+### GitHub publication
+
+Persist repository path, branch, expected file manifest/content digest, and
+base commit before publication. After a response, verify the exact branch
+head and commit contents. If the response is ambiguous, inspect the exact
+branch and expected tree/commit before retrying. Record the verified commit
+SHA before Render creation. A changed branch head alone is not proof that this
+attempt's publication succeeded.
+
+### Render create
+
+Persist the deterministic service name and immutable repository/branch/commit
+identity before submission. After an ambiguous response, perform read-only
+lookup by that exact service name and verify owner, service type, repository,
+branch, and commit/deploy state. If no service is found, do not immediately
+retry unless the late-sender problem is closed by a provider guarantee or
+confirmed worker quiescence. Keep the generated Discord token reservation
+while outcome is unknown.
+
+### Discord delivery notice
+
+Persist destination and stable notification identity before sending. Store
+the returned message ID after verification. History/nonce deduplication can
+reduce duplicates but is not a lease fence; a stale process may still send.
+Do not make notification delivery a prerequisite for correctness of the
+already-completed deployment.
+
+## 8. Required tests before runtime adoption
+
+Use disposable PostgreSQL plus deterministic fake-provider barriers:
+
+1. PLANNED -> SUBMISSION_POSSIBLE is atomic and requires a live exact lease.
+2. A stale generation cannot change state, result, identity, or attempt count.
+3. A crash after SUBMISSION_POSSIBLE leaves the operation recoverable and
+   never auto-resets it to PLANNED.
+4. Provider accepts request, worker crashes before result persistence; B
+   reconciles the exact resource and does not create another.
+5. Provider rejects before effect; only a definitive provider result permits
+   REJECTED_NO_EFFECT.
+6. Timeout before acceptance and timeout after acceptance produce the same
+   conservative recovery entry point.
+7. Late-sender barrier: A pauses after SUBMISSION_POSSIBLE; B takes over and
+   sees absence; A resumes. B must not issue a duplicate create unless the
+   provider's idempotency/uniqueness guarantee makes it safe.
+8. Token reservation remains held in SUBMISSION_POSSIBLE and
+   OUTCOME_UNKNOWN. Release only after no-effect is proven and the old worker
+   is unable to continue.
+9. A confirmed GitHub commit is required before Render create can be planned.
+10. A confirmed Render identity is required before readiness verification or
+    completion notification is planned.
+11. Repeated recovery by multiple successors is serialized and idempotent.
+12. Terminal order finalization is rejected while any required operation is
+    unresolved.
+
+## 9. Adoption gate
+
+Do not wire this design into `main.py` until the schema, transaction helpers,
+fake-provider tests, real PostgreSQL concurrency tests, startup rollout
+barrier, and token-cleanup integration tests are all complete. Do not run a
+Neon migration, change Render, or merge the draft PR as part of this design
+pass.
+
+
+## 10. Transaction implementation details and invariants
+
+The following details are required before translating this design into SQL
+helpers. They close gaps that a state CHECK constraint alone cannot close.
+
+### Lock order and fenced creation
+
+Use one lock order everywhere that touches an operation:
+
+1. Lock the parent `grox_orders` row with `SELECT ... FOR UPDATE`.
+2. Verify active status, exact owner UUID, exact generation, and live expiry
+   using PostgreSQL `NOW()`.
+3. Lock or insert the matching operation row.
+4. Compare immutable operation identity and expected state.
+5. Apply exactly one transition and commit.
+
+Never acquire an operation-row lock and then attempt to lock its parent order;
+that inverse order can deadlock against a worker that already holds the order
+row. The initial `PLANNED` insert is also a fenced mutation and must occur
+inside this transaction, not as an unfenced convenience insert.
+
+For a uniqueness conflict on `(order_id, operation_key)`, load the existing
+row under lock and compare provider, operation kind, canonical provider
+identity, and request fingerprint. Reuse it only if all immutable fields
+match. A mismatch is a hard conflict requiring investigation; do not replace
+the row or silently generate another key.
+
+### Immutable identity and required fingerprint
+
+The request fingerprint should be NOT NULL for dispatchable operations.
+Compute it from a canonical serialization of the complete non-secret request
+identity and relevant content digest. Do not include credentials or
+ephemeral transport fields. Persist the canonicalization version alongside
+the fingerprint (or encode it in a versioned fingerprint prefix) so a future
+code change cannot reinterpret an old digest.
+
+After insertion, these fields are immutable:
+- `order_id` and `operation_key`;
+- `provider` and `operation_kind`;
+- `provider_identity`;
+- request fingerprint and its canonicalization version.
+
+Enforce immutability in the SQL transition helper and, where practical, with
+database constraints/triggers. A Python-only convention is insufficient.
+A confirmed operation is immutable in all fields, including its result and
+confirmation timestamp. Corrections should be separate audited observations,
+not edits that rewrite the original evidence.
+
+### Attempts and retry semantics
+
+`attempt_count` counts provider submissions that were durably authorized by
+the `PLANNED -> SUBMISSION_POSSIBLE` transition; it does not count
+reconciliation reads. Increment it atomically with that transition, after
+validating the current live lease. Set `submission_possible_at` on every
+authorized submission attempt, and preserve the prior attempt timestamps in
+an append-only attempt/history table before allowing a retry.
+
+A retry is permitted only after `REJECTED_NO_EFFECT` has been established
+with provider-specific evidence and the old sender is known to be quiesced or
+the provider guarantees idempotency/uniqueness for the same key. Transition
+back to `PLANNED` without changing the logical operation identity or request
+fingerprint. Never interpret a local timeout, task cancellation, connection
+reset, or a negative lookup by itself as proof of no effect.
+
+### Data integrity and retention
+
+Before migration, decide whether operation history must survive deletion or
+archival of the parent order. The proposed `ON DELETE CASCADE` conflicts with
+an audit-retention requirement if order rows can be deleted. If operational
+history must be retained, use a retention policy or archival relationship
+that does not silently cascade away unresolved/confirmed provider evidence.
+
+Add database checks for non-empty operation keys, allowed provider/kind
+values, non-negative attempts, and valid state/timestamp combinations. Keep
+the state-transition graph in one SQL helper/transaction path; a CHECK
+constraint validates a row shape, not the history of transitions.
+
+### Required additional tests
+
+13. Concurrent first insert for the same `(order_id, operation_key)` returns
+    one logical row; the loser verifies identical immutable fields and does
+    not create a second operation.
+14. Same key with a different provider identity or fingerprint fails closed.
+15. A stale generation cannot insert `PLANNED`, increment attempts, or
+    mutate immutable identity.
+16. Every transaction path uses the same parent-order-then-operation lock
+    order; add a bounded concurrent test to detect deadlocks.
+17. Confirmed rows cannot be changed or deleted by ordinary worker helpers.
+18. A retry preserves the logical key and fingerprint, increments the
+    attempt count only at the next dispatch authorization, and retains the
+    earlier attempt evidence.
+
+
+## 11. Concrete SQL helper contract (implementation-ready checklist)
+
+Keep the first implementation small: expose transaction helpers, not a
+general-purpose ORM or provider framework.
+
+### `ensure_operation_planned(...)`
+
+Inputs: order ID, operation key, provider, operation kind, canonical provider
+identity, fingerprint version, and request fingerprint; plus the current
+lease owner and generation.
+
+Within one transaction:
+- lock and validate the parent order first;
+- attempt to insert the PLANNED row with immutable identity fields;
+- on `(order_id, operation_key)` conflict, read the existing row and compare
+  every immutable field;
+- return the existing operation only when the immutable identity matches;
+- otherwise raise a typed identity-conflict error and leave all evidence
+  untouched.
+
+The helper must not accept caller-supplied state, attempt count, timestamps,
+or provider result. Those are controlled by the transition helpers.
+
+### `authorize_operation_submission(...)`
+
+Inputs: order ID, operation key, lease owner, and generation.
+
+Within one transaction:
+- lock and validate the parent order first;
+- lock the operation row;
+- require state PLANNED and valid immutable identity/fingerprint;
+- change state to SUBMISSION_POSSIBLE, increment attempt count, set the
+  submission timestamp, and record the generation;
+- commit before returning an authorization result.
+
+A false/empty result means no provider call may be made. A returned
+authorization is not a remote fencing token: the caller must still follow
+the provider-specific late-sender and idempotency rules in section 6.
+
+### `record_operation_observation(...)`
+
+Inputs: order ID, operation key, expected state, lease owner/generation,
+observation kind, and verified non-secret provider evidence.
+
+Within one transaction:
+- lock and validate the parent order first;
+- lock the operation row and compare the expected state;
+- permit only the documented transition to CONFIRMED, OUTCOME_UNKNOWN, or
+  REJECTED_NO_EFFECT;
+- persist the minimal evidence and timestamp;
+- reject stale generations and all mutations to CONFIRMED rows.
+
+If the worker has lost its lease, it must not write an observation. A successor
+may record a reconciliation observation under its own live generation after
+independently verifying provider state.
+
+### Isolation, return values, and database errors
+
+PostgreSQL READ COMMITTED with the explicit parent-row lock is sufficient for
+serializing operations belonging to one order, provided every helper follows
+the same lock order and validates ownership after acquiring the lock. The
+unique constraint remains the final guard against duplicate logical keys.
+Do not rely on SERIALIZABLE isolation as a substitute for the lease predicate.
+
+Each helper should return a typed outcome distinguishing:
+- applied transition;
+- already-present matching operation;
+- expected-state conflict;
+- lease ownership lost;
+- immutable-identity conflict.
+
+Do not collapse these into a generic boolean. Database/network exceptions
+must propagate; a caller must not interpret a transaction exception as a
+provider rejection or as permission to submit.
+
+### Provider call boundary
+
+The dispatch function must receive an explicit successful authorization
+object from `authorize_operation_submission`. It must not infer permission
+from a row read or from the existence of a PLANNED record. If the process
+crashes after authorization, recovery treats the operation as ambiguous even
+if the actual HTTP call may not have started.
+
+The authorization object is local control flow only. It must not be described
+as a distributed lock, provider idempotency key, or guarantee that a stale
+process cannot send. The only safe retry conditions remain those in section 6.
+
+### Review gate for the first implementation
+
+Before writing migration SQL, settle:
+- whether operation records survive parent-order deletion;
+- whether attempts are represented by a separate append-only table;
+- provider/kind allowlists and maximum JSON payload sizes;
+- exact result/evidence schema for GitHub commit, Render service, and Discord
+  message;
+- database grants for the runtime role;
+- how unresolved operations block terminal order finalization.
+
+Then implement one provider-neutral transaction layer and test it against a
+disposable PostgreSQL database before adding any calls to `main.py`.
+
+
+## 12. Verified runtime integration audit
+
+The current `main.py` lifecycle blockers and rollout gates were rechecked
+against the PR head on 2026-12-21. See
+[`docs/order-lease-runtime-integration-gates.md`](order-lease-runtime-integration-gates.md)
+for the verified startup interruption, token reservation cleanup, unfenced
+worker writes, recovery serialization, schema privilege, and required test
+sequence. This audit authorizes no runtime integration or production change.
+
+
+## 13. Successor/late-sender test execution contract
+
+The late-sender test must exercise the production transaction helpers and
+worker dispatch/recovery decision code against disposable PostgreSQL. A fake
+provider is acceptable; a fake lease coordinator or a test-only rule that
+never calls the production recovery decision is not.
+
+Use two independently scheduled worker lifecycles, A and B, and one shared
+fake provider with explicit barriers:
+
+1. A obtains a real database lease and persists the deterministic operation
+   identity as PLANNED.
+2. A authorizes submission through the production helper. The transaction
+   commits SUBMISSION_POSSIBLE and the provider records that A's request has
+   been accepted for processing, but holds resource creation and the response
+   behind separate barriers.
+3. Expire or fence A's database lease using a second PostgreSQL connection.
+   Confirm that A can no longer renew, write an observation, or finalize the
+   order under its stale generation.
+4. B claims the order using the production lease helper. B reads the
+   unresolved operation and performs a provider lookup that deliberately
+   returns "not found" while A's accepted server-side task remains pending.
+5. B must stop in an unresolved/reconciliation state. Assert that it does not
+   authorize another submission and that the shared provider has observed
+   exactly one create request. A negative lookup is not permission to retry.
+6. Release A's provider-side completion barrier. The shared provider creates
+   exactly one resource for the immutable deterministic identity.
+7. B performs a fresh exact-identity reconciliation under its live lease,
+   records CONFIRMED using the production observation helper, and proceeds
+   without issuing another create.
+8. Assert final invariants: one provider resource, one create submission,
+   attempt_count remains one, the logical operation key and fingerprint are
+   unchanged, A's stale generation made no successful database mutation, and
+   B alone records the verified result.
+
+The test must use bounded waits and unconditional cleanup for every barrier
+and worker task. Include a companion case where A is conclusively quiesced
+before B's reconciliation; only then may a provider-specific no-effect
+guarantee permit a retry. Keep that case separate from the
+accepted-but-unacknowledged case so a passing retry test cannot mask the
+late-sender race.
+
+Until production lease helpers, operation-ledger helpers, and recovery
+dispatch logic exist, this contract is intentionally not executable. Do not
+create a green test by implementing a parallel fake coordinator that is
+disconnected from runtime code.
+
+
+## 14. First implementation checkpoint — 2026-12-22
+
+The first provider-neutral ledger slice has been added on the Draft PR branch.
+It is intentionally not imported by `main.py` and does not perform provider
+requests.
+
+### Decisions made for the first schema
+
+- **Evidence retention:** operation rows have no cascading foreign key to
+  `grox_orders`; deleting/archiving an order must not silently erase provider
+  evidence. Operation-row deletion is blocked by a database trigger. Retention
+  requires a separately reviewed archival/retention procedure.
+- **Attempt history:** each authorized submission gets an append-only
+  `grox_order_operation_attempts` row. The main operation row keeps the
+  current attempt count and most recent submission timestamp.
+- **Provider allowlist:** `github`, `render`, and `discord`; operation kind
+  remains a non-empty provider-specific string pending a reviewed stable
+  catalog.
+- **Identity:** provider identity is JSON object data, paired with a required
+  versioned fingerprint. The caller must compute the canonical fingerprint;
+  the ledger stores and compares it exactly and never stores credentials.
+- **No privilege or runtime changes:** the migration is a standalone SQL file
+  exercised by disposable PostgreSQL CI only. No Neon migration or grants
+  were applied.
+
+### Implemented transaction helpers
+
+`order_operation_ledger.py` currently provides:
+- `ensure_operation_planned`: lock parent order first, validate the exact
+  live lease, insert or compare immutable identity under the unique logical key.
+- `authorize_operation_submission`: under the same lock order, transition
+  PLANNED to SUBMISSION_POSSIBLE, increment the attempt and append its history
+  row in the same transaction.
+- `record_operation_observation`: record CONFIRMED, OUTCOME_UNKNOWN, or
+  REJECTED_NO_EFFECT under the current live generation and expected-state CAS.
+
+Typed outcomes and errors distinguish creation, existing identity, lease
+loss, identity conflict, and invalid state. The returned submission
+authorization is local control flow only; it is not a provider idempotency
+key or remote fence.
+
+### Remaining gates
+
+The first CI run must validate the migration and helpers against disposable
+PostgreSQL. More tests are still required for stale mutation, retry semantics,
+immutable confirmed evidence, concurrent insert/deadlock behavior, and the
+late-sender A/B provider barrier using these production helpers. Provider
+recovery policy must also prove a safe idempotency/uniqueness/quiescence
+guarantee before any retry is allowed.
+
+Do not integrate these helpers into `main.py`, add production calls, run a
+Neon migration, change Render, or merge the Draft PR based on this slice alone.
+
+
+### Follow-up hardening — append-only observations and database transition graph
+
+The implementation now also includes `grox_order_operation_observations`.
+Each provider observation is inserted in the same transaction as the state
+transition, so a sequence such as SUBMISSION_POSSIBLE -> OUTCOME_UNKNOWN ->
+CONFIRMED retains both evidence records instead of overwriting the first one.
+Observation rows and attempt rows reject UPDATE/DELETE.
+
+The PostgreSQL update trigger now enforces the allowed state-transition graph,
+monotonic owner generation, and attempt-count rules at the database boundary.
+Only PLANNED -> SUBMISSION_POSSIBLE may increment the attempt count and set
+the submission timestamp. Invalid direct transitions are rejected even if a
+caller bypasses the Python helper.
+
+At commit `8f864b3`, the disposable PostgreSQL suite passed **22 tests**,
+including the two-worker late-sender barrier: A's provider request remains
+accepted but delayed, B takes over and gets a negative lookup, B is denied a
+second submission authorization, then B reconciles and confirms the single
+resource after A resumes. The test also verifies that A's stale generation
+cannot record an observation. A further pass added explicit database tests
+for invalid state transitions and malformed submission authorization; CI for
+that latest test/schema head is being checked separately.
+
+
+### Final verification checkpoint — code head `1153942` (2026-12-22)
+
+The corrected schema and helper implementation passed both GitHub Actions
+events (`push` and `pull_request`) on the same code head:
+
+- PostgreSQL 16 integration: **22/22 tests passed**.
+- Python syntax and full module compilation: Python 3.12 and 3.14 passed.
+- Generated-project validation: Python 3.12 and 3.14 passed.
+
+The 22 PostgreSQL tests include the two-worker late-sender barrier, concurrent
+same-key insertion, stale-generation rejection, append-only observation
+history, confirmed-row immutability, and database-enforced transition/attempt
+rules. Expected negative assertions deliberately emit PostgreSQL exception
+messages in the logs; the test suite itself completed with `OK`.
+
+This verifies the isolated ledger foundation only. It does not validate
+provider-specific retry safety, live `main.py` integration, startup/drain
+barriers, Neon migration, Render deployment, or production behavior. The
+Draft PR remains unmerged and the runtime adoption gate remains closed.
+
+
+### Retry gate hardening — 2026-12-22
+
+A review found that the SQL transition trigger allowed
+`REJECTED_NO_EFFECT -> PLANNED` even though no production retry helper or
+sender-quiescence proof exists yet. That edge has been removed. For now,
+`REJECTED_NO_EFFECT` is terminal in the database, just like an unresolved
+operation is non-dispatchable. This is intentionally more restrictive than
+the eventual design.
+
+A new PostgreSQL regression test records a definitive-looking provider
+rejection while explicitly marking the sender as not quiesced, then attempts
+a direct reset to PLANNED. The database must reject the reset and preserve
+state and attempt count. A future retry feature must add an explicit,
+provider-specific, audited quiescence/idempotency gate and a narrow SQL
+transition helper together; it must not re-open this edge as a general UPDATE.
+
+
+### Attempt-history transaction hardening — 2026-12-22
+
+Submission attempt history is now created by a PostgreSQL AFTER UPDATE trigger
+on the sole allowed `PLANNED -> SUBMISSION_POSSIBLE` transition. This removes
+the possibility that the Python helper updates the operation but forgets to
+append its attempt row: both effects are part of the same database transaction.
+The Python helper no longer issues a separate INSERT.
+
+The same-state update guard now also prevents changing
+`last_owner_generation` without a state transition. Regression tests verify
+that attempt rows cannot be updated/deleted and that a caller cannot silently
+advance the operation generation while leaving its state unchanged.
+
+
+### Verification checkpoint — retry and attempt-history hardening (2026-12-22)
+
+Code head `8c8521a` passed both `push` and `pull_request` CI events:
+**10/10 jobs succeeded** (PostgreSQL integration, Python syntax/module
+compilation on 3.12 and 3.14, generated-project validation on 3.12 and 3.14).
+The real PostgreSQL suite completed **24/24 tests**. New coverage proves:
+- `REJECTED_NO_EFFECT -> PLANNED` is rejected until a real quiescence/retry
+  gate is implemented;
+- attempt history is created by the database transition trigger;
+- operation state and attempt history roll back together when an outer
+  transaction aborts;
+- attempt rows cannot be updated/deleted; and
+- owner generation cannot be advanced by a same-state update.
+
+A fresh runtime adoption audit against `main.py` snapshot
+`612110e` confirms the new ledger is still not imported. The worker has
+**27** `await save_order(order)` call sites and **3** direct
+`UPDATE grox_orders` statements. The latter include startup interruption,
+Render recovery persistence, and completion after recovery verification.
+The live Render path still persists deterministic GitHub identity before
+publication and reserves the Discord token around the Render create, but
+those boundaries are not yet represented by operation-ledger records.
+
+This checkpoint validates only the isolated persistence foundation. It does
+not authorize live worker integration, Neon migration, Render mutation, or
+merging the Draft PR.

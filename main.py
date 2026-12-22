@@ -23,11 +23,20 @@ from dual_brain import review_generated_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
+from order_admission import maintenance_mode_blocks_orders
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
 from env_config import normalize_groq_tpm_settings, parse_int_setting
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
+from order_snapshot_persistence import (
+    UnexpectedOrderSnapshotCommandTag,
+    persist_legacy_order_snapshot,
+    require_order_snapshot_saved,
+)
+from order_lease_context import OrderLeaseContext
+from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_worker import OrderLeaseWriter
 import asyncpg
 from aiohttp import web
 
@@ -401,6 +410,9 @@ class Order:
 
 active_orders: set[int] = set()
 order_tasks: set[asyncio.Task] = set()
+# Synchronous admission barrier: once shutdown starts, an in-flight Discord
+# handler must not schedule a new order after process_commands() yields.
+shutdown_requested = False
 recovered_order_verification_task: asyncio.Task | None = None
 recovered_order_verification_lock = asyncio.Lock()
 
@@ -459,9 +471,23 @@ async def initialize_database():
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
-        # Verify the owner-run migration has prepared the sequence. The runtime
-        # role is intentionally not granted privileged ALTER permissions.
+        # Verify owner-run migrations before enabling lease-fenced order work.
+        # The runtime role is intentionally not granted privileged ALTER permissions.
         await validate_order_id_sequence(connection)
+        lease_columns = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'grox_orders'
+              AND column_name IN ('lease_owner', 'lease_generation', 'lease_expires_at')
+            """
+        )
+        if int(lease_columns or 0) != 3:
+            raise RuntimeError(
+                "Grox database is missing active-order lease columns. "
+                "Run migrations/2026-12-21-active-order-leases.sql as the database owner."
+            )
         has_bot_id_column = await connection.fetchval(
             """
             SELECT EXISTS (
@@ -506,8 +532,14 @@ async def initialize_database():
             UPDATE grox_orders
             SET status = 'INTERRUPTED',
                 payload = jsonb_set(payload, '{status}', to_jsonb('INTERRUPTED'::text), true),
+                lease_owner = NULL,
+                lease_expires_at = NULL,
                 updated_at = NOW()
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
+              AND (
+                  (lease_owner IS NULL AND lease_expires_at IS NULL)
+                  OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
+              )
             """
         )
 
@@ -543,6 +575,8 @@ render_startup_recovery_task: asyncio.Task | None = None
 def schedule_render_startup_recovery():
     """Run bounded Render reconciliation in the background without blocking bot startup."""
     global render_startup_recovery_task
+    if shutdown_requested:
+        return
     if (
         render_startup_recovery_task is None
         or render_startup_recovery_task.done()
@@ -688,12 +722,18 @@ async def recover_unlinked_render_services():
                                     COALESCE(payload->>'render_service_id', '') = ''
                                     OR payload->>'render_service_id' = $3
                               )
+                              AND COALESCE(payload->>'render_service_name', '') = $4
+                              AND COALESCE(payload->>'project_repo_path', '') = $5
+                              AND COALESCE(payload->>'project_branch', '') = $6
                             """,
                             row["order_id"],
                             json.dumps(render_recovery_payload_updates(
                                 recovered_service_id, recovered.get("url")
                             )),
                             persisted_service_id,
+                            identity["service_name"],
+                            identity["root_dir"],
+                            identity["branch"],
                         )
                     if result.endswith(" 1"):
                         recovered_count += 1
@@ -1021,7 +1061,7 @@ async def run_recovered_order_verification_with_retries():
 def schedule_recovered_order_verification():
     """Schedule a single recovery pass whenever Discord becomes ready or resumes."""
     global recovered_order_verification_task
-    if not discord_ready or db_pool is None:
+    if shutdown_requested or not discord_ready or db_pool is None:
         return
     if (
         recovered_order_verification_task is None
@@ -1053,6 +1093,23 @@ async def cancel_order_tasks():
         task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
     order_tasks.difference_update(pending)
+
+
+async def cleanup_runtime_resources(bot_close_task, health_runner):
+    """Attempt every shutdown cleanup stage even if an earlier stage raises."""
+    try:
+        await cancel_order_tasks()
+    finally:
+        try:
+            if bot_close_task is not None:
+                await asyncio.gather(bot_close_task, return_exceptions=True)
+            if not bot.is_closed():
+                await bot.close()
+        finally:
+            try:
+                await health_runner.cleanup()
+            finally:
+                await close_database()
 
 
 async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str) -> tuple[bool, str]:
@@ -1087,28 +1144,23 @@ async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str
 
 
 async def release_orphaned_generated_discord_tokens() -> int:
-    """Release reservations only for orders that provably never reached Render creation.
+    """Refuse automatic cleanup until worker ownership can be proven.
 
-    The Render service name is persisted before the create request. Therefore an
-    order with no persisted service name or ID cannot have created a service
-    through the current deployment flow, and its one-time token reservation
-    can be safely reclaimed after a process interruption.
+    Startup can mark a still-running legacy worker's order INTERRUPTED before
+    that worker has persisted its deterministic Render service name. Status
+    and missing Render identity therefore do not prove that the reservation
+    is orphaned. Retaining a stale reservation costs availability; deleting a
+    live reservation can allow the same Discord bot identity to be reused by
+    another order. Fail closed until cleanup is fenced by worker ownership and
+    provider-outcome evidence.
     """
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
 
-    async with db_pool.acquire() as connection:
-        result = await connection.execute(
-            """
-            DELETE FROM grox_discord_token_reservations AS reservations
-            USING grox_orders AS orders
-            WHERE reservations.order_id = orders.order_id
-              AND orders.status IN ('INTERRUPTED', 'ERROR')
-              AND COALESCE(orders.payload->>'render_service_name', '') = ''
-              AND COALESCE(orders.payload->>'render_service_id', '') = ''
-            """
-        )
-    return int(result.rsplit(" ", 1)[-1])
+    raise RuntimeError(
+        "Automatic token reservation cleanup is disabled until worker "
+        "ownership and provider outcome are fenced; reservations were retained."
+    )
 
 
 async def release_generated_discord_token(order_id: int, token: str) -> bool:
@@ -1132,7 +1184,7 @@ async def release_generated_discord_token(order_id: int, token: str) -> bool:
 
 
 async def save_order(order: Order):
-    """Persist a complete order snapshot; fail loudly if storage is unavailable."""
+    """Persist a complete order snapshot without retrying ambiguous SQL outcomes."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
 
@@ -1140,52 +1192,40 @@ async def save_order(order: Order):
     last_error = None
     for attempt in range(1, 4):
         try:
-            async with db_pool.acquire() as connection:
-                await connection.execute(
-                    """
-                    INSERT INTO grox_orders (
-                        order_id, discord_message_id, client_id, status, payload, updated_at
-                    )
-                    VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
-                    ON CONFLICT (order_id) DO UPDATE SET
-                        discord_message_id = EXCLUDED.discord_message_id,
-                        client_id = EXCLUDED.client_id,
-                        status = EXCLUDED.status,
-                        payload = EXCLUDED.payload,
-                        updated_at = NOW()
-                    WHERE grox_orders.status NOT IN (
-                        'INTERRUPTED',
-                        'DEPLOYMENT_RECOVERED',
-                        'COMPLETED',
-                        'ERROR',
-                        'EXPIRED',
-                        'CANCELLED',
-                        'QA_FAILED',
-                        'UNSUPPORTED'
-                    )
-                    """,
-                    order.order_id,
-                    order.discord_message_id,
-                    order.client_id,
-                    order.status,
-                    payload,
-                )
-            return
+            connection = await db_pool.acquire()
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            # Retrying is safe only before a connection is obtained: no SQL
+            # has been submitted, so the database cannot have committed this
+            # snapshot. Once execute() starts, any failure may have an
+            # ambiguous commit outcome and must never trigger a blind replay.
             last_error = error
             if attempt >= 3:
                 break
             delay = attempt * 2
             print(
-                f"[DATABASE] Order save attempt {attempt}/3 failed "
+                f"[DATABASE] Order connection attempt {attempt}/3 failed "
                 f"({type(error).__name__}); retrying in {delay}s."
             )
             await asyncio.sleep(delay)
+            continue
+
+        try:
+            return await persist_legacy_order_snapshot(
+                connection,
+                order_id=order.order_id,
+                discord_message_id=order.discord_message_id,
+                client_id=order.client_id,
+                status=order.status,
+                payload=payload,
+            )
+        finally:
+            await db_pool.release(connection)
 
     raise RuntimeError(
-        f"Не вдалося зберегти замовлення після 3 спроб: {type(last_error).__name__}"
+        f"Не вдалося отримати з'єднання для збереження замовлення після 3 спроб: "
+        f"{type(last_error).__name__}"
     )
 
 
@@ -2101,13 +2141,14 @@ FINAL_TZ:
 async def discover_requirements(
     order: Order,
     thread: discord.Thread,
-    first_message: str
+    first_message: str,
+    order_writer: OrderLeaseWriter,
 ):
     conversation = (
         f"Клієнт: {first_message.strip()}"
     )
     order.task = conversation
-    await save_order(order)
+    await order_writer.save(order)
 
     await retry_discord_request(thread.send,
         "🧠 **Добре, спочатку розберімося із завданням.**\n\n"
@@ -2156,7 +2197,7 @@ async def discover_requirements(
             )
         except asyncio.TimeoutError:
             order.status = "EXPIRED"
-            await save_order(order)
+            await order_writer.save(order)
             await retry_discord_request(thread.send,
                 "⏰ Час очікування відповіді минув.\n\n"
                 "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове."
@@ -2168,7 +2209,7 @@ async def discover_requirements(
         control_action = requirement_control_action(answer)
         if control_action == "cancel":
             order.status = "CANCELLED"
-            await save_order(order)
+            await order_writer.save(order)
             await retry_discord_request(thread.send,
                 "🛑 **Уточнення зупинено.** Замовлення скасовано; "
                 "це повідомлення не було додане до технічного завдання."
@@ -2221,7 +2262,7 @@ async def discover_requirements(
 
         conversation = updated_conversation
         order.task = conversation
-        await save_order(order)
+        await order_writer.save(order)
 
         await retry_discord_request(thread.send,
             "✅ **Зрозумів.**"
@@ -6455,7 +6496,8 @@ async def deploy_project_to_render(
 
 async def build_and_deploy_software_bot(
     order: Order,
-    thread: discord.Thread
+    thread: discord.Thread,
+    order_writer: OrderLeaseWriter,
 ):
     if not GITHUB_TOKEN or not GITHUB_REPO:
         await retry_discord_request(thread.send,
@@ -6604,8 +6646,9 @@ async def build_and_deploy_software_bot(
     # subsequent commit-SHA write fails, a retry reuses this same identity.
     order.project_repo_path = root_dir
     order.project_branch = project_branch
-    # Do not persist render_service_name yet. Startup cleanup uses its absence
-    # to prove that no Render create request could have been issued.
+    # Do not persist render_service_name yet. This is the deterministic
+    # pre-Render identity boundary; bulk startup token cleanup is currently
+    # disabled because missing identity alone does not fence a live worker.
     if not getattr(order, "render_service_name", None):
         order.render_service_name = None
     # The next publication may produce a different commit on this same branch.
@@ -6613,7 +6656,11 @@ async def build_and_deploy_software_bot(
     # with a stale commit identifier.
     order.project_commit_sha = None
     try:
-        await save_order(order)
+        await order_writer.save(order)
+    except OrderLeaseOwnershipLost:
+        # A stale worker must not release shared token reservations or send
+        # further provider/Discord requests after its fence has been rejected.
+        raise
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_project_identity"
@@ -6699,7 +6746,10 @@ async def build_and_deploy_software_bot(
     # The identity was already persisted before publication. This second
     # snapshot binds it to the exact Git commit before Render is contacted.
     try:
-        await save_order(order)
+        await order_writer.save(order)
+    except OrderLeaseOwnershipLost:
+        # Do not release shared credentials after lease ownership is lost.
+        raise
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_published_commit"
@@ -6718,7 +6768,10 @@ async def build_and_deploy_software_bot(
     # assume Render may have accepted the request even if the process stops.
     order.render_service_name = service_name
     try:
-        await save_order(order)
+        await order_writer.save(order)
+    except OrderLeaseOwnershipLost:
+        # Do not release shared credentials after lease ownership is lost.
+        raise
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_service_name"
@@ -6781,7 +6834,10 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     try:
-        await save_order(order)
+        await order_writer.save(order)
+    except OrderLeaseOwnershipLost:
+        # Do not release shared credentials after lease ownership is lost.
+        raise
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_identity"
@@ -6881,6 +6937,9 @@ async def process_order(
     active_orders.add(message.id)
     active_slot_released = False
     current_stage = "create_order"
+    lease_context = None
+    order_writer = None
+    lease_ownership_lost = False
 
     def release_active_client_slot():
         nonlocal active_slot_released
@@ -6905,7 +6964,28 @@ async def process_order(
         )
         if order is None:
             return
-        await save_order(order)
+
+        # A persisted order must be claimed before any follow-up work. The
+        # PostgreSQL lease is the cross-process authority; the in-memory slot
+        # above is only a local admission limit.
+        lease_context = await OrderLeaseContext.claim(
+            db_pool,
+            order_id=order.order_id,
+            owner_id=uuid.uuid4(),
+        )
+        if lease_context is None:
+            print(
+                f"[ORDER LEASE] Order #{order.order_id} is already owned; "
+                "this worker will not process it."
+            )
+            return
+
+        worker_task = asyncio.current_task()
+        if worker_task is None:
+            raise RuntimeError("order worker task is unavailable")
+        lease_context.start_heartbeat(worker_task)
+        order_writer = OrderLeaseWriter(lease_context)
+        await order_writer.save(order)
 
         # ====================================================
         # CREATE THREAD
@@ -6926,7 +7006,7 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = type(error).__name__
             order.error_stage = current_stage
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         except Exception as error:
@@ -6944,11 +7024,11 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = type(error).__name__
             order.error_stage = current_stage
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         order.thread_id = thread.id
-        await save_order(order)
+        await order_writer.save(order)
 
         print(
             f"[THREAD CREATED] "
@@ -7000,7 +7080,7 @@ async def process_order(
             )
 
             order.status = "EXPIRED"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         first_task = initial_message.content.strip()
@@ -7012,7 +7092,7 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = "EmptyTask"
             order.error_stage = "validate_initial_task"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         if len(first_task) > MAX_TASK_LENGTH:
@@ -7023,7 +7103,7 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = "InitialTaskTooLong"
             order.error_stage = "validate_initial_task"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         # ====================================================
@@ -7034,7 +7114,8 @@ async def process_order(
         final_task = await discover_requirements(
             order,
             thread,
-            first_task
+            first_task,
+            order_writer=order_writer,
         )
 
         if not final_task:
@@ -7042,7 +7123,7 @@ async def process_order(
                 order.status = "ERROR"
                 order.error_type = "RequirementsNotCompleted"
                 order.error_stage = "discover_requirements"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         if len(final_task) > MAX_TASK_LENGTH:
@@ -7054,11 +7135,11 @@ async def process_order(
             order.status = "ERROR"
             order.error_type = "FinalTaskTooLong"
             order.error_stage = "validate_final_task"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         order.task = final_task
-        await save_order(order)
+        await order_writer.save(order)
 
         await retry_discord_request(thread.send,
             "📋 **Фінальне ТЗ сформовано.**\n\n"
@@ -7083,7 +7164,7 @@ async def process_order(
         order.budget = 0
         order.client_approved_price = True
         order.status = "IN_PROGRESS"
-        await save_order(order)
+        await order_writer.save(order)
 
         await retry_discord_request(thread.send,
             "✅ **Технічне завдання прийнято!**\n\n"
@@ -7108,7 +7189,7 @@ async def process_order(
                 "Переформулюй ТЗ як завдання для Discord-бота."
             )
             order.status = "UNSUPPORTED"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         if is_software_bot_project(order.task):
@@ -7116,9 +7197,15 @@ async def process_order(
             try:
                 success = await build_and_deploy_software_bot(
                     order,
-                    thread
+                    thread,
+                    order_writer=order_writer,
                 )
 
+            except OrderLeaseOwnershipLost:
+                # The deployment helper may surface a lost database fence.
+                # Never turn it into a client-visible failure or continue
+                # with shared side effects from this stale worker.
+                raise
             except Exception as error:
                 print(
                     "========================================"
@@ -7174,7 +7261,7 @@ async def process_order(
             )
 
             order.status = "UNSUPPORTED"
-            await save_order(order)
+            await order_writer.save(order)
             return
 
         # ====================================================
@@ -7182,8 +7269,7 @@ async def process_order(
         # ====================================================
 
         order.status = "COMPLETED"
-        await save_order(order)
-
+        await order_writer.save(order)
         # ====================================================
         # SITE PREVIEW
         # ====================================================
@@ -7205,7 +7291,7 @@ async def process_order(
         )
 
         order.status = "COMPLETED"
-        await save_order(order)
+        await order_writer.save(order)
 
         await retry_discord_request(thread.send,
             completed_message(
@@ -7232,6 +7318,12 @@ async def process_order(
             thread
         )
 
+    except OrderLeaseOwnershipLost as error:
+        lease_ownership_lost = True
+        print(
+            f"[ORDER LEASE LOST] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            f"{type(error).__name__}; stale worker stopped without shared cleanup or notification."
+        )
     except Exception as error:
         # Do not leave a failed order marked WAITING_TZ or IN_PROGRESS.
         # Completed/expired/unsupported orders keep their terminal status.
@@ -7286,12 +7378,27 @@ async def process_order(
                 }
             ):
                 order.status = "INTERRUPTED"
+            if (
+                order_writer is not None
+                and not lease_ownership_lost
+                and not (lease_context is not None and lease_context.lost)
+            ):
+                try:
+                    await order_writer.save(order)
+                except Exception as persist_error:
+                    print(
+                        f"[DATABASE ERROR] Could not persist order "
+                        f"#{order.order_id}: {type(persist_error).__name__}; details omitted."
+                    )
+
+        if lease_context is not None:
             try:
-                await save_order(order)
-            except Exception as persist_error:
+                await lease_context.stop_heartbeat()
+            except Exception as heartbeat_error:
                 print(
-                    f"[DATABASE ERROR] Could not persist order "
-                    f"#{order.order_id}: {type(persist_error).__name__}; details omitted."
+                    f"[ORDER LEASE] Heartbeat cleanup failed for order "
+                    f"#{order.order_id if 'order' in locals() else message.id}: "
+                    f"{type(heartbeat_error).__name__}; details omitted."
                 )
 
         # Release while the message ID is still reserved; release_order_slot()
@@ -7396,6 +7503,12 @@ async def on_message(
         message
     )
 
+    # process_commands() yields to Discord command handlers. Shutdown may
+    # have started while this message was suspended; do not admit an order
+    # after the shutdown barrier has closed.
+    if shutdown_requested:
+        return
+
     # Only detect NEW orders in the configured client channel.
     #
     # Messages inside Grox threads are intentionally NOT treated
@@ -7407,6 +7520,23 @@ async def on_message(
     if not is_order_message(
         message.content
     ):
+        return
+
+    # Maintenance blocks only new order admission. Commands were processed
+    # above, so owner diagnostics and operator controls remain available.
+    # Invalid configuration fails closed inside the pure parser.
+    if maintenance_mode_blocks_orders(os.getenv("GROX_MAINTENANCE_MODE")):
+        try:
+            await retry_discord_request(
+                message.reply,
+                "Grox тимчасово не приймає нові замовлення через технічне "
+                "обслуговування. Спробуй пізніше."
+            )
+        except Exception as error:
+            print(
+                "[MAINTENANCE] Could not send admission notice: "
+                f"{type(error).__name__}"
+            )
         return
 
     # Suppress rapid identical prompts. If Discord rate-limits the acknowledgement,
@@ -7532,10 +7662,19 @@ async def start_health_server():
     app.router.add_get("/readyz", readiness_handler)
 
     runner = web.AppRunner(app)
-    await runner.setup()
-
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
-    await site.start()
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, "0.0.0.0", PORT)
+        await site.start()
+    except BaseException:
+        try:
+            await runner.cleanup()
+        except Exception as cleanup_error:
+            print(
+                f"[HEALTH] Partial-start cleanup failed "
+                f"({type(cleanup_error).__name__}); preserving startup error."
+            )
+        raise
 
     print(f"[HEALTH] Server listening on 0.0.0.0:{PORT}")
     print("[HEALTH] Liveness: / and /healthz; readiness: /readyz")
@@ -7581,19 +7720,24 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
 # ============================================================
 
 async def main():
-    global discord_ready
+    global discord_ready, shutdown_requested
 
     print("🚀 Starting Grox...")
     health_runner = await start_health_server()
     attempt = 0
     shutdown_event = asyncio.Event()
+    bot_close_task = None
     try:
         # Render sends SIGTERM during deploys. Interrupt retry waits so the
         # finally block can cancel background tasks and close resources.
         try:
             def request_shutdown():
+                nonlocal bot_close_task
+                global shutdown_requested
+                shutdown_requested = True
                 shutdown_event.set()
-                asyncio.create_task(bot.close())
+                if bot_close_task is None or bot_close_task.done():
+                    bot_close_task = asyncio.create_task(bot.close())
 
             asyncio.get_running_loop().add_signal_handler(
                 signal.SIGTERM,
@@ -7709,12 +7853,9 @@ async def main():
                     break
 
     finally:
+        shutdown_requested = True
         discord_ready = False
-        await cancel_order_tasks()
-        if not bot.is_closed():
-            await bot.close()
-        await health_runner.cleanup()
-        await close_database()
+        await cleanup_runtime_resources(bot_close_task, health_runner)
 
 
 # ============================================================

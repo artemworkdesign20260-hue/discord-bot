@@ -59,11 +59,10 @@ class FakeCleanupConnection:
 
 
 class TokenReservationReleaseTests(unittest.TestCase):
-    def test_startup_releases_only_reservations_without_render_identity(self):
+    def test_orphan_cleanup_fails_closed_without_deleting_reservations(self):
         namespace = load_release_function()
         connection = FakeCleanupConnection("DELETE 2")
         namespace["db_pool"] = FakePool(connection)
-        namespace["release_orphaned_generated_discord_tokens"] = None
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         function = next(
@@ -74,13 +73,13 @@ class TokenReservationReleaseTests(unittest.TestCase):
         module = ast.Module(body=[function], type_ignores=[])
         exec(compile(module, str(source_path), "exec"), namespace)
 
-        released = asyncio.run(namespace["release_orphaned_generated_discord_tokens"]())
+        with self.assertRaisesRegex(
+            RuntimeError, "cleanup is disabled until worker ownership"
+        ):
+            asyncio.run(namespace["release_orphaned_generated_discord_tokens"]())
 
-        self.assertEqual(released, 2)
-        self.assertIn("orders.status IN ('INTERRUPTED', 'ERROR')", connection.query)
-        self.assertIn("render_service_name", connection.query)
-        self.assertIn("render_service_id", connection.query)
-        self.assertIn("reservations.order_id = orders.order_id", connection.query)
+        self.assertIsNone(connection.query)
+
 
     def test_release_is_scoped_to_matching_fingerprint_and_order(self):
         namespace = load_release_function()

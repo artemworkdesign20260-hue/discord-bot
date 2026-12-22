@@ -1,0 +1,53 @@
+"""Single-owner persistence adapter for one Discord order worker."""
+from __future__ import annotations
+
+from order_leases import ACTIVE_ORDER_STATUSES, TERMINAL_ORDER_STATUSES
+
+
+class OrderLeaseWriter:
+    """Route active snapshots and one terminal transition through a lease context.
+
+    Repeated persistence of the same terminal state is an idempotent no-op.
+    Changing a terminal state after its compare-and-set is forbidden.
+    """
+
+    def __init__(self, lease_context) -> None:
+        if lease_context is None:
+            raise TypeError("lease_context is required")
+        self._lease_context = lease_context
+        self._terminal_status: str | None = None
+        self._finalization_attempted = False
+
+    @property
+    def terminal_status(self) -> str | None:
+        return self._terminal_status
+
+    async def save(self, order) -> None:
+        status = getattr(order, "status", None)
+        if status in ACTIVE_ORDER_STATUSES:
+            if self._terminal_status is not None:
+                raise RuntimeError("cannot write an active snapshot after terminal finalization")
+            await self._lease_context.save_active(order)
+            return
+
+        if status not in TERMINAL_ORDER_STATUSES:
+            raise ValueError(f"unsupported order status for lease persistence: {status!r}")
+
+        if self._terminal_status is not None:
+            if status != self._terminal_status:
+                raise RuntimeError(
+                    "terminal order status cannot change after lease finalization "
+                    f"({self._terminal_status} -> {status})"
+                )
+            return
+
+        if self._finalization_attempted:
+            raise RuntimeError(
+                "terminal lease finalization was already attempted; outcome is not retryable"
+            )
+
+        # Consume the one-shot right before the first await. If the database
+        # outcome is ambiguous, this adapter must never replay the terminal CAS.
+        self._finalization_attempted = True
+        await self._lease_context.finalize(order)
+        self._terminal_status = status

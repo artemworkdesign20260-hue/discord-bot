@@ -123,5 +123,60 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 4)
 
 
+    async def test_does_not_retry_generic_server_error(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            raise FakeHTTPException(500, "server error")
+
+        with self.assertRaises(FakeHTTPException):
+            await retry(send)
+        self.assertEqual(calls, 1)
+
+    async def test_does_not_retry_transport_timeout(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            raise TimeoutError("response lost after request submission")
+
+        with self.assertRaises(TimeoutError):
+            await retry(send)
+        self.assertEqual(calls, 1)
+
+    async def test_does_not_retry_cancelled_send(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            raise asyncio.CancelledError()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await retry(send)
+        self.assertEqual(calls, 1)
+
+
+    async def test_preserves_same_nonce_across_rate_limit_retry(self):
+        retry = load_retry_function()
+        calls = []
+        stable_nonce = 123456
+
+        async def send(**kwargs):
+            calls.append(kwargs.get("nonce"))
+            if len(calls) == 1:
+                raise FakeHTTPException(429)
+            return "sent"
+
+        self.assertEqual(await retry(send, nonce=stable_nonce), "sent")
+        self.assertEqual(calls, [stable_nonce, stable_nonce])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,7 @@ def load_gateway_handlers(sync_error=None):
     namespace = {
         "asyncio": asyncio,
         "discord_ready": False,
+        "shutdown_requested": False,
         "application_commands_synced": False,
         "bot": FakeBot(sync_error),
         "GROQ_MODEL": "test-model",

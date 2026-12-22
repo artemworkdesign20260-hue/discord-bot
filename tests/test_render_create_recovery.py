@@ -206,6 +206,85 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(state["session"].post_calls), 1)
                 self.assertEqual(len(state["reconcile_calls"]), 1)
 
+    async def test_cancellation_during_create_propagates_without_reconciliation_or_retry(self):
+        state = self.make_state(FakeResponse(
+            enter_error=asyncio.CancelledError()
+        ))
+        function = load_deploy_function(state, reconciliation_result=self.service())
+
+        with self.assertRaises(asyncio.CancelledError):
+            await function(
+                "grox-order-2001-ab12cd",
+                "generated_projects/order_2001_ab12cd",
+                extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+                project_branch="generated-projects/order_2001_ab12cd",
+            )
+
+        # Cancellation is not a negative provider result. The request may
+        # already have been accepted; do not retry create or infer no effect.
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(state["reconcile_calls"], [])
+
+
+    async def test_cancellation_after_fake_provider_acceptance_keeps_outcome_unknown(self):
+        accepted = asyncio.Event()
+        response_gate = asyncio.Event()
+        provider_created = asyncio.Event()
+        provider_tasks = []
+
+        class AcceptedButUnacknowledgedResponse(FakeResponse):
+            async def __aenter__(self):
+                # The provider's server-side work is independent of the
+                # client coroutine and can finish after client cancellation.
+                async def finish_provider_create():
+                    accepted.set()
+                    await response_gate.wait()
+                    provider_created.set()
+
+                provider_tasks.append(asyncio.create_task(finish_provider_create()))
+                await accepted.wait()
+                await response_gate.wait()
+                return self
+
+        state = self.make_state(AcceptedButUnacknowledgedResponse(
+            status=201,
+            body={
+                "id": "srv_provider_accepted",
+                "url": "https://grox-order-2001-ab12cd.onrender.com",
+            },
+        ))
+        function = load_deploy_function(state, reconciliation_result=None)
+        task = asyncio.create_task(function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+        ))
+
+        try:
+            await asyncio.wait_for(accepted.wait(), timeout=1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+            # Provider acceptance survives client cancellation. No read-back
+            # or second POST is attempted by this cancelled adapter invocation.
+            self.assertTrue(accepted.is_set())
+            self.assertFalse(provider_created.is_set())
+            self.assertEqual(len(state["session"].post_calls), 1)
+            self.assertEqual(state["reconcile_calls"], [])
+        finally:
+            # Always release and join the independent provider task, even if
+            # an assertion fails, so the test cannot leak pending tasks.
+            response_gate.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, *provider_tasks, return_exceptions=True)
+
+        # The provider continues its accepted operation after client exit.
+        self.assertTrue(provider_created.is_set())
+
+
     async def test_definitive_http_rejection_does_not_run_reconciliation(self):
         state = self.make_state(FakeResponse(
             status=400, text_body='{"error":"invalid request"}'
