@@ -4,6 +4,7 @@ All generated files are written into one tree and one commit. The branch ref is
 updated only after GitHub has accepted the complete commit.
 """
 from pathlib import PurePosixPath
+import base64
 import hashlib
 from urllib.parse import quote
 import re
