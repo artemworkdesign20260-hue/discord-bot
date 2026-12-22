@@ -8334,8 +8334,8 @@ async def build_and_deploy_software_bot(
         if BOT2_DATABASE_URL:
             render_env["DATABASE_URL"] = BOT2_DATABASE_URL
 
-    image_ref = order.container_image_ref
-    image_digest = order.container_image_digest
+    image_ref = getattr(order, "container_image_ref", None)
+    image_digest = getattr(order, "container_image_digest", None)
     legacy_render_recovery = (
         render_operation_recovery
         and image_ref in (None, "")
@@ -8347,7 +8347,7 @@ async def build_and_deploy_software_bot(
         # before immutable image artifacts were introduced.
         registry_credential_id = None
     elif render_operation_recovery:
-        registry_credential_id = order.render_registry_credential_id
+        registry_credential_id = getattr(order, "render_registry_credential_id", None)
         if (
             not isinstance(registry_credential_id, str)
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", registry_credential_id)
