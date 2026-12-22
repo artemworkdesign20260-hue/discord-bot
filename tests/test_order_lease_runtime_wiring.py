@@ -238,6 +238,30 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('order.error_stage == "discord_token_input"', resume_source)
         self.assertIn('order.status = "INTERRUPTED"', resume_source)
 
+    def test_confirmed_render_operation_recovers_without_requesting_raw_token(self):
+        build_node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, build_node)
+        confirmed_check = source.index('recovered_render_operation.state == "CONFIRMED"')
+        reservation_read = source.index("get_generated_discord_token_reservation")
+        token_request = source.index("request_generated_discord_token")
+        self.assertLess(confirmed_check, reservation_read)
+        self.assertLess(reservation_read, token_request)
+        self.assertIn("recovered_render_operation.provider_identity != expected_render_identity", source)
+        self.assertIn("render_info = recovered_render_info", source)
+        self.assertIn('render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint', source)
+
+    def test_confirmed_render_recovery_requires_persisted_token_fingerprint_and_bot_id(self):
+        node = next(
+            item for item in self.tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and item.name == "get_generated_discord_token_reservation"
+        )
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("token_fingerprint", source)
+        self.assertIn("bot_id", source)
+        self.assertIn(r"[0-9a-f]{64}", source)
+        self.assertIn(r"[0-9]{17,20}", source)
+
     def test_interrupted_github_operation_is_read_before_regenerating_project(self):
         node = self.functions["build_and_deploy_software_bot"]
         operation_reads = [
