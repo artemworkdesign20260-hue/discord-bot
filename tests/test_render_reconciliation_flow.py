@@ -171,8 +171,9 @@ class RenderReconciliationFlowTests(unittest.TestCase):
 
         self.assertEqual(result["id"], "srv_exact")
         self.assertEqual(result["url"], service["url"])
-        self.assertEqual(len(session.calls), 2)
+        self.assertEqual(len(session.calls), 3)
         self.assertTrue(session.calls[1][0].endswith("/services/srv_exact"))
+        self.assertTrue(session.calls[2][0].endswith("/services/srv_exact/env-vars"))
 
     def test_rejects_candidate_whose_full_deployment_identity_differs(self):
         function = load_reconcile_function()
