@@ -5905,6 +5905,107 @@ def validate_generated_project(
                     "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
                 )
 
+    if require_discord and main_code:
+        main_tree = python_trees.get("main.py")
+        if main_tree is not None:
+            functions = {
+                node.name: node
+                for node in ast.walk(main_tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            test_functions = {
+                name: node for name, node in functions.items()
+                if name.startswith("test_")
+            }
+            if not test_functions:
+                errors.append(
+                    "Discord-проєкт має містити self-test функції test_*() "
+                    "для перевірки реальної логіки бота."
+                )
+            for test_name, test_node in test_functions.items():
+                if not any(isinstance(node, ast.Assert) for node in ast.walk(test_node)):
+                    errors.append(
+                        f"Self-test {test_name}() має містити assert-перевірки."
+                    )
+                calls_project_logic = any(
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in functions
+                    and not node.func.id.startswith("test_")
+                    and node.func.id not in {"run_self_tests"}
+                    for node in ast.walk(test_node)
+                )
+                if not calls_project_logic:
+                    errors.append(
+                        f"Self-test {test_name}() має перевіряти реальну функцію проєкту."
+                    )
+
+            runner = functions.get("run_self_tests")
+            if runner is None:
+                errors.append(
+                    "Discord-проєкт має містити run_self_tests() для запуску всіх self-test."
+                )
+            else:
+                called_tests = {
+                    node.func.id
+                    for node in ast.walk(runner)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                }
+                missing_tests = set(test_functions) - called_tests
+                if missing_tests:
+                    errors.append(
+                        "run_self_tests() має запускати всі self-test: "
+                        + ", ".join(sorted(missing_tests)) + "."
+                    )
+
+            self_test_cli_ready = False
+            for guard in ast.walk(main_tree):
+                is_main_guard = (
+                    isinstance(guard, ast.If)
+                    and isinstance(guard.test, ast.Compare)
+                    and isinstance(guard.test.left, ast.Name)
+                    and guard.test.left.id == "__name__"
+                    and any(
+                        isinstance(comparator, ast.Constant)
+                        and comparator.value == "__main__"
+                        for comparator in guard.test.comparators
+                    )
+                )
+                if not is_main_guard:
+                    continue
+                for candidate in ast.walk(guard):
+                    if not isinstance(candidate, ast.If):
+                        continue
+                    has_self_test_flag = any(
+                        isinstance(node, ast.Constant)
+                        and node.value == "--self-test"
+                        for node in ast.walk(candidate.test)
+                    )
+                    calls_runner = any(
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == "run_self_tests"
+                        for statement in candidate.body
+                        for node in ast.walk(statement)
+                    )
+                    if has_self_test_flag and calls_runner:
+                        self_test_cli_ready = True
+                        break
+                if self_test_cli_ready:
+                    break
+            if not self_test_cli_ready:
+                errors.append(
+                    "Discord-проєкт має запускати run_self_tests() за командою "
+                    "python main.py --self-test у main entrypoint."
+                )
+
+        readme_text = files.get("README.md", "")
+        if "--self-test" not in readme_text:
+            errors.append(
+                "README.md має пояснювати запуск python main.py --self-test."
+            )
+
     if not bot2 or not main_code:
         return errors
 
