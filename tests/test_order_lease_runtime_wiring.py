@@ -71,6 +71,39 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for keyword in call.keywords
             ))
 
+    def test_ownership_loss_skips_notifications_and_finally_writes(self):
+        node = self.functions["process_order"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Name)
+            and child.type.id == "OrderLeaseOwnershipLost"
+        ]
+        self.assertEqual(len(handlers), 1)
+        handler_source = ast.get_source_segment(self.source, handlers[0])
+        self.assertIn("lease_ownership_lost = True", handler_source)
+        self.assertNotIn("retry_discord_request", handler_source)
+        self.assertNotIn("save_order", handler_source)
+
+        finalizer = ast.get_source_segment(self.source, node)
+        self.assertIn("not lease_ownership_lost", finalizer)
+        self.assertIn("lease_context.lost", finalizer)
+
+    def test_deployment_snapshot_ownership_loss_bypasses_token_release(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Name)
+            and child.type.id == "OrderLeaseOwnershipLost"
+        ]
+        self.assertEqual(len(handlers), 4)
+        for handler in handlers:
+            source = ast.get_source_segment(self.source, handler)
+            self.assertIn("raise", source)
+            self.assertNotIn("release_generated_discord_token", source)
+            self.assertNotIn("retry_discord_request", source)
+
     def test_database_startup_fails_closed_without_lease_schema(self):
         node = self.functions["initialize_database"]
         source = ast.get_source_segment(self.source, node)
