@@ -10,6 +10,7 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
             "save_active": AsyncMock(),
             "finalize": AsyncMock(),
             "release_pre_render_token_reservation": AsyncMock(return_value=True),
+            "get_provider_operation": AsyncMock(return_value="operation"),
             "plan_provider_operation": AsyncMock(return_value="planned"),
             "authorize_provider_operation": AsyncMock(return_value="authorized"),
             "observe_provider_operation": AsyncMock(return_value="observed"),
@@ -58,6 +59,22 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
             await self.writer.save(type("Order", (), {"status": "DEPLOYING"})())
         self.context.save_active.assert_not_awaited()
         self.context.finalize.assert_not_awaited()
+
+    async def test_provider_operation_read_delegates_with_matching_order(self):
+        result = await self.writer.get_provider_operation(
+            order_id=41, operation_key="github_publish:project"
+        )
+        self.assertEqual(result, "operation")
+        self.context.get_provider_operation.assert_awaited_once_with(
+            "github_publish:project"
+        )
+
+    async def test_provider_operation_read_rejects_order_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            await self.writer.get_provider_operation(
+                order_id=42, operation_key="github_publish:project"
+            )
+        self.context.get_provider_operation.assert_not_awaited()
 
     async def test_pre_render_token_release_delegates_through_matching_order(self):
         released = await self.writer.release_pre_render_token_reservation(
