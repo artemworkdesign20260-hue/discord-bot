@@ -264,6 +264,122 @@ async def publish_files_atomically(
     }
 
 
+
+
+def git_blob_sha(content: str) -> str:
+    if not isinstance(content, str):
+        raise TypeError("Git blob content must be text")
+    raw = content.encode("utf-8")
+    return hashlib.sha1(
+        b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw
+    ).hexdigest()
+
+
+def build_github_file_manifest(root_dir: str, files: dict[str, str]) -> dict[str, str]:
+    entries = build_github_tree_entries(root_dir, files)
+    return {
+        entry["path"]: git_blob_sha(entry["content"])
+        for entry in entries
+    }
+
+
+async def fetch_published_project_files(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    repo: str,
+    branch: str,
+    root_dir: str,
+    expected_blob_shas: dict[str, str],
+    commit_message: str,
+    expected_commit_sha: str | None = None,
+) -> dict | None:
+    """Fetch exact published files only after manifest/tree identity is proven."""
+    branch = validate_git_branch_name(branch)
+    if not isinstance(expected_blob_shas, dict) or not expected_blob_shas:
+        raise ValueError("expected_blob_shas must be a non-empty mapping")
+    prefix = root_dir.rstrip("/") + "/"
+    if any(
+        not isinstance(path, str)
+        or not path.startswith(prefix)
+        or not isinstance(sha, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", sha)
+        for path, sha in expected_blob_shas.items()
+    ):
+        raise ValueError("expected blob manifest is invalid")
+    base_url = f"{api_url}/repos/{repo}/git"
+
+    async def get_json(url: str, *, missing_is_none: bool = False):
+        async with session.get(url, headers=headers) as response:
+            body = await response.text()
+            if missing_is_none and response.status == 404:
+                return None
+            if response.status != 200:
+                raise RuntimeError(
+                    f"GitHub project recovery GET failed HTTP {response.status}."
+                )
+            import json
+            try:
+                return json.loads(body)
+            except (ValueError, TypeError) as error:
+                raise RuntimeError("GitHub project recovery returned invalid JSON.") from error
+
+    ref_data = await get_json(
+        f"{base_url}/ref/heads/{quote(branch, safe='/')}",
+        missing_is_none=True,
+    )
+    if ref_data is None:
+        return None
+    commit_sha = (ref_data.get("object") or {}).get("sha")
+    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+        raise RuntimeError("GitHub project recovery ref has no valid commit SHA.")
+    if expected_commit_sha is not None and commit_sha != expected_commit_sha:
+        return None
+
+    commit_data = await get_json(f"{base_url}/commits/{commit_sha}")
+    if commit_data is None or commit_data.get("message") != commit_message:
+        return None
+    tree_sha = (commit_data.get("tree") or {}).get("sha")
+    if not isinstance(tree_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", tree_sha):
+        raise RuntimeError("GitHub project recovery commit has no valid tree SHA.")
+
+    tree_data = await get_json(f"{base_url}/trees/{tree_sha}?recursive=1")
+    if tree_data.get("truncated") is True:
+        raise RuntimeError("GitHub project recovery tree was truncated.")
+    actual = {
+        entry.get("path"): entry.get("sha")
+        for entry in tree_data.get("tree", [])
+        if (
+            isinstance(entry.get("path"), str)
+            and entry["path"].startswith(prefix)
+            and entry.get("type") == "blob"
+        )
+    }
+    if actual != expected_blob_shas:
+        return None
+
+    recovered_files = {}
+    for full_path, expected_sha in sorted(expected_blob_shas.items()):
+        blob_data = await get_json(f"{base_url}/blobs/{expected_sha}")
+        if blob_data.get("encoding") != "base64" or not isinstance(blob_data.get("content"), str):
+            raise RuntimeError("GitHub project recovery blob is not base64 encoded.")
+        try:
+            raw = base64.b64decode(blob_data["content"], validate=True)
+            content = raw.decode("utf-8")
+        except (ValueError, UnicodeDecodeError) as error:
+            raise RuntimeError("GitHub project recovery blob content is invalid.") from error
+        if git_blob_sha(content) != expected_sha:
+            raise RuntimeError("GitHub project recovery blob SHA did not match its manifest.")
+        recovered_files[full_path[len(prefix):]] = content
+
+    return {
+        "files": recovered_files,
+        "commit": commit_sha,
+        "tree": tree_sha,
+        "branch": branch,
+    }
+
+
 async def reconcile_published_project(
     session,
     api_url: str,
