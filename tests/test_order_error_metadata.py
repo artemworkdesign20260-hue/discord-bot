@@ -96,6 +96,9 @@ class OrderErrorMetadataTests(unittest.TestCase):
             "github_publish_intent",
             "github_publish_verification",
             "render_create",
+            "render_create_outcome_unknown",
+            "render_create_reconciliation_required",
+            "render_create_operation_intent",
             "render_readiness",
             "persist_render_identity",
         ):
