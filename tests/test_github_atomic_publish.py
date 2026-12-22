@@ -651,6 +651,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             return {
                 "path": path,
                 "type": "blob",
+                "mode": "100644",
                 "sha": hashlib.sha1(
                     b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
                 ).hexdigest(),
@@ -699,7 +700,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         def blob(path, content):
             raw = content.encode("utf-8")
             return {
-                "path": path, "type": "blob",
+                "path": path, "type": "blob", "mode": "100644",
                 "sha": hashlib.sha1(
                     b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
                 ).hexdigest(),
