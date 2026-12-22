@@ -1909,6 +1909,12 @@ async def clear(interaction, count):
                 "Команда /clear",
             ),
             (
+                '@bot.command("ban")\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
                 '@bot.tree.command(name="unban")\n'
                 'async def restore_member(interaction, user_id):\n'
                 '    await interaction.guild.unban(user_id)\n',
