@@ -36,6 +36,7 @@ from order_leases import (
     claim_order_lease,
     finalize_order_lease,
     release_order_lease,
+    release_pre_render_token_reservation,
     renew_order_lease,
     save_active_order_snapshot,
 )
@@ -83,6 +84,16 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.connection.execute(MIGRATION)
         await self.connection.execute(OPERATION_LEDGER_MIGRATION)
+        await self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.grox_discord_token_reservations (
+                token_fingerprint TEXT PRIMARY KEY,
+                order_id BIGINT NOT NULL UNIQUE,
+                bot_id TEXT NOT NULL,
+                reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
         self.order_id = uuid.uuid4().int % (2**60) + 10_000
         self.owner_a = uuid.uuid4()
         self.owner_b = uuid.uuid4()
@@ -100,10 +111,121 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         if self.connection is not None:
             await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE order_id = $1",
+                self.order_id,
+            )
+            await self.connection.execute(
                 "DELETE FROM public.grox_orders WHERE order_id = $1",
                 self.order_id,
             )
             await self.connection.close()
+
+    async def test_live_lease_owner_can_release_pre_render_token_reservation(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        fingerprint = "a" * 64
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            """,
+            fingerprint, self.order_id, "123456789012345678",
+        )
+
+        released = await release_pre_render_token_reservation(
+            self.connection,
+            order_id=self.order_id,
+            token_fingerprint=fingerprint,
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+
+        self.assertTrue(released)
+        remaining = await self.connection.fetchval(
+            "SELECT token_fingerprint FROM public.grox_discord_token_reservations WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertIsNone(remaining)
+
+    async def test_stale_owner_cannot_release_token_after_successor_takeover(self):
+        generation_a = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        fingerprint = "b" * 64
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            """,
+            fingerprint, self.order_id, "123456789012345679",
+        )
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE order_id=$1",
+            self.order_id,
+        )
+        generation_b = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(generation_b, generation_a + 1)
+
+        stale_release = await release_pre_render_token_reservation(
+            self.connection,
+            order_id=self.order_id,
+            token_fingerprint=fingerprint,
+            owner_id=self.owner_a,
+            generation=generation_a,
+        )
+        self.assertIsNone(stale_release)
+        retained = await self.connection.fetchval(
+            "SELECT token_fingerprint FROM public.grox_discord_token_reservations WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(retained, fingerprint)
+
+        successor_release = await release_pre_render_token_reservation(
+            self.connection,
+            order_id=self.order_id,
+            token_fingerprint=fingerprint,
+            owner_id=self.owner_b,
+            generation=generation_b,
+        )
+        self.assertTrue(successor_release)
+
+    async def test_expired_lease_cannot_release_token_reservation(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        fingerprint = "c" * 64
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            """,
+            fingerprint, self.order_id, "123456789012345680",
+        )
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE order_id=$1",
+            self.order_id,
+        )
+
+        released = await release_pre_render_token_reservation(
+            self.connection,
+            order_id=self.order_id,
+            token_fingerprint=fingerprint,
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+
+        self.assertIsNone(released)
+        retained = await self.connection.fetchval(
+            "SELECT token_fingerprint FROM public.grox_discord_token_reservations WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(retained, fingerprint)
 
     async def test_legacy_save_order_upsert_reports_zero_row_guard_rejection(self):
         # Exercise the exact persistence adapter imported by main.save_order(),

@@ -9,6 +9,8 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
         self.context = type("Context", (), {
             "save_active": AsyncMock(),
             "finalize": AsyncMock(),
+            "release_pre_render_token_reservation": AsyncMock(return_value=True),
+            "order_id": 41,
         })()
         self.writer = OrderLeaseWriter(self.context)
 
@@ -53,6 +55,32 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
             await self.writer.save(type("Order", (), {"status": "DEPLOYING"})())
         self.context.save_active.assert_not_awaited()
         self.context.finalize.assert_not_awaited()
+
+    async def test_pre_render_token_release_delegates_through_matching_order(self):
+        released = await self.writer.release_pre_render_token_reservation(
+            order_id=41, token_fingerprint="a" * 64
+        )
+        self.assertTrue(released)
+        self.context.release_pre_render_token_reservation.assert_awaited_once_with(
+            "a" * 64
+        )
+
+    async def test_pre_render_token_release_rejects_order_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            await self.writer.release_pre_render_token_reservation(
+                order_id=42, token_fingerprint="a" * 64
+            )
+        self.context.release_pre_render_token_reservation.assert_not_awaited()
+
+    async def test_pre_render_token_release_is_blocked_after_finalization_attempt(self):
+        self.context.finalize.side_effect = RuntimeError("ambiguous finalization")
+        with self.assertRaisesRegex(RuntimeError, "ambiguous finalization"):
+            await self.writer.save(type("Order", (), {"status": "ERROR"})())
+        with self.assertRaisesRegex(RuntimeError, "after finalization"):
+            await self.writer.release_pre_render_token_reservation(
+                order_id=41, token_fingerprint="a" * 64
+            )
+        self.context.release_pre_render_token_reservation.assert_not_awaited()
 
     async def test_context_is_required(self):
         with self.assertRaisesRegex(TypeError, "required"):

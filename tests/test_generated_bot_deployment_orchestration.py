@@ -46,7 +46,8 @@ class FakeCreationError(Exception):
 def load_build_function(state, *, readiness=True, publish_error=None,
                         render_error=None, persist_error_on_call=None,
                         generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
-                        persist_result=LegacySnapshotWriteResult.INSERTED_OR_UPDATED):
+                        persist_result=LegacySnapshotWriteResult.INSERTED_OR_UPDATED,
+                        release_error=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -89,6 +90,12 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         async def save(self, order):
             return await save_order(order)
 
+        async def release_pre_render_token_reservation(self, *, order_id, token_fingerprint):
+            state["events"].append(("release_token",))
+            if release_error:
+                raise release_error
+            return True
+
     async def generate(_task):
         state["events"].append(("generate",))
         return {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
@@ -101,8 +108,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("request_token",))
         return request_token_value
 
-    async def release(_order_id, _token):
-        state["events"].append(("release_token",))
+    async def release(_order_id, _token, writer):
+        return await writer.release_pre_render_token_reservation(
+            order_id=_order_id, token_fingerprint="f" * 64
+        )
 
     async def publish(*args, **kwargs):
         state["events"].append(("publish",))
@@ -337,6 +346,23 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         names = [event[0] for event in state["events"]]
         self.assertNotIn("release_token", names)
+
+    async def test_token_release_ownership_loss_suppresses_failure_notification(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            publish_error=RuntimeError("ambiguous GitHub response"),
+            release_error=OrderLeaseOwnershipLost("successor owns the order"),
+        )
+
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await function(self.make_order(), FakeThread())
+
+        self.assertIn("release_token", [event[0] for event in state["events"]])
+        self.assertFalse(any(
+            "Не вдалося цілісно опублікувати" in message
+            for message in state["notifications"]
+        ))
 
     async def test_definitive_render_create_failure_releases_token_reservation(self):
         state = {"events": [], "notifications": []}

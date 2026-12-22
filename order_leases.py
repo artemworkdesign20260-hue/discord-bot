@@ -5,6 +5,7 @@ active snapshots and terminal transitions through these database fences.
 """
 from __future__ import annotations
 
+import re
 import uuid
 
 
@@ -119,6 +120,61 @@ async def release_order_lease(
         generation,
     )
     return released is not None
+
+
+async def release_pre_render_token_reservation(
+    connection,
+    *,
+    order_id: int,
+    token_fingerprint: str,
+    owner_id: uuid.UUID,
+    generation: int,
+) -> bool | None:
+    """Release a token reservation only under the exact live order fence.
+
+    This helper is for failure paths proven to occur before Render submission,
+    or for a provider response that explicitly proves no service was created.
+    None means lease ownership could not be proven; False means the fenced
+    owner was valid but the matching reservation did not exist.
+    """
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
+    if not isinstance(owner_id, uuid.UUID):
+        raise TypeError("owner_id must be a uuid.UUID")
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise ValueError("generation must be a positive integer")
+    if not isinstance(token_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", token_fingerprint):
+        raise ValueError("token_fingerprint must be a SHA-256 hex digest")
+
+    async with connection.transaction():
+        owned_order = await connection.fetchval(
+            """
+            SELECT order_id
+            FROM public.grox_orders
+            WHERE order_id = $1
+              AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+              AND lease_owner = $2
+              AND lease_generation = $3
+              AND lease_expires_at > clock_timestamp()
+            FOR UPDATE
+            """,
+            order_id,
+            owner_id,
+            generation,
+        )
+        if owned_order is None:
+            return None
+
+        deleted_order = await connection.fetchval(
+            """
+            DELETE FROM public.grox_discord_token_reservations
+            WHERE order_id = $1 AND token_fingerprint = $2
+            RETURNING order_id
+            """,
+            order_id,
+            token_fingerprint,
+        )
+        return deleted_order is not None
 
 
 async def save_active_order_snapshot(

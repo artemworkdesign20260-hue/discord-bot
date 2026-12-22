@@ -79,8 +79,12 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
         ]
-        self.assertEqual(len(handlers), 1)
-        handler_source = ast.get_source_segment(self.source, handlers[0])
+        self.assertEqual(len(handlers), 2)
+        ownership_handler = next(
+            handler for handler in handlers
+            if "lease_ownership_lost = True" in ast.get_source_segment(self.source, handler)
+        )
+        handler_source = ast.get_source_segment(self.source, ownership_handler)
         self.assertIn("lease_ownership_lost = True", handler_source)
         self.assertNotIn("retry_discord_request", handler_source)
         self.assertNotIn("save_order", handler_source)
@@ -97,12 +101,59 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
         ]
-        self.assertEqual(len(handlers), 4)
+        self.assertEqual(len(handlers), 9)
         for handler in handlers:
             source = ast.get_source_segment(self.source, handler)
             self.assertIn("raise", source)
             self.assertNotIn("release_generated_discord_token", source)
             self.assertNotIn("retry_discord_request", source)
+
+    def test_deployment_handler_propagates_lease_loss_before_generic_failure_notice(self):
+        node = self.functions["process_order"]
+        candidates = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Try)
+            and any(
+                isinstance(statement, (ast.Assign, ast.Expr))
+                and any(
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id == "build_and_deploy_software_bot"
+                    for call in ast.walk(statement)
+                )
+                for statement in child.body
+            )
+        ]
+        self.assertEqual(len(candidates), 1)
+        handlers = candidates[0].handlers
+        self.assertGreaterEqual(len(handlers), 2)
+        self.assertIsInstance(handlers[0].type, ast.Name)
+        self.assertEqual(handlers[0].type.id, "OrderLeaseOwnershipLost")
+        self.assertIsInstance(handlers[1].type, ast.Name)
+        self.assertEqual(handlers[1].type.id, "Exception")
+
+    def test_pre_render_token_release_is_generation_fenced_at_every_callsite(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "release_generated_discord_token"
+        ]
+        self.assertEqual(len(calls), 6)
+        for call in calls:
+            with self.subTest(line=call.lineno):
+                self.assertEqual(len(call.args), 3)
+                self.assertIsInstance(call.args[2], ast.Name)
+                self.assertEqual(call.args[2].id, "order_writer")
+
+        ownership_handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Name)
+            and child.type.id == "OrderLeaseOwnershipLost"
+        ]
+        self.assertGreaterEqual(len(ownership_handlers), 5)
 
     def test_database_startup_fails_closed_without_lease_schema(self):
         node = self.functions["initialize_database"]

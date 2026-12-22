@@ -22,6 +22,20 @@ class OrderLeaseWriter:
     def terminal_status(self) -> str | None:
         return self._terminal_status
 
+
+    async def release_pre_render_token_reservation(
+        self, *, order_id: int, token_fingerprint: str
+    ) -> bool:
+        """Release a pre-Render reservation through this worker's exact lease."""
+        if order_id != getattr(self._lease_context, "order_id", None):
+            raise ValueError("order does not match this lease writer")
+        if self._terminal_status is not None or self._finalization_attempted:
+            raise RuntimeError("cannot release a token reservation after finalization")
+        return await self._lease_context.release_pre_render_token_reservation(
+            token_fingerprint
+        )
+
+
     async def save(self, order) -> None:
         status = getattr(order, "status", None)
         if status in ACTIVE_ORDER_STATUSES:
