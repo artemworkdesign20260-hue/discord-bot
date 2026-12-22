@@ -83,13 +83,13 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             root_dir="generated_projects/order_42_abcdef",
             attempt=1,
         )
-        for invalid_branch in ("bad branch", "bad..branch", "release.lock", "bad//branch"):
+        for invalid_branch in ("bad branch", "bad..branch", "release.", "release.lock", "bad//branch"):
             with self.subTest(branch=invalid_branch), self.assertRaises(ValueError):
                 sandbox_repair_operation_key(
                     branch=invalid_branch,
                     **common,
                 )
-        for invalid_repository in ("owner", "../repo", "owner/repo/extra"):
+        for invalid_repository in ("owner", "../repo", ".owner/repo", "owner/.repo", "owner/repo.", "owner/repo/extra"):
             with self.subTest(repository=invalid_repository), self.assertRaises(ValueError):
                 sandbox_repair_fingerprint(
                     repository=invalid_repository,
