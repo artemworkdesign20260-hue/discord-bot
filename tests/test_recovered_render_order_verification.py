@@ -335,7 +335,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         await function()
 
         self.assertEqual(pool.connection.executed[0][1], 3001)
-        self.assertEqual(notifications, [("completed 3001", {"nonce": 3001})])
+        self.assertEqual(notifications, [("completed 3001", {"nonce": "nonce-3001-6001", "enforce_nonce": True})])
 
 
     async def test_unresolved_completion_operation_blocks_recovery_resend(self):
