@@ -266,6 +266,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         ]
         session = FakeSession([
             FakeResponse(200, {
+                "sha": "a" * 40,
                 "message": "Grox: publish complete project for order #41",
                 "tree": {"sha": "b" * 40},
             }),
