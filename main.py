@@ -947,8 +947,11 @@ LIMIT 100
                     "branch": identity["branch"],
                     "root_dir": identity["root_dir"],
                     "project_commit_sha": expected_commit_sha,
+                    "image_ref": identity["image_ref"],
+                    "image_digest": identity["image_digest"],
+                    "registry_credential_id": identity["registry_credential_id"],
                     "service_type": "web_service",
-                    "runtime": "python",
+                    "runtime": "image",
                     "plan": "free",
                     "region": "frankfurt",
                     "health_check_path": (
@@ -996,6 +999,8 @@ LIMIT 100
                         repo=repo,
                         branch=identity["branch"],
                         root_dir=identity["root_dir"],
+                        image_ref=identity["image_ref"],
+                        registry_credential_id=identity["registry_credential_id"],
                     )
                     if recovered is None:
                         continue
@@ -1036,6 +1041,8 @@ LIMIT 100
                               AND COALESCE(payload->>'render_service_name', '') = $4
                               AND COALESCE(payload->>'project_repo_path', '') = $5
                               AND COALESCE(payload->>'project_branch', '') = $6
+                              AND COALESCE(payload->>'container_image_ref', '') = $7
+                              AND COALESCE(payload->>'render_registry_credential_id', '') = $8
                             """,
                             row["order_id"],
                             json.dumps(render_recovery_payload_updates(
@@ -1045,6 +1052,8 @@ LIMIT 100
                             identity["service_name"],
                             identity["root_dir"],
                             identity["branch"],
+                            identity["image_ref"],
+                            identity["registry_credential_id"],
                         )
                     if result.endswith(" 1"):
                         recovered_count += 1
