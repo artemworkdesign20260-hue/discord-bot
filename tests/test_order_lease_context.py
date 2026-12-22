@@ -181,6 +181,101 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_provider_operation_methods_use_exact_live_fence(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=12,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        plan_result = object()
+        authorization = object()
+        observation = object()
+        with (
+            patch.object(order_lease_context, "ensure_operation_planned", new=AsyncMock(return_value=plan_result)) as plan,
+            patch.object(order_lease_context, "authorize_operation_submission", new=AsyncMock(return_value=authorization)) as authorize,
+            patch.object(order_lease_context, "record_operation_observation", new=AsyncMock(return_value=observation)) as observe,
+        ):
+            planned = await context.plan_provider_operation(
+                operation_key="github_publish:project",
+                provider="github",
+                operation_kind="publish_repository",
+                provider_identity={"repository": "owner/repo"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:abc",
+            )
+            authorized = await context.authorize_provider_operation(
+                operation_key="github_publish:project"
+            )
+            recorded = await context.observe_provider_operation(
+                operation_key="github_publish:project",
+                expected_state="SUBMISSION_POSSIBLE",
+                observation_state="CONFIRMED",
+                evidence={"commit": "abc"},
+            )
+        self.assertIs(planned, plan_result)
+        self.assertIs(authorized, authorization)
+        self.assertIs(recorded, observation)
+        plan.assert_awaited_once_with(
+            self.pool.connection,
+            order_id=41,
+            owner_id=self.owner,
+            generation=12,
+            operation_key="github_publish:project",
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:abc",
+        )
+        authorize.assert_awaited_once_with(
+            self.pool.connection,
+            order_id=41,
+            operation_key="github_publish:project",
+            owner_id=self.owner,
+            generation=12,
+        )
+        observe.assert_awaited_once_with(
+            self.pool.connection,
+            order_id=41,
+            operation_key="github_publish:project",
+            expected_state="SUBMISSION_POSSIBLE",
+            observation_state="CONFIRMED",
+            evidence={"commit": "abc"},
+            owner_id=self.owner,
+            generation=12,
+        )
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_provider_operation_fails_closed_after_heartbeat_loss(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=12,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        context._heartbeat._lost.set()
+        with patch.object(
+            order_lease_context, "ensure_operation_planned", new=AsyncMock()
+        ) as plan:
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await context.plan_provider_operation(
+                    operation_key="github_publish:project",
+                    provider="github",
+                    operation_kind="publish_repository",
+                    provider_identity={"repository": "owner/repo"},
+                    fingerprint_version="sha256-json-v1",
+                    request_fingerprint="sha256:abc",
+                )
+        plan.assert_not_awaited()
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_finalize_stops_heartbeat_before_terminal_cas(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
