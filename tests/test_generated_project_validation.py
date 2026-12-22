@@ -194,6 +194,52 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
 
+    def test_rejects_discord_project_without_self_tests(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def normalize_count(value):\\n    return max(0, min(int(value), 100))\\n\\n"
+            "def test_normalize_count():\\n    assert normalize_count(5) == 5\\n"
+            "    assert normalize_count(-1) == 0\\n    assert normalize_count(101) == 100\\n\\n"
+            "def run_self_tests():\\n    test_normalize_count()\\n",
+            "",
+        )
+        self.assertTrue(any("test_*()" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_without_assertions(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5\\n",
+            "    normalize_count(5)\\n",
+        )
+        self.assertTrue(any("assert-перевірки" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_that_does_not_call_project_logic(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5\\n",
+            "    assert 5 == 5\\n",
+        ).replace(
+            "    assert normalize_count(-1) == 0\\n",
+            "",
+        ).replace(
+            "    assert normalize_count(101) == 100\\n",
+            "",
+        )
+        self.assertTrue(any("реальну функцію проєкту" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_self_test_runner_that_skips_a_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    test_normalize_count()\\n",
+            "    pass\\n",
+        )
+        self.assertTrue(any("запускати всі self-test" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_discord_readme_without_self_test_command(self):
+        files = self.valid_files()
+        files["README.md"] = "# Discord bot\\n\\nEnvironment variables: DISCORD_TOKEN\\n"
+        self.assertTrue(any("--self-test" in error for error in validate_generated_project(files, require_discord=True)))
+
     def test_rejects_blocking_bot_run_instead_of_async_start(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
