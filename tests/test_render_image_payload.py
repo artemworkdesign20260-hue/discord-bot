@@ -3,6 +3,7 @@ import unittest
 from render_deploy import (
     build_render_image_service_payload,
     render_image_service_matches_request,
+    render_environment_matches_fingerprints,
 )
 
 
@@ -86,6 +87,40 @@ class RenderImagePayloadTests(unittest.TestCase):
             {"key": "BOT2_MODE", "value": "1"},
             payload["envVars"],
         )
+
+    def test_environment_recovery_requires_exact_names_and_value_hashes(self):
+        import hashlib
+
+        expected = {
+            "PORT": hashlib.sha256(b"10000").hexdigest(),
+            "DISCORD_TOKEN": hashlib.sha256(b"secret-token").hexdigest(),
+        }
+        actual = [
+            {"envVar": {"key": "PORT", "value": "10000"}, "cursor": "a"},
+            {"envVar": {"key": "DISCORD_TOKEN", "value": "secret-token"}, "cursor": "b"},
+        ]
+        self.assertTrue(render_environment_matches_fingerprints(actual, expected))
+        self.assertFalse(render_environment_matches_fingerprints(actual[:1], expected))
+        self.assertFalse(render_environment_matches_fingerprints(
+            actual + [{"envVar": {"key": "UNEXPECTED", "value": "x"}}], expected
+        ))
+        self.assertFalse(render_environment_matches_fingerprints(
+            [
+                actual[0],
+                {"envVar": {"key": "DISCORD_TOKEN", "value": "wrong"}},
+            ],
+            expected,
+        ))
+        self.assertFalse(render_environment_matches_fingerprints(actual + [actual[0]], expected))
+
+    def test_environment_recovery_rejects_malformed_api_payload(self):
+        self.assertFalse(render_environment_matches_fingerprints(None, {"PORT": "a" * 64}))
+        self.assertFalse(render_environment_matches_fingerprints(
+            [{"key": "PORT", "value": "10000"}], {"PORT": "a" * 64}
+        ))
+        self.assertFalse(render_environment_matches_fingerprints(
+            [{"envVar": {"key": "PORT", "value": "10000"}}], {}
+        ))
 
     def test_recovery_requires_exact_image_and_credential(self):
         service = {

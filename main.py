@@ -26,7 +26,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_r
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, select_render_ghcr_credential_id
+from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
@@ -7473,8 +7473,9 @@ async def reconcile_render_service(
     root_dir: str,
     image_ref: str | None = None,
     registry_credential_id: str | None = None,
+    expected_env_fingerprints: dict[str, str] | None = None,
 ) -> dict | None:
-    """Find one exact Render service after an ambiguous create response; never create."""
+    """Find one exact Render service after an ambiguous create response; never create.""
     async with session.get(
         f"{api_url}/services",
         headers=headers,
@@ -7521,6 +7522,24 @@ async def reconcile_render_service(
         root_dir=root_dir,
     ):
         raise RuntimeError("Render reconciliation candidate did not match the complete deployment identity.")
+
+    if image_ref is not None:
+        if not isinstance(expected_env_fingerprints, dict) or not expected_env_fingerprints:
+            raise RuntimeError("Render reconciliation has no expected environment fingerprint.")
+        async with session.get(
+            f"{api_url}/services/{quote(service_id, safe='')}/env-vars",
+            headers=headers,
+            params={"limit": 100},
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"Render environment reconciliation returned HTTP {response.status}."
+                )
+            env_vars = await response.json()
+        if not render_environment_matches_fingerprints(
+            env_vars, expected_env_fingerprints
+        ):
+            raise RuntimeError("Render reconciliation candidate did not match the exact environment fingerprint.")
 
     return normalize_render_service_response(service, service_name)
 
@@ -7621,6 +7640,13 @@ async def deploy_project_to_render(
                 creation_uncertain=False,
             ) from error
 
+        expected_env_fingerprints = None
+        if image_ref is not None:
+            expected_env_fingerprints = {
+                item["key"]: hashlib.sha256(item["value"].encode("utf-8")).hexdigest()
+                for item in payload["envVars"]
+            }
+
         try:
             async with session.post(
                 f"{api_url}/services",
@@ -7656,6 +7682,7 @@ async def deploy_project_to_render(
                         root_dir=root_dir,
                         image_ref=image_ref,
                         registry_credential_id=registry_credential_id,
+                        expected_env_fingerprints=expected_env_fingerprints,
                     )
                     if recovered is not None:
                         print(
@@ -7686,6 +7713,7 @@ async def deploy_project_to_render(
                     root_dir=root_dir,
                     image_ref=image_ref,
                     registry_credential_id=registry_credential_id,
+                    expected_env_fingerprints=expected_env_fingerprints,
                 )
                 if recovered is not None:
                     print(
@@ -8602,6 +8630,10 @@ async def build_and_deploy_software_bot(
                 root_dir=root_dir,
                 image_ref=image_ref,
                 registry_credential_id=registry_credential_id,
+                expected_env_fingerprints={
+                    **render_env_fingerprint,
+                    "PORT": hashlib.sha256(b"10000").hexdigest(),
+                } if not legacy_render_recovery else None,
             )
 
     expected_render_identity = render_operation_identity

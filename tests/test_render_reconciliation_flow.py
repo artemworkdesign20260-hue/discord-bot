@@ -75,6 +75,20 @@ def load_reconcile_function():
             and service.get("branch") == expected["branch"]
             and service.get("rootDir") == expected["root_dir"]
         ),
+        "render_environment_matches_fingerprints": lambda env_vars, expected: (
+            isinstance(env_vars, list)
+            and isinstance(expected, dict)
+            and {
+                item["envVar"]["key"]: __import__("hashlib").sha256(
+                    item["envVar"]["value"].encode("utf-8")
+                ).hexdigest()
+                for item in env_vars
+                if isinstance(item, dict)
+                and isinstance(item.get("envVar"), dict)
+                and isinstance(item["envVar"].get("key"), str)
+                and isinstance(item["envVar"].get("value"), str)
+            } == expected
+        ),
         "normalize_render_service_response": lambda service, name: {
             "id": service["id"], "name": service.get("name", name),
             "url": service.get("url"),
@@ -125,10 +139,17 @@ class RenderReconciliationFlowTests(unittest.TestCase):
         session = FakeSession([
             (200, [{"id": "srv_exact", "name": service["name"]}]),
             (200, service),
+            (200, [{"envVar": {"key": "DISCORD_TOKEN", "value": "token"}}]),
         ])
 
         result = asyncio.run(function(
-            session, "https://api.render.com/v1", {}, **self.expected()
+            session, "https://api.render.com/v1", {},
+            **self.expected(),
+            image_ref="ghcr.io/owner/grox-generated-projects@sha256:" + "a" * 64,
+            registry_credential_id="credential",
+            expected_env_fingerprints={
+                "DISCORD_TOKEN": __import__("hashlib").sha256(b"token").hexdigest(),
+            },
         ))
 
         self.assertEqual(result["id"], "srv_exact")
@@ -149,6 +170,32 @@ class RenderReconciliationFlowTests(unittest.TestCase):
             asyncio.run(function(
                 session, "https://api.render.com/v1", {}, **self.expected()
             ))
+
+    def test_rejects_image_recovery_when_environment_differs(self):
+        function = load_reconcile_function()
+        service = self.service()
+        service.update({
+            "imagePath": "ghcr.io/owner/grox-generated-projects@sha256:" + "a" * 64,
+            "registryCredential": {"id": "credential", "name": "GHCR"},
+            "serviceDetails": {"runtime": "image"},
+        })
+        session = FakeSession([
+            (200, [{"id": "srv_exact", "name": service["name"]}]),
+            (200, service),
+            (200, [{"envVar": {"key": "DISCORD_TOKEN", "value": "different-token"}}]),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "exact environment fingerprint"):
+            asyncio.run(function(
+                session, "https://api.render.com/v1", {},
+                **self.expected(),
+                image_ref=service["imagePath"],
+                registry_credential_id="credential",
+                expected_env_fingerprints={
+                    "DISCORD_TOKEN": __import__("hashlib").sha256(b"expected-token").hexdigest(),
+                },
+            ))
+        self.assertEqual(len(session.calls), 3)
+        self.assertTrue(session.calls[2][0].endswith("/services/srv_exact/env-vars"))
 
     def test_rejects_multiple_exact_name_candidates(self):
         function = load_reconcile_function()

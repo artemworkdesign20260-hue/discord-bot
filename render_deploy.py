@@ -1,4 +1,5 @@
 """Pure helpers for constructing and validating Render service requests."""
+import hashlib
 import re
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
@@ -663,6 +664,44 @@ def build_render_image_service_payload(
             "healthCheckPath": "/health" if is_bot2_service else "/",
         },
     }
+
+
+
+
+def render_environment_matches_fingerprints(env_vars, expected_fingerprints) -> bool:
+    """Compare Render's returned env-var values by SHA-256 without exposing secrets."""
+    if not isinstance(env_vars, list) or not isinstance(expected_fingerprints, dict):
+        return False
+    if not expected_fingerprints:
+        return False
+    if any(
+        not isinstance(key, str)
+        or not key
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        for key, digest in expected_fingerprints.items()
+    ):
+        return False
+
+    observed = {}
+    for item in env_vars:
+        if not isinstance(item, dict):
+            return False
+        variable = item.get("envVar")
+        if not isinstance(variable, dict):
+            return False
+        key = variable.get("key")
+        value = variable.get("value")
+        if (
+            not isinstance(key, str)
+            or not key
+            or not isinstance(value, str)
+            or key in observed
+        ):
+            return False
+        observed[key] = hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    return observed == expected_fingerprints
 
 
 def render_image_service_matches_request(
