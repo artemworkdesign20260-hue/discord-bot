@@ -150,9 +150,10 @@ class OrderErrorMetadataTests(unittest.TestCase):
             "persist_render_identity",
         )
         self.assertEqual(
-            source.count("require_order_snapshot_saved(await save_order(order))"),
-            len(required_stages),
+            source.count("await order_writer.save(order)"),
+            8,
         )
+        self.assertNotIn("require_order_snapshot_saved(await order_writer.save(order))", source)
         for stage in required_stages:
             with self.subTest(stage=stage):
                 self.assertIn(f'order.error_stage = "{stage}"', source)
