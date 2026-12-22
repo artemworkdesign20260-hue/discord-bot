@@ -6657,7 +6657,7 @@ async def build_and_deploy_software_bot(
     # with a stale commit identifier.
     order.project_commit_sha = None
     try:
-        require_order_snapshot_saved(await order_writer.save(order))
+        await order_writer.save(order)
     except OrderLeaseOwnershipLost:
         # A stale worker must not release shared token reservations or send
         # further provider/Discord requests after its fence has been rejected.
@@ -6747,7 +6747,7 @@ async def build_and_deploy_software_bot(
     # The identity was already persisted before publication. This second
     # snapshot binds it to the exact Git commit before Render is contacted.
     try:
-        require_order_snapshot_saved(await order_writer.save(order))
+        await order_writer.save(order)
     except OrderLeaseOwnershipLost:
         # Do not release shared credentials after lease ownership is lost.
         raise
@@ -6769,7 +6769,7 @@ async def build_and_deploy_software_bot(
     # assume Render may have accepted the request even if the process stops.
     order.render_service_name = service_name
     try:
-        require_order_snapshot_saved(await order_writer.save(order))
+        await order_writer.save(order)
     except OrderLeaseOwnershipLost:
         # Do not release shared credentials after lease ownership is lost.
         raise
@@ -6835,7 +6835,7 @@ async def build_and_deploy_software_bot(
     order.render_service_id = render_info.get("id")
     order.deployment_url = render_info.get("url")
     try:
-        require_order_snapshot_saved(await order_writer.save(order))
+        await order_writer.save(order)
     except OrderLeaseOwnershipLost:
         # Do not release shared credentials after lease ownership is lost.
         raise
@@ -7116,7 +7116,7 @@ async def process_order(
             order,
             thread,
             first_task,
-            order_writer,
+            order_writer=order_writer,
         )
 
         if not final_task:
@@ -7199,7 +7199,7 @@ async def process_order(
                 success = await build_and_deploy_software_bot(
                     order,
                     thread,
-                    order_writer,
+                    order_writer=order_writer,
                 )
 
             except Exception as error:
