@@ -1185,3 +1185,27 @@ Discord completion notices are not yet operation-ledger-backed. The owner-run
 Neon migration remains unapplied, and no Render or production mutation was
 performed. A coordinated mixed-version drain is still required before
 runtime rollout.
+
+
+## Interrupted-order recovery handoff — 2026-12-22
+
+Provider exceptions classified as `OUTCOME_UNKNOWN` or
+`ProviderOperationRecoveryRequired` now leave the order in terminal
+`INTERRUPTED`, rather than falsely reporting a definitive `ERROR`.
+The lease is finalized and released, preserving the deterministic provider
+identity in the order payload.
+
+For Render operations, the existing startup `recover_unlinked_render_services`
+path performs read-only owner/service reconciliation for interrupted orders
+that already have a persisted Render service name, repository path, and branch.
+A matching service is linked as `DEPLOYMENT_RECOVERED` and passed to the
+existing bounded readiness/Discord-token verification flow. A negative lookup
+does not create another service.
+
+This handoff is intentionally limited: an interrupted GitHub publication that
+has not yet reached the Render-name persistence stage is retained safely but
+does not yet have a fully automated end-to-end resume path. Its exact GitHub
+reconciliation helper is available when the operation is resumed, but startup
+does not yet regenerate the lost in-memory Discord token or automatically
+continue from GitHub to Render. That recovery path remains an explicit
+pre-production gate; no duplicate provider request is made to compensate.
