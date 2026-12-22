@@ -635,9 +635,6 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "POST"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     async def test_reconciles_exact_repair_overlay_and_preserves_every_other_path(self):
         import hashlib
         from github_atomic_publish import reconcile_published_project_overlay
@@ -775,3 +772,6 @@ if __name__ == "__main__":
             )
         self.assertEqual(len(session.calls), 1)
 
+
+if __name__ == "__main__":
+    unittest.main()
