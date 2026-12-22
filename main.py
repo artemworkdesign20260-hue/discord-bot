@@ -450,7 +450,7 @@ async def resume_order_command(
         return
 
     reservation = reserve_order_slot(
-        order.order_id,
+        order.discord_message_id,
         order.client_id,
         active_orders,
         active_clients,
@@ -470,7 +470,7 @@ async def resume_order_command(
         )
     if not prepared:
         release_order_slot(
-            order.order_id,
+            order.discord_message_id,
             order.client_id,
             active_orders,
             active_clients,
@@ -7572,7 +7572,7 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
                     f"{safe_exception(error)}."
                 )
         release_order_slot(
-            order.order_id,
+            order.discord_message_id,
             order.client_id,
             active_orders,
             active_clients,
