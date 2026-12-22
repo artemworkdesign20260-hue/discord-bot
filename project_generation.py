@@ -51,7 +51,7 @@ def _normalize_repair_context(repair_context):
     tail = diagnostic.get("diagnostic_tail")
     if (
         diagnostic_source_sha != commit_sha
-        or not isinstance(truncated, bool)
+        or not isinstance(truncated, bool) or truncated
         or isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code == 0
         or isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0
         or isinstance(run_attempt, bool) or not isinstance(run_attempt, int) or run_attempt <= 0
