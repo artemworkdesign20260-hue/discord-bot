@@ -5932,6 +5932,27 @@ def validate_generated_project(
                     errors.append(
                         f"Self-test {test_name}() має містити assert-перевірки."
                     )
+                unsafe_test_calls = set()
+                for node in ast.walk(test_node):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    function = node.func
+                    if isinstance(function, ast.Name) and function.id in {
+                        "main", "start_health_server", "start_database",
+                        "connect_database",
+                    }:
+                        unsafe_test_calls.add(function.id)
+                    elif isinstance(function, ast.Attribute) and function.attr in {
+                        "start", "run", "run_forever", "connect", "request",
+                        "send", "sync", "create_task",
+                    }:
+                        unsafe_test_calls.add(function.attr)
+                if unsafe_test_calls:
+                    errors.append(
+                        f"Self-test {test_name}() не може запускати Gateway, "
+                        "HTTP, базу даних або зовнішні API: "
+                        + ", ".join(sorted(unsafe_test_calls)) + "."
+                    )
                 calls_project_logic = any(
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
