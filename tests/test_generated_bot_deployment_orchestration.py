@@ -133,6 +133,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             "exit_code": getattr(order, "sandbox_diagnostic_exit_code", None),
             "tail": getattr(order, "sandbox_diagnostic_tail", None),
             "truncated": getattr(order, "sandbox_diagnostic_truncated", False),
+            "failed_run_id": getattr(order, "sandbox_run_id", None),
+            "failed_run_attempt": getattr(order, "sandbox_run_attempt", None),
         })
         if state["save_calls"] == persist_error_on_call:
             raise RuntimeError("Neon persistence unavailable")
@@ -390,6 +392,10 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             sandbox_diagnostic_exit_code=None,
             sandbox_diagnostic_tail=None,
             sandbox_diagnostic_truncated=False,
+            sandbox_repair_attempt=0,
+            sandbox_repair_operation_key=None,
+            sandbox_repair_source_commit_sha=None,
+            sandbox_repair_commit_sha=None,
             deployment_url=None,
             error_type=None,
             error_stage=None,
@@ -425,7 +431,10 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             "truncated": False,
         }
         error = __import__("generated_project_sandbox").SandboxRunFailed(
-            "sandbox concluded failure", diagnostics=diagnostics
+            "sandbox concluded failure",
+            diagnostics=diagnostics,
+            run_id=123,
+            run_attempt=2,
         )
         build = load_build_function(state, sandbox_error=error)
         result = await build(self.make_order(), FakeThread())
@@ -435,6 +444,8 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             "exit_code": 1,
             "tail": "ModuleNotFoundError: example",
             "truncated": False,
+            "failed_run_id": 123,
+            "failed_run_attempt": 2,
         })
         event_names = [event[0] for event in state["events"]]
         last_save_index = max(
