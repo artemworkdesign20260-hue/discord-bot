@@ -816,7 +816,17 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                 bot2=False,
                 special_requirements="",
                 max_task_length=5000,
-                repair_context={"commit_sha": "not-a-sha"},
+                repair_context={
+                    "commit_sha": "not-a-sha",
+                    "files": {"main.py": "import discord\\n", "requirements.txt": "discord.py\\n"},
+                    "diagnostic": {
+                        "artifact_id": 789,
+                        "exit_code": 1,
+                        "workflow_run_id": 123,
+                        "run_attempt": 1,
+                        "diagnostic_tail": "ModuleNotFoundError",
+                    },
+                },
             )
         self.assertEqual(calls, [])
 
