@@ -132,6 +132,39 @@ async def _lock_live_order(connection, *, order_id: int, owner_id: UUID, generat
         raise OperationLeaseLost(f"order #{order_id} lease is not owned by this generation")
 
 
+async def get_provider_operation(
+    connection,
+    *,
+    order_id: int,
+    operation_key: str,
+    owner_id: UUID,
+    generation: int,
+) -> OperationRecord | None:
+    """Read one operation only while the exact live order lease is held."""
+    _positive_int(order_id, "order_id")
+    _positive_int(generation, "generation")
+    if not isinstance(operation_key, str) or not operation_key.strip():
+        raise ValueError("operation_key must be non-empty")
+    async with connection.transaction():
+        await _lock_live_order(
+            connection,
+            order_id=order_id,
+            owner_id=owner_id,
+            generation=generation,
+        )
+        row = await connection.fetchrow(
+            """
+            SELECT *
+            FROM public.grox_order_operations
+            WHERE order_id = $1 AND operation_key = $2
+            FOR UPDATE
+            """,
+            order_id,
+            operation_key,
+        )
+        return _record(row) if row is not None else None
+
+
 async def ensure_operation_planned(
     connection,
     *,

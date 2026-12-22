@@ -36,6 +36,13 @@ class OrderLeaseWriter:
         )
 
 
+    async def get_provider_operation(self, *, order_id: int, operation_key: str):
+        if order_id != getattr(self._lease_context, "order_id", None):
+            raise ValueError("provider operation order does not match this lease writer")
+        if self._terminal_status is not None or self._finalization_attempted:
+            raise RuntimeError("provider operation reads are blocked after finalization")
+        return await self._lease_context.get_provider_operation(operation_key)
+
     async def plan_provider_operation(self, *, order_id: int, **operation):
         if order_id != getattr(self._lease_context, "order_id", None):
             raise ValueError("provider operation order does not match this lease writer")

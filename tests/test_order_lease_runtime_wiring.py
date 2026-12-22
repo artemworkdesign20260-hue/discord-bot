@@ -194,6 +194,71 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('order.status = "INTERRUPTED"', source)
         self.assertNotIn('order.status = "ERROR"', source)
 
+    def test_grox_owner_id_is_parsed_as_discord_snowflake_integer(self):
+        assignment = next(
+            node for node in ast.walk(ast.parse(self.source))
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "GROX_OWNER_ID"
+                for target in node.targets
+            )
+        )
+        self.assertIsInstance(assignment.value, ast.Call)
+        self.assertIsInstance(assignment.value.func, ast.Name)
+        self.assertEqual(assignment.value.func.id, "parse_int_setting")
+
+    def test_owner_resume_command_requires_unresolved_operation_and_prepares_order(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("interaction.user.id != GROX_OWNER_ID", source)
+        self.assertIn("unresolved_count", source)
+        self.assertIn("'CONFIRMED'", source)
+        self.assertIn("'OUTCOME_UNKNOWN'", source)
+        self.assertIn('"DEPLOYMENT_RECOVERED"', source)
+        self.assertIn("prepare_order_for_resume", source)
+        self.assertIn("resume_interrupted_deployment", source)
+
+    def test_resume_worker_claims_lease_before_replaying_build_and_completion(self):
+        node = self.functions["resume_interrupted_deployment"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("OrderLeaseContext.claim", source)
+        self.assertIn("build_and_deploy_software_bot", source)
+        self.assertIn("send_order_completion_notice", source)
+        self.assertIn('order.status = "COMPLETED"', source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
+
+    def test_resume_keeps_order_interrupted_when_owner_token_reentry_times_out(self):
+        build_node = self.functions["build_and_deploy_software_bot"]
+        build_source = ast.get_source_segment(self.source, build_node)
+        self.assertIn('order.error_stage = "discord_token_input"', build_source)
+        self.assertIn('order.error_type = order.error_type or "DiscordTokenInputRequired"', build_source)
+
+        resume_node = self.functions["resume_interrupted_deployment"]
+        resume_source = ast.get_source_segment(self.source, resume_node)
+        self.assertIn('order.error_stage == "discord_token_input"', resume_source)
+        self.assertIn('order.status = "INTERRUPTED"', resume_source)
+
+    def test_interrupted_github_operation_is_read_before_regenerating_project(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        operation_reads = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr == "get_provider_operation"
+        ]
+        generation_calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "generate_software_project"
+        ]
+        self.assertEqual(len(operation_reads), 1)
+        self.assertEqual(len(generation_calls), 1)
+        self.assertLess(operation_reads[0].lineno, generation_calls[0].lineno)
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("fetch_published_project_files", source)
+        self.assertIn('"file_manifest": github_blob_manifest', source)
+
     def test_render_create_is_authorized_and_reconciled_through_operation_ledger(self):
         node = self.functions["build_and_deploy_software_bot"]
         calls = [

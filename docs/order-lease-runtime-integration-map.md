@@ -1251,3 +1251,65 @@ DEPLOYMENT_RECOVERED and does not send again. A history match is sufficient to
 finish the order without another Discord request. Backfilling that recovered
 history evidence into the operation-observation table remains a follow-up
 cleanup; the order cannot be re-sent once it is finalized.
+
+
+## Interrupted GitHub project restoration — 2026-12-22 (Draft follow-up)
+
+The GitHub operation identity now stores a content-free Git blob manifest:
+full project paths mapped to canonical Git blob SHA-1 values. It does not store
+source contents or credentials.
+
+When a worker resumes an order with a persisted repository path and branch, it
+reads the existing GitHub operation under the current live lease before calling
+Gemini:
+
+- CONFIRMED, SUBMISSION_POSSIBLE, and OUTCOME_UNKNOWN operations require the
+  stored manifest. The exact branch ref, commit message, recursive tree, and
+  complete blob map are checked read-only.
+- A matching branch is fetched blob-by-blob; every decoded file is re-hashed
+  against its Git blob SHA before being returned to the build pipeline.
+- An unresolved operation is recorded CONFIRMED under the current lease only
+  after the exact manifest is proven.
+- If the branch is absent, truncated, mismatched, or unreadable, the order
+  remains INTERRUPTED. The worker does not regenerate different code, publish
+  a second commit, request another token, or start Render.
+- A confirmed operation also requires the fetched branch commit SHA to equal
+  the stored confirmed commit.
+
+This avoids Gemini producing a different file set on a retry and colliding
+with the immutable operation fingerprint. It restores the exact source files
+needed to continue toward Render after GitHub publication was accepted.
+
+A remaining credential limitation is explicit: the raw Discord bot token is
+held only in memory and is not recoverable after process loss. The user must
+re-enter the same token through the private token form before Render can be
+created or resumed. The Render operation fingerprint will reject a changed
+token for an existing uncertain Render operation; no secret is persisted to
+work around that constraint.
+
+
+The private Discord token form may be used again for the same interrupted order
+only when the submitted token fingerprint and Discord application ID exactly
+match that order's existing reservation. The database uniqueness constraints
+still reject reuse by another order or replacement with a different token.
+This permits a resumed deployment to re-enter the same credential without
+storing the raw token or weakening cross-order identity isolation.
+
+
+An owner-only `/resume-order <order_id>` command now provides an explicit
+recovery entry point. It accepts only INTERRUPTED/lease-free IN_PROGRESS
+orders with durable PLANNED, SUBMISSION_POSSIBLE, OUTCOME_UNKNOWN, or
+CONFIRMED provider operations, validates the saved thread,
+reserves the local client slot, and transitions the row back to IN_PROGRESS
+only when no live lease exists. The resumed worker then claims a fresh
+PostgreSQL generation before it reads operation state, restores the exact
+GitHub file manifest, requests the same Discord token again, and continues
+through the fenced Render and completion-notice paths. A second Grox instance
+cannot claim the same order concurrently.
+
+
+The explicit resume command also accepts `DEPLOYMENT_RECOVERED` orders when a
+Discord completion-notice operation remains unresolved. It reclaims the order
+under a fresh lease and repeats only read-only provider reconciliation; if
+Discord history still cannot prove delivery, the operation remains blocked
+rather than issuing a duplicate message.

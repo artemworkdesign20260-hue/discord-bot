@@ -26,6 +26,7 @@ from order_operation_ledger import (
     OperationStateConflict,
     authorize_operation_submission,
     ensure_operation_planned,
+    get_provider_operation,
     record_operation_observation,
 )
 from order_snapshot_persistence import (
@@ -34,6 +35,7 @@ from order_snapshot_persistence import (
 )
 from order_leases import (
     claim_order_lease,
+    prepare_order_for_resume,
     finalize_order_lease,
     release_order_lease,
     release_pre_render_token_reservation,
@@ -1430,6 +1432,147 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await second.close()
 
+
+    async def test_interrupted_order_can_be_prepared_for_explicit_resume(self):
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status='INTERRUPTED' WHERE order_id=$1",
+            self.order_id,
+        )
+
+        prepared = await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        )
+
+        self.assertTrue(prepared)
+        status = await self.connection.fetchval(
+            "SELECT status FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(status, "IN_PROGRESS")
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(generation, 1)
+
+    async def test_recovered_deployment_can_be_prepared_for_completion_notice_recovery(self):
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status='DEPLOYMENT_RECOVERED' WHERE order_id=$1",
+            self.order_id,
+        )
+
+        prepared = await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        )
+
+        self.assertTrue(prepared)
+        status = await self.connection.fetchval(
+            "SELECT status FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(status, "IN_PROGRESS")
+
+    async def test_resume_preparation_never_clears_a_live_lease(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status='INTERRUPTED' WHERE order_id=$1",
+            self.order_id,
+        )
+
+        prepared = await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        )
+
+        self.assertFalse(prepared)
+        owner = await self.connection.fetchval(
+            "SELECT lease_owner FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(owner, self.owner_a)
+        self.assertEqual(generation, 1)
+
+    async def test_expired_interrupted_lease_can_be_prepared_for_resume(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET status='INTERRUPTED',
+                lease_expires_at=NOW() - INTERVAL '1 second'
+            WHERE order_id=$1
+            """,
+            self.order_id,
+        )
+
+        prepared = await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        )
+
+        self.assertTrue(prepared)
+        owner = await self.connection.fetchval(
+            "SELECT lease_owner FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertIsNone(owner)
+        self.assertEqual(generation, 1)
+
+    async def test_provider_operation_read_requires_exact_live_lease(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        await ensure_operation_planned(
+            self.connection,
+            order_id=self.order_id,
+            operation_key="github_publish:resume",
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo", "file_manifest": {"main.py": "a" * 40}},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:resume",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+
+        operation = await get_provider_operation(
+            self.connection,
+            order_id=self.order_id,
+            operation_key="github_publish:resume",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+
+        self.assertEqual(operation.state, "PLANNED")
+        self.assertEqual(
+            operation.provider_identity["file_manifest"],
+            {"main.py": "a" * 40},
+        )
+
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE order_id=$1",
+            self.order_id,
+        )
+        generation_b = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        with self.assertRaises(OperationLeaseLost):
+            await get_provider_operation(
+                self.connection,
+                order_id=self.order_id,
+                operation_key="github_publish:resume",
+                owner_id=self.owner_a,
+                generation=generation,
+            )
+
+        successor_read = await get_provider_operation(
+            self.connection,
+            order_id=self.order_id,
+            operation_key="github_publish:resume",
+            owner_id=self.owner_b,
+            generation=generation_b,
+        )
+        self.assertEqual(successor_read.state, "PLANNED")
 
     async def test_late_sender_barrier_prevents_retry_after_negative_lookup(self):
         class BarrierProvider:

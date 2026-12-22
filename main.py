@@ -19,6 +19,8 @@ from github_atomic_publish import (
     publish_files_atomically,
     generated_project_branch,
     reconcile_published_project,
+    build_github_file_manifest,
+    fetch_published_project_files,
 )
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
@@ -39,6 +41,7 @@ from order_snapshot_persistence import (
     require_order_snapshot_saved,
 )
 from order_lease_context import OrderLeaseContext
+from order_leases import prepare_order_for_resume
 from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
@@ -107,7 +110,9 @@ BOT2_DEPLOY_WAIT_SECONDS = parse_int_setting(os.getenv("BOT2_DEPLOY_WAIT_SECONDS
 BOT2_HEALTH_POLL_INTERVAL = parse_int_setting(os.getenv("BOT2_HEALTH_POLL_INTERVAL"), 15, minimum=1, maximum=120)
 
 CLIENT_CHANNEL_ID = os.getenv("CLIENT_CHANNEL_ID")
-GROX_OWNER_ID = os.getenv("GROX_OWNER_ID", "").strip()
+GROX_OWNER_ID = parse_int_setting(
+    os.getenv("GROX_OWNER_ID"), 0, minimum=0, maximum=9_223_372_036_854_775_807
+)
 
 # ============================================================
 # SECRET REDACTION
@@ -359,6 +364,161 @@ async def provide_bot_token(interaction: discord.Interaction, order_id: int):
     await interaction.response.send_modal(GeneratedDiscordBotTokenModal(order_id))
 
 
+@bot.tree.command(
+    name="resume-order",
+    description="Безпечно відновити перерване замовлення Grox",
+)
+@app_commands.describe(order_id="Номер перерваного замовлення Grox")
+async def resume_order_command(
+    interaction: discord.Interaction,
+    order_id: int,
+):
+    if interaction.user.id != GROX_OWNER_ID:
+        await interaction.response.send_message(
+            "🔒 Ця команда доступна лише власнику Grox.",
+            ephemeral=True,
+        )
+        return
+    if db_pool is None:
+        await interaction.response.send_message(
+            "⚠️ База даних Grox тимчасово недоступна.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    async with db_pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """
+            SELECT status, payload
+            FROM public.grox_orders
+            WHERE order_id = $1
+            """,
+            order_id,
+        )
+        unresolved_count = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM public.grox_order_operations
+            WHERE order_id = $1
+              AND provider IN ('github', 'render', 'discord')
+              AND state IN (
+                  'PLANNED',
+                  'SUBMISSION_POSSIBLE',
+                  'OUTCOME_UNKNOWN',
+                  'CONFIRMED'
+              )
+            """,
+            order_id,
+        )
+
+    if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}:
+        await interaction.followup.send(
+            "ℹ️ Це замовлення не перебуває у стані, який можна відновити.",
+            ephemeral=True,
+        )
+        return
+    if not unresolved_count:
+        await interaction.followup.send(
+            "ℹ️ Для цього замовлення немає невирішеної зовнішньої операції. "
+            "Автоматичне відновлення не запускаю.",
+            ephemeral=True,
+        )
+        return
+
+    payload = row["payload"]
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            payload = None
+    if not isinstance(payload, dict):
+        await interaction.followup.send(
+            "⚠️ Збережені дані замовлення пошкоджені. Відновлення зупинено.",
+            ephemeral=True,
+        )
+        return
+    try:
+        allowed_fields = set(Order.__dataclass_fields__)
+        order = Order(**{
+            key: value for key, value in payload.items()
+            if key in allowed_fields
+        })
+    except TypeError:
+        await interaction.followup.send(
+            "⚠️ Не вдалося безпечно прочитати збережене замовлення.",
+            ephemeral=True,
+        )
+        return
+    if (
+        order.order_id != order_id
+        or order.client_id != interaction.user.id
+        or order.discord_message_id <= 0
+        or order.thread_id <= 0
+    ):
+        await interaction.followup.send(
+            "⚠️ Збережена ідентичність замовлення не пройшла перевірку.",
+            ephemeral=True,
+        )
+        return
+
+    thread = bot.get_channel(order.thread_id)
+    if thread is None:
+        try:
+            thread = await bot.fetch_channel(order.thread_id)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            thread = None
+    if not isinstance(thread, discord.Thread):
+        await interaction.followup.send(
+            "⚠️ Початковий Discord thread недоступний. Замовлення не змінено.",
+            ephemeral=True,
+        )
+        return
+
+    reservation = reserve_order_slot(
+        order.discord_message_id,
+        order.client_id,
+        active_orders,
+        active_clients,
+        MAX_ACTIVE_ORDERS_PER_USER,
+    )
+    if reservation != "reserved":
+        await interaction.followup.send(
+            "⌛ Для цього користувача вже досягнуто ліміт активних замовлень.",
+            ephemeral=True,
+        )
+        return
+
+    async with db_pool.acquire() as connection:
+        prepared = await prepare_order_for_resume(
+            connection,
+            order_id=order.order_id,
+        )
+    if not prepared:
+        release_order_slot(
+            order.discord_message_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
+        await interaction.followup.send(
+            "⌛ Інший процес уже володіє замовленням або його стан змінився. "
+            "Повторний запуск не виконано.",
+            ephemeral=True,
+        )
+        return
+
+    order.status = "IN_PROGRESS"
+    task = asyncio.create_task(resume_interrupted_deployment(order, thread))
+    order_tasks.add(task)
+    task.add_done_callback(order_tasks.discard)
+    await interaction.followup.send(
+        f"♻️ Відновлення замовлення **#{order.order_id}** запущено. "
+        "Grox перевірить попередню операцію перед будь-яким повторним створенням.",
+        ephemeral=True,
+    )
+
+
 async def request_generated_discord_token(order, thread) -> tuple[str, str] | None:
     try:
         pending_discord_token_requests.begin(order.order_id)
@@ -375,7 +535,7 @@ async def request_generated_discord_token(order, thread) -> tuple[str, str] | No
         )
         return await pending_discord_token_requests.wait(order.order_id, GENERATED_BOT_TOKEN_WAIT_SECONDS)
     except asyncio.TimeoutError:
-        await retry_discord_request(thread.send, "⌛ Час очікування токена минув. Жоден токен не збережено, публікацію та Render-розгортання не виконано.")
+        await retry_discord_request(thread.send, "⌛ Час очікування токена минув. Токен не збережено, подальше розгортання зупинено; раніше підтверджені кроки залишаються збереженими.")
         return None
     finally:
         pending_discord_token_requests.cancel(order.order_id)
@@ -1214,9 +1374,25 @@ async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str
         if inserted:
             return True, fingerprint
 
-        # A reservation is permanent for this deployment attempt. Even a
-        # retry of the same order must not create a second Render service
-        # with the same token; that would start a second Gateway session.
+        # A retry may reuse the exact same token only for the same order and
+        # Discord application. The durable Render operation ledger prevents a
+        # second service create; the unique fingerprint/order constraints
+        # continue to reject cross-order or changed-token reuse.
+        existing = await connection.fetchrow(
+            """
+            SELECT token_fingerprint, bot_id
+            FROM grox_discord_token_reservations
+            WHERE order_id = $1
+            FOR UPDATE
+            """,
+            order_id,
+        )
+        if (
+            existing is not None
+            and existing["token_fingerprint"] == fingerprint
+            and existing["bot_id"] == bot_id
+        ):
+            return True, fingerprint
         return False, fingerprint
 
 
@@ -6644,11 +6820,111 @@ async def build_and_deploy_software_bot(
            if bot2 else "Створюю код, залежності та інструкції.")
     )
 
-    # generate_software_project() already validates the files and raises
-    # RuntimeError (with the list of problems) if validation fails, so
-    # nothing is published to GitHub in that case.
+    # A previous worker may have persisted the immutable GitHub operation
+    # identity and then lost its process before Render was reached. Read that
+    # identity under the current lease before asking Gemini to regenerate code.
+    recovered_github_operation = False
+    files = None
+    existing_root_dir = getattr(order, "project_repo_path", None)
+    existing_project_branch = getattr(order, "project_branch", None)
+    existing_render_name = getattr(order, "render_service_name", None)
+    if bool(existing_root_dir) != bool(existing_project_branch) or (
+        existing_render_name and not (existing_root_dir and existing_project_branch)
+    ):
+        raise ProviderOperationRecoveryRequired(
+            "persisted GitHub/Render identity is incomplete; recovery stopped before token request"
+        )
+    if isinstance(existing_root_dir, str) and isinstance(existing_project_branch, str):
+        existing_root_match = re.fullmatch(
+            rf"generated_projects/order_{order.order_id}_([0-9a-f]{{6}})",
+            existing_root_dir,
+        )
+        if (
+            not existing_root_match
+            or generated_project_branch(existing_root_dir, GROX_PROJECTS_BRANCH)
+            != existing_project_branch
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "persisted GitHub identity does not match the order's deterministic branch"
+            )
+        existing_operation_key = (
+            f"github_publish:{existing_root_dir}:{existing_project_branch}"
+        )
+        existing_operation = await order_writer.get_provider_operation(
+            order_id=order.order_id,
+            operation_key=existing_operation_key,
+        )
+        if existing_operation is not None and existing_operation.state in {
+            "SUBMISSION_POSSIBLE",
+            "OUTCOME_UNKNOWN",
+            "CONFIRMED",
+        }:
+            manifest = (existing_operation.provider_identity or {}).get("file_manifest")
+            if not isinstance(manifest, dict) or not manifest:
+                raise ProviderOperationRecoveryRequired(
+                    "interrupted GitHub operation has no recoverable file manifest"
+                )
+            expected_commit = None
+            if existing_operation.state == "CONFIRMED":
+                stored_result = existing_operation.result
+                expected_commit = (
+                    stored_result.get("commit")
+                    if isinstance(stored_result, dict) else None
+                )
+                if not isinstance(expected_commit, str):
+                    raise ProviderOperationRecoveryRequired(
+                        "confirmed GitHub operation has no stored commit SHA"
+                    )
+            commit_message = (
+                f"Grox: publish complete project for order #{order.order_id}"
+            )
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120)
+            ) as recovery_session:
+                recovered_project = await fetch_published_project_files(
+                    recovery_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    existing_project_branch,
+                    existing_root_dir,
+                    manifest,
+                    commit_message,
+                    expected_commit_sha=expected_commit,
+                )
+            if recovered_project is None:
+                raise ProviderOperationRecoveryRequired(
+                    "the persisted GitHub branch does not yet prove the exact project contents"
+                )
+            files = recovered_project["files"]
+            order.project_commit_sha = recovered_project["commit"]
+            if existing_operation.state != "CONFIRMED":
+                await order_writer.observe_provider_operation(
+                    order_id=order.order_id,
+                    operation_key=existing_operation_key,
+                    expected_state=existing_operation.state,
+                    observation_state="CONFIRMED",
+                    evidence={
+                        "commit": recovered_project["commit"],
+                        "tree": recovered_project["tree"],
+                        "files": len(files),
+                        "branch": existing_project_branch,
+                        "branch_created": False,
+                        "reconciled": True,
+                    },
+                )
+            recovered_github_operation = True
+
+    # Fresh projects are generated and validated by Gemini. An interrupted
+    # publication with a durable file manifest is restored from GitHub above,
+    # avoiding a new model generation and a changed request fingerprint.
     try:
-        files = await generate_software_project(order.task)
+        if files is None:
+            files = await generate_software_project(order.task)
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "project_generation"
@@ -6672,6 +6948,8 @@ async def build_and_deploy_software_bot(
     # and avoids asking for a secret when generation cannot proceed.
     generated_token_result = await request_generated_discord_token(order, thread)
     if not generated_token_result:
+        order.error_type = order.error_type or "DiscordTokenInputRequired"
+        order.error_stage = "discord_token_input"
         return False
     generated_discord_token, generated_bot_id = generated_token_result
     if generated_discord_token == DISCORD_TOKEN or (
@@ -6743,10 +7021,10 @@ async def build_and_deploy_software_bot(
     # disabled because missing identity alone does not fence a live worker.
     if not getattr(order, "render_service_name", None):
         order.render_service_name = None
-    # The next publication may produce a different commit on this same branch.
-    # Clear any older SHA before the publish so recovery cannot pair new code
-    # with a stale commit identifier.
-    order.project_commit_sha = None
+    # A recovered manifest has already proven the exact published commit.
+    # Only a genuinely new publication clears an older SHA before submission.
+    if not recovered_github_operation:
+        order.project_commit_sha = None
     try:
         await order_writer.save(order)
     except OrderLeaseOwnershipLost:
@@ -6778,6 +7056,7 @@ async def build_and_deploy_software_bot(
         filename: hashlib.sha256(content.encode("utf-8")).hexdigest()
         for filename, content in sorted(files.items())
     }
+    github_blob_manifest = build_github_file_manifest(root_dir, files)
     github_fingerprint_payload = {
         "repository": repo,
         "branch": project_branch,
@@ -6785,6 +7064,7 @@ async def build_and_deploy_software_bot(
         "base_branch": GITHUB_BRANCH,
         "commit_message": github_commit_message,
         "files": github_file_manifest,
+        "git_blob_manifest": github_blob_manifest,
     }
     github_request_fingerprint = "sha256:" + hashlib.sha256(
         json.dumps(
@@ -6801,6 +7081,7 @@ async def build_and_deploy_software_bot(
         "branch": project_branch,
         "root_dir": root_dir,
         "base_branch": GITHUB_BRANCH,
+        "file_manifest": github_blob_manifest,
     }
 
     async def submit_github_publish():
@@ -7214,6 +7495,128 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             # Keep the saved order and active slot. Do not mark it ERROR or
             # create another order just because Discord temporarily blocks API calls.
             await asyncio.sleep(delay)
+
+
+async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
+    """Resume only the persisted build/deploy stage under a fresh order lease."""
+    lease_context = None
+    order_writer = None
+    try:
+        lease_context = await OrderLeaseContext.claim(
+            db_pool,
+            order_id=order.order_id,
+            owner_id=uuid.uuid4(),
+        )
+        if lease_context is None:
+            print(
+                f"[ORDER RESUME] Order #{order.order_id} was claimed by another worker."
+            )
+            return
+
+        worker_task = asyncio.current_task()
+        if worker_task is None:
+            raise RuntimeError("resume worker task is unavailable")
+        lease_context.start_heartbeat(worker_task)
+        order_writer = OrderLeaseWriter(lease_context)
+
+        order.status = "IN_PROGRESS"
+        order.error_type = None
+        order.error_stage = None
+        await order_writer.save(order)
+
+        success = await build_and_deploy_software_bot(
+            order,
+            thread,
+            order_writer=order_writer,
+        )
+        if not success:
+            if order.error_stage == "discord_token_input":
+                # Missing owner re-entry is recoverable; keep the confirmed
+                # provider operation available for another explicit resume.
+                order.status = "INTERRUPTED"
+                order.error_type = order.error_type or "DiscordTokenInputRequired"
+            else:
+                order.status = "ERROR"
+                if not order.error_type:
+                    order.error_type = "DeploymentResumeFailed"
+                if not order.error_stage:
+                    order.error_stage = "resume_deployment"
+            await order_writer.save(order)
+            return
+
+        order.error_stage = "discord_completion_notice"
+
+        current_stage = "discord_completion_notice"
+
+        async def submit_completion_notice(content: str, nonce: str):
+            return await send_discord_message_once(thread, content, nonce)
+
+        await send_order_completion_notice(
+            order_writer,
+            order_id=order.order_id,
+            channel=thread,
+            bot_user_id=bot.user.id,
+            content=completed_message(order),
+            send_once=submit_completion_notice,
+            definitive_no_effect=discord_notification_definitive_no_effect,
+        )
+
+        order.status = "COMPLETED"
+        await order_writer.save(order)
+        try:
+            await post_delivery_conversation(order, thread)
+        except Exception as error:
+            print(
+                f"[POST-DELIVERY CONVERSATION ERROR] order_id={order.order_id}; "
+                f"{safe_exception(error)}."
+            )
+
+    except OrderLeaseOwnershipLost as error:
+        print(
+            f"[ORDER RESUME LEASE LOST] order_id={order.order_id}; "
+            f"{type(error).__name__}; no shared cleanup attempted."
+        )
+    except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
+        order.status = "INTERRUPTED"
+        if not order.error_type:
+            order.error_type = type(error).__name__
+        if not order.error_stage:
+            order.error_stage = "provider_recovery"
+        if order_writer is not None:
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    except Exception as error:
+        order.status = "ERROR"
+        if not order.error_type:
+            order.error_type = type(error).__name__
+        if not order.error_stage:
+            order.error_stage = "resume_deployment"
+        print(
+            f"[ORDER RESUME ERROR] order_id={order.order_id}; "
+            f"{safe_exception(error)}."
+        )
+        if order_writer is not None:
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    finally:
+        if lease_context is not None:
+            try:
+                await lease_context.stop_heartbeat()
+            except Exception as error:
+                print(
+                    f"[ORDER RESUME HEARTBEAT STOP ERROR] "
+                    f"{safe_exception(error)}."
+                )
+        release_order_slot(
+            order.discord_message_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
 
 
 # ============================================================

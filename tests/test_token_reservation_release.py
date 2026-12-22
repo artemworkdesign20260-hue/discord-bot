@@ -132,13 +132,19 @@ class TokenReservationReleaseTests(unittest.TestCase):
 
 
 class FakeReservationConnection:
-    def __init__(self, result="INSERT 0 1"):
+    def __init__(self, result="INSERT 0 1", existing_row=None):
         self.result = result
+        self.existing_row = existing_row
         self.calls = []
+        self.fetchrow_calls = []
 
     async def fetchval(self, query, fingerprint, order_id, bot_id):
         self.calls.append((query, fingerprint, order_id, bot_id))
         return fingerprint if self.result else None
+
+    async def fetchrow(self, query, order_id):
+        self.fetchrow_calls.append((query, order_id))
+        return self.existing_row
 
 
 def load_reserve_function():
@@ -190,9 +196,34 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
 
         self.assertFalse(reserved)
 
+    def test_same_order_can_reuse_exact_reserved_token_and_application(self):
+        token = "x" * 40
+        bot_id = "123456789012345678"
+        fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        namespace = load_reserve_function()
+        connection = FakeReservationConnection(
+            result=None,
+            existing_row={"token_fingerprint": fingerprint, "bot_id": bot_id},
+        )
+        namespace["db_pool"] = FakePool(connection)
+
+        reserved, returned_fingerprint = asyncio.run(
+            namespace["reserve_generated_discord_token"](1234, token, bot_id)
+        )
+
+        self.assertTrue(reserved)
+        self.assertEqual(returned_fingerprint, fingerprint)
+        self.assertEqual(connection.fetchrow_calls[0][1], 1234)
+
     def test_duplicate_order_reservation_is_rejected_by_conflict(self):
         namespace = load_reserve_function()
-        connection = FakeReservationConnection(result=None)
+        connection = FakeReservationConnection(
+            result=None,
+            existing_row={
+                "token_fingerprint": "old-fingerprint",
+                "bot_id": "123456789012345678",
+            },
+        )
         namespace["db_pool"] = FakePool(connection)
 
         reserved, _ = asyncio.run(

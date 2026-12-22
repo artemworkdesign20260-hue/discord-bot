@@ -22,6 +22,7 @@ from order_operation_ledger import (
     OperationLeaseLost,
     authorize_operation_submission,
     ensure_operation_planned,
+    get_provider_operation,
     record_operation_observation,
 )
 from order_leases import (
@@ -216,6 +217,30 @@ class OrderLeaseContext:
                 )
             return released
 
+
+    async def get_provider_operation(self, operation_key: str):
+        """Read an operation only while this context's exact lease is live."""
+        async with self._write_lock:
+            self._require_active_lease_for_operation()
+            try:
+                async with self._pool.acquire() as connection:
+                    return await get_provider_operation(
+                        connection,
+                        order_id=self.order_id,
+                        operation_key=operation_key,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                    )
+            except OperationLeaseLost as error:
+                raise OrderLeaseOwnershipLost(
+                    "provider operation read rejected by the order lease fence"
+                ) from error
+            except (OrderLeaseOwnershipLost, OperationLedgerError):
+                raise
+            except Exception as error:
+                raise OrderLeaseOwnershipLost(
+                    "could not verify lease ownership for provider operation read"
+                ) from error
 
     async def plan_provider_operation(self, **operation):
         """Persist immutable provider intent while this worker owns the order."""

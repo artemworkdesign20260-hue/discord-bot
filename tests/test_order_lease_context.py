@@ -276,6 +276,54 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_provider_operation_read_uses_exact_live_fence(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=15,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        operation = object()
+        with patch.object(
+            order_lease_context,
+            "get_provider_operation",
+            new=AsyncMock(return_value=operation),
+        ) as get_operation:
+            result = await context.get_provider_operation("github_publish:project")
+        self.assertIs(result, operation)
+        get_operation.assert_awaited_once_with(
+            self.pool.connection,
+            order_id=41,
+            operation_key="github_publish:project",
+            owner_id=self.owner,
+            generation=15,
+        )
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_provider_operation_read_fails_closed_after_heartbeat_loss(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=15,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        context._heartbeat._lost.set()
+        with patch.object(
+            order_lease_context,
+            "get_provider_operation",
+            new=AsyncMock(),
+        ) as get_operation:
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await context.get_provider_operation("github_publish:project")
+        get_operation.assert_not_awaited()
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_finalize_stops_heartbeat_before_terminal_cas(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
