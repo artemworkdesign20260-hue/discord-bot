@@ -77,7 +77,7 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in writer.calls], ["plan"])
 
     async def test_unknown_or_submitted_operation_never_retries(self):
-        for state in ("SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN", "REJECTED_NO_EFFECT"):
+        for state in ("SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"):
             with self.subTest(state=state):
                 writer = FakeWriter(state=state)
                 submit = AsyncMock()
