@@ -361,7 +361,7 @@ guild_count (len(bot.guilds)). Не підставляй вигадані ID ч�
 ОБОВ'ЯЗКОВИЙ КАРКАС ЗАПУСКУ — відтвори саме цю структуру, не замінюй
 її альтернативними способами:
 PORT = int(os.getenv("PORT", "10000"))
-DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+# Не читай DISCORD_TOKEN на рівні модуля; токен читається лише всередині main().
 async def start_health_server():
     app = web.Application()
     app.router.add_get("/", health_handler)
@@ -404,6 +404,9 @@ os.getenv("DISCORD_TOKEN").
 - У main entrypoint підтримай python main.py --self-test: виконай лише
   run_self_tests() і заверши процес без запуску Discord Gateway,
   HTTP-сервера, бази даних чи зовнішніх API; не вимагай токенів.
+- Ніколи не читай DISCORD_TOKEN на рівні модуля і не кидай помилку через
+  відсутній токен під час імпорту; читай токен лише всередині main(),
+  після вибору звичайного режиму запуску.
 - README.md має містити точну команду python main.py --self-test.
 Для slash-команд дотримуйся таких правил:
 - Кожна команда має перевірити вхідні дані до будь-якої зміни стану.
