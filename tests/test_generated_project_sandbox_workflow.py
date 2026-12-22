@@ -2,6 +2,8 @@ from pathlib import Path
 import re
 import unittest
 
+from github_atomic_publish import generated_project_branch
+
 
 WORKFLOW = (
     Path(__file__).resolve().parents[1]
@@ -29,8 +31,10 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
 
     def test_project_branch_matches_grox_generated_project_branch(self):
         root = "generated_projects/order_1036_5f93a8"
-        expected_branch = "generated-projects/" + root.rsplit("/", 1)[-1]
-        self.assertEqual(expected_branch, "generated-projects/order_1036_5f93a8")
+        self.assertEqual(
+            generated_project_branch(root),
+            "generated-projects/order_1036_5f93a8",
+        )
 
     def test_project_root_matches_grox_publication_identity(self):
         pattern = r"generated_projects/order_[0-9]+_[0-9a-f]{6}"
