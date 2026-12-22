@@ -7282,6 +7282,8 @@ async def reconcile_render_service(
     repo: str,
     branch: str,
     root_dir: str,
+    image_ref: str | None = None,
+    registry_credential_id: str | None = None,
 ) -> dict | None:
     """Find one exact Render service after an ambiguous create response; never create."""
     async with session.get(
@@ -7312,7 +7314,16 @@ async def reconcile_render_service(
             raise RuntimeError(f"Render reconciliation detail returned HTTP {response.status}.")
         service = await response.json()
 
-    if not render_service_matches_request(
+    if image_ref is not None:
+        if not registry_credential_id or not render_image_service_matches_request(
+            service,
+            service_name=service_name,
+            owner_id=owner_id,
+            image_ref=image_ref,
+            registry_credential_id=registry_credential_id,
+        ):
+            raise RuntimeError("Render reconciliation candidate did not match the immutable image identity.")
+    elif not render_service_matches_request(
         service,
         service_name=service_name,
         owner_id=owner_id,
@@ -7331,6 +7342,8 @@ async def deploy_project_to_render(
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
     project_branch: str | None = None,
+    image_ref: str | None = None,
+    registry_credential_id: str | None = None,
 ):
     if not RENDER_API_KEY:
         raise RenderServiceCreationError(
@@ -7391,15 +7404,28 @@ async def deploy_project_to_render(
             )
 
         try:
-            payload = build_render_service_payload(
-                service_name=service_name,
-                owner_id=owner_id,
-                repo=repo,
-                branch=project_branch or GITHUB_BRANCH,
-                root_dir=root_dir,
-                extra_env=extra_env,
-                is_bot2_service=is_bot2_service,
-            )
+            if image_ref is not None:
+                if not registry_credential_id:
+                    raise ValueError("Render GHCR credential ID is required for immutable image deployment.")
+                payload = build_render_image_service_payload(
+                    service_name=service_name,
+                    owner_id=owner_id,
+                    repository=repo,
+                    image_ref=image_ref,
+                    registry_credential_id=registry_credential_id,
+                    extra_env=extra_env,
+                    is_bot2_service=is_bot2_service,
+                )
+            else:
+                payload = build_render_service_payload(
+                    service_name=service_name,
+                    owner_id=owner_id,
+                    repo=repo,
+                    branch=project_branch or GITHUB_BRANCH,
+                    root_dir=root_dir,
+                    extra_env=extra_env,
+                    is_bot2_service=is_bot2_service,
+                )
         except (TypeError, ValueError) as error:
             raise RenderServiceCreationError(
                 f"Render payload validation failed: {error}",
