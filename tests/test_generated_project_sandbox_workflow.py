@@ -23,6 +23,12 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read", self.source)
         self.assertIn("persist-credentials: false", self.source)
 
+    def test_checkout_targets_grox_generated_projects_repository(self):
+        self.assertIn(
+            "repository: artemworkdesign20260-hue/grox-projects",
+            self.source,
+        )
+
     def test_project_branch_and_root_are_constrained(self):
         self.assertIn('[[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]', self.source)
         self.assertIn('expected_branch="generated-projects/${PROJECT_ROOT##*/}"', self.source)
