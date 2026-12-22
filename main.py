@@ -837,7 +837,7 @@ WHERE o.status = 'INTERRUPTED'
   AND COALESCE(o.payload->>'project_branch', '') <> ''
   AND op.provider = 'render'
   AND op.operation_kind = 'create_service'
-  AND op.state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN', 'CONFIRMED')
+  AND op.state = 'CONFIRMED'
   AND o.order_id > $1
 ORDER BY o.order_id ASC
 LIMIT 100
@@ -1069,7 +1069,7 @@ WHERE o.status = 'INTERRUPTED'
   AND COALESCE(o.payload->>'project_branch', '') <> ''
   AND op.provider = 'render'
   AND op.operation_kind = 'create_service'
-  AND op.state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN', 'CONFIRMED')
+  AND op.state = 'CONFIRMED'
   AND o.order_id > $1
 ORDER BY o.order_id ASC
 LIMIT 100
