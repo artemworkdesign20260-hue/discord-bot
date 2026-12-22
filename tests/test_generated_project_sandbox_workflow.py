@@ -35,6 +35,8 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
 
     def test_build_context_rejects_symlinks_and_credential_files(self):
         self.assertIn('find "source/$PROJECT_ROOT" -type l', self.source)
+        self.assertIn(r'find "source/$PROJECT_ROOT" -type f \\(', self.source)
+        self.assertNotIn(r'\\\\(', self.source)
         self.assertIn("-name '.env'", self.source)
         self.assertIn("-name '*.pem'", self.source)
         self.assertIn("-name '*.key'", self.source)
