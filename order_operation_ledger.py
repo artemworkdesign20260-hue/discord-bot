@@ -1,7 +1,7 @@
 """Fenced, provider-neutral durable operation ledger helpers.
 
-These helpers persist intent and evidence only. They do not call GitHub,
-Render, or Discord and are not wired into the live worker lifecycle.
+These helpers persist intent and evidence under an exact live order lease.
+Provider I/O is orchestrated separately by provider_operation_runtime.py.
 """
 from __future__ import annotations
 
