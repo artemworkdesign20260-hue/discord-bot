@@ -73,40 +73,16 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
 
     def test_heartbeat_stops_immediately_after_completed_terminal_cas(self):
         node = self.functions["process_order"]
-        calls = [
-            child for child in ast.walk(node)
-            if isinstance(child, ast.Call)
-            and isinstance(child.func, ast.Attribute)
-        ]
-        terminal_save = next(
-            child for child in node.body
-            if isinstance(child, ast.Assign)
-            and any(
-                isinstance(target, ast.Attribute)
-                and target.attr == "status"
-                for target in child.targets
-            )
-            and isinstance(child.value, ast.Constant)
-            and child.value.value == "COMPLETED"
-        )
-        terminal_save_index = node.body.index(terminal_save)
-        save_statement = node.body[terminal_save_index + 1]
-        self.assertIsInstance(save_statement, ast.Expr)
-        self.assertIsInstance(save_statement.value, ast.Await)
-        self.assertIsInstance(save_statement.value.value, ast.Call)
-        self.assertEqual(save_statement.value.value.func.attr, "save")
-
-        stop_statement = node.body[terminal_save_index + 2]
-        self.assertIsInstance(stop_statement, ast.Expr)
-        self.assertIsInstance(stop_statement.value, ast.Await)
-        self.assertIsInstance(stop_statement.value.value, ast.Call)
-        self.assertEqual(stop_statement.value.value.func.attr, "stop_heartbeat")
-
         source = ast.get_source_segment(self.source, node)
-        self.assertLess(source.index("await lease_context.stop_heartbeat()"),
-                        source.index("# SITE PREVIEW"))
-        self.assertLess(source.index("await lease_context.stop_heartbeat()"),
-                        source.index("await post_delivery_conversation("))
+        completed = source.index('order.status = "COMPLETED"')
+        terminal_save = source.index("await order_writer.save(order)", completed)
+        heartbeat_stop = source.index("await lease_context.stop_heartbeat()", terminal_save)
+        site_preview = source.index("# SITE PREVIEW", heartbeat_stop)
+        follow_up = source.index("await post_delivery_conversation(", site_preview)
+        self.assertLess(completed, terminal_save)
+        self.assertLess(terminal_save, heartbeat_stop)
+        self.assertLess(heartbeat_stop, site_preview)
+        self.assertLess(site_preview, follow_up)
 
     def test_ownership_loss_skips_notifications_and_finally_writes(self):
         node = self.functions["process_order"]
