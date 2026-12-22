@@ -35,6 +35,7 @@ from order_snapshot_persistence import (
     require_order_snapshot_saved,
 )
 from order_lease_context import OrderLeaseContext
+from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
 import asyncpg
 from aiohttp import web
@@ -6657,6 +6658,10 @@ async def build_and_deploy_software_bot(
     order.project_commit_sha = None
     try:
         require_order_snapshot_saved(await order_writer.save(order))
+    except OrderLeaseOwnershipLost:
+        # A stale worker must not release shared token reservations or send
+        # further provider/Discord requests after its fence has been rejected.
+        raise
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_project_identity"
@@ -6743,6 +6748,9 @@ async def build_and_deploy_software_bot(
     # snapshot binds it to the exact Git commit before Render is contacted.
     try:
         require_order_snapshot_saved(await order_writer.save(order))
+    except OrderLeaseOwnershipLost:
+        # Do not release shared credentials after lease ownership is lost.
+        raise
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_published_commit"
@@ -6762,6 +6770,9 @@ async def build_and_deploy_software_bot(
     order.render_service_name = service_name
     try:
         require_order_snapshot_saved(await order_writer.save(order))
+    except OrderLeaseOwnershipLost:
+        # Do not release shared credentials after lease ownership is lost.
+        raise
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_service_name"
@@ -6825,6 +6836,9 @@ async def build_and_deploy_software_bot(
     order.deployment_url = render_info.get("url")
     try:
         require_order_snapshot_saved(await order_writer.save(order))
+    except OrderLeaseOwnershipLost:
+        # Do not release shared credentials after lease ownership is lost.
+        raise
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_identity"
@@ -6926,6 +6940,7 @@ async def process_order(
     current_stage = "create_order"
     lease_context = None
     order_writer = None
+    lease_ownership_lost = False
 
     def release_active_client_slot():
         nonlocal active_slot_released
@@ -7300,6 +7315,12 @@ async def process_order(
             thread
         )
 
+    except OrderLeaseOwnershipLost as error:
+        lease_ownership_lost = True
+        print(
+            f"[ORDER LEASE LOST] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            f"{type(error).__name__}; stale worker stopped without shared cleanup or notification."
+        )
     except Exception as error:
         # Do not leave a failed order marked WAITING_TZ or IN_PROGRESS.
         # Completed/expired/unsupported orders keep their terminal status.
@@ -7354,7 +7375,11 @@ async def process_order(
                 }
             ):
                 order.status = "INTERRUPTED"
-            if order_writer is not None:
+            if (
+                order_writer is not None
+                and not lease_ownership_lost
+                and not (lease_context is not None and lease_context.lost)
+            ):
                 try:
                     await order_writer.save(order)
                 except Exception as persist_error:
