@@ -81,6 +81,7 @@ class RenderPayloadTests(unittest.TestCase):
 
     def test_builds_expected_python_web_service_payload(self):
         payload = build_render_service_payload(**self.valid_args())
+        self.assertEqual(payload["autoDeploy"], "no")
         self.assertEqual(payload["type"], "web_service")
         self.assertEqual(payload["repo"], "https://github.com/owner/grox-projects.git")
         self.assertEqual(payload["branch"], "main")
