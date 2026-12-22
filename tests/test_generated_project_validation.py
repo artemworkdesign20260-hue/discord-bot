@@ -1969,6 +1969,21 @@ async def clear(interaction, count):
             for error in errors
         ), errors)
 
+    def test_unban_validation_rejects_helper_mediated_unban(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def perform_unban(guild, member):\n"
+            "    await guild.unban(member)\n"
+            "@bot.tree.command(name=\"unban\")\n"
+            "async def unban(interaction, member):\n"
+            "    await perform_unban(interaction.guild, member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+            for error in errors
+        ), errors)
+
     def test_moderation_validation_uses_registered_command_name_not_python_name(self):
         cases = (
             (

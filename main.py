@@ -6353,10 +6353,45 @@ def validate_generated_project(
                         actions.append((index, action))
                 block_calls.append((block, fetches, actions))
 
-            unban_nodes = [
-                node for node in ast.walk(unban_handler)
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
-            ]
+            def _unban_handler_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    yield node
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(node))
+
+            unban_module_functions = {
+                node.name: node for node in main_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            unban_nodes = list(_unban_handler_nodes(unban_handler))
+            pending_helpers = []
+            for node in unban_nodes:
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in unban_module_functions
+                ):
+                    pending_helpers.append(unban_module_functions[node.func.id])
+            visited_helpers = set()
+            while pending_helpers:
+                helper = pending_helpers.pop()
+                if helper.name in visited_helpers:
+                    continue
+                visited_helpers.add(helper.name)
+                helper_nodes = list(_unban_handler_nodes(helper))
+                unban_nodes.extend(helper_nodes)
+                for node in helper_nodes:
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id in unban_module_functions
+                        and node.func.id not in visited_helpers
+                    ):
+                        pending_helpers.append(unban_module_functions[node.func.id])
+
             all_unban_calls = [
                 node for node in unban_nodes
                 if isinstance(node, ast.Call)
