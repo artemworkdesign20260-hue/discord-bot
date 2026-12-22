@@ -5874,6 +5874,21 @@ def validate_generated_project(
         # their Python function name. Generated code may legitimately call a
         # handler "remove_member" while registering it as /ban; checking only
         # the Python identifier would silently skip the moderation policy.
+        command_decorator_names = {"command", "hybrid_command"}
+        for import_node in main_tree.body:
+            if not isinstance(import_node, ast.ImportFrom):
+                continue
+            if import_node.module not in {
+                "discord.ext.commands",
+                "discord.app_commands",
+            }:
+                continue
+            for imported_name in import_node.names:
+                if imported_name.name in {"command", "hybrid_command"}:
+                    command_decorator_names.add(
+                        imported_name.asname or imported_name.name
+                    )
+
         for candidate in tuple(function_map.values()):
             for decorator in candidate.decorator_list:
                 decorator_target = decorator.func if isinstance(decorator, ast.Call) else decorator
@@ -5882,7 +5897,7 @@ def validate_generated_project(
                     and decorator_target.attr in {"command", "hybrid_command"}
                 ) or (
                     isinstance(decorator_target, ast.Name)
-                    and decorator_target.id in {"command", "hybrid_command"}
+                    and decorator_target.id in command_decorator_names
                 )
                 if not is_command_decorator:
                     continue
