@@ -7550,7 +7550,19 @@ async def build_and_deploy_software_bot(
     ).hexdigest()
     if render_operation_recovery and (
         recovered_render_operation.fingerprint_version != "sha256-json-v1"
-        or recovered_render_operation.request_fingerprint != render_request_fingerprint
+        or not isinstance(recovered_render_operation.request_fingerprint, str)
+        or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}",
+            recovered_render_operation.request_fingerprint,
+        )
+    ):
+        raise ProviderOperationRecoveryRequired(
+            "persisted Render operation has an unsupported or malformed request fingerprint"
+        )
+    if (
+        render_operation_recovery
+        and recovered_render_operation.state != "CONFIRMED"
+        and recovered_render_operation.request_fingerprint != render_request_fingerprint
     ):
         raise ProviderOperationRecoveryRequired(
             "persisted Render request fingerprint does not match the recovered token and deployment configuration"
