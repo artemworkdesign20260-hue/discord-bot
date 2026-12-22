@@ -753,6 +753,22 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "malformed"):
             _normalize_repair_context(malformed)
 
+        malformed_control = dict(context)
+        malformed_control["diagnostic"] = dict(
+            context["diagnostic"],
+            diagnostic_tail="ModuleNotFoundError: discord\\x00Injected",
+        )
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            _normalize_repair_context(malformed_control)
+
+        malformed_oversize = dict(context)
+        malformed_oversize["diagnostic"] = dict(
+            context["diagnostic"],
+            diagnostic_tail="x" * 8_001,
+        )
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            _normalize_repair_context(malformed_oversize)
+
     async def test_repair_prompt_marks_source_and_logs_as_untrusted_data(self):
         captured = {}
 
