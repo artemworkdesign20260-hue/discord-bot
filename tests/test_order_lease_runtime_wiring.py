@@ -227,6 +227,17 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('order.status = "COMPLETED"', source)
         self.assertIn('order.status = "INTERRUPTED"', source)
 
+    def test_resume_keeps_order_interrupted_when_owner_token_reentry_times_out(self):
+        build_node = self.functions["build_and_deploy_software_bot"]
+        build_source = ast.get_source_segment(self.source, build_node)
+        self.assertIn('order.error_stage = "discord_token_input"', build_source)
+        self.assertIn('order.error_type = order.error_type or "DiscordTokenInputRequired"', build_source)
+
+        resume_node = self.functions["resume_interrupted_deployment"]
+        resume_source = ast.get_source_segment(self.source, resume_node)
+        self.assertIn('order.error_stage == "discord_token_input"', resume_source)
+        self.assertIn('order.status = "INTERRUPTED"', resume_source)
+
     def test_interrupted_github_operation_is_read_before_regenerating_project(self):
         node = self.functions["build_and_deploy_software_bot"]
         operation_reads = [
