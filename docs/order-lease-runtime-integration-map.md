@@ -1298,7 +1298,8 @@ storing the raw token or weakening cross-order identity isolation.
 
 An owner-only `/resume-order <order_id>` command now provides an explicit
 recovery entry point. It accepts only INTERRUPTED/lease-free IN_PROGRESS
-orders with unresolved durable provider operations, validates the saved thread,
+orders with durable PLANNED, SUBMISSION_POSSIBLE, OUTCOME_UNKNOWN, or
+CONFIRMED provider operations, validates the saved thread,
 reserves the local client slot, and transitions the row back to IN_PROGRESS
 only when no live lease exists. The resumed worker then claims a fresh
 PostgreSQL generation before it reads operation state, restores the exact
