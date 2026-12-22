@@ -316,6 +316,17 @@ async def record_operation_observation(
             raise OperationStateConflict(
                 f"expected {expected_state}, found {row['state']}"
             )
+        await connection.execute(
+            """
+            INSERT INTO public.grox_order_operation_observations (
+                observation_id, operation_id, from_state, to_state,
+                evidence, owner_generation
+            )
+            VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+            """,
+            uuid.uuid4(), row["operation_id"], expected_state,
+            observation_state, evidence_json, generation,
+        )
         updated = await connection.fetchrow(
             """
             UPDATE public.grox_order_operations
