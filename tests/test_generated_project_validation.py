@@ -351,6 +351,39 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("запускати всі self-test" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_runner_that_only_calls_tests_inside_nested_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\n    test_normalize_count()",
+            "def run_self_tests():\n"
+            "    def never_executed():\n"
+            "        test_normalize_count()",
+        )
+        self.assertTrue(any(
+            "запускати всі self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_cli_self_test_branch_hidden_inside_nested_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'if __name__ == "__main__":\n'
+            '    import sys\n'
+            '    if "--self-test" in sys.argv:\n'
+            '        run_self_tests()\n'
+            '    else:\n'
+            '        asyncio.run(main())',
+            'if __name__ == "__main__":\n'
+            '    def hidden_cli():\n'
+            '        if "--self-test" in sys.argv:\n'
+            '            run_self_tests()\n'
+            '    asyncio.run(main())',
+        )
+        self.assertTrue(any(
+            "python main.py --self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_discord_readme_without_self_test_command(self):
         files = self.valid_files()
         files["README.md"] = "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n"
