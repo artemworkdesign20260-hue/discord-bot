@@ -5872,28 +5872,43 @@ def validate_generated_project(
                     )
                     if parent_is_negative:
                         return True
-                    for comparison in ast.walk(test):
-                        if not isinstance(comparison, ast.Compare):
-                            continue
-                        if comparison.left is candidate and any(
-                            isinstance(op, (ast.Is, ast.Eq))
-                            and isinstance(value, ast.Constant)
-                            and value.value is False
-                            for op, value in zip(comparison.ops, comparison.comparators)
-                        ):
-                            return True
-                return False
-
-            def _contains_role_comparison(test, right_path):
-                for comparison in ast.walk(test):
-                    if not isinstance(comparison, ast.Compare):
-                        continue
-                    if (
-                        _attribute_path(comparison.left) == "member.top_role"
-                        and any(isinstance(op, (ast.GtE, ast.Gt)) for op in comparison.ops)
-                        and any(_attribute_path(value) == right_path for value in comparison.comparators)
+                    if isinstance(test, ast.Compare) and test.left is candidate and any(
+                        isinstance(op, (ast.Is, ast.Eq))
+                        and isinstance(value, ast.Constant)
+                        and value.value is False
+                        for op, value in zip(test.ops, test.comparators)
                     ):
                         return True
+                return False
+
+            def _is_role_comparison(comparison, right_path):
+                return (
+                    isinstance(comparison, ast.Compare)
+                    and _attribute_path(comparison.left) == "member.top_role"
+                    and any(isinstance(op, (ast.GtE, ast.Gt)) for op in comparison.ops)
+                    and any(_attribute_path(value) == right_path for value in comparison.comparators)
+                )
+
+            def _contains_role_comparison(test, right_path):
+                if isinstance(test, ast.Compare):
+                    return _is_role_comparison(test, right_path)
+                if (
+                    right_path == "interaction.user.top_role"
+                    and isinstance(test, ast.BoolOp)
+                    and isinstance(test.op, ast.And)
+                ):
+                    has_role_check = any(
+                        _is_role_comparison(value, right_path)
+                        for value in test.values
+                    )
+                    has_owner_exemption = any(
+                        isinstance(value, ast.Compare)
+                        and _attribute_path(value.left) == "interaction.user.id"
+                        and any(isinstance(op, ast.NotEq) for op in value.ops)
+                        and any(_attribute_path(item) == "guild.owner_id" for item in value.comparators)
+                        for value in test.values
+                    )
+                    return has_role_check and has_owner_exemption
                 return False
 
             def _contains_protected_member_check(test):
@@ -5901,7 +5916,9 @@ def validate_generated_project(
                     if not isinstance(comparison, ast.Compare):
                         continue
                     if (
-                        _attribute_path(comparison.left) == "member.id"
+                        isinstance(test, ast.Compare)
+                        and comparison is test
+                        and _attribute_path(comparison.left) == "member.id"
                         and any(isinstance(op, ast.In) for op in comparison.ops)
                         and comparison.comparators
                     ):
