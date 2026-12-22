@@ -711,6 +711,10 @@ def render_image_service_matches_request(
     owner_id: str,
     image_ref: str,
     registry_credential_id: str,
+    plan: str = "free",
+    region: str = "frankfurt",
+    health_check_path: str = "/",
+    auto_deploy_trigger: str = "off",
 ) -> bool:
     """Accept recovery only when the exact immutable image and registry credential match."""
     if not isinstance(service, dict):
@@ -728,6 +732,10 @@ def render_image_service_matches_request(
         and service.get("imagePath") == image_ref
         and credential.get("id") == registry_credential_id
         and details.get("runtime") == "image"
+        and details.get("plan") == plan
+        and details.get("region") == region
+        and details.get("healthCheckPath") == health_check_path
+        and service.get("autoDeployTrigger") == auto_deploy_trigger
     )
 
 
