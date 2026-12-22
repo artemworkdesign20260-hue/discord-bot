@@ -6646,11 +6646,92 @@ async def build_and_deploy_software_bot(
            if bot2 else "Створюю код, залежності та інструкції.")
     )
 
-    # generate_software_project() already validates the files and raises
-    # RuntimeError (with the list of problems) if validation fails, so
-    # nothing is published to GitHub in that case.
+    # A previous worker may have persisted the immutable GitHub operation
+    # identity and then lost its process before Render was reached. Read that
+    # identity under the current lease before asking Gemini to regenerate code.
+    recovered_github_operation = False
+    files = None
+    existing_root_dir = getattr(order, "project_repo_path", None)
+    existing_project_branch = getattr(order, "project_branch", None)
+    if isinstance(existing_root_dir, str) and isinstance(existing_project_branch, str):
+        existing_operation_key = (
+            f"github_publish:{existing_root_dir}:{existing_project_branch}"
+        )
+        existing_operation = await order_writer.get_provider_operation(
+            order_id=order.order_id,
+            operation_key=existing_operation_key,
+        )
+        if existing_operation is not None and existing_operation.state in {
+            "SUBMISSION_POSSIBLE",
+            "OUTCOME_UNKNOWN",
+            "CONFIRMED",
+        }:
+            manifest = (existing_operation.provider_identity or {}).get("file_manifest")
+            if not isinstance(manifest, dict) or not manifest:
+                raise ProviderOperationRecoveryRequired(
+                    "interrupted GitHub operation has no recoverable file manifest"
+                )
+            expected_commit = None
+            if existing_operation.state == "CONFIRMED":
+                stored_result = existing_operation.result
+                expected_commit = (
+                    stored_result.get("commit")
+                    if isinstance(stored_result, dict) else None
+                )
+                if not isinstance(expected_commit, str):
+                    raise ProviderOperationRecoveryRequired(
+                        "confirmed GitHub operation has no stored commit SHA"
+                    )
+            commit_message = (
+                f"Grox: publish complete project for order #{order.order_id}"
+            )
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120)
+            ) as recovery_session:
+                recovered_project = await fetch_published_project_files(
+                    recovery_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    existing_project_branch,
+                    existing_root_dir,
+                    manifest,
+                    commit_message,
+                    expected_commit_sha=expected_commit,
+                )
+            if recovered_project is None:
+                raise ProviderOperationRecoveryRequired(
+                    "the persisted GitHub branch does not yet prove the exact project contents"
+                )
+            files = recovered_project["files"]
+            order.project_commit_sha = recovered_project["commit"]
+            if existing_operation.state != "CONFIRMED":
+                await order_writer.observe_provider_operation(
+                    order_id=order.order_id,
+                    operation_key=existing_operation_key,
+                    expected_state=existing_operation.state,
+                    observation_state="CONFIRMED",
+                    evidence={
+                        "commit": recovered_project["commit"],
+                        "tree": recovered_project["tree"],
+                        "files": len(files),
+                        "branch": existing_project_branch,
+                        "branch_created": False,
+                        "reconciled": True,
+                    },
+                )
+            recovered_github_operation = True
+
+    # Fresh projects are generated and validated by Gemini. An interrupted
+    # publication with a durable file manifest is restored from GitHub above,
+    # avoiding a new model generation and a changed request fingerprint.
     try:
-        files = await generate_software_project(order.task)
+        if files is None:
+            files = await generate_software_project(order.task)
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "project_generation"
