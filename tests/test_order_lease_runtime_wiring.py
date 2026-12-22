@@ -238,6 +238,21 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('order.error_stage == "discord_token_input"', resume_source)
         self.assertIn('order.status = "INTERRUPTED"', resume_source)
 
+    def test_resume_keeps_provider_recovery_and_readiness_failures_interruptible(self):
+        node = self.functions["resume_interrupted_deployment"]
+        source = ast.get_source_segment(self.source, node)
+        for stage in (
+            "discord_token_input",
+            "github_publish_outcome_unknown",
+            "github_publish_reconciliation_required",
+            "render_readiness",
+        ):
+            with self.subTest(stage=stage):
+                self.assertIn(f'"{stage}"', source)
+        self.assertIn("if order.error_stage in recoverable_stages", source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertIn('order.status = "ERROR"', source)
+
     def test_confirmed_render_operation_recovers_without_requesting_raw_token(self):
         build_node = self.functions["build_and_deploy_software_bot"]
         source = ast.get_source_segment(self.source, build_node)
