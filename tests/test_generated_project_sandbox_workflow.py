@@ -22,7 +22,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
 
     def test_project_branch_and_root_are_constrained(self):
         self.assertIn('[[ "$PROJECT_BRANCH" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]', self.source)
-        self.assertIn('[[ "$PROJECT_ROOT" =~ ^grox-projects/generated_projects/[A-Za-z0-9._-]{1,120}$ ]]', self.source)
+        self.assertIn('[[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]', self.source)
         self.assertIn('[[ "$PROJECT_BRANCH" != *".."* ]]', self.source)
         self.assertIn('[[ "$PROJECT_ROOT" != *".."* ]]', self.source)
 
