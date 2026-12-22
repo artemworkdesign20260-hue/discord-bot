@@ -7476,7 +7476,7 @@ async def build_and_deploy_software_bot(
             )
         except OrderLeaseOwnershipLost:
             raise
-            except ProviderOperationRejectedNoEffect as error:
+        except ProviderOperationRejectedNoEffect as error:
             order.error_type = type(error).__name__
             order.error_stage = "render_create"
             try:
