@@ -6157,13 +6157,15 @@ def validate_generated_project(
                         alias_value = alias_node.value
                     else:
                         continue
-                    if (
-                        _is_direct_action_value(alias_value)
+                    contains_action_alias = any(
+                        _is_direct_action_value(descendant)
                         or (
-                            isinstance(alias_value, ast.Name)
-                            and alias_value.id in action_aliases
+                            isinstance(descendant, ast.Name)
+                            and descendant.id in action_aliases
                         )
-                    ):
+                        for descendant in ast.walk(alias_value)
+                    )
+                    if contains_action_alias:
                         action_aliases.update(
                             target.id for target in alias_targets
                             if isinstance(target, ast.Name)
@@ -6171,6 +6173,12 @@ def validate_generated_project(
 
                 def _is_action_callable(value):
                     if isinstance(value, ast.Name) and value.id in action_aliases:
+                        return True
+                    if (
+                        isinstance(value, ast.Subscript)
+                        and isinstance(value.value, ast.Name)
+                        and value.value.id in action_aliases
+                    ):
                         return True
                     if (
                         isinstance(value, ast.Attribute)
