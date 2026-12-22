@@ -333,7 +333,7 @@ async def reconcile_published_project(
     expected = {}
     for entry in entries:
         content = entry["content"].encode("utf-8")
-        git_blob = b"blob " + str(len(content)).encode("ascii") + b"\\0" + content
+        git_blob = b"blob " + str(len(content)).encode("ascii") + b"\0" + content
         expected[entry["path"]] = hashlib.sha1(git_blob).hexdigest()
 
     actual = {}
