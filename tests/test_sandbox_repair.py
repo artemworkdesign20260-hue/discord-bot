@@ -3,6 +3,7 @@ import unittest
 from sandbox_repair import (
     MAX_SANDBOX_REPAIR_ATTEMPTS,
     normalize_sandbox_repair_files,
+    build_sandbox_repair_context,
     sandbox_repair_fingerprint,
     sandbox_repair_operation_key,
     serialize_sandbox_repair_files,
@@ -135,6 +136,61 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
                 source_commit_sha="not-a-sha",
                 files=self.files,
             )
+
+    def test_builds_repair_context_only_from_exact_untruncated_diagnostics(self):
+        sha = "a" * 40
+        diagnostic = {
+            "artifact_id": 17,
+            "source_commit_sha": sha,
+            "workflow_run_id": 23,
+            "run_attempt": 2,
+            "exit_code": 1,
+            "truncated": False,
+            "diagnostic_tail": "RuntimeError: missing dependency\\n",
+        }
+        context = build_sandbox_repair_context(
+            source_commit_sha=sha, files=self.files, diagnostic=diagnostic
+        )
+        self.assertEqual(context["commit_sha"], sha)
+        self.assertEqual(context["files"], self.files)
+        self.assertEqual(context["diagnostic"]["workflow_run_id"], 23)
+
+    def test_repair_context_redacts_credentials_from_untrusted_logs(self):
+        sha = "a" * 40
+        diagnostic = {
+            "artifact_id": 17, "source_commit_sha": sha,
+            "workflow_run_id": 23, "run_attempt": 1, "exit_code": 1,
+            "truncated": False,
+            "diagnostic_tail": "Authorization: Bearer abcdefghijklmnop token=supersecret https://user:pass@example.com",
+        }
+        context = build_sandbox_repair_context(
+            source_commit_sha=sha, files=self.files, diagnostic=diagnostic
+        )
+        tail = context["diagnostic"]["diagnostic_tail"]
+        self.assertNotIn("abcdefghijklmnop", tail)
+        self.assertNotIn("supersecret", tail)
+        self.assertNotIn("user:pass", tail)
+
+    def test_repair_context_rejects_mismatched_truncated_or_oversized_evidence(self):
+        sha = "a" * 40
+        base = {
+            "artifact_id": 17, "source_commit_sha": sha,
+            "workflow_run_id": 23, "run_attempt": 1, "exit_code": 1,
+            "truncated": False, "diagnostic_tail": "failed",
+        }
+        invalid = (
+            {**base, "source_commit_sha": "b" * 40},
+            {**base, "truncated": True},
+            {**base, "diagnostic_tail": "x" * 8_001},
+            {**base, "exit_code": 0},
+            {**base, "artifact_id": True},
+            {**base, "workflow_run_id": 0},
+        )
+        for diagnostic in invalid:
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(ValueError):
+                build_sandbox_repair_context(
+                    source_commit_sha=sha, files=self.files, diagnostic=diagnostic
+                )
 
 
 if __name__ == "__main__":
