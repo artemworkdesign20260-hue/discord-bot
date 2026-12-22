@@ -1415,6 +1415,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             # A resumes after B's negative lookup and sends the original
             # request. B must reconcile it rather than submit a duplicate.
             release_sender.set()
+            provider.finish.set()
             created = await asyncio.wait_for(create_task, timeout=2)
             self.assertEqual(provider.create_calls, 1)
             self.assertEqual(created["service_id"], "srv_late_sender")
