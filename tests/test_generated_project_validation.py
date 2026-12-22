@@ -1981,23 +1981,25 @@ async def clear(interaction, count):
 
     def test_moderation_validation_fails_closed_when_action_callable_is_passed_to_helper(self):
         cases = (
-            "async def invoke(callback):\\n"
-            "    await callback()\\n"
-            "@bot.tree.command(name=\\\"ban\\\")\\n"
-            "async def ban(interaction, member):\\n"
-            "    await invoke(member.ban)\\n",
-            "import functools\\n"
-            "async def invoke(callback):\\n"
-            "    await callback()\\n"
-            "@bot.tree.command(name=\\\"ban\\\")\\n"
-            "async def ban(interaction, member):\\n"
-            "    await invoke(functools.partial(member.ban))\\n",
-            "async def invoke(callback=None):\\n"
-            "    await callback()\\n"
-            "@bot.tree.command(name=\\\"ban\\\")\\n"
-            "async def ban(interaction, member):\\n"
-            "    callback = member.ban\\n"
-            "    await invoke(callback=callback)\\n",
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    await invoke(member.ban)
+""",
+            """import functools
+async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    await invoke(functools.partial(member.ban))
+""",
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    await invoke(getattr(member, "ban"))
+""",
         )
         for source in cases:
             with self.subTest(source=source):
