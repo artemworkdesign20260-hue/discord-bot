@@ -6697,9 +6697,7 @@ async def build_and_deploy_software_bot(
                 order.order_id, generated_discord_token, order_writer
             )
         except OrderLeaseOwnershipLost:
-
             raise
-
         except Exception as release_error:
             print(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
@@ -6742,9 +6740,7 @@ async def build_and_deploy_software_bot(
                 order.order_id, generated_discord_token, order_writer
             )
         except OrderLeaseOwnershipLost:
-
             raise
-
         except Exception as release_error:
             print(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
@@ -6794,9 +6790,7 @@ async def build_and_deploy_software_bot(
                 order.order_id, generated_discord_token, order_writer
             )
         except OrderLeaseOwnershipLost:
-
             raise
-
         except Exception as release_error:
             print(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
@@ -6820,9 +6814,7 @@ async def build_and_deploy_software_bot(
                 order.order_id, generated_discord_token, order_writer
             )
         except OrderLeaseOwnershipLost:
-
             raise
-
         except Exception as release_error:
             print(
                 f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
@@ -6864,9 +6856,7 @@ async def build_and_deploy_software_bot(
                     order.order_id, generated_discord_token, order_writer
                 )
             except OrderLeaseOwnershipLost:
-
                 raise
-
             except Exception as release_error:
                 print(
                     f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
