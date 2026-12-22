@@ -1557,7 +1557,7 @@ async def clear(interaction, count):
             "    await interaction.guild.unban(user)\n"
         )
         errors = validate_generated_project(files, require_discord=True)
-        self.assertTrue(any("/unban" in error and "тому самому користувачу" in error for error in errors), repr(errors))
+        self.assertTrue(any("/unban" in error and "тому самому блоці" in error for error in errors), repr(errors))
 
     def test_accepts_unban_lookup_and_action_in_same_try_block(self):
         files = self.valid_files()
