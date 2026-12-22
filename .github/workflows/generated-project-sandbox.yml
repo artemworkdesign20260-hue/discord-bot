@@ -33,7 +33,7 @@ jobs:
           set -euo pipefail
           [[ "$PROJECT_BRANCH" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]
           [[ "$PROJECT_BRANCH" != *".."* ]]
-          [[ "$PROJECT_ROOT" =~ ^grox-projects/generated_projects/[A-Za-z0-9._-]{1,120}$ ]]
+          [[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]
           [[ "$PROJECT_ROOT" != *".."* ]]
 
       - name: Check out the exact generated project branch
