@@ -26,7 +26,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_r
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
@@ -806,15 +806,41 @@ async def recover_unlinked_render_services():
     async with db_pool.acquire() as connection:
         rows = await connection.fetch(
             """
-            SELECT order_id, payload
-            FROM grox_orders
-            WHERE status = 'INTERRUPTED'
-              AND COALESCE(payload->>'render_service_name', '') <> ''
-              AND COALESCE(payload->>'project_repo_path', '') <> ''
-              AND COALESCE(payload->>'project_branch', '') <> ''
-              AND order_id > $1
-            ORDER BY order_id ASC
-            LIMIT 100
+            SELECT
+    o.order_id,
+    o.payload,
+    op.provider,
+    op.operation_kind,
+    op.state AS operation_state,
+    op.provider_identity,
+    op.fingerprint_version,
+    op.request_fingerprint,
+    op.result AS operation_result,
+    reservations.reservation_count,
+    reservations.token_fingerprint,
+    reservations.bot_id
+FROM grox_orders AS o
+JOIN grox_order_operations AS op
+  ON op.order_id = o.order_id
+ AND op.operation_key = 'render_create:' || (o.payload->>'render_service_name')
+CROSS JOIN LATERAL (
+    SELECT
+        COUNT(*)::integer AS reservation_count,
+        MIN(token_fingerprint) AS token_fingerprint,
+        MIN(bot_id) AS bot_id
+    FROM grox_discord_token_reservations
+    WHERE order_id = o.order_id
+) AS reservations
+WHERE o.status = 'INTERRUPTED'
+  AND COALESCE(o.payload->>'render_service_name', '') <> ''
+  AND COALESCE(o.payload->>'project_repo_path', '') <> ''
+  AND COALESCE(o.payload->>'project_branch', '') <> ''
+  AND op.provider = 'render'
+  AND op.operation_kind = 'create_service'
+  AND op.state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN', 'CONFIRMED')
+  AND o.order_id > $1
+ORDER BY o.order_id ASC
+LIMIT 100
             """,
             last_order_id,
         )
@@ -862,6 +888,73 @@ async def recover_unlinked_render_services():
                 if identity is None:
                     continue
 
+                root_match = re.fullmatch(
+                    rf"generated_projects/order_{row['order_id']}_([0-9a-f]{{6}})",
+                    identity["root_dir"],
+                )
+                expected_service_name = (
+                    f"grox-order-{row['order_id']}-{root_match.group(1)}"
+                    if root_match is not None else None
+                )
+                expected_commit_sha = payload.get("project_commit_sha")
+                token_fingerprint = row["token_fingerprint"]
+                bot_id = row["bot_id"]
+                if (
+                    expected_service_name is None
+                    or identity["service_name"] != expected_service_name
+                    or not isinstance(expected_commit_sha, str)
+                    or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
+                    or row["reservation_count"] != 1
+                    or not isinstance(token_fingerprint, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", token_fingerprint)
+                    or not isinstance(bot_id, str)
+                    or not re.fullmatch(r"[0-9]{17,20}", bot_id)
+                ):
+                    print(
+                        f"[RENDER RECOVERY] Order #{row['order_id']} lacks a unique, "
+                        "valid project/token identity; left interrupted."
+                    )
+                    continue
+
+                expected_operation_identity = {
+                    "service_name": identity["service_name"],
+                    "repository": repo,
+                    "branch": identity["branch"],
+                    "root_dir": identity["root_dir"],
+                    "project_commit_sha": expected_commit_sha,
+                    "service_type": "web_service",
+                    "runtime": "python",
+                    "plan": "free",
+                    "region": "frankfurt",
+                    "health_check_path": (
+                        "/health" if is_bot2_project(payload.get("task", "")) else "/"
+                    ),
+                }
+                operation_result = row["operation_result"]
+                if isinstance(operation_result, str):
+                    try:
+                        operation_result = json.loads(operation_result)
+                    except json.JSONDecodeError:
+                        operation_result = None
+                operation_record = {
+                    "provider": row["provider"],
+                    "operation_kind": row["operation_kind"],
+                    "state": row["operation_state"],
+                    "provider_identity": row["provider_identity"],
+                    "fingerprint_version": row["fingerprint_version"],
+                    "request_fingerprint": row["request_fingerprint"],
+                    "result": operation_result,
+                }
+                if not render_recovery_operation_matches(
+                    operation_record,
+                    expected_identity=expected_operation_identity,
+                ):
+                    print(
+                        f"[RENDER RECOVERY] Order #{row['order_id']} has no matching "
+                        "durable Render operation; left interrupted."
+                    )
+                    continue
+
                 try:
                     recovered = await reconcile_render_service(
                         session,
@@ -880,6 +973,15 @@ async def recover_unlinked_render_services():
                     recovered_service_id = str(recovered.get("id") or "").strip()
                     if not recovered_service_id:
                         raise RuntimeError("Render reconciliation returned no service ID.")
+                    if (
+                        row["operation_state"] == "CONFIRMED"
+                        and operation_result.get("id") != recovered_service_id
+                    ):
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} confirmed ledger "
+                            "service ID differs from Render; left interrupted."
+                        )
+                        continue
                     if persisted_service_id and persisted_service_id != recovered_service_id:
                         print(
                             f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
@@ -930,15 +1032,41 @@ async def recover_unlinked_render_services():
             async with db_pool.acquire() as connection:
                 rows = await connection.fetch(
                     """
-                    SELECT order_id, payload
-                    FROM grox_orders
-                    WHERE status = 'INTERRUPTED'
-                      AND COALESCE(payload->>'render_service_name', '') <> ''
-                      AND COALESCE(payload->>'project_repo_path', '') <> ''
-                      AND COALESCE(payload->>'project_branch', '') <> ''
-                      AND order_id > $1
-                    ORDER BY order_id ASC
-                    LIMIT 100
+                    SELECT
+    o.order_id,
+    o.payload,
+    op.provider,
+    op.operation_kind,
+    op.state AS operation_state,
+    op.provider_identity,
+    op.fingerprint_version,
+    op.request_fingerprint,
+    op.result AS operation_result,
+    reservations.reservation_count,
+    reservations.token_fingerprint,
+    reservations.bot_id
+FROM grox_orders AS o
+JOIN grox_order_operations AS op
+  ON op.order_id = o.order_id
+ AND op.operation_key = 'render_create:' || (o.payload->>'render_service_name')
+CROSS JOIN LATERAL (
+    SELECT
+        COUNT(*)::integer AS reservation_count,
+        MIN(token_fingerprint) AS token_fingerprint,
+        MIN(bot_id) AS bot_id
+    FROM grox_discord_token_reservations
+    WHERE order_id = o.order_id
+) AS reservations
+WHERE o.status = 'INTERRUPTED'
+  AND COALESCE(o.payload->>'render_service_name', '') <> ''
+  AND COALESCE(o.payload->>'project_repo_path', '') <> ''
+  AND COALESCE(o.payload->>'project_branch', '') <> ''
+  AND op.provider = 'render'
+  AND op.operation_kind = 'create_service'
+  AND op.state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN', 'CONFIRMED')
+  AND o.order_id > $1
+ORDER BY o.order_id ASC
+LIMIT 100
                     """,
                     last_order_id,
                 )
