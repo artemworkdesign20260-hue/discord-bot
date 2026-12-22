@@ -6997,7 +6997,8 @@ async def build_and_deploy_software_bot(
                 "persisted Render service name does not match the project identity"
             )
         recovered_render_operation = await order_writer.get_provider_operation(
-            f"render_create:{expected_service_name}"
+            order_id=order.order_id,
+            operation_key=f"render_create:{expected_service_name}",
         )
         if (
             recovered_render_operation is not None
