@@ -6211,6 +6211,16 @@ def validate_generated_project(
                         and value.args
                     ):
                         return _is_action_callable(value.args[0])
+                    # A callable may be extracted by a container operation
+                    # (pop/get/iter/next) rather than a direct subscript.
+                    # If the expression derives from a known action container,
+                    # reject it conservatively instead of guessing its result.
+                    if any(
+                        isinstance(descendant, ast.Name)
+                        and descendant.id in action_aliases
+                        for descendant in ast.walk(value)
+                    ):
+                        return True
                     return False
 
                 for node in _handler_nodes(entry_handler):
