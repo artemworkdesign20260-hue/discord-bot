@@ -229,6 +229,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_discord_token_in_function_default_evaluated_at_import(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def main():",
+            'async def main(token=os.getenv("DISCORD_TOKEN")):',
+        )
+        self.assertTrue(any(
+            "не повинен вимагати DISCORD_TOKEN під час імпорту" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_discord_project_without_self_tests(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
