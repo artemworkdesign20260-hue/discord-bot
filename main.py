@@ -6023,24 +6023,36 @@ def validate_generated_project(
                         and has_count_bound(test.values[0], ast.Gt, 100)
                     )
 
-                count_guard_ok = any(
-                    clear_guard_exits(statement)
-                    and is_out_of_range_count_test(statement.test)
-                    for statement in clear_handler.body
+                def guard_precedes_purge(predicate, purge_call):
+                    return any(
+                        isinstance(statement, ast.If)
+                        and statement.lineno < purge_call.lineno
+                        and predicate(statement.test)
+                        and clear_guard_exits(statement)
+                        for statement in clear_handler.body
+                    )
+
+                def is_manage_messages_denial(test):
+                    return (
+                        isinstance(test, ast.UnaryOp)
+                        and isinstance(test.op, ast.Not)
+                        and isinstance(test.operand, ast.Attribute)
+                        and test.operand.attr == "manage_messages"
+                        and isinstance(test.operand.value, ast.Attribute)
+                        and test.operand.value.attr == "guild_permissions"
+                        and isinstance(test.operand.value.value, ast.Attribute)
+                        and test.operand.value.value.attr == "user"
+                        and isinstance(test.operand.value.value.value, ast.Name)
+                        and test.operand.value.value.value.id == "interaction"
+                    )
+
+                count_guard_ok = all(
+                    guard_precedes_purge(is_out_of_range_count_test, purge_call)
+                    for purge_call in purge_calls
                 )
-                permission_guard_ok = any(
-                    clear_guard_exits(statement)
-                    and isinstance(statement.test, ast.UnaryOp)
-                    and isinstance(statement.test.op, ast.Not)
-                    and isinstance(statement.test.operand, ast.Attribute)
-                    and statement.test.operand.attr == "manage_messages"
-                    and isinstance(statement.test.operand.value, ast.Attribute)
-                    and statement.test.operand.value.attr == "guild_permissions"
-                    and isinstance(statement.test.operand.value.value, ast.Attribute)
-                    and statement.test.operand.value.value.attr == "user"
-                    and isinstance(statement.test.operand.value.value.value, ast.Name)
-                    and statement.test.operand.value.value.value.id == "interaction"
-                    for statement in clear_handler.body
+                permission_guard_ok = all(
+                    guard_precedes_purge(is_manage_messages_denial, purge_call)
+                    for purge_call in purge_calls
                 )
                 if not count_guard_ok or not permission_guard_ok:
                     errors.append(
