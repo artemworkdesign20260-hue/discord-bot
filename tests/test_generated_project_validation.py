@@ -277,8 +277,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_self_test_runner_that_starts_the_gateway(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def run_self_tests():\\n    test_normalize_count()",
-            "def run_self_tests():\\n    test_normalize_count()\\n    main()",
+            "def run_self_tests():\n    test_normalize_count()",
+            "def run_self_tests():\n    test_normalize_count()\n    main()",
         )
         self.assertTrue(any("run_self_tests() не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
