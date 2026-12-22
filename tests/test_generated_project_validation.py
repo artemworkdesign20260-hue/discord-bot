@@ -215,6 +215,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
 
+    def test_rejects_discord_token_required_at_module_import(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            'PORT = int(os.getenv("PORT", "10000"))',
+            'TOKEN = os.getenv("DISCORD_TOKEN")\\n'
+            'if not TOKEN:\\n'
+            '    raise RuntimeError("Missing Discord token")\\n\\n'
+            'PORT = int(os.getenv("PORT", "10000"))',
+        )
+        self.assertTrue(any(
+            "не повинен вимагати DISCORD_TOKEN під час імпорту" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_discord_project_without_self_tests(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
