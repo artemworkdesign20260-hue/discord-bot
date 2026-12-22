@@ -563,6 +563,72 @@ class RenderOwnerSelectionTests(unittest.TestCase):
                 self.assertIsNone(render_owner_id_from_response(data))
 
 
+class RenderRecoveryOperationTests(unittest.TestCase):
+    def valid_operation(self):
+        return {
+            "provider": "render",
+            "operation_kind": "create_service",
+            "state": "OUTCOME_UNKNOWN",
+            "provider_identity": {
+                "service_name": "grox-order-1001-ab12cd",
+                "repository": "owner/grox-projects",
+                "branch": "generated-projects/order_1001_ab12cd",
+                "root_dir": "generated_projects/order_1001_ab12cd",
+                "project_commit_sha": "a" * 40,
+                "service_type": "web_service",
+                "runtime": "python",
+                "plan": "free",
+                "region": "frankfurt",
+                "health_check_path": "/",
+            },
+            "fingerprint_version": "sha256-json-v1",
+            "request_fingerprint": "sha256:" + "b" * 64,
+            "result": None,
+        }
+
+    def test_accepts_exact_uncertain_render_operation(self):
+        from render_deploy import render_recovery_operation_matches
+        operation = self.valid_operation()
+        self.assertTrue(render_recovery_operation_matches(
+            operation, expected_identity=operation["provider_identity"]
+        ))
+
+    def test_accepts_confirmed_operation_only_with_service_evidence(self):
+        from render_deploy import render_recovery_operation_matches
+        operation = self.valid_operation()
+        operation["state"] = "CONFIRMED"
+        operation["result"] = {"id": "srv_123", "url": "https://example.onrender.com"}
+        self.assertTrue(render_recovery_operation_matches(
+            operation, expected_identity=operation["provider_identity"]
+        ))
+        operation["result"] = {"url": "https://example.onrender.com"}
+        self.assertFalse(render_recovery_operation_matches(
+            operation, expected_identity=operation["provider_identity"]
+        ))
+
+    def test_rejects_missing_or_mismatched_operation_evidence(self):
+        from render_deploy import render_recovery_operation_matches
+        expected = self.valid_operation()["provider_identity"]
+        mutations = {
+            "provider": "github",
+            "operation_kind": "publish_repository",
+            "state": "PLANNED",
+            "provider_identity": {"service_name": "other"},
+            "fingerprint_version": "sha256-json-v0",
+            "request_fingerprint": "not-a-fingerprint",
+        }
+        for field, value in mutations.items():
+            with self.subTest(field=field):
+                operation = self.valid_operation()
+                operation[field] = value
+                self.assertFalse(render_recovery_operation_matches(
+                    operation, expected_identity=expected
+                ))
+        self.assertFalse(render_recovery_operation_matches(
+            None, expected_identity=expected
+        ))
+
+
 class RenderRecoveryIdentityTests(unittest.TestCase):
     def test_extracts_complete_persisted_identity(self):
         from render_deploy import render_recovery_identity_from_order
