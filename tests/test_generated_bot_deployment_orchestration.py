@@ -221,6 +221,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "ProviderOperationOutcomeUnknown": __import__("provider_operation_runtime").ProviderOperationOutcomeUnknown,
         "ProviderOperationRecoveryRequired": __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
         "ProviderOperationRejectedNoEffect": __import__("provider_operation_runtime").ProviderOperationRejectedNoEffect,
+        "ProviderOperationRejectedNoEffect": __import__("provider_operation_runtime").ProviderOperationRejectedNoEffect,
         "execute_fenced_provider_operation": __import__("provider_operation_runtime").execute_fenced_provider_operation,
         "reconcile_published_project": reconcile_github,
         "reconcile_render_service": reconcile_render,
@@ -310,7 +311,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "request_token", "reserve_token", "save", "plan_provider_operation", "authorize_provider_operation", "publish", "observe_provider_operation", "save", "save", "deploy", "save", "readiness"],
+            ["generate", "request_token", "reserve_token", "save", "plan_provider_operation", "authorize_provider_operation", "publish", "observe_provider_operation", "save", "save", "plan_provider_operation", "authorize_provider_operation", "deploy", "observe_provider_operation", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
@@ -489,11 +490,13 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             state, render_error=FakeCreationError("timeout", creation_uncertain=True)
         )
 
-        with self.assertRaises(FakeCreationError):
+        from provider_operation_runtime import ProviderOperationOutcomeUnknown
+        with self.assertRaises(ProviderOperationOutcomeUnknown):
             await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
         self.assertNotIn("release_token", names)
+        self.assertEqual(state["render_operation_state"], "OUTCOME_UNKNOWN")
 
     async def test_operation_observation_ownership_loss_suppresses_failure_notification(self):
         state = {"events": [], "notifications": []}
@@ -514,17 +517,60 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             for message in state["notifications"]
         ))
 
+    async def test_unknown_render_operation_reconciles_exact_service_before_readiness(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            render_operation_state="OUTCOME_UNKNOWN",
+            render_reconcile_result={
+                "id": "srv-recovered-test",
+                "url": "https://recovered.example",
+                "name": "grox-order-2001-abcdef",
+            },
+        )
+
+        result = await function(self.make_order(), FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_render", names)
+        self.assertIn("observe_provider_operation", names)
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("authorize_provider_operation", names[-5:])
+        self.assertEqual(state["render_operation_state"], "CONFIRMED")
+        self.assertEqual(state["events"][-1][1]["service_id"] if state["events"][-1][0] == "readiness" else None, "srv-recovered-test")
+
+    async def test_negative_render_reconciliation_blocks_second_create(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            render_operation_state="SUBMISSION_POSSIBLE",
+            render_reconcile_result=None,
+        )
+
+        from provider_operation_runtime import ProviderOperationRecoveryRequired
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await function(self.make_order(), FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_render", names)
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("release_token", names)
+        self.assertEqual(state["render_operation_state"], "SUBMISSION_POSSIBLE")
+
     async def test_definitive_render_create_failure_releases_token_reservation(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(
             state, render_error=FakeCreationError("rejected", creation_uncertain=False)
         )
 
-        with self.assertRaises(FakeCreationError):
+        from provider_operation_runtime import ProviderOperationRejectedNoEffect
+        with self.assertRaises(ProviderOperationRejectedNoEffect):
             await function(self.make_order(), object())
 
         names = [event[0] for event in state["events"]]
         self.assertIn("release_token", names)
+        self.assertEqual(state["render_operation_state"], "REJECTED_NO_EFFECT")
 
 
 if __name__ == "__main__":
