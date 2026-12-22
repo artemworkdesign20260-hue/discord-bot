@@ -974,11 +974,23 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempt["attempt_number"], 1)
         self.assertEqual(attempt["owner_generation"], generation)
 
-        confirmed = await record_operation_observation(
+        unknown = await record_operation_observation(
             self.connection,
             order_id=self.order_id,
             operation_key=kwargs["operation_key"],
             expected_state="SUBMISSION_POSSIBLE",
+            observation_state="OUTCOME_UNKNOWN",
+            evidence={"lookup": "not_found_yet", "accepted_request_may_be_pending": True},
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertEqual(unknown.operation.state, "OUTCOME_UNKNOWN")
+
+        confirmed = await record_operation_observation(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=kwargs["operation_key"],
+            expected_state="OUTCOME_UNKNOWN",
             observation_state="CONFIRMED",
             evidence={"service_id": "srv_test", "verified": True},
             owner_id=self.owner_a,
@@ -987,6 +999,19 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(confirmed.outcome, OperationOutcome.OBSERVATION_RECORDED)
         self.assertEqual(confirmed.operation.state, "CONFIRMED")
         self.assertEqual(confirmed.operation.attempt_count, 1)
+        observations = await self.connection.fetch(
+            """
+            SELECT from_state, to_state, evidence
+            FROM public.grox_order_operation_observations
+            WHERE operation_id = $1
+            ORDER BY observed_at
+            """,
+            planned.operation.operation_id,
+        )
+        self.assertEqual(
+            [(row["from_state"], row["to_state"]) for row in observations],
+            [("SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"), ("OUTCOME_UNKNOWN", "CONFIRMED")],
+        )
 
         with self.assertRaises(OperationStateConflict):
             await record_operation_observation(
