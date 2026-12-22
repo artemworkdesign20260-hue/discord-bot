@@ -6183,7 +6183,7 @@ def validate_generated_project(
             clear_nodes = list(_clear_handler_nodes(clear_handler))
             purge_calls = []
             purge_action_nodes = []
-            for node in clear_nodes:
+            for node in list(clear_nodes):
                 if not isinstance(node, ast.Call):
                     continue
                 if (
