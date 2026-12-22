@@ -6090,12 +6090,23 @@ def validate_generated_project(
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "fetch_ban"
                 ]
+                def _call_argument_name(call):
+                    if not call.args:
+                        return None
+                    argument = call.args[0]
+                    return argument.id if isinstance(argument, ast.Name) else None
+
                 if not fetch_calls or not all(
-                    any(fetch.lineno < action.lineno for fetch in fetch_calls)
+                    any(
+                        fetch.lineno < action.lineno
+                        and _call_argument_name(fetch) == _call_argument_name(action)
+                        and _call_argument_name(action) is not None
+                        for fetch in fetch_calls
+                    )
                     for action in unban_calls
                 ):
                     errors.append(
-                        "Команда /unban має викликати fetch_ban() перед кожною дією unban()."
+                        "Команда /unban має викликати fetch_ban() для того самого користувача перед кожною дією unban()."
                     )
 
     if require_discord and main_code:
