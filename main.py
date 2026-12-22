@@ -6669,6 +6669,13 @@ async def build_and_deploy_software_bot(
     files = None
     existing_root_dir = getattr(order, "project_repo_path", None)
     existing_project_branch = getattr(order, "project_branch", None)
+    existing_render_name = getattr(order, "render_service_name", None)
+    if bool(existing_root_dir) != bool(existing_project_branch) or (
+        existing_render_name and not (existing_root_dir and existing_project_branch)
+    ):
+        raise ProviderOperationRecoveryRequired(
+            "persisted GitHub/Render identity is incomplete; recovery stopped before token request"
+        )
     if isinstance(existing_root_dir, str) and isinstance(existing_project_branch, str):
         existing_root_match = re.fullmatch(
             rf"generated_projects/order_{order.order_id}_([0-9a-f]{{6}})",
