@@ -111,16 +111,12 @@ class LegacyOrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
         module = ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[]))
         calls = []
 
-        class FakeConnectionContext:
-            async def __aenter__(self):
+        class FakePool:
+            async def acquire(self):
                 return object()
 
-            async def __aexit__(self, *args):
-                return False
-
-        class FakePool:
-            def acquire(self):
-                return FakeConnectionContext()
+            async def release(self, connection):
+                return None
 
         async def persist(*args, **kwargs):
             calls.append((args, kwargs))
