@@ -77,6 +77,29 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertEqual(set(normalized), {"main.py", "requirements.txt"})
         self.assertEqual(len({first, next_attempt, changed_source, changed_files}), 4)
 
+
+    def test_rejects_unsafe_branch_and_repository_names(self):
+        common = dict(
+            root_dir="generated_projects/order_42_abcdef",
+            attempt=1,
+        )
+        for invalid_branch in ("bad branch", "bad..branch", "release.lock", "bad//branch"):
+            with self.subTest(branch=invalid_branch), self.assertRaises(ValueError):
+                sandbox_repair_operation_key(
+                    branch=invalid_branch,
+                    **common,
+                )
+        for invalid_repository in ("owner", "../repo", "owner/repo/extra"):
+            with self.subTest(repository=invalid_repository), self.assertRaises(ValueError):
+                sandbox_repair_fingerprint(
+                    repository=invalid_repository,
+                    branch="generated-projects/order_42_abcdef",
+                    root_dir=common["root_dir"],
+                    attempt=1,
+                    source_commit_sha="a" * 40,
+                    files=self.files,
+                )
+
     def test_rejects_malformed_source_sha(self):
         with self.assertRaises(ValueError):
             sandbox_repair_fingerprint(
