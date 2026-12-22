@@ -7512,6 +7512,8 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
 
         order.error_stage = "discord_completion_notice"
 
+        current_stage = "discord_completion_notice"
+
         async def submit_completion_notice(content: str, nonce: str):
             return await send_discord_message_once(thread, content, nonce)
 
