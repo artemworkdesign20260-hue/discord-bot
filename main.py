@@ -7239,6 +7239,11 @@ async def process_order(
                     order_writer=order_writer,
                 )
 
+            except OrderLeaseOwnershipLost:
+                # A nested provider/token cleanup may discover that this
+                # worker no longer owns the order. Never turn that into a
+                # normal failure notice or a terminal write.
+                raise
             except Exception as error:
                 print(
                     "========================================"
