@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_a1b2c3' }}-${{ inputs.project_root || 'generated_projects/order_0_a1b2c3' }}
+  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
   cancel-in-progress: false
 
 jobs:
@@ -32,8 +32,8 @@ jobs:
       - name: Validate requested project location
         shell: bash
         env:
-          PROJECT_BRANCH: ${{ inputs.project_branch || 'generated-projects/order_0_a1b2c3' }}
-          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_a1b2c3' }}
+          PROJECT_BRANCH: ${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
+          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
         run: |
           set -euo pipefail
           [[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]
@@ -45,14 +45,14 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: artemworkdesign20260-hue/grox-projects
-          ref: ${{ inputs.project_branch || 'generated-projects/order_0_a1b2c3' }}
+          ref: ${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
           persist-credentials: false
           path: source
 
       - name: Prepare a clean build context
         shell: bash
         env:
-          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_a1b2c3' }}
+          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
         run: |
           set -euo pipefail
           test -d "source/$PROJECT_ROOT"
