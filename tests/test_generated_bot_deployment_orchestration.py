@@ -397,6 +397,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             sandbox_diagnostic_truncated=False,
             sandbox_repair_attempt=0,
             sandbox_repair_operation_key=None,
+            sandbox_repair_files_json=None,
             sandbox_repair_source_commit_sha=None,
             sandbox_repair_commit_sha=None,
             deployment_url=None,
@@ -409,6 +410,28 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         function = load_build_function(state, **kwargs)
         result = await function(self.make_order(), FakeThread())
         return result, state
+
+    async def test_partial_or_unintegrated_repair_state_fails_closed_before_generation(self):
+        for repair_fields in (
+            {"sandbox_repair_attempt": 1},
+            {"sandbox_repair_attempt": 0, "sandbox_repair_files_json": '{"schema_version":1}'},
+            {"sandbox_repair_attempt": 1, "sandbox_repair_operation_key": "wrong-key"},
+            {"sandbox_repair_attempt": 3},
+            {"sandbox_repair_attempt": True},
+        ):
+            with self.subTest(repair_fields=repair_fields):
+                state = {"events": [], "notifications": []}
+                build = load_build_function(state)
+                order = self.make_order()
+                for name, value in repair_fields.items():
+                    setattr(order, name, value)
+                with self.assertRaises(ProviderOperationRecoveryRequired):
+                    await build(order, FakeThread())
+                event_names = [event[0] for event in state["events"]]
+                self.assertNotIn("generate", event_names)
+                self.assertNotIn("publish", event_names)
+                self.assertNotIn("sandbox", event_names)
+                self.assertNotIn("deploy", event_names)
 
     async def test_failed_sandbox_stops_before_render_and_releases_token(self):
         state = {"events": [], "notifications": []}
