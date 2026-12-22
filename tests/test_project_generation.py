@@ -746,6 +746,22 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("abcdef123456", safe_tail)
         self.assertNotIn("ghp_" + "A" * 30, safe_tail)
         self.assertIn("[REDACTED]", safe_tail)
+        discord_token = "A" * 24 + "." + "B" * 6 + "." + "C" * 27
+        mfa_token = "mfa." + "D" * 84
+        slack_token = "xoxb-" + "E" * 30
+        aws_key = "AKIA" + "F" * 16
+        extended = dict(context)
+        extended["diagnostic"] = dict(
+            context["diagnostic"],
+            diagnostic_tail=" ".join(
+                (discord_token, mfa_token, slack_token, aws_key)
+            ),
+        )
+        extended_tail = _normalize_repair_context(extended)["diagnostic"]["diagnostic_tail"]
+        for secret in (discord_token, mfa_token, slack_token, aws_key):
+            self.assertNotIn(secret, extended_tail)
+        self.assertIn("[REDACTED_DISCORD_OR_SLACK_TOKEN]", extended_tail)
+        self.assertIn("[REDACTED_AWS_KEY]", extended_tail)
         self.assertEqual(normalized["commit_sha"], "a" * 40)
 
         malformed = dict(context)
