@@ -52,8 +52,13 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
     async def send_chunks(channel, message):
         return await channel.send(message)
 
+    class FakeOrderWriter:
+        async def save(self, order):
+            return None
+
     namespace = {
         "Order": type("Order", (), {}),
+        "OrderLeaseWriter": type("OrderLeaseWriter", (), {}),
         "discord": type("Discord", (), {"Thread": object, "Message": object}),
         "asyncio": asyncio,
         "CLIENT_TIMEOUT": 10,
@@ -68,13 +73,13 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
         "bot": FakeBot(),
     }
     exec(compile(module, str(source_path), "exec"), namespace)
-    return namespace["discover_requirements"], calls, FakeOrder(), FakeThread()
+    return namespace["discover_requirements"], calls, FakeOrder(), FakeThread(), FakeOrderWriter()
 
 
 class SkipRequirementsTests(unittest.TestCase):
     def test_skip_compacts_the_full_conversation_before_generation(self):
-        discover, calls, order, thread = load_discover_requirements(bot2=False)
-        result = asyncio.run(discover(order, thread, "Створи Discord-бота " + "x" * 5500))
+        discover, calls, order, thread, writer = load_discover_requirements(bot2=False)
+        result = asyncio.run(discover(order, thread, "Створи Discord-бота " + "x" * 5500, writer))
 
         self.assertEqual(result, "COMPACTED")
         self.assertEqual(len(calls), 1)
@@ -84,8 +89,8 @@ class SkipRequirementsTests(unittest.TestCase):
         self.assertFalse(bot2)
 
     def test_skip_preserves_bot2_compaction_rules(self):
-        discover, calls, order, thread = load_discover_requirements(bot2=True)
-        result = asyncio.run(discover(order, thread, "Створи Bot 2 " + "x" * 4000))
+        discover, calls, order, thread, writer = load_discover_requirements(bot2=True)
+        result = asyncio.run(discover(order, thread, "Створи Bot 2 " + "x" * 4000, writer))
 
         self.assertEqual(result, "COMPACTED")
         self.assertEqual(calls[0][2], True)
