@@ -427,6 +427,11 @@ async def resume_order_command(
         return
 
     payload = row["payload"]
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            payload = None
     if not isinstance(payload, dict):
         await interaction.followup.send(
             "⚠️ Збережені дані замовлення пошкоджені. Відновлення зупинено.",
