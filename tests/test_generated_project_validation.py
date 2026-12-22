@@ -1979,6 +1979,21 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_traces_default_action_alias_inside_nested_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name=\"ban\")\n"
+            "async def ban(interaction, member):\n"
+            "    async def perform(action=member.ban):\n"
+            "        await action()\n"
+            "    await perform()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
     def test_moderation_validation_traces_action_alias_inside_helper(self):
         files = self.valid_files()
         files["main.py"] += (

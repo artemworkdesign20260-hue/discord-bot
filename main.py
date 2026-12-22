@@ -6017,6 +6017,35 @@ def validate_generated_project(
                 )
                 aliases = set()
                 calls = []
+
+                def _is_action_value(value):
+                    return (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id == "getattr"
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == action_name
+                    )
+
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    positional = [*scope.args.posonlyargs, *scope.args.args]
+                    if scope.args.defaults:
+                        for argument, default in zip(
+                            positional[-len(scope.args.defaults):],
+                            scope.args.defaults,
+                        ):
+                            if _is_action_value(default):
+                                aliases.add(argument.arg)
+                    for argument, default in zip(
+                        scope.args.kwonlyargs, scope.args.kw_defaults
+                    ):
+                        if default is not None and _is_action_value(default):
+                            aliases.add(argument.arg)
+
                 for node in nodes:
                     if isinstance(node, ast.Call) and (
                         isinstance(node.func, ast.Name)
@@ -6034,17 +6063,7 @@ def validate_generated_project(
                         value = node.value
                     else:
                         continue
-                    is_action_value = (
-                        isinstance(value, ast.Attribute)
-                        and value.attr == action_name
-                    ) or (
-                        isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Name)
-                        and value.func.id == "getattr"
-                        and len(value.args) >= 2
-                        and isinstance(value.args[1], ast.Constant)
-                        and value.args[1].value == action_name
-                    ) or (
+                    is_action_value = _is_action_value(value) or (
                         isinstance(value, ast.Name)
                         and value.id in aliases
                     )
