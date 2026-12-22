@@ -132,6 +132,21 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsInstance(handlers[1].type, ast.Name)
         self.assertEqual(handlers[1].type.id, "Exception")
 
+    def test_uncertain_provider_outcomes_leave_orders_interruptible_for_recovery(self):
+        node = self.functions["process_order"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Tuple)
+            and {
+                item.id for item in child.type.elts if isinstance(item, ast.Name)
+            } == {"ProviderOperationOutcomeUnknown", "ProviderOperationRecoveryRequired"}
+        ]
+        self.assertEqual(len(handlers), 1)
+        source = ast.get_source_segment(self.source, handlers[0])
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertNotIn('order.status = "ERROR"', source)
+
     def test_render_create_is_authorized_and_reconciled_through_operation_ledger(self):
         node = self.functions["build_and_deploy_software_bot"]
         calls = [
