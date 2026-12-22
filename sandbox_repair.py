@@ -176,26 +176,26 @@ def build_sandbox_repair_context(
         or truncated
         or not isinstance(tail, str) or not tail.strip()
         or len(tail) > 8_000
-        or any(ord(char) < 32 and char not in "\\n\\r\\t" for char in tail)
+        or any(ord(char) < 32 and char not in "\n\r\t" for char in tail)
     ):
         raise ValueError("Sandbox repair diagnostics are mismatched, truncated, or outside safe limits.")
 
     safe_tail = re.sub(
-        r"(?i)(authorization\\s*[:=]\\s*bearer\\s+)\\S+",
-        r"\\1[REDACTED]",
+        r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+",
+        r"\1[REDACTED]",
         tail,
     )
     safe_tail = re.sub(
-        r"(?i)\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\\b",
+        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b",
         "[REDACTED]",
         safe_tail,
     )
     safe_tail = re.sub(
-        r"(?i)(token|password|secret|api[_-]?key)(\\s*[:=]\\s*)([^\\s,;]+)",
-        r"\\1\\2[REDACTED]",
+        r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
+        r"\1\2[REDACTED]",
         safe_tail,
     )
-    safe_tail = re.sub(r"(https?://)[^/@\\s:]+:[^/@\\s]+@", r"\\1[REDACTED]@", safe_tail)
+    safe_tail = re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", safe_tail)
     return {
         "commit_sha": source_commit_sha,
         "files": normalized_files,
