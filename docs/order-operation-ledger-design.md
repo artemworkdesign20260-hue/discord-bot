@@ -575,3 +575,24 @@ resource after A resumes. The test also verifies that A's stale generation
 cannot record an observation. A further pass added explicit database tests
 for invalid state transitions and malformed submission authorization; CI for
 that latest test/schema head is being checked separately.
+
+
+### Final verification checkpoint — code head `1153942` (2026-12-22)
+
+The corrected schema and helper implementation passed both GitHub Actions
+events (`push` and `pull_request`) on the same code head:
+
+- PostgreSQL 16 integration: **22/22 tests passed**.
+- Python syntax and full module compilation: Python 3.12 and 3.14 passed.
+- Generated-project validation: Python 3.12 and 3.14 passed.
+
+The 22 PostgreSQL tests include the two-worker late-sender barrier, concurrent
+same-key insertion, stale-generation rejection, append-only observation
+history, confirmed-row immutability, and database-enforced transition/attempt
+rules. Expected negative assertions deliberately emit PostgreSQL exception
+messages in the logs; the test suite itself completed with `OK`.
+
+This verifies the isolated ledger foundation only. It does not validate
+provider-specific retry safety, live `main.py` integration, startup/drain
+barriers, Neon migration, Render deployment, or production behavior. The
+Draft PR remains unmerged and the runtime adoption gate remains closed.
