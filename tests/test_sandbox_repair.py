@@ -309,7 +309,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
     def test_order_state_validation_rejects_partial_or_missing_fingerprint(self):
         from types import SimpleNamespace
         pristine = SimpleNamespace(sandbox_repair_attempt=0)
-        self.assertIsNone(validate_sandbox_repair_order_state(pristine))
+        self.assertIsNone(validate_sandbox_repair_order_state(pristine, repository="owner/projects"))
         partial = SimpleNamespace(
             sandbox_repair_attempt=1,
             sandbox_repair_operation_key="op",
@@ -319,7 +319,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             sandbox_repair_request_fingerprint=None,
         )
         with self.assertRaises(ValueError):
-            validate_sandbox_repair_order_state(partial)
+            validate_sandbox_repair_order_state(partial, repository="owner/projects")
 
 
 
