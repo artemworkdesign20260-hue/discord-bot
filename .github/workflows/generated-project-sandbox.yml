@@ -61,6 +61,12 @@ jobs:
             echo "Generated project contains a credential-like file; refusing to build." >&2
             exit 1
           fi
+          file_count=$(find "source/$PROJECT_ROOT" -type f | wc -l)
+          total_bytes=$(du -sb "source/$PROJECT_ROOT" | cut -f1)
+          if (( file_count > 25 || total_bytes > 5242880 )); then
+            echo "Generated project exceeds the sandbox file-count or 5 MiB build-context limit." >&2
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/grox-project"
           cp -a "source/$PROJECT_ROOT/." "$RUNNER_TEMP/grox-project/"
           rm -f "$RUNNER_TEMP/grox-project/.dockerignore"
