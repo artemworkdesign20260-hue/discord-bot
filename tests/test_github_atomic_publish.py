@@ -216,6 +216,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([
             FakeResponse(200, {"object": {"sha": "a" * 40}}),
             FakeResponse(200, {
+                "sha": "a" * 40,
                 "message": "Grox: publish complete project for order #41",
                 "tree": {"sha": "b" * 40},
             }),
@@ -246,7 +247,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             fetch_published_project_files_at_commit,
         )
 
-        files = {"main.py": "print('original')\\n", "requirements.txt": "discord.py\\n"}
+        files = {"src/main.py": "print('original')\\n", "requirements.txt": "discord.py\\n"}
         root = "generated_projects/order_41_ab12cd"
         manifest = build_github_file_manifest(root, files)
         blob_responses = [
@@ -257,8 +258,11 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             for _, content in sorted(files.items())
         ]
         tree = [
-            {"path": path, "type": "blob", "mode": "100644", "sha": sha}
-            for path, sha in manifest.items()
+            {"path": f"{root}/src", "type": "tree", "mode": "040000", "sha": "c" * 40},
+            *[
+                {"path": path, "type": "blob", "mode": "100644", "sha": sha}
+                for path, sha in manifest.items()
+            ],
         ]
         session = FakeSession([
             FakeResponse(200, {
@@ -301,6 +305,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         for tree in cases:
             session = FakeSession([
                 FakeResponse(200, {
+                    "sha": "a" * 40,
                     "message": "Grox: publish complete project for order #41",
                     "tree": {"sha": "b" * 40},
                 }),

@@ -350,7 +350,11 @@ async def fetch_published_project_files(
         return None
 
     commit_data = await get_json(f"{base_url}/commits/{commit_sha}")
-    if commit_data is None or commit_data.get("message") != commit_message:
+    if (
+        not isinstance(commit_data, dict)
+        or commit_data.get("sha") != commit_sha
+        or commit_data.get("message") != commit_message
+    ):
         return None
     tree_sha = (commit_data.get("tree") or {}).get("sha")
     if not isinstance(tree_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", tree_sha):
@@ -475,7 +479,11 @@ async def fetch_published_project_files_at_commit(
     tree_data = await get_json(f"{base_url}/trees/{tree_sha}?recursive=1")
     if tree_data is None:
         return None
-    if tree_data.get("truncated") is True or not isinstance(tree_data.get("tree"), list):
+    if (
+        not isinstance(tree_data, dict)
+        or tree_data.get("truncated") is not False
+        or not isinstance(tree_data.get("tree"), list)
+    ):
         raise RuntimeError("GitHub immutable project recovery tree is incomplete.")
 
     actual = {}
@@ -485,8 +493,11 @@ async def fetch_published_project_files_at_commit(
         path = entry.get("path")
         if not isinstance(path, str) or not path.startswith(prefix):
             continue
+        entry_type = entry.get("type")
+        if entry_type == "tree":
+            continue
         if (
-            entry.get("type") != "blob"
+            entry_type != "blob"
             or entry.get("mode") != "100644"
             or path in actual
             or not isinstance(entry.get("sha"), str)
