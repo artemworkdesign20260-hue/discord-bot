@@ -6187,7 +6187,29 @@ def validate_generated_project(
                 pending = list(root.body)
                 while pending:
                     node = pending.pop()
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        # Decorators, defaults and annotations are evaluated when
+                        # the function is defined, even though its body is deferred.
+                        pending.extend(node.decorator_list)
+                        pending.extend(node.args.defaults)
+                        pending.extend(value for value in node.args.kw_defaults if value is not None)
+                        annotated_args = (
+                            list(node.args.posonlyargs)
+                            + list(node.args.args)
+                            + list(node.args.kwonlyargs)
+                        )
+                        if node.args.vararg is not None:
+                            annotated_args.append(node.args.vararg)
+                        if node.args.kwarg is not None:
+                            annotated_args.append(node.args.kwarg)
+                        pending.extend(arg.annotation for arg in annotated_args if arg.annotation is not None)
+                        if node.returns is not None:
+                            pending.append(node.returns)
+                        continue
+                    if isinstance(node, ast.Lambda):
+                        # Lambda defaults execute at definition time; its body does not.
+                        pending.extend(node.args.defaults)
+                        pending.extend(value for value in node.args.kw_defaults if value is not None)
                         continue
                     yield node
                     pending.extend(ast.iter_child_nodes(node))
