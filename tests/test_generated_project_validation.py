@@ -1343,6 +1343,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors if "Команда /kick не має повного захисту" in error
         ))
 
+    def test_rejects_guards_nested_under_unrelated_conditions(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def kick(interaction, member, guild, bot_member):\n"
+            "    if bot.is_ready():\n"
+            "        if not interaction.user.guild_permissions.kick_members: return\n"
+            "    if not bot_member.guild_permissions.kick_members: return\n"
+            "    if member.top_role >= bot_member.top_role: return\n"
+            "    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return\n"
+            "    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return\n"
+            "    await member.kick()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "actor permission" in error
+            for error in errors if "Команда /kick не має повного захисту" in error
+        ))
+
     
     def test_rejects_hardcoded_google_api_key_pattern(self):
         files = self.valid_files()
