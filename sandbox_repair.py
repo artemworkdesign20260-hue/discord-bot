@@ -48,6 +48,8 @@ def sandbox_repair_operation_key(root_dir: str, branch: str, attempt: int) -> st
         or len(branch) > 200
         or any(
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", part)
+            or ".." in part
+            or part.endswith(".")
             or part.endswith(".lock")
             for part in branch.split("/")
         )
@@ -72,7 +74,11 @@ def sandbox_repair_fingerprint(
     normalized = normalize_sandbox_repair_files(files)
     if (
         not isinstance(repository, str)
-        or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+        or not re.fullmatch(
+            r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/"
+            r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?",
+            repository,
+        )
     ):
         raise ValueError("Sandbox repair repository is invalid.")
     if not isinstance(source_commit_sha, str) or not _SHA_RE.fullmatch(source_commit_sha):
