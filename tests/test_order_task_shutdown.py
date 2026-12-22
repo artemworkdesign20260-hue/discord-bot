@@ -276,6 +276,42 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["health"])
         allow_drain_exit.set()
 
+    async def test_repeated_cleanup_cancellation_never_closes_database(self):
+        drain_started = asyncio.Event()
+        health_started = asyncio.Event()
+        hold_health_cleanup = asyncio.Event()
+        calls = []
+
+        async def cancel_orders():
+            drain_started.set()
+            await asyncio.Event().wait()
+
+        class FakeBot:
+            def is_closed(self):
+                return True
+
+        class FakeHealthRunner:
+            async def cleanup(self):
+                calls.append("health-started")
+                health_started.set()
+                await hold_health_cleanup.wait()
+
+        async def close_database():
+            calls.append("database")
+
+        cleanup = load_cleanup_runtime_resources(
+            cancel_orders, FakeBot(), FakeHealthRunner(), close_database
+        )
+        task = asyncio.create_task(cleanup(None, FakeHealthRunner()))
+        await asyncio.wait_for(drain_started.wait(), timeout=1)
+        task.cancel()
+        await asyncio.wait_for(health_started.wait(), timeout=1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(calls, ["health-started"])
+        hold_health_cleanup.set()
+
     async def test_cancels_and_awaits_every_tracked_task(self):
         namespace = load_cancel_order_tasks()
         finalized = []
