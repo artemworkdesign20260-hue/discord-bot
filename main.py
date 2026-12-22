@@ -5874,7 +5874,7 @@ def validate_generated_project(
         # their Python function name. Generated code may legitimately call a
         # handler "remove_member" while registering it as /ban; checking only
         # the Python identifier would silently skip the moderation policy.
-        for candidate in function_map.values():
+        for candidate in tuple(function_map.values()):
             for decorator in candidate.decorator_list:
                 decorator_target = decorator.func if isinstance(decorator, ast.Call) else decorator
                 if not (
