@@ -419,6 +419,36 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_unconditional_main_start_after_self_test_branch(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    else:\\n        asyncio.run(main())',
+            '    asyncio.run(main())',
+        )
+        self.assertTrue(any(
+            "взаємовиключними" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_unconditional_main_start_after_main_guard(self):
+        files = self.valid_files()
+        files["main.py"] += "\\nasyncio.run(main())\\n"
+        self.assertTrue(any(
+            "взаємовиключними" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_self_test_without_exact_normal_startup_else(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    else:\\n        asyncio.run(main())',
+            '    else:\\n        print("normal startup missing")',
+        )
+        self.assertTrue(any(
+            "взаємовиключними" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_discord_readme_without_self_test_command(self):
         files = self.valid_files()
         files["README.md"] = "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n"
