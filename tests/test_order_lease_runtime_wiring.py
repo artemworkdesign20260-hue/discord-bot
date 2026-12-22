@@ -101,7 +101,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
         ]
-        self.assertEqual(len(handlers), 10)
+        self.assertEqual(len(handlers), 11)
         for handler in handlers:
             source = ast.get_source_segment(self.source, handler)
             self.assertIn("raise", source)
@@ -244,7 +244,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         confirmed_check = source.index('recovered_render_operation.state == "CONFIRMED"')
         reservation_read = source.index("get_generated_discord_token_reservation")
         token_request = source.index("request_generated_discord_token")
-        self.assertLess(confirmed_check, reservation_read)
+        self.assertLess(reservation_read, confirmed_check)
+        self.assertLess(confirmed_check, token_request)
         self.assertLess(reservation_read, token_request)
         self.assertIn("recovered_render_operation.provider_identity != expected_render_identity", source)
         self.assertIn("render_info = recovered_render_info", source)
