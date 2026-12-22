@@ -44,7 +44,7 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "ambiguous commit"):
             await self.writer.save(order)
         self.assertIsNone(self.writer.terminal_status)
-        with self.assertRaisesRegex(RuntimeError, "already finalized"):
+        with self.assertRaisesRegex(RuntimeError, "already attempted"):
             await self.writer.save(order)
         self.context.finalize.assert_awaited_once()
 
