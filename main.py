@@ -7465,6 +7465,8 @@ async def deploy_project_to_render(
                         repo=repo,
                         branch=project_branch or GITHUB_BRANCH,
                         root_dir=root_dir,
+                        image_ref=image_ref,
+                        registry_credential_id=registry_credential_id,
                     )
                     if recovered is not None:
                         print(
@@ -7493,6 +7495,8 @@ async def deploy_project_to_render(
                     repo=repo,
                     branch=project_branch or GITHUB_BRANCH,
                     root_dir=root_dir,
+                    image_ref=image_ref,
+                    registry_credential_id=registry_credential_id,
                 )
                 if recovered is not None:
                     print(
@@ -7528,6 +7532,8 @@ async def deploy_project_to_render(
                     repo=repo,
                     branch=project_branch or GITHUB_BRANCH,
                     root_dir=root_dir,
+                    image_ref=image_ref,
+                    registry_credential_id=registry_credential_id,
                 )
                 if recovered is not None:
                     print(
