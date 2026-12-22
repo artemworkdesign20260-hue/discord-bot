@@ -1010,6 +1010,10 @@ LIMIT 100
                         root_dir=identity["root_dir"],
                         image_ref=identity.get("image_ref"),
                         registry_credential_id=identity.get("registry_credential_id"),
+                        plan=identity.get("plan", "free"),
+                        region=identity.get("region", "frankfurt"),
+                        health_check_path=identity.get("health_check_path", "/"),
+                        auto_deploy_trigger="off",
                     )
                     if recovered is None:
                         continue
@@ -7474,6 +7478,10 @@ async def reconcile_render_service(
     image_ref: str | None = None,
     registry_credential_id: str | None = None,
     expected_env_fingerprints: dict[str, str] | None = None,
+    plan: str = "free",
+    region: str = "frankfurt",
+    health_check_path: str = "/",
+    auto_deploy_trigger: str = "off",
 ) -> dict | None:
     """Find one exact Render service after an ambiguous create response; never create."""
     async def _fetch_render_pages(endpoint: str, *, params: dict, label: str):
@@ -7537,6 +7545,10 @@ async def reconcile_render_service(
             owner_id=owner_id,
             image_ref=image_ref,
             registry_credential_id=registry_credential_id,
+            plan=plan,
+            region=region,
+            health_check_path=health_check_path,
+            auto_deploy_trigger=auto_deploy_trigger,
         ):
             raise RuntimeError("Render reconciliation candidate did not match the immutable image identity.")
     elif not render_service_matches_request(
@@ -7704,6 +7716,10 @@ async def deploy_project_to_render(
                         image_ref=image_ref,
                         registry_credential_id=registry_credential_id,
                         expected_env_fingerprints=expected_env_fingerprints,
+                    plan=payload["serviceDetails"].get("plan", "free"),
+                    region=payload["serviceDetails"].get("region", "frankfurt"),
+                    health_check_path=payload["serviceDetails"].get("healthCheckPath", "/"),
+                    auto_deploy_trigger=payload.get("autoDeployTrigger", "off"),
                     )
                     if recovered is not None:
                         print(
@@ -7735,6 +7751,10 @@ async def deploy_project_to_render(
                     image_ref=image_ref,
                     registry_credential_id=registry_credential_id,
                     expected_env_fingerprints=expected_env_fingerprints,
+                plan=payload["serviceDetails"].get("plan", "free"),
+                region=payload["serviceDetails"].get("region", "frankfurt"),
+                health_check_path=payload["serviceDetails"].get("healthCheckPath", "/"),
+                auto_deploy_trigger=payload.get("autoDeployTrigger", "off"),
                 )
                 if recovered is not None:
                     print(
@@ -7773,6 +7793,10 @@ async def deploy_project_to_render(
                     image_ref=image_ref,
                     registry_credential_id=registry_credential_id,
                     expected_env_fingerprints=expected_env_fingerprints,
+                plan=payload["serviceDetails"].get("plan", "free"),
+                region=payload["serviceDetails"].get("region", "frankfurt"),
+                health_check_path=payload["serviceDetails"].get("healthCheckPath", "/"),
+                auto_deploy_trigger=payload.get("autoDeployTrigger", "off"),
                 )
                 if recovered is not None:
                     print(
@@ -8656,6 +8680,10 @@ async def build_and_deploy_software_bot(
                     **render_env_fingerprint,
                     "PORT": hashlib.sha256(b"10000").hexdigest(),
                 } if not legacy_render_recovery else None,
+                plan=render_operation_identity["plan"],
+                region=render_operation_identity["region"],
+                health_check_path=render_operation_identity["health_check_path"],
+                auto_deploy_trigger="off",
             )
 
     expected_render_identity = render_operation_identity
