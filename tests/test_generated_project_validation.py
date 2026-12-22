@@ -2011,6 +2011,42 @@ async def ban(interaction, member):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_fails_closed_when_action_alias_is_passed_to_helper(self):
+        cases = (
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callback = member.ban
+    await invoke(callback)
+""",
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callback = member.ban
+    action = callback
+    await invoke(action)
+""",
+            """import functools
+async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callback = member.ban
+    await invoke(functools.partial(callback))
+""",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += chr(10) + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_traces_default_action_alias_inside_nested_helper(self):
         files = self.valid_files()
         files["main.py"] += (
