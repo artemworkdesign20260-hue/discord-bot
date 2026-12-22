@@ -20,8 +20,26 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
 
     def test_workflow_is_manual_and_read_only(self):
         self.assertIn("workflow_dispatch:", self.source)
+        self.assertIn("project_commit_sha:", self.source)
+        self.assertIn('required: true\n        type: string', self.source)
+        self.assertIn('PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha || \'\' }}', self.source)
+        self.assertIn('[[ "$PROJECT_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]', self.source)
+        self.assertIn('actual_sha=$(git -C source rev-parse HEAD)', self.source)
+        self.assertIn('[[ "$actual_sha" == "$PROJECT_COMMIT_SHA" ]]', self.source)
+        self.assertIn('ref: ${{ inputs.project_commit_sha || inputs.project_branch', self.source)
         self.assertIn("permissions:\n  contents: read", self.source)
         self.assertIn("persist-credentials: false", self.source)
+
+    def test_manual_run_requires_and_verifies_exact_published_commit(self):
+        dispatch = self.source.split("workflow_dispatch:", 1)[1].split("\\npermissions:", 1)[0]
+        self.assertIn("project_commit_sha:", dispatch)
+        self.assertIn("required: true", dispatch)
+        self.assertIn("Verify the exact generated project commit", self.source)
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", self.source)
+
+    def test_push_fixture_fallback_does_not_claim_customer_commit_identity(self):
+        self.assertIn("inputs.project_commit_sha || inputs.project_branch || 'generated-projects/order_0_b2c3d4'", self.source)
+        self.assertIn('[[ -z "$PROJECT_COMMIT_SHA" ]]', self.source)
 
     def test_checkout_targets_grox_generated_projects_repository(self):
         self.assertIn(
