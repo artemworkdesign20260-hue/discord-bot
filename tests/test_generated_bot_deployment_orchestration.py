@@ -20,12 +20,28 @@ class FakeThread:
         return None
 
 
+class FakeOwnersResponse:
+    status = 200
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def json(self):
+        return {"ownerId": "owner-id"}
+
+
 class FakeSession:
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
+
+    def get(self, *args, **kwargs):
+        return FakeOwnersResponse()
 
 
 class FakeAiohttp:
@@ -49,7 +65,11 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         persist_result=LegacySnapshotWriteResult.INSERTED_OR_UPDATED,
                         release_error=None, github_operation_state="PLANNED",
                         github_operation_result=None, github_reconcile_result=None,
-                        github_reconcile_error=None):
+                        github_reconcile_error=None,
+                        render_operation_state="PLANNED",
+                        render_operation_result=None,
+                        render_reconcile_result=None,
+                        render_reconcile_error=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -90,31 +110,54 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     state.setdefault("github_operation_state", github_operation_state)
     state.setdefault("github_operation_result", github_operation_result)
+    state.setdefault("render_operation_state", render_operation_state)
+    state.setdefault("render_operation_result", render_operation_result)
+
+    def operation_state(operation_key):
+        if operation_key.startswith("github_publish:"):
+            return state["github_operation_state"], state["github_operation_result"]
+        if operation_key.startswith("render_create:"):
+            return state["render_operation_state"], state["render_operation_result"]
+        raise AssertionError(f"Unexpected provider operation key: {operation_key}")
+
+    def set_operation_state(operation_key, new_state, result):
+        if operation_key.startswith("github_publish:"):
+            state["github_operation_state"] = new_state
+            state["github_operation_result"] = result
+        elif operation_key.startswith("render_create:"):
+            state["render_operation_state"] = new_state
+            state["render_operation_result"] = result
+        else:
+            raise AssertionError(f"Unexpected provider operation key: {operation_key}")
 
     class FakeOrderWriter:
         async def save(self, order):
             return await save_order(order)
 
         async def plan_provider_operation(self, **kwargs):
-            state["events"].append(("plan_provider_operation", kwargs["operation_key"]))
+            key = kwargs["operation_key"]
+            state["events"].append(("plan_provider_operation", key))
+            current_state, result = operation_state(key)
             return SimpleNamespace(operation=SimpleNamespace(
-                state=state["github_operation_state"],
-                result=state["github_operation_result"],
+                state=current_state,
+                result=result,
             ))
 
         async def authorize_provider_operation(self, **kwargs):
-            state["events"].append(("authorize_provider_operation", kwargs["operation_key"]))
-            if state["github_operation_state"] != "PLANNED":
+            key = kwargs["operation_key"]
+            state["events"].append(("authorize_provider_operation", key))
+            current_state, _result = operation_state(key)
+            if current_state != "PLANNED":
                 return None
-            state["github_operation_state"] = "SUBMISSION_POSSIBLE"
+            set_operation_state(key, "SUBMISSION_POSSIBLE", None)
             return object()
 
         async def observe_provider_operation(self, **kwargs):
+            key = kwargs["operation_key"]
             state["events"].append(("observe_provider_operation", kwargs["observation_state"]))
             if release_error:
                 raise release_error
-            state["github_operation_state"] = kwargs["observation_state"]
-            state["github_operation_result"] = kwargs["evidence"]
+            set_operation_state(key, kwargs["observation_state"], kwargs["evidence"])
             return None
 
         async def release_pre_render_token_reservation(self, *, order_id, token_fingerprint):
@@ -146,6 +189,12 @@ def load_build_function(state, *, readiness=True, publish_error=None,
             raise github_reconcile_error
         return github_reconcile_result
 
+    async def reconcile_render(*args, **kwargs):
+        state["events"].append(("reconcile_render",))
+        if render_reconcile_error:
+            raise render_reconcile_error
+        return render_reconcile_result
+
     async def publish(*args, **kwargs):
         state["events"].append(("publish",))
         if publish_error:
@@ -171,8 +220,11 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "json": __import__("json"),
         "ProviderOperationOutcomeUnknown": __import__("provider_operation_runtime").ProviderOperationOutcomeUnknown,
         "ProviderOperationRecoveryRequired": __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
+        "ProviderOperationRejectedNoEffect": __import__("provider_operation_runtime").ProviderOperationRejectedNoEffect,
         "execute_fenced_provider_operation": __import__("provider_operation_runtime").execute_fenced_provider_operation,
         "reconcile_published_project": reconcile_github,
+        "reconcile_render_service": reconcile_render,
+        "render_owner_id_from_response": lambda _data: "owner-id",
         "aiohttp": FakeAiohttp(),
         "GITHUB_TOKEN": "test-github-token",
         "GITHUB_REPO": "owner/projects",
