@@ -5894,6 +5894,13 @@ def validate_generated_project(
                         ),
                         None,
                     )
+                    if explicit_name is None and decorator.args:
+                        first_argument = decorator.args[0]
+                        if (
+                            isinstance(first_argument, ast.Constant)
+                            and isinstance(first_argument.value, str)
+                        ):
+                            explicit_name = first_argument.value
                     if explicit_name:
                         registered_name = explicit_name
                 function_map[registered_name] = candidate
