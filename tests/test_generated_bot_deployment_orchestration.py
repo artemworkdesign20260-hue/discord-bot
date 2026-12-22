@@ -875,7 +875,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertNotIn("release_token", names)
         self.assertEqual(names.count("save"), 6)
 
-    async def test_neon_failure_before_render_name_persist_skips_render_and_releases_token(self):
+    async def test_neon_failure_persisting_sandbox_pending_keeps_token_and_skips_render(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(state, persist_error_on_call=3)
 
@@ -884,8 +884,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         names = [event[0] for event in state["events"]]
         self.assertEqual(names.count("save"), 3)
+        self.assertNotIn("sandbox", names)
         self.assertNotIn("deploy", names)
-        self.assertIn("release_token", names)
+        self.assertNotIn("release_token", names)
         self.assertNotIn("readiness", names)
 
     async def test_ambiguous_render_create_failure_retains_token_reservation(self):
