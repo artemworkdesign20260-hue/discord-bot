@@ -1,0 +1,101 @@
+import ast
+from pathlib import Path
+import unittest
+
+
+SOURCE = Path(__file__).resolve().parents[1] / "main.py"
+
+
+class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = SOURCE.read_text(encoding="utf-8")
+        cls.tree = ast.parse(cls.source)
+        cls.functions = {
+            node.name: node
+            for node in cls.tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+
+    def test_process_order_claims_and_supervises_a_database_lease(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+        ]
+        call_names = {
+            child.func.id if isinstance(child.func, ast.Name)
+            else child.func.attr if isinstance(child.func, ast.Attribute)
+            else None
+            for child in calls
+        }
+        self.assertIn("claim", call_names)
+        self.assertIn("start_heartbeat", call_names)
+        self.assertIn("save", call_names)
+        self.assertIn("OrderLeaseWriter", call_names)
+        self.assertNotIn("save_order", call_names)
+
+    def test_worker_helpers_receive_writer_and_do_not_bypass_it(self):
+        for name in ("discover_requirements", "build_and_deploy_software_bot"):
+            with self.subTest(function=name):
+                node = self.functions[name]
+                args = {arg.arg for arg in node.args.args}
+                self.assertIn("order_writer", args)
+                calls = [
+                    child for child in ast.walk(node)
+                    if isinstance(child, ast.Call)
+                ]
+                call_names = {
+                    child.func.id if isinstance(child.func, ast.Name)
+                    else child.func.attr if isinstance(child.func, ast.Attribute)
+                    else None
+                    for child in calls
+                }
+                self.assertIn("save", call_names)
+                self.assertNotIn("save_order", call_names)
+
+    def test_process_passes_writer_to_each_persisting_worker_helper(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id in {"discover_requirements", "build_and_deploy_software_bot"}
+        ]
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertTrue(any(
+                isinstance(keyword.value, ast.Name)
+                and keyword.arg == "order_writer"
+                and keyword.value.id == "order_writer"
+                for keyword in call.keywords
+            ))
+
+    def test_database_startup_fails_closed_without_lease_schema(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("lease_owner", source)
+        self.assertIn("lease_generation", source)
+        self.assertIn("lease_expires_at", source)
+        self.assertIn("missing active-order lease columns", source)
+        self.assertIn("2026-12-21-active-order-leases.sql", source)
+
+    def test_startup_only_interrupts_orders_without_a_live_lease(self):
+        node = self.functions["initialize_database"]
+        sql_literals = [
+            child.value for child in ast.walk(node)
+            if isinstance(child, ast.Constant)
+            and isinstance(child.value, str)
+            and "UPDATE grox_orders" in child.value
+        ]
+        self.assertEqual(len(sql_literals), 1)
+        sql = sql_literals[0].lower()
+        self.assertIn("lease_owner = null", sql)
+        self.assertIn("lease_expires_at = null", sql)
+        self.assertIn("lease_owner is null", sql)
+        self.assertIn("lease_expires_at <= now()", sql)
+        self.assertIn("status in ('waiting_tz', 'in_progress')", sql)
+
+
+if __name__ == "__main__":
+    unittest.main()
