@@ -5966,19 +5966,24 @@ def validate_generated_project(
                     node for node in ast.walk(test_node)
                     if isinstance(node, ast.Assert)
                 ):
-                    direct_project_call = (
-                        isinstance(assertion.test, ast.Compare)
-                        and not any(
-                            isinstance(node, ast.BoolOp)
-                            for node in ast.walk(assertion.test)
-                        )
-                        and any(
-                            isinstance(operand, ast.Call)
-                            and isinstance(operand.func, ast.Name)
-                            and operand.func.id in project_logic_calls
+                    project_call_operands = (
+                        [
+                            operand
                             for operand in (
                                 [assertion.test.left] + list(assertion.test.comparators)
                             )
+                            if isinstance(operand, ast.Call)
+                            and isinstance(operand.func, ast.Name)
+                            and operand.func.id in project_logic_calls
+                        ]
+                        if isinstance(assertion.test, ast.Compare)
+                        else []
+                    )
+                    direct_project_call = (
+                        len(project_call_operands) == 1
+                        and not any(
+                            isinstance(node, ast.BoolOp)
+                            for node in ast.walk(assertion.test)
                         )
                     )
                     if not direct_project_call:
