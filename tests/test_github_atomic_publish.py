@@ -735,7 +735,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result)
 
     async def test_repair_overlay_rejects_mode_or_submodule_changes_outside_allowed_pair(self):
-        from github_atomic_publish import reconcile_published_project_overlay
+        from github_atomic_publish import git_blob_sha, reconcile_published_project_overlay
         root = "generated_projects/order_41_ab12cd"
         source_sha = "a" * 40
         child_sha = "b" * 40
