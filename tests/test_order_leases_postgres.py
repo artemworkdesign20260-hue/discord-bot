@@ -1357,11 +1357,22 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 generation=generation_a,
             )
             self.assertIsNotNone(authorized_a)
-            create_task = asyncio.create_task(provider.create(identity))
-            await asyncio.wait_for(provider.accepted.wait(), timeout=2)
 
-            # A's provider request has been accepted but resource creation is
-            # deliberately delayed. Fence A and let B take over meanwhile.
+            # Pause A after its durable submission authorization but before
+            # the provider call. This is the dangerous late-sender window:
+            # B can take over and observe absence before A sends anything.
+            sender_paused = asyncio.Event()
+            release_sender = asyncio.Event()
+
+            async def delayed_sender():
+                sender_paused.set()
+                await release_sender.wait()
+                return await provider.create(identity)
+
+            create_task = asyncio.create_task(delayed_sender())
+            await asyncio.wait_for(sender_paused.wait(), timeout=2)
+
+            # Fence A and let B take over while A has not yet sent the request.
             await self.connection.execute(
                 """
                 UPDATE public.grox_orders
@@ -1399,10 +1410,13 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 generation=generation_b,
             )
             self.assertIsNone(retry_authorization)
-            self.assertEqual(provider.create_calls, 1)
+            self.assertEqual(provider.create_calls, 0)
 
-            provider.finish.set()
+            # A resumes after B's negative lookup and sends the original
+            # request. B must reconcile it rather than submit a duplicate.
+            release_sender.set()
             created = await asyncio.wait_for(create_task, timeout=2)
+            self.assertEqual(provider.create_calls, 1)
             self.assertEqual(created["service_id"], "srv_late_sender")
             reconciled = await provider.lookup(identity["service_name"])
             self.assertEqual(reconciled, created)
