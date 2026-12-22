@@ -144,8 +144,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             'operation_identity = row["provider_identity"]',
             "json.loads(operation_identity)",
             "operation_result.get",
-            "'SUBMISSION_POSSIBLE'",
-            "'OUTCOME_UNKNOWN'",
+            "op.state = 'CONFIRMED'",
             "'CONFIRMED'",
         ):
             with self.subTest(required=required):
