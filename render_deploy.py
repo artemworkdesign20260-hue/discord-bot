@@ -140,6 +140,10 @@ def build_render_service_payload(
     )
 
     return {
+        # Generated branches must never deploy a later, untested commit.
+        # Grox creates the service only after the exact project SHA passes
+        # the isolated sandbox; future changes require a new explicit gate.
+        "autoDeploy": "no",
         "type": "web_service",
         "name": service_name,
         "ownerId": owner_id,
