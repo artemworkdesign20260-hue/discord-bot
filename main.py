@@ -35,6 +35,7 @@ from order_snapshot_persistence import (
     require_order_snapshot_saved,
 )
 from order_lease_context import OrderLeaseContext
+from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
 import asyncpg
@@ -1097,9 +1098,11 @@ async def cancel_order_tasks():
 
 
 async def cleanup_runtime_resources(bot_close_task, health_runner):
-    """Attempt every shutdown cleanup stage even if an earlier stage raises."""
+    """Drain workers and detached DB renewals before closing shared resources."""
+    order_drain_complete = False
     try:
         await cancel_order_tasks()
+        order_drain_complete = True
     finally:
         try:
             if bot_close_task is not None:
@@ -1110,7 +1113,33 @@ async def cleanup_runtime_resources(bot_close_task, health_runner):
             try:
                 await health_runner.cleanup()
             finally:
-                await close_database()
+                # A cancelled/failed worker drain is never permission to close
+                # Neon underneath a cancellation-resistant worker. Even after
+                # workers exit, a detached heartbeat renewal may still be using
+                # the pool; give it a bounded grace period and fail closed.
+                if order_drain_complete:
+                    try:
+                        renewals_drained = await wait_for_detached_renewals(
+                            timeout_seconds=5.0
+                        )
+                    except Exception as error:
+                        renewals_drained = False
+                        print(
+                            f"[SHUTDOWN] Could not verify detached DB renewals: "
+                            f"{type(error).__name__}; database pool left open."
+                        )
+                    if renewals_drained:
+                        await close_database()
+                    else:
+                        print(
+                            "[SHUTDOWN] Order drain or detached DB renewal barrier "
+                            "not satisfied; database pool left open for process termination."
+                        )
+                else:
+                    print(
+                        "[SHUTDOWN] Order task drain incomplete; database pool "
+                        "left open for process termination."
+                    )
 
 
 async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str) -> tuple[bool, str]:

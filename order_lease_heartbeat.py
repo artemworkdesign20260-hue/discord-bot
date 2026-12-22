@@ -12,6 +12,34 @@ from collections.abc import Awaitable, Callable
 
 RenewLease = Callable[[], Awaitable[bool]]
 
+# A heartbeat may have to detach a cancellation-resistant database renewal so
+# that its worker can stop promptly. Keep those tasks visible to process-wide
+# shutdown; closing the pool while one is still running is unsafe.
+_DETACHED_RENEWALS: set[asyncio.Task] = set()
+
+
+async def wait_for_detached_renewals(timeout_seconds: float = 5.0) -> bool:
+    """Return True only when every detached renewal has finished.
+
+    This is a shutdown barrier, not a cancellation mechanism. If the bounded
+    grace period expires, callers must leave shared resources (notably the DB
+    pool) open for process termination rather than close them underneath I/O.
+    """
+    if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)):
+        raise TypeError("timeout_seconds must be a number")
+    try:
+        timeout_value = float(timeout_seconds)
+    except OverflowError as error:
+        raise ValueError("timeout_seconds must be finite and positive") from error
+    if not math.isfinite(timeout_value) or timeout_value <= 0:
+        raise ValueError("timeout_seconds must be finite and positive")
+
+    pending = {task for task in _DETACHED_RENEWALS if not task.done()}
+    if not pending:
+        return True
+    _, pending = await asyncio.wait(pending, timeout=timeout_value)
+    return not pending
+
 
 class OrderLeaseHeartbeat:
     """Renew one order lease and cancel its worker if renewal cannot be proven."""
@@ -80,11 +108,13 @@ class OrderLeaseHeartbeat:
     def _detach_renewal(self, task: asyncio.Task) -> None:
         """Keep a cancellation-resistant renewal alive and consume its result."""
         self._detached_renewals.add(task)
+        _DETACHED_RENEWALS.add(task)
         task.add_done_callback(self._consume_task_result)
 
     def _consume_task_result(self, task: asyncio.Task) -> None:
         """Retrieve a detached renewal's result and release its strong reference."""
         self._detached_renewals.discard(task)
+        _DETACHED_RENEWALS.discard(task)
         if task.cancelled():
             return
         try:
