@@ -5966,6 +5966,11 @@ def validate_generated_project(
                     node for node in ast.walk(test_node)
                     if isinstance(node, ast.Assert)
                 ):
+                    direct_truthy_call = (
+                        isinstance(assertion.test, ast.Call)
+                        and isinstance(assertion.test.func, ast.Name)
+                        and assertion.test.func.id in project_logic_calls
+                    )
                     project_call_operands = (
                         [
                             operand
@@ -5979,7 +5984,7 @@ def validate_generated_project(
                         if isinstance(assertion.test, ast.Compare)
                         else []
                     )
-                    direct_project_call = (
+                    direct_project_call = direct_truthy_call or (
                         len(project_call_operands) == 1
                         and not any(
                             isinstance(node, ast.BoolOp)
