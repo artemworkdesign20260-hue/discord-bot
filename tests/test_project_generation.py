@@ -756,7 +756,7 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         malformed_control = dict(context)
         malformed_control["diagnostic"] = dict(
             context["diagnostic"],
-            diagnostic_tail="ModuleNotFoundError: discord\\x00Injected",
+            diagnostic_tail="ModuleNotFoundError: discord\x00Injected",
         )
         with self.assertRaisesRegex(ValueError, "malformed"):
             _normalize_repair_context(malformed_control)
