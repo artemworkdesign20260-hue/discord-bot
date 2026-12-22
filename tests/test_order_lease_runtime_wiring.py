@@ -140,7 +140,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.func, ast.Name)
             and child.func.id == "release_generated_discord_token"
         ]
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 5)
         for call in calls:
             with self.subTest(line=call.lineno):
                 self.assertEqual(len(call.args), 3)

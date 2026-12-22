@@ -10,6 +10,9 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
             "save_active": AsyncMock(),
             "finalize": AsyncMock(),
             "release_pre_render_token_reservation": AsyncMock(return_value=True),
+            "plan_provider_operation": AsyncMock(return_value="planned"),
+            "authorize_provider_operation": AsyncMock(return_value="authorized"),
+            "observe_provider_operation": AsyncMock(return_value="observed"),
             "order_id": 41,
         })()
         self.writer = OrderLeaseWriter(self.context)
@@ -81,6 +84,61 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
                 order_id=41, token_fingerprint="a" * 64
             )
         self.context.release_pre_render_token_reservation.assert_not_awaited()
+
+    async def test_provider_operation_methods_delegate_with_matching_order(self):
+        planned = await self.writer.plan_provider_operation(
+            order_id=41,
+            operation_key="github_publish:project",
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:abc",
+        )
+        authorized = await self.writer.authorize_provider_operation(
+            order_id=41, operation_key="github_publish:project"
+        )
+        observed = await self.writer.observe_provider_operation(
+            order_id=41,
+            operation_key="github_publish:project",
+            expected_state="SUBMISSION_POSSIBLE",
+            observation_state="CONFIRMED",
+            evidence={"commit": "abc"},
+        )
+        self.assertEqual((planned, authorized, observed), ("planned", "authorized", "observed"))
+        self.context.plan_provider_operation.assert_awaited_once()
+        self.context.authorize_provider_operation.assert_awaited_once_with(
+            operation_key="github_publish:project"
+        )
+        self.context.observe_provider_operation.assert_awaited_once_with(
+            operation_key="github_publish:project",
+            expected_state="SUBMISSION_POSSIBLE",
+            observation_state="CONFIRMED",
+            evidence={"commit": "abc"},
+        )
+
+    async def test_provider_operation_rejects_mismatched_order(self):
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            await self.writer.authorize_provider_operation(
+                order_id=42, operation_key="github_publish:project"
+            )
+        self.context.authorize_provider_operation.assert_not_awaited()
+
+    async def test_provider_operation_is_blocked_after_finalization_attempt(self):
+        self.context.finalize.side_effect = RuntimeError("ambiguous finalization")
+        with self.assertRaisesRegex(RuntimeError, "ambiguous finalization"):
+            await self.writer.save(type("Order", (), {"status": "ERROR"})())
+        with self.assertRaisesRegex(RuntimeError, "blocked after finalization"):
+            await self.writer.plan_provider_operation(
+                order_id=41,
+                operation_key="github_publish:project",
+                provider="github",
+                operation_kind="publish_repository",
+                provider_identity={"repository": "owner/repo"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:abc",
+            )
+        self.context.plan_provider_operation.assert_not_awaited()
 
     async def test_context_is_required(self):
         with self.assertRaisesRegex(TypeError, "required"):

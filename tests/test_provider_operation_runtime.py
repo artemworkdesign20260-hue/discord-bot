@@ -1,0 +1,140 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from order_lease_persistence import OrderLeaseOwnershipLost
+from provider_operation_runtime import (
+    ProviderOperationOutcomeUnknown,
+    ProviderOperationRecoveryRequired,
+    execute_fenced_provider_operation,
+)
+
+
+class FakeWriter:
+    def __init__(self, state="PLANNED", result=None, authorization=True):
+        self.state = state
+        self.result = result
+        self.authorization = authorization
+        self.calls = []
+
+    async def plan_provider_operation(self, **kwargs):
+        self.calls.append(("plan", kwargs))
+        return SimpleNamespace(
+            operation=SimpleNamespace(state=self.state, result=self.result)
+        )
+
+    async def authorize_provider_operation(self, **kwargs):
+        self.calls.append(("authorize", kwargs))
+        return object() if self.authorization else None
+
+    async def observe_provider_operation(self, **kwargs):
+        self.calls.append(("observe", kwargs))
+
+
+class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fresh_operation_authorizes_once_and_records_confirmation(self):
+        writer = FakeWriter()
+        submit = AsyncMock(return_value={"commit": "abc123"})
+
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="github_publish:project",
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=submit,
+        )
+
+        self.assertEqual(result, {"commit": "abc123"})
+        submit.assert_awaited_once()
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+        self.assertEqual(writer.calls[-1][1]["observation_state"], "CONFIRMED")
+        self.assertEqual(writer.calls[-1][1]["evidence"], {"commit": "abc123"})
+
+    async def test_confirmed_operation_reuses_durable_evidence_without_provider_call(self):
+        evidence = {"commit": "confirmed-sha"}
+        writer = FakeWriter(state="CONFIRMED", result=evidence)
+        submit = AsyncMock()
+
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="github_publish:project",
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=submit,
+        )
+
+        self.assertEqual(result, evidence)
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan"])
+
+    async def test_unknown_or_submitted_operation_never_retries(self):
+        for state in ("SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN", "REJECTED_NO_EFFECT"):
+            with self.subTest(state=state):
+                writer = FakeWriter(state=state)
+                submit = AsyncMock()
+                with self.assertRaises(ProviderOperationRecoveryRequired):
+                    await execute_fenced_provider_operation(
+                        writer,
+                        order_id=41,
+                        operation_key="github_publish:project",
+                        provider="github",
+                        operation_kind="publish_repository",
+                        provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+                        fingerprint_version="sha256-json-v1",
+                        request_fingerprint="sha256:request",
+                        submit=submit,
+                    )
+                submit.assert_not_awaited()
+                self.assertEqual([call[0] for call in writer.calls], ["plan"])
+
+    async def test_provider_exception_is_persisted_as_unknown_and_not_retried(self):
+        writer = FakeWriter()
+        submit = AsyncMock(side_effect=TimeoutError("provider timeout"))
+
+        with self.assertRaises(ProviderOperationOutcomeUnknown):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="github_publish:project",
+                provider="github",
+                operation_kind="publish_repository",
+                provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+            )
+
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+        self.assertEqual(writer.calls[-1][1]["observation_state"], "OUTCOME_UNKNOWN")
+        self.assertEqual(writer.calls[-1][1]["evidence"], {"error_type": "TimeoutError"})
+
+    async def test_lost_lease_during_provider_call_is_not_rewritten_as_unknown(self):
+        writer = FakeWriter()
+        submit = AsyncMock(side_effect=OrderLeaseOwnershipLost("lease lost"))
+
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="github_publish:project",
+                provider="github",
+                operation_kind="publish_repository",
+                provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+            )
+
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize"])
+
+
+if __name__ == "__main__":
+    unittest.main()

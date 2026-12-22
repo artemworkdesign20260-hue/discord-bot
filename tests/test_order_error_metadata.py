@@ -91,7 +91,10 @@ class OrderErrorMetadataTests(unittest.TestCase):
         source = source_path.read_text(encoding="utf-8")
         for stage in (
             "project_generation",
-            "github_publish",
+            "github_publish_outcome_unknown",
+            "github_publish_reconciliation_required",
+            "github_publish_intent",
+            "github_publish_verification",
             "render_create",
             "render_readiness",
             "persist_render_identity",

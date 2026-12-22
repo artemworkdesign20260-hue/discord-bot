@@ -17,6 +17,13 @@ from order_lease_persistence import (
     OrderLeaseOwnershipLost,
     persist_active_order_snapshot,
 )
+from order_operation_ledger import (
+    OperationLedgerError,
+    OperationLeaseLost,
+    authorize_operation_submission,
+    ensure_operation_planned,
+    record_operation_observation,
+)
 from order_leases import (
     TERMINAL_ORDER_STATUSES,
     claim_order_lease,
@@ -208,6 +215,97 @@ class OrderLeaseContext:
                     "token reservation release rejected by the order lease fence"
                 )
             return released
+
+
+    async def plan_provider_operation(self, **operation):
+        """Persist immutable provider intent while this worker owns the order."""
+        async with self._write_lock:
+            self._require_active_lease_for_operation()
+            try:
+                async with self._pool.acquire() as connection:
+                    return await ensure_operation_planned(
+                        connection,
+                        order_id=self.order_id,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                        **operation,
+                    )
+            except OperationLeaseLost as error:
+                raise OrderLeaseOwnershipLost(
+                    "provider operation planning rejected by the order lease fence"
+                ) from error
+            except (OrderLeaseOwnershipLost, OperationLedgerError):
+                raise
+            except Exception as error:
+                raise OrderLeaseOwnershipLost(
+                    "could not verify lease ownership while planning provider operation"
+                ) from error
+
+    async def authorize_provider_operation(self, *, operation_key: str):
+        """Commit the one permitted provider submission attempt before I/O."""
+        async with self._write_lock:
+            self._require_active_lease_for_operation()
+            try:
+                async with self._pool.acquire() as connection:
+                    return await authorize_operation_submission(
+                        connection,
+                        order_id=self.order_id,
+                        operation_key=operation_key,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                    )
+            except OperationLeaseLost as error:
+                raise OrderLeaseOwnershipLost(
+                    "provider submission authorization rejected by the order lease fence"
+                ) from error
+            except (OrderLeaseOwnershipLost, OperationLedgerError):
+                raise
+            except Exception as error:
+                raise OrderLeaseOwnershipLost(
+                    "could not verify lease ownership before provider submission"
+                ) from error
+
+    async def observe_provider_operation(
+        self,
+        *,
+        operation_key: str,
+        expected_state: str,
+        observation_state: str,
+        evidence: dict,
+    ):
+        """Persist provider evidence only under the current live order fence."""
+        async with self._write_lock:
+            self._require_active_lease_for_operation()
+            try:
+                async with self._pool.acquire() as connection:
+                    return await record_operation_observation(
+                        connection,
+                        order_id=self.order_id,
+                        operation_key=operation_key,
+                        expected_state=expected_state,
+                        observation_state=observation_state,
+                        evidence=evidence,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                    )
+            except OperationLeaseLost as error:
+                raise OrderLeaseOwnershipLost(
+                    "provider observation rejected by the order lease fence"
+                ) from error
+            except (OrderLeaseOwnershipLost, OperationLedgerError):
+                raise
+            except Exception as error:
+                raise OrderLeaseOwnershipLost(
+                    "could not persist provider evidence under the live order lease"
+                ) from error
+
+    def _require_active_lease_for_operation(self) -> None:
+        if self._finalized or self._finalization_started:
+            raise RuntimeError("provider operations are blocked after order finalization")
+        if self._heartbeat is None or not self._heartbeat_active or self.lost:
+            raise OrderLeaseOwnershipLost(
+                "provider operation requires a live supervised order lease"
+            )
 
 
     async def finalize(self, order) -> None:

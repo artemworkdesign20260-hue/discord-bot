@@ -1078,3 +1078,43 @@ and syntax/dependency checks on both Python versions. All 10 jobs succeeded.
 These checks do not prove live Discord/GitHub/Render end-to-end behavior. No
 Neon migration, Render deployment, production change, or PR merge was
 performed.
+
+
+## GitHub provider-operation runtime integration — 2026-12-22 (Draft PR #267)
+
+The first external provider is now routed through the durable operation ledger:
+
+- Before publication, the active `OrderLeaseWriter` stores an immutable
+  operation identity for the exact repository, generated branch, project root,
+  base branch, and a SHA-256 request fingerprint built from the sorted file
+  paths and content digests. Raw source contents and credentials are not stored
+  in the ledger.
+- The writer commits `SUBMISSION_POSSIBLE` and an append-only attempt record
+  under the exact live order owner/generation before the GitHub publisher runs.
+- A successful publisher result is stored as `CONFIRMED` evidence. A later
+  worker may reuse that confirmed commit/tree evidence without publishing a
+  second commit.
+- A publisher exception is recorded as `OUTCOME_UNKNOWN`; the Discord token
+  reservation is retained and Render is not contacted.
+- Existing `SUBMISSION_POSSIBLE`, `OUTCOME_UNKNOWN`, or
+  `REJECTED_NO_EFFECT` states block another GitHub submission. They require
+  a provider-specific read-only reconciliation policy before a retry can be
+  considered.
+- If the lease is lost while writing evidence, the stale worker stops and
+  does not send the failure notice or continue to Render.
+
+Focused runtime tests cover first submission, confirmed-result reuse, unknown
+outcome blocking, and lease loss during observation. The PostgreSQL operation
+ledger suite continues to exercise append-only attempts/observations,
+immutable identity, takeover fencing, and the late-sender barrier.
+
+This is intentionally not an exactly-once claim: a request already authorized
+by PostgreSQL can still be sent late by a process that has lost its lease.
+The ledger prevents a successor from blindly issuing a duplicate; it does not
+remotely fence GitHub. Deterministic branch identity and exact GitHub
+reconciliation are the next required step before allowing automated recovery
+from `OUTCOME_UNKNOWN`.
+
+Render creation and Discord completion notices are not yet wired to this
+runtime helper. No live Neon migration, production deployment, secret change,
+Render mutation, or PR merge was performed.

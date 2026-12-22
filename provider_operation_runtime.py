@@ -1,0 +1,94 @@
+"""Fail-closed execution wrapper for fenced external provider operations."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from order_lease_persistence import OrderLeaseOwnershipLost
+
+
+class ProviderOperationRecoveryRequired(RuntimeError):
+    """A prior attempt may have reached the provider and must be reconciled."""
+
+
+class ProviderOperationOutcomeUnknown(RuntimeError):
+    """The provider call failed after submission authorization; no retry is safe."""
+
+
+async def execute_fenced_provider_operation(
+    writer,
+    *,
+    order_id: int,
+    operation_key: str,
+    provider: str,
+    operation_kind: str,
+    provider_identity: dict[str, Any],
+    fingerprint_version: str,
+    request_fingerprint: str,
+    submit: Callable[[], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Authorize once, persist outcome, and never resubmit an unresolved attempt.
+
+    A confirmed ledger result is reusable after a worker restart. PLANNED may
+    be authorized once. SUBMISSION_POSSIBLE/OUTCOME_UNKNOWN/REJECTED_NO_EFFECT
+    require a separate provider-specific recovery policy and are never retried
+    here. This database fence is not a remote provider fencing token.
+    """
+    planned = await writer.plan_provider_operation(
+        order_id=order_id,
+        operation_key=operation_key,
+        provider=provider,
+        operation_kind=operation_kind,
+        provider_identity=provider_identity,
+        fingerprint_version=fingerprint_version,
+        request_fingerprint=request_fingerprint,
+    )
+    operation = planned.operation
+
+    if operation.state == "CONFIRMED":
+        if not isinstance(operation.result, dict):
+            raise ProviderOperationRecoveryRequired(
+                "confirmed provider operation has no usable stored evidence"
+            )
+        return operation.result
+
+    if operation.state != "PLANNED":
+        raise ProviderOperationRecoveryRequired(
+            f"provider operation is {operation.state}; reconcile its exact identity before retry"
+        )
+
+    authorization = await writer.authorize_provider_operation(
+        order_id=order_id,
+        operation_key=operation_key,
+    )
+    if authorization is None:
+        raise ProviderOperationRecoveryRequired(
+            "provider submission was already authorized; reconciliation is required"
+        )
+
+    try:
+        evidence = await submit()
+        if not isinstance(evidence, dict) or not evidence:
+            raise ValueError("provider submission returned no verifiable evidence")
+    except OrderLeaseOwnershipLost:
+        raise
+    except Exception as error:
+        await writer.observe_provider_operation(
+            order_id=order_id,
+            operation_key=operation_key,
+            expected_state="SUBMISSION_POSSIBLE",
+            observation_state="OUTCOME_UNKNOWN",
+            evidence={"error_type": type(error).__name__},
+        )
+        raise ProviderOperationOutcomeUnknown(
+            f"{provider} {operation_kind} outcome is unknown; automatic retry is blocked"
+        ) from error
+
+    await writer.observe_provider_operation(
+        order_id=order_id,
+        operation_key=operation_key,
+        expected_state="SUBMISSION_POSSIBLE",
+        observation_state="CONFIRMED",
+        evidence=evidence,
+    )
+    return evidence
