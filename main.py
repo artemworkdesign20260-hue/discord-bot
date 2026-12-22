@@ -595,6 +595,16 @@ class Order:
     approval_message_id: int = 0
 
 
+RECOVERABLE_DEPLOYMENT_ERROR_STAGES = frozenset({
+    "discord_token_input",
+    "github_publish_outcome_unknown",
+    "github_publish_reconciliation_required",
+    "generated_project_sandbox_pending",
+    "generated_project_sandbox_lookup",
+    "generated_project_sandbox_evidence",
+    "render_readiness",
+})
+
 active_orders: set[int] = set()
 order_tasks: set[asyncio.Task] = set()
 # Synchronous admission barrier: once shutdown starts, an in-flight Discord
@@ -8525,16 +8535,7 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
             order_writer=order_writer,
         )
         if not success:
-            recoverable_stages = {
-                "discord_token_input",
-                "github_publish_outcome_unknown",
-                "github_publish_reconciliation_required",
-                "generated_project_sandbox_pending",
-                "generated_project_sandbox_lookup",
-                "generated_project_sandbox_evidence",
-                "render_readiness",
-            }
-            if order.error_stage in recoverable_stages:
+            if order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES:
                 # Preserve the owner-resume path while an external operation
                 # is unresolved or a confirmed service still needs readiness.
                 order.status = "INTERRUPTED"
@@ -8945,6 +8946,11 @@ async def process_order(
                 # Keep the order history accurate instead of inflating ERROR counts.
                 if detect_bot_platform(order.task) != "Discord":
                     order.status = "UNSUPPORTED"
+                elif order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES:
+                    # Missing or unfinished sandbox evidence is resumable;
+                    # never terminalize an order while its exact SHA is pending.
+                    order.status = "INTERRUPTED"
+                    order.error_type = order.error_type or "DeploymentEvidencePending"
                 else:
                     order.status = "ERROR"
                     order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
