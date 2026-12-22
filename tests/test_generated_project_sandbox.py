@@ -1,4 +1,7 @@
+import io
+import json
 import unittest
+import zipfile
 
 from generated_project_sandbox import (
     SandboxBranchMoved,
@@ -29,6 +32,9 @@ class FakeResponse:
     async def json(self):
         return self.payload
 
+    async def read(self):
+        return self.payload
+
 
 class FakeSession:
     def __init__(self, responses):
@@ -57,22 +63,53 @@ def run(*, status="completed", conclusion="success", title=None):
 
 class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
     async def test_accepts_only_exact_success_and_rechecks_branch_sha(self):
+        digest = "sha256:" + "b" * 64
+        image_ref = f"ghcr.io/owner/grox-generated-projects@{digest}"
+        evidence = {
+            "schema_version": 1,
+            "repository": REPOSITORY,
+            "project_branch": BRANCH,
+            "project_commit_sha": SHA,
+            "workflow_run_id": 123,
+            "run_attempt": 1,
+            "image_ref": image_ref,
+            "image_digest": digest,
+            "platform": "linux/amd64",
+            "sandbox_conclusion": "success",
+        }
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("evidence.json", json.dumps(evidence))
+        artifact = {
+            "id": 456,
+            "name": f"grox-image-evidence-{SHA}",
+            "expired": False,
+            "size_in_bytes": 100,
+            "archive_download_url": (
+                f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/456/zip"
+            ),
+            "workflow_run": {"id": 123},
+        }
         session = FakeSession([
             (200, {"workflow_runs": [run()]}),
             (200, {"object": {"sha": SHA}}),
+            (200, {"artifacts": [artifact]}),
+            (200, stream.getvalue()),
         ])
         result = await wait_for_generated_project_sandbox(
             session, "https://api.github.com", {"Authorization": "Bearer test"},
             REPOSITORY, BRANCH, SHA,
         )
-        self.assertEqual(result, {
-            "run_id": 123,
-            "run_attempt": 1,
-            "commit_sha": SHA,
-            "conclusion": "success",
-        })
+        self.assertEqual(result["run_id"], 123)
+        self.assertEqual(result["run_attempt"], 1)
+        self.assertEqual(result["commit_sha"], SHA)
+        self.assertEqual(result["conclusion"], "success")
+        self.assertEqual(result["image_ref"], image_ref)
+        self.assertEqual(result["image_digest"], digest)
+        self.assertEqual(result["artifact_id"], 456)
         self.assertIn("actions/workflows/generated-project-sandbox.yml/runs", session.requests[0][0])
         self.assertIn("generated-projects%2Forder_2001_abcdef", session.requests[1][0])
+        self.assertIn("/actions/runs/123/artifacts", session.requests[2][0])
 
     async def test_ignores_runs_for_other_sha_or_workflow(self):
         other = run(title="Grox sandbox " + "b" * 40)
@@ -124,6 +161,17 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
                 session, "https://api.github.com", {}, REPOSITORY, "main", SHA,
             )
         self.assertEqual(session.requests, [])
+
+    async def test_successful_sandbox_without_image_artifact_is_not_authorized(self):
+        session = FakeSession([
+            (200, {"workflow_runs": [run()]}),
+            (200, {"object": {"sha": SHA}}),
+            (200, {"artifacts": []}),
+        ])
+        with self.assertRaises(SandboxGateError):
+            await wait_for_generated_project_sandbox(
+                session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
+            )
 
 
 if __name__ == "__main__":
