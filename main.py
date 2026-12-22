@@ -45,6 +45,12 @@ from order_leases import prepare_order_for_resume
 from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
+from generated_project_sandbox import (
+    SandboxBranchMoved,
+    SandboxGateError,
+    SandboxRunFailed,
+    wait_for_generated_project_sandbox,
+)
 from provider_operation_runtime import (
     ProviderOperationOutcomeUnknown,
     ProviderOperationRecoveryRequired,
@@ -571,6 +577,10 @@ class Order:
     project_repo_path: str | None = None
     project_branch: str | None = None
     project_commit_sha: str | None = None
+    sandbox_status: str | None = None
+    sandbox_run_id: int | None = None
+    sandbox_run_attempt: int | None = None
+    sandbox_commit_sha: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
@@ -8040,6 +8050,111 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
+    # The sandbox is a mandatory precondition for a NEW Render create.
+    # Existing SUBMISSION_POSSIBLE/CONFIRMED operations bypass this gate only
+    # to reconcile an already-authorized provider request; they never resubmit.
+    if not render_operation_recovery:
+        order.sandbox_status = "PENDING"
+        order.sandbox_run_id = None
+        order.sandbox_run_attempt = None
+        order.sandbox_commit_sha = published_commit_sha
+        try:
+            await order_writer.save(order)
+        except OrderLeaseOwnershipLost:
+            raise
+
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=30)
+            ) as sandbox_session:
+                sandbox_result = await wait_for_generated_project_sandbox(
+                    sandbox_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    project_branch,
+                    published_commit_sha,
+                )
+        except OrderLeaseOwnershipLost:
+            raise
+        except (SandboxRunFailed, SandboxBranchMoved) as error:
+            order.sandbox_status = "FAILED"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox"
+            await order_writer.save(order)
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token, order_writer
+            )
+            await retry_discord_request(
+                thread.send,
+                "❌ **Ізольована перевірка проєкту не пройдена.**\n\n"
+                "Render не запускався. Потрібно виправити проєкт і пройти перевірку повторно."
+            )
+            return False
+        except SandboxGateError as error:
+            # Missing, ambiguous, unavailable, or still-running sandbox evidence
+            # is not permission to deploy. Keep the token reservation for resume.
+            order.sandbox_status = "PENDING"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_pending"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "⏳ **Очікую на підтвердження ізольованої перевірки.**\n\n"
+                "Render не запускався. Замовлення збережено для безпечного продовження."
+            )
+            return False
+        except Exception as error:
+            order.sandbox_status = "PENDING"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_lookup"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Не вдалося підтвердити результат sandbox.**\n\n"
+                "Я зупинив розгортання та зберіг замовлення для повторної перевірки."
+            )
+            return False
+
+        if (
+            not isinstance(sandbox_result, dict)
+            or sandbox_result.get("conclusion") != "success"
+            or sandbox_result.get("commit_sha") != published_commit_sha
+            or isinstance(sandbox_result.get("run_id"), bool)
+            or not isinstance(sandbox_result.get("run_id"), int)
+            or sandbox_result["run_id"] <= 0
+            or isinstance(sandbox_result.get("run_attempt"), bool)
+            or not isinstance(sandbox_result.get("run_attempt"), int)
+            or sandbox_result["run_attempt"] <= 0
+        ):
+            order.sandbox_status = "PENDING"
+            order.error_type = "InvalidSandboxEvidence"
+            order.error_stage = "generated_project_sandbox_evidence"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Отримано неповне підтвердження sandbox.**\n\n"
+                "Render не запускався."
+            )
+            return False
+
+        order.sandbox_status = "PASSED"
+        order.sandbox_run_id = sandbox_result["run_id"]
+        order.sandbox_run_attempt = sandbox_result["run_attempt"]
+        order.sandbox_commit_sha = published_commit_sha
+        try:
+            await order_writer.save(order)
+        except OrderLeaseOwnershipLost:
+            raise
+        await notify_order_progress(
+            thread,
+            f"🧪 Sandbox: перевірка успішна для коміту {published_commit_sha}."
+        )
+
     # Persist the deterministic Render identity immediately before the
     # create request. From this point onward, recovery must conservatively
     # assume Render may have accepted the request even if the process stops.
