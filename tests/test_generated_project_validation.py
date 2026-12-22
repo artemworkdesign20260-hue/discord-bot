@@ -82,8 +82,23 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
+def normalize_count(value):
+    return max(0, min(int(value), 100))
+
+def test_normalize_count():
+    assert normalize_count(5) == 5
+    assert normalize_count(-1) == 0
+    assert normalize_count(101) == 100
+
+def run_self_tests():
+    test_normalize_count()
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    import sys
+    if "--self-test" in sys.argv:
+        run_self_tests()
+    else:
+        asyncio.run(main())
 '''
 
 
@@ -92,7 +107,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         return {
             "main.py": VALID_DISCORD_MAIN,
             "requirements.txt": "discord.py==2.7.1\naiohttp==3.14.5\n",
-            "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n",
+            "README.md": "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n\nSelf-test: python main.py --self-test.\n",
         }
 
     def bot2_files(self, database_driver):
@@ -149,6 +164,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    test_deduplication()\n"
             "    test_minimum_member_filter()\n"
             "    test_moderator_authorization()\n"
+            "    test_normalize_count()\n"
         )
         files["main.py"] = files["main.py"].replace(
             'if __name__ == "__main__":\n    asyncio.run(main())',
