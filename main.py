@@ -401,7 +401,13 @@ async def resume_order_command(
             SELECT COUNT(*)
             FROM public.grox_order_operations
             WHERE order_id = $1
-              AND state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN')
+              AND provider IN ('github', 'render', 'discord')
+              AND state IN (
+                  'PLANNED',
+                  'SUBMISSION_POSSIBLE',
+                  'OUTCOME_UNKNOWN',
+                  'CONFIRMED'
+              )
             """,
             order_id,
         )
