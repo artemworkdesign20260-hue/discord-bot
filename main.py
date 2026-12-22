@@ -912,6 +912,12 @@ LIMIT 100
                 identity = render_recovery_identity_from_order(payload)
                 if identity is None:
                     continue
+                if identity.get("image_ref"):
+                    expected_image_prefix = (
+                        f"ghcr.io/{repo.split('/', 1)[0].lower()}/grox-generated-projects@"
+                    )
+                    if not identity["image_ref"].startswith(expected_image_prefix):
+                        continue
 
                 root_match = re.fullmatch(
                     rf"generated_projects/order_{row['order_id']}_([0-9a-f]{{6}})",
