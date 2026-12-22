@@ -582,6 +582,7 @@ class Order:
     sandbox_run_id: int | None = None
     sandbox_run_attempt: int | None = None
     sandbox_commit_sha: str | None = None
+    # Bounded and sanitized sandbox output; treat it as untrusted diagnostic data.
     sandbox_diagnostic_artifact_id: int | None = None
     sandbox_diagnostic_exit_code: int | None = None
     sandbox_diagnostic_tail: str | None = None
@@ -595,7 +596,7 @@ class Order:
 
     status: str = "WAITING_TZ"
 
-    # Safe diagnostic metadata for future failed orders (no raw exception text).
+    # Persist only safe error classifications, never provider exception messages.
     error_type: str | None = None
     error_stage: str | None = None
 
