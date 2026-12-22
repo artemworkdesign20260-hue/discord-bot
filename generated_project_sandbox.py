@@ -5,6 +5,11 @@ import asyncio
 import time
 from urllib.parse import quote
 
+from generated_project_image import (
+    GeneratedImageEvidenceError,
+    fetch_generated_project_image_evidence,
+)
+
 
 WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml"
 
@@ -133,11 +138,27 @@ async def wait_for_generated_project_sandbox(
                     raise SandboxBranchMoved(
                         "generated branch no longer points at the sandbox-tested commit"
                     )
+                try:
+                    image_evidence = await fetch_generated_project_image_evidence(
+                        session,
+                        root,
+                        headers,
+                        repository,
+                        branch,
+                        commit_sha,
+                        run_id,
+                        attempt,
+                    )
+                except GeneratedImageEvidenceError as error:
+                    raise SandboxGateError(
+                        f"trusted sandbox image evidence is unavailable or invalid: {error}"
+                    ) from error
                 return {
                     "run_id": run_id,
                     "run_attempt": attempt,
                     "commit_sha": commit_sha,
                     "conclusion": "success",
+                    **image_evidence,
                 }
             if status not in {"queued", "in_progress", "requested", "waiting", "pending"}:
                 raise SandboxGateError(
