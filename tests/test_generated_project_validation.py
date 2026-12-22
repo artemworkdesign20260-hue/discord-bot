@@ -1,6 +1,9 @@
 import ast
+import asyncio
 import re
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from pathlib import Path
 
 
@@ -1233,6 +1236,92 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("/unban" in error and "fetch_ban" in error for error in errors))
 
+
+    def execute_async_handler(self, source, handler_name, namespace):
+        tree = ast.parse(source)
+        handler = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == handler_name
+        )
+        isolated = ast.Module(body=[handler], type_ignores=[])
+        exec(compile(isolated, "<generated-handler>", "exec"), namespace)
+        return namespace[handler_name]
+
+    def test_kick_handler_runtime_blocks_actor_without_permission(self):
+        source = """
+async def kick(interaction, member, guild, bot_member):
+    if not interaction.user.guild_permissions.kick_members: return
+    if not bot_member.guild_permissions.kick_members: return
+    if member.top_role >= bot_member.top_role: return
+    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return
+    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return
+    await member.kick()
+"""
+        member = SimpleNamespace(id=20, top_role=1, kick=AsyncMock())
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(
+                id=10, top_role=3,
+                guild_permissions=SimpleNamespace(kick_members=False),
+            )
+        )
+        bot_member = SimpleNamespace(
+            top_role=2, guild_permissions=SimpleNamespace(kick_members=True)
+        )
+        handler = self.execute_async_handler(
+            source, "kick", {"bot": SimpleNamespace(user=SimpleNamespace(id=999))}
+        )
+        asyncio.run(handler(interaction, member, SimpleNamespace(owner_id=1), bot_member))
+        member.kick.assert_not_awaited()
+
+    def test_kick_handler_runtime_allows_authorized_target(self):
+        source = """
+async def kick(interaction, member, guild, bot_member):
+    if not interaction.user.guild_permissions.kick_members: return
+    if not bot_member.guild_permissions.kick_members: return
+    if member.top_role >= bot_member.top_role: return
+    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role: return
+    if member.id in (interaction.user.id, guild.owner_id, bot.user.id): return
+    await member.kick()
+"""
+        member = SimpleNamespace(id=20, top_role=1, kick=AsyncMock())
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(
+                id=10, top_role=3,
+                guild_permissions=SimpleNamespace(kick_members=True),
+            )
+        )
+        bot_member = SimpleNamespace(
+            top_role=2, guild_permissions=SimpleNamespace(kick_members=True)
+        )
+        handler = self.execute_async_handler(
+            source, "kick", {"bot": SimpleNamespace(user=SimpleNamespace(id=999))}
+        )
+        asyncio.run(handler(interaction, member, SimpleNamespace(owner_id=1), bot_member))
+        member.kick.assert_awaited_once()
+
+    def test_clear_handler_runtime_blocks_invalid_count_and_missing_permission(self):
+        source = """
+async def clear(interaction, count):
+    if count < 1 or count > 100: return
+    if not interaction.user.guild_permissions.manage_messages: return
+    await interaction.channel.purge(limit=count)
+"""
+        handler = self.execute_async_handler(source, "clear", {})
+        purge = AsyncMock()
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(
+                guild_permissions=SimpleNamespace(manage_messages=True)
+            ),
+            channel=SimpleNamespace(purge=purge),
+        )
+        asyncio.run(handler(interaction, 101))
+        purge.assert_not_awaited()
+        interaction.user.guild_permissions.manage_messages = False
+        asyncio.run(handler(interaction, 10))
+        purge.assert_not_awaited()
+        interaction.user.guild_permissions.manage_messages = True
+        asyncio.run(handler(interaction, 10))
+        purge.assert_awaited_once_with(limit=10)
 
     def test_rejects_clear_guards_that_only_contain_tokens(self):
         files = self.valid_files()
