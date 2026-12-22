@@ -8,6 +8,7 @@ from generated_project_sandbox import (
     SandboxGateError,
     SandboxRunFailed,
     SandboxWaitTimeout,
+    fetch_generated_project_sandbox_diagnostics,
     wait_for_generated_project_sandbox,
 )
 
@@ -60,6 +61,33 @@ def run(*, status="completed", conclusion="success", title=None):
         "status": status,
         "conclusion": conclusion,
     }
+
+def diagnostic_fixture(*, commit_sha=SHA, attempt=1, run_id=123, repository=REPOSITORY):
+    report = {
+        "schema_version": 1,
+        "repository": repository,
+        "source_commit_sha": commit_sha,
+        "workflow_run_id": run_id,
+        "run_attempt": attempt,
+        "exit_code": 1,
+        "diagnostic_tail": "Traceback: ModuleNotFoundError: example",
+        "truncated": False,
+    }
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("diagnostic.txt", json.dumps(report))
+    content = stream.getvalue()
+    artifact = {
+        "id": 789,
+        "name": f"grox-sandbox-diagnostics-{commit_sha}-{attempt}",
+        "expired": False,
+        "size_in_bytes": len(content),
+        "archive_download_url": (
+            f"https://api.github.com/repos/{repository}/actions/artifacts/789/zip"
+        ),
+        "workflow_run": {"id": run_id},
+    }
+    return artifact, content
 
 
 class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
@@ -179,12 +207,37 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(len(session.requests), 2)
 
-    async def test_rejects_failed_run(self):
-        session = FakeSession([(200, {"workflow_runs": [run(conclusion="failure")]})])
-        with self.assertRaises(SandboxRunFailed):
+    async def test_failed_run_exposes_only_exact_bounded_diagnostics(self):
+        artifact, archive = diagnostic_fixture()
+        session = FakeSession([
+            (200, {"workflow_runs": [run(conclusion="failure")]}),
+            (200, {"artifacts": [artifact]}),
+            (200, archive),
+        ])
+        with self.assertRaises(SandboxRunFailed) as raised:
             await wait_for_generated_project_sandbox(
                 session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
             )
+        self.assertEqual(
+            raised.exception.diagnostics["diagnostic_tail"],
+            "Traceback: ModuleNotFoundError: example",
+        )
+        self.assertEqual(raised.exception.diagnostics["artifact_id"], 789)
+        self.assertEqual(len(session.requests), 3)
+        self.assertIn("/actions/runs/123/artifacts", session.requests[1][0])
+
+    async def test_failed_run_does_not_accept_diagnostics_for_another_attempt(self):
+        artifact, archive = diagnostic_fixture(attempt=2)
+        session = FakeSession([
+            (200, {"workflow_runs": [run(conclusion="failure")]}),
+            (200, {"artifacts": [artifact]}),
+        ])
+        with self.assertRaises(SandboxRunFailed) as raised:
+            await wait_for_generated_project_sandbox(
+                session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
+            )
+        self.assertIsNone(raised.exception.diagnostics)
+        self.assertEqual(len(session.requests), 2)
 
     async def test_rejects_ambiguous_duplicate_runs(self):
         session = FakeSession([(200, {"workflow_runs": [run(), run()]})])
