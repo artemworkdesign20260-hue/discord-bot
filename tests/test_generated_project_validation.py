@@ -2272,6 +2272,20 @@ async def ban(interaction, member):
                 "Команда /ban",
             ),
             (
+                'COMMAND_NAME = "ban"\\n'
+                '@bot.tree.command(name=COMMAND_NAME)\\n'
+                'async def remove_member(interaction, member):\\n'
+                '    await member.ban()\\n',
+                "динамічну назву неможливо безпечно перевірити",
+            ),
+            (
+                'COMMAND_NAME = "ban"\\n'
+                '@bot.command(COMMAND_NAME)\\n'
+                'async def remove_member(ctx, member):\\n'
+                '    await member.ban()\\n',
+                "динамічну назву неможливо безпечно перевірити",
+            ),
+            (
                 '@bot.tree.command(name="unban")\n'
                 'async def restore_member(interaction, user_id):\n'
                 '    await interaction.guild.unban(user_id)\n',
