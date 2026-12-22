@@ -190,7 +190,7 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         ]
         self.assertEqual(len(execute_calls), 1)
         arguments = execute_calls[0].args[1:]
-        self.assertEqual(len(arguments), 6)
+        self.assertEqual(len(arguments), 8)
         self.assertEqual(
             [ast.unparse(argument) for argument in arguments[-3:]],
             [
