@@ -145,6 +145,9 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         discord_token = "A" * 24 + "." + "B" * 6 + "." + "C" * 27
         mfa_token = "mfa." + "D" * 84
         slack_token = "xoxb-" + "E" * 30
+        groq_key = "gsk_" + "G" * 40
+        gemini_key = "AIza" + "H" * 35
+        render_key = "rnd_" + "I" * 35
         aws_key = "AKIA" + "F" * 16
         raw = " ".join((
             "Authorization: Bearer bearersecret",
@@ -153,12 +156,15 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             discord_token,
             mfa_token,
             slack_token,
+            groq_key,
+            gemini_key,
+            render_key,
             aws_key,
         ))
         safe = sanitize_sandbox_diagnostic_tail(raw)
         for secret in (
             "bearersecret", "plainsecret", "user:pass",
-            discord_token, mfa_token, slack_token, aws_key,
+            discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
         ):
             self.assertNotIn(secret, safe)
         self.assertIn("[REDACTED_DISCORD_TOKEN]", safe)
