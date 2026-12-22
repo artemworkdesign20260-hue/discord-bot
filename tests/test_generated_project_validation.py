@@ -258,8 +258,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_self_test_that_starts_discord_gateway(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "        run_self_tests()\\n",
-            "        run_self_tests()\\n        asyncio.run(main())\\n",
+            "        run_self_tests()\n",
+            "        run_self_tests()\n        asyncio.run(main())\n",
         )
         self.assertTrue(any("не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
