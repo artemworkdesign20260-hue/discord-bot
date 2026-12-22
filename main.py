@@ -593,6 +593,8 @@ class Order:
     # Durable bounded-repair state; defaults preserve compatibility with old JSONB payloads.
     sandbox_repair_attempt: int = 0
     sandbox_repair_operation_key: str | None = None
+    # Canonical bounded JSON of the exact Gemini repair files; never regenerate on recovery.
+    sandbox_repair_files_json: str | None = None
     sandbox_repair_source_commit_sha: str | None = None
     sandbox_repair_commit_sha: str | None = None
     container_image_ref: str | None = None
