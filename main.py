@@ -6227,11 +6227,13 @@ def validate_generated_project(
                         # fail closed rather than let callback dispatch bypass
                         # permission and hierarchy guards.
                         passed_action = any(
-                            _is_action_callable(argument)
+                            _is_action_callable(descendant)
                             for argument in node.args
+                            for descendant in ast.walk(argument)
                         ) or any(
-                            _is_action_callable(keyword.value)
+                            _is_action_callable(descendant)
                             for keyword in node.keywords
+                            for descendant in ast.walk(keyword.value)
                         )
                         if passed_action or _helper_reaches_action(
                             target, memo=memo
