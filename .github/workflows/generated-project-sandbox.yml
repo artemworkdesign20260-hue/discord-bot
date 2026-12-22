@@ -1,12 +1,9 @@
 name: Generated project isolated smoke test
 
 on:
-  # Push runs are deliberately limited to edits of this workflow file. They let
-  # the feature branch exercise the sandbox before the workflow reaches default.
+  # Feature-branch validation runs are limited to edits of this workflow file.
+  # The fallback target is a synthetic fixture, never a customer project.
   push:
-    paths:
-      - ".github/workflows/generated-project-sandbox.yml"
-  pull_request:
     paths:
       - ".github/workflows/generated-project-sandbox.yml"
   workflow_dispatch:
