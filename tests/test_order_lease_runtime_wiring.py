@@ -282,8 +282,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertLess(operation_reads[0].lineno, generation_calls[0].lineno)
         self.assertGreater(operation_reads[1].lineno, generation_calls[0].lineno)
         source = ast.get_source_segment(self.source, node)
-        self.assertIn('"github_publish:"', source)
-        self.assertIn('"render_create:"', source)
+        self.assertIn('f"github_publish:', source)
+        self.assertIn('f"render_create:', source)
         self.assertIn("fetch_published_project_files", source)
         self.assertIn('"file_manifest": github_blob_manifest', source)
 
