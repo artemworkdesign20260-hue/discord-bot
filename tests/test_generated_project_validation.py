@@ -632,7 +632,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_unguarded_asyncio_main_invocation(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'if __name__ == "__main__":' + chr(10) + '    asyncio.run(main())',
+            'if __name__ == "__main__":' + chr(10)
+            + '    import sys' + chr(10)
+            + '    if "--self-test" in sys.argv:' + chr(10)
+            + '        run_self_tests()' + chr(10)
+            + '    else:' + chr(10)
+            + '        asyncio.run(main())',
             'asyncio.run(main())',
         )
         errors = validate_generated_project(files, require_discord=True)
@@ -641,7 +646,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_direct_main_call_without_asyncio_entrypoint(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            'if __name__ == "__main__":' + chr(10) + '    asyncio.run(main())',
+            'if __name__ == "__main__":' + chr(10)
+            + '    import sys' + chr(10)
+            + '    if "--self-test" in sys.argv:' + chr(10)
+            + '        run_self_tests()' + chr(10)
+            + '    else:' + chr(10)
+            + '        asyncio.run(main())',
             'main()',
         )
         errors = validate_generated_project(files, require_discord=True)
