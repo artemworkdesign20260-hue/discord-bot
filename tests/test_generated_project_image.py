@@ -147,6 +147,35 @@ class GeneratedProjectImageEvidenceTests(unittest.IsolatedAsyncioTestCase):
                         BRANCH, SHA, 123, 2,
                     )
 
+    async def test_finds_exact_artifact_after_first_page(self):
+        fillers = [{"name": f"unrelated-{index}"} for index in range(100)]
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": fillers}),
+            FakeResponse(200, {"artifacts": [artifact()]}),
+            FakeResponse(200, body=archive_bytes(evidence())),
+        ])
+        result = await fetch_generated_project_image_evidence(
+            session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA, 123, 2,
+        )
+        self.assertEqual(result["artifact_id"], 456)
+        self.assertEqual(len(session.requests), 3)
+        self.assertEqual(session.requests[0][1]["params"]["page"], "1")
+        self.assertEqual(session.requests[1][1]["params"]["page"], "2")
+
+    async def test_rejects_duplicate_exact_artifact_on_later_page(self):
+        fillers = [{"name": f"unrelated-{index}"} for index in range(99)]
+        first_page = [artifact(), *fillers]
+        second_page = [artifact()]
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": first_page}),
+            FakeResponse(200, {"artifacts": second_page}),
+        ])
+        with self.assertRaises(GeneratedImageEvidenceError):
+            await fetch_generated_project_image_evidence(
+                session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA, 123, 2,
+            )
+        self.assertEqual(len(session.requests), 2)
+
     async def test_rejects_oversized_archive(self):
         session = FakeSession([
             FakeResponse(200, {"artifacts": [artifact(size=2_000_000)]}),
