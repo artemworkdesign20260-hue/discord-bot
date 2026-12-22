@@ -384,6 +384,28 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_inverted_self_test_flag_condition(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '"--self-test" in sys.argv',
+            '"--self-test" not in sys.argv',
+        )
+        self.assertTrue(any(
+            "python main.py --self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_self_test_flag_mentioned_in_unrelated_boolean_condition(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '"--self-test" in sys.argv',
+            'False and "--self-test" in sys.argv',
+        )
+        self.assertTrue(any(
+            "python main.py --self-test" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_discord_readme_without_self_test_command(self):
         files = self.valid_files()
         files["README.md"] = "# Discord bot\n\nEnvironment variables: DISCORD_TOKEN\n"
