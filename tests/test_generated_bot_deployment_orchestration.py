@@ -655,7 +655,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
                 "url": "https://confirmed.example",
             },
             render_operation_identity=render_identity,
-            render_operation_request_fingerprint=render_request_fingerprint_for_test(render_identity),
+            # Confirmed provider evidence is reusable even if unrelated current
+            # environment settings have changed since the original create.
+            render_operation_request_fingerprint="sha256:" + "0" * 64,
         )
 
         result = await function(order, FakeThread())
