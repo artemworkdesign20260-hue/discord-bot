@@ -5919,6 +5919,35 @@ def validate_generated_project(
                         imported_name.asname or imported_name.name
                     )
 
+        # Resolve module-level aliases of Discord command decorators too.
+        # Without this, @register_moderation(name="ban") could hide a handler
+        # whose Python function has an unrelated name from the policy checks.
+        decorator_aliases = set(command_decorator_names)
+        for _ in range(len(main_tree.body) + 1):
+            aliases_before = len(decorator_aliases)
+            for statement in main_tree.body:
+                if isinstance(statement, ast.Assign):
+                    targets, value = statement.targets, statement.value
+                elif isinstance(statement, ast.AnnAssign):
+                    targets, value = [statement.target], statement.value
+                else:
+                    continue
+                is_command_factory = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr in {"command", "hybrid_command"}
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in decorator_aliases
+                )
+                if is_command_factory:
+                    decorator_aliases.update(
+                        target.id for target in targets
+                        if isinstance(target, ast.Name)
+                    )
+            if len(decorator_aliases) == aliases_before:
+                break
+        command_decorator_names.update(decorator_aliases)
+
         for candidate in callable_nodes:
             for decorator in candidate.decorator_list:
                 decorator_target = decorator.func if isinstance(decorator, ast.Call) else decorator
