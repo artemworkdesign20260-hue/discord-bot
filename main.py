@@ -6861,6 +6861,7 @@ async def build_and_deploy_software_bot(
         filename: hashlib.sha256(content.encode("utf-8")).hexdigest()
         for filename, content in sorted(files.items())
     }
+    github_blob_manifest = build_github_file_manifest(root_dir, files)
     github_fingerprint_payload = {
         "repository": repo,
         "branch": project_branch,
@@ -6868,6 +6869,7 @@ async def build_and_deploy_software_bot(
         "base_branch": GITHUB_BRANCH,
         "commit_message": github_commit_message,
         "files": github_file_manifest,
+        "git_blob_manifest": github_blob_manifest,
     }
     github_request_fingerprint = "sha256:" + hashlib.sha256(
         json.dumps(
@@ -6884,6 +6886,7 @@ async def build_and_deploy_software_bot(
         "branch": project_branch,
         "root_dir": root_dir,
         "base_branch": GITHUB_BRANCH,
+        "file_manifest": github_blob_manifest,
     }
 
     async def submit_github_publish():
