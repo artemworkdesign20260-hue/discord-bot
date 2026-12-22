@@ -1892,5 +1892,34 @@ async def clear(interaction, count):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("імпортованої функції запуску процесів" in e or "імпортованої функції виконання коду" in e for e in errors))
 
+    def test_moderation_validation_uses_registered_command_name_not_python_name(self):
+        cases = (
+            (
+                '@bot.tree.command(name="ban")\n'
+                'async def remove_member(interaction, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                '@bot.tree.command(name="clear")\n'
+                'async def wipe_messages(interaction, channel, count):\n'
+                '    await channel.purge(limit=count, bulk=True)\n',
+                "Команда /clear",
+            ),
+            (
+                '@bot.tree.command(name="unban")\n'
+                'async def restore_member(interaction, user_id):\n'
+                '    await interaction.guild.unban(user_id)\n',
+                "Команда /unban",
+            ),
+        )
+        for handler, expected_error in cases:
+            with self.subTest(expected_error=expected_error):
+                files = self.valid_files()
+                files["main.py"] += "\n" + handler
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(expected_error in error for error in errors), errors)
+
+
 if __name__ == "__main__":
     unittest.main()
