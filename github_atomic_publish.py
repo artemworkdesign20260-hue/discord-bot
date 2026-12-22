@@ -272,7 +272,7 @@ def git_blob_sha(content: str) -> str:
         raise TypeError("Git blob content must be text")
     raw = content.encode("utf-8")
     return hashlib.sha1(
-        b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw
+        b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
     ).hexdigest()
 
 
