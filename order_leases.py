@@ -48,10 +48,6 @@ async def prepare_order_for_resume(
         )
         if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS"}:
             return False
-        owner = row["lease_owner"]
-        expires = row["lease_expires_at"]
-        if owner is not None and (expires is None or expires > await connection.fetchval("SELECT clock_timestamp()")):
-            return False
         resumed = await connection.fetchval(
             """
             UPDATE public.grox_orders
