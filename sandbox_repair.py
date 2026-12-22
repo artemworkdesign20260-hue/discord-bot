@@ -1,0 +1,86 @@
+"""Safe, deterministic primitives for bounded sandbox repair attempts.
+
+This module deliberately contains no provider calls. The orchestration layer must
+persist the normalized file set before planning the corresponding GitHub operation.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Mapping
+
+
+MAX_SANDBOX_REPAIR_ATTEMPTS = 2
+MAX_SANDBOX_REPAIR_FILE_CHARS = 48_000
+MAX_SANDBOX_REPAIR_TOTAL_CHARS = 53_000
+_ALLOWED_REPAIR_FILES = frozenset({"main.py", "requirements.txt"})
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def normalize_sandbox_repair_files(files: Mapping[str, str]) -> dict[str, str]:
+    """Accept only the bounded source/dependency pair used by repair prompts."""
+    if not isinstance(files, Mapping) or set(files) != _ALLOWED_REPAIR_FILES:
+        raise ValueError("Sandbox repair must contain exactly main.py and requirements.txt.")
+    normalized: dict[str, str] = {}
+    total = 0
+    for name in sorted(_ALLOWED_REPAIR_FILES):
+        content = files[name]
+        limit = MAX_SANDBOX_REPAIR_FILE_CHARS if name == "main.py" else 5_000
+        if not isinstance(content, str) or not content.strip() or len(content) > limit:
+            raise ValueError(f"Sandbox repair file {name} is empty or exceeds its limit.")
+        if "\x00" in content:
+            raise ValueError(f"Sandbox repair file {name} contains a NUL character.")
+        normalized[name] = content
+        total += len(content)
+    if total > MAX_SANDBOX_REPAIR_TOTAL_CHARS:
+        raise ValueError("Sandbox repair files exceed the combined size limit.")
+    return normalized
+
+
+def sandbox_repair_operation_key(root_dir: str, branch: str, attempt: int) -> str:
+    """Return a stable, attempt-specific provider operation identity."""
+    if (
+        not isinstance(root_dir, str)
+        or not re.fullmatch(r"generated_projects/order_[0-9]+_[0-9a-f]{6}", root_dir)
+        or not isinstance(branch, str)
+        or not branch.strip()
+        or len(branch) > 200
+        or any(ord(char) < 33 for char in branch)
+        or isinstance(attempt, bool)
+        or not isinstance(attempt, int)
+        or not 1 <= attempt <= MAX_SANDBOX_REPAIR_ATTEMPTS
+    ):
+        raise ValueError("Sandbox repair operation identity is invalid.")
+    return f"github_publish:{root_dir}:{branch}:repair:{attempt}"
+
+
+def sandbox_repair_fingerprint(
+    *,
+    repository: str,
+    branch: str,
+    root_dir: str,
+    attempt: int,
+    source_commit_sha: str,
+    files: Mapping[str, str],
+) -> tuple[str, dict[str, str]]:
+    """Bind the repair operation to exact source SHA, attempt, and file contents."""
+    normalized = normalize_sandbox_repair_files(files)
+    if not isinstance(repository, str) or not repository.strip():
+        raise ValueError("Sandbox repair repository is invalid.")
+    if not isinstance(source_commit_sha, str) or not _SHA_RE.fullmatch(source_commit_sha):
+        raise ValueError("Sandbox repair source commit SHA is invalid.")
+    operation_key = sandbox_repair_operation_key(root_dir, branch, attempt)
+    payload = {
+        "repository": repository,
+        "branch": branch,
+        "root_dir": root_dir,
+        "attempt": attempt,
+        "source_commit_sha": source_commit_sha,
+        "files": {
+            name: hashlib.sha256(content.encode("utf-8")).hexdigest()
+            for name, content in sorted(normalized.items())
+        },
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest(), normalized
