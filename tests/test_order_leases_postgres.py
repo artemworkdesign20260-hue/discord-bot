@@ -994,7 +994,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.connection,
                 order_id=self.order_id,
                 operation_key=kwargs["operation_key"],
-                expected_state="CONFIRMED",
+                expected_state="SUBMISSION_POSSIBLE",
                 observation_state="OUTCOME_UNKNOWN",
                 evidence={"late": True},
                 owner_id=self.owner_a,
