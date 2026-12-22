@@ -463,6 +463,32 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertLess(last_save_index, event_names.index("release_token"))
         self.assertNotIn("deploy", event_names)
 
+    async def test_failed_sandbox_rejects_diagnostics_for_another_commit(self):
+        state = {"events": [], "notifications": []}
+        diagnostics = {
+            "artifact_id": 789,
+            "exit_code": 1,
+            "diagnostic_tail": "ModuleNotFoundError: example",
+            "truncated": False,
+            "source_commit_sha": "b" * 40,
+            "workflow_run_id": 123,
+            "run_attempt": 2,
+        }
+        error = __import__("generated_project_sandbox").SandboxRunFailed(
+            "sandbox concluded failure",
+            diagnostics=diagnostics,
+            run_id=123,
+            run_attempt=2,
+        )
+        build = load_build_function(state, sandbox_error=error)
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        saved = state["saved_sandbox_diagnostics"][-1]
+        self.assertIsNone(saved["artifact_id"])
+        self.assertIsNone(saved["source_commit_sha"])
+        self.assertEqual(saved["failed_run_id"], 123)
+        self.assertNotIn("deploy", [event[0] for event in state["events"]])
+
     async def test_sandbox_pass_is_persisted_before_render_create(self):
         state = {"events": [], "notifications": []}
         build = load_build_function(state)
