@@ -1455,8 +1455,25 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
             first_lookup = await provider.lookup(identity["service_name"])
             self.assertIsNone(first_lookup)
-            # A negative lookup is not permission to issue another create:
-            # the durable state is still SUBMISSION_POSSIBLE.
+            # Persist ambiguity under B's live fence. A negative lookup does
+            # not prove that the paused predecessor cannot send later.
+            marked_unknown = await record_operation_observation(
+                worker_b,
+                order_id=self.order_id,
+                operation_key=key,
+                expected_state="SUBMISSION_POSSIBLE",
+                observation_state="OUTCOME_UNKNOWN",
+                evidence={
+                    "lookup": "not_found",
+                    "predecessor_sender_quiesced": False,
+                },
+                owner_id=self.owner_b,
+                generation=generation_b,
+            )
+            self.assertEqual(marked_unknown.operation.state, "OUTCOME_UNKNOWN")
+
+            # Even after recording a negative lookup, a successor cannot
+            # authorize another create while the predecessor may still send.
             retry_authorization = await authorize_operation_submission(
                 worker_b,
                 order_id=self.order_id,
@@ -1481,7 +1498,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 worker_b,
                 order_id=self.order_id,
                 operation_key=key,
-                expected_state="SUBMISSION_POSSIBLE",
+                expected_state="OUTCOME_UNKNOWN",
                 observation_state="CONFIRMED",
                 evidence=reconciled,
                 owner_id=self.owner_b,
