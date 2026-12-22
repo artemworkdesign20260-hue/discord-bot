@@ -6,6 +6,9 @@ on:
   push:
     paths:
       - ".github/workflows/generated-project-sandbox.yml"
+  pull_request:
+    paths:
+      - ".github/workflows/generated-project-sandbox.yml"
   workflow_dispatch:
     inputs:
       project_branch:
