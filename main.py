@@ -965,14 +965,40 @@ async def verify_recovered_render_orders():
                             # notice but Grox stopped before persisting COMPLETED.
                             # Search recent thread history before attempting another send.
                             expected_notice = completed_message(order)
-                            already_notified = False
-                            async for message in thread.history(limit=1000):
-                                if (
-                                    message.author.id == bot.user.id
-                                    and message.content == expected_notice
-                                ):
-                                    already_notified = True
-                                    break
+                            operation_key = f"discord_completion_notice:{thread.id}"
+                            notification_state = await connection.fetchval(
+                                """
+                                SELECT state
+                                FROM public.grox_order_operations
+                                WHERE order_id = $1 AND operation_key = $2
+                                """,
+                                order_id,
+                                operation_key,
+                            )
+                            already_notified = notification_state == "CONFIRMED"
+                            if not already_notified:
+                                async for message in thread.history(limit=1000):
+                                    if (
+                                        message.author.id == bot.user.id
+                                        and message.content == expected_notice
+                                    ):
+                                        already_notified = True
+                                        break
+
+                            if (
+                                not already_notified
+                                and notification_state in {
+                                    "SUBMISSION_POSSIBLE",
+                                    "OUTCOME_UNKNOWN",
+                                    "REJECTED_NO_EFFECT",
+                                }
+                            ):
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} has "
+                                    "an unresolved completion-notice operation; "
+                                    "no second Discord send was attempted."
+                                )
+                                continue
 
                             if not already_notified:
                                 # Use the same deterministic nonce as the normal
