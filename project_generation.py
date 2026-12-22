@@ -327,7 +327,7 @@ async def generate_discord_project(client_task, groq_request, validate_project,
     rules = """
 Створи лише повний файл main.py для робочого Discord-бота на discord.py.
 Код завершений, самодостатній і компактний (орієнтир до 200 рядків).
-Імпортуй asyncio, os, discord та aiohttp.web лише за потреби.
+Імпортуй asyncio, os, sys, discord та aiohttp.web лише за потреби.
 Токен лише через os.getenv("DISCORD_TOKEN"), не виводь секрети.
 Використовуй discord.Intents.default(); вмикай message_content=True лише
 коли читаєш message.content; передай intents у commands.Bot.
