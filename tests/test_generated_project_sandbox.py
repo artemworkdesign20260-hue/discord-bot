@@ -78,11 +78,12 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         other = run(title="Grox sandbox " + "b" * 40)
         other["path"] = ".github/workflows/other.yml"
         session = FakeSession([(200, {"workflow_runs": [other]})])
+        ticks = iter([0.0, 1.0])
         with self.assertRaises(SandboxWaitTimeout):
             await wait_for_generated_project_sandbox(
                 session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
                 timeout_seconds=0.1, poll_interval_seconds=0.1,
-                monotonic=lambda: 1.0,
+                monotonic=lambda: next(ticks),
             )
 
     async def test_rejects_failed_run(self):
