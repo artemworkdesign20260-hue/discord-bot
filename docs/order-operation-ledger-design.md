@@ -497,3 +497,57 @@ Until production lease helpers, operation-ledger helpers, and recovery
 dispatch logic exist, this contract is intentionally not executable. Do not
 create a green test by implementing a parallel fake coordinator that is
 disconnected from runtime code.
+
+
+## 14. First implementation checkpoint — 2026-12-22
+
+The first provider-neutral ledger slice has been added on the Draft PR branch.
+It is intentionally not imported by `main.py` and does not perform provider
+requests.
+
+### Decisions made for the first schema
+
+- **Evidence retention:** operation rows have no cascading foreign key to
+  `grox_orders`; deleting/archiving an order must not silently erase provider
+  evidence. Operation-row deletion is blocked by a database trigger. Retention
+  requires a separately reviewed archival/retention procedure.
+- **Attempt history:** each authorized submission gets an append-only
+  `grox_order_operation_attempts` row. The main operation row keeps the
+  current attempt count and most recent submission timestamp.
+- **Provider allowlist:** `github`, `render`, and `discord`; operation kind
+  remains a non-empty provider-specific string pending a reviewed stable
+  catalog.
+- **Identity:** provider identity is JSON object data, paired with a required
+  versioned fingerprint. The caller must compute the canonical fingerprint;
+  the ledger stores and compares it exactly and never stores credentials.
+- **No privilege or runtime changes:** the migration is a standalone SQL file
+  exercised by disposable PostgreSQL CI only. No Neon migration or grants
+  were applied.
+
+### Implemented transaction helpers
+
+`order_operation_ledger.py` currently provides:
+- `ensure_operation_planned`: lock parent order first, validate the exact
+  live lease, insert or compare immutable identity under the unique logical key.
+- `authorize_operation_submission`: under the same lock order, transition
+  PLANNED to SUBMISSION_POSSIBLE, increment the attempt and append its history
+  row in the same transaction.
+- `record_operation_observation`: record CONFIRMED, OUTCOME_UNKNOWN, or
+  REJECTED_NO_EFFECT under the current live generation and expected-state CAS.
+
+Typed outcomes and errors distinguish creation, existing identity, lease
+loss, identity conflict, and invalid state. The returned submission
+authorization is local control flow only; it is not a provider idempotency
+key or remote fence.
+
+### Remaining gates
+
+The first CI run must validate the migration and helpers against disposable
+PostgreSQL. More tests are still required for stale mutation, retry semantics,
+immutable confirmed evidence, concurrent insert/deadlock behavior, and the
+late-sender A/B provider barrier using these production helpers. Provider
+recovery policy must also prove a safe idempotency/uniqueness/quiescence
+guarantee before any retry is allowed.
+
+Do not integrate these helpers into `main.py`, add production calls, run a
+Neon migration, change Render, or merge the Draft PR based on this slice alone.
