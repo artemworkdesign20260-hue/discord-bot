@@ -79,6 +79,17 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             self.source,
         )
 
+    def test_dependencies_are_allowlisted_and_exactly_pinned_before_build(self):
+        self.assertIn("Reject unapproved or unpinned Python dependencies", self.source)
+        self.assertIn('unexpected = sorted(set(lines) - allowed)', self.source)
+        self.assertIn('len(lines) != len(set(lines))', self.source)
+        self.assertIn('"discord.py==2.7.1"', self.source)
+        self.assertIn('"aiohttp==3.14.5"', self.source)
+        self.assertLess(
+            self.source.index("Reject unapproved or unpinned Python dependencies"),
+            self.source.index("Build disposable test image"),
+        )
+
     def test_self_test_receives_no_discord_or_database_secrets(self):
         self.assertIn('ENTRYPOINT ["python", "main.py", "--self-test"]', self.source)
         self.assertIn("--env HOME=/tmp", self.source)
