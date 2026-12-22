@@ -82,7 +82,7 @@ BEFORE UPDATE OR DELETE ON public.grox_order_operation_observations
 FOR EACH ROW EXECUTE FUNCTION public.grox_reject_operation_observation_mutation();
 
 CREATE OR REPLACE FUNCTION public.grox_guard_order_operation_update()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $guard$
 BEGIN
     IF OLD.state = 'CONFIRMED' THEN
         RAISE EXCEPTION 'confirmed operation rows are immutable';
@@ -133,7 +133,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$guard$;
 
 DROP TRIGGER IF EXISTS grox_order_operations_immutable_update
     ON public.grox_order_operations;
