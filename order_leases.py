@@ -46,7 +46,7 @@ async def prepare_order_for_resume(
             """,
             order_id,
         )
-        if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS"}:
+        if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}:
             return False
         resumed = await connection.fetchval(
             """
@@ -56,7 +56,7 @@ async def prepare_order_for_resume(
                 lease_expires_at = NULL,
                 updated_at = clock_timestamp()
             WHERE order_id = $1
-              AND status IN ('INTERRUPTED', 'IN_PROGRESS')
+              AND status IN ('INTERRUPTED', 'IN_PROGRESS', 'DEPLOYMENT_RECOVERED')
               AND (
                   (lease_owner IS NULL AND lease_expires_at IS NULL)
                   OR (lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())
