@@ -48,10 +48,15 @@ from provider_operation_runtime import (
     ProviderOperationRejectedNoEffect,
     execute_fenced_provider_operation,
 )
+from discord_completion_runtime import (
+    completion_notice_nonce,
+    send_order_completion_notice,
+)
 import asyncpg
 from aiohttp import web
 
 import discord
+from discord.http import Route
 from discord import app_commands
 from discord.ext import commands
 from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
@@ -1472,6 +1477,47 @@ def completed_message(order: Order):
         f"🟢 **Замовлення #{order.order_id} завершене!**\n\n"
         f"✅ Проєкт виконано."
     )
+
+
+async def send_discord_message_once(channel, content: str, nonce: str) -> dict:
+    """Create one Discord message through discord.py's rate-limit-aware HTTP client.
+
+    discord.py 2.7.1 does not expose enforce_nonce on Messageable.send, so pass
+    the documented REST field through HTTPClient.request while retaining the
+    library's authentication and rate-limit handling.
+    """
+    route = Route(
+        "POST",
+        "/channels/{channel_id}/messages",
+        channel_id=channel.id,
+    )
+    response = await bot.http.request(
+        route,
+        json={
+            "content": content,
+            "nonce": nonce,
+            "enforce_nonce": True,
+            "allowed_mentions": {"parse": []},
+        },
+    )
+    if not isinstance(response, dict):
+        raise ValueError("Discord create-message response was not an object")
+    message_id = response.get("id")
+    channel_id = response.get("channel_id")
+    if not str(message_id or "").isdigit():
+        raise ValueError("Discord create-message response had no valid message ID")
+    return {
+        "message_id": str(message_id),
+        "channel_id": str(channel_id or channel.id),
+    }
+
+
+def discord_notification_definitive_no_effect(error: Exception) -> bool:
+    if isinstance(error, (discord.Forbidden, discord.NotFound)):
+        return True
+    if isinstance(error, discord.HTTPException):
+        return error.status in {400, 401, 403, 404, 429}
+    return False
 
 
 # ============================================================
