@@ -6123,7 +6123,55 @@ def validate_generated_project(
                     id(node) for node in _aliased_action_calls(entry_handler)
                 }
 
+                action_aliases = set()
+
+                def _is_direct_action_value(value):
+                    return (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id == "getattr"
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == action_name
+                    )
+
+                alias_nodes = sorted(
+                    _handler_nodes(entry_handler),
+                    key=lambda node: (
+                        getattr(node, "lineno", 0),
+                        getattr(node, "col_offset", 0),
+                    ),
+                )
+                for alias_node in alias_nodes:
+                    if isinstance(alias_node, ast.Assign):
+                        alias_targets = alias_node.targets
+                        alias_value = alias_node.value
+                    elif isinstance(alias_node, ast.AnnAssign):
+                        alias_targets = [alias_node.target]
+                        alias_value = alias_node.value
+                    elif isinstance(alias_node, ast.NamedExpr):
+                        alias_targets = [alias_node.target]
+                        alias_value = alias_node.value
+                    else:
+                        continue
+                    if (
+                        _is_direct_action_value(alias_value)
+                        or (
+                            isinstance(alias_value, ast.Name)
+                            and alias_value.id in action_aliases
+                        )
+                    ):
+                        action_aliases.update(
+                            target.id for target in alias_targets
+                            if isinstance(target, ast.Name)
+                        )
+
                 def _is_action_callable(value):
+                    if isinstance(value, ast.Name) and value.id in action_aliases:
+                        return True
                     if (
                         isinstance(value, ast.Attribute)
                         and value.attr == action_name
