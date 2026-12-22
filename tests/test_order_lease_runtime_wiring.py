@@ -212,6 +212,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         source = ast.get_source_segment(self.source, node)
         self.assertIn("interaction.user.id != GROX_OWNER_ID", source)
         self.assertIn("unresolved_count", source)
+        self.assertIn("'CONFIRMED'", source)
+        self.assertIn("'OUTCOME_UNKNOWN'", source)
         self.assertIn("prepare_order_for_resume", source)
         self.assertIn("resume_interrupted_deployment", source)
 
