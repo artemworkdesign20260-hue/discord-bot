@@ -1,0 +1,119 @@
+import unittest
+
+from render_deploy import (
+    build_render_image_service_payload,
+    render_image_service_matches_request,
+)
+
+
+IMAGE_DIGEST = "sha256:" + "b" * 64
+IMAGE_REF = (
+    "ghcr.io/artemworkdesign20260-hue/grox-generated-projects@"
+    + IMAGE_DIGEST
+)
+OWNER_ID = "owner_123"
+CREDENTIAL_ID = "rcred_456"
+
+
+class RenderImagePayloadTests(unittest.TestCase):
+    def build(self, **overrides):
+        values = {
+            "service_name": "grox-order-2001-abcdef",
+            "owner_id": OWNER_ID,
+            "repository": "artemworkdesign20260-hue/grox-projects",
+            "image_ref": IMAGE_REF,
+            "registry_credential_id": CREDENTIAL_ID,
+            "extra_env": {"DISCORD_TOKEN": "discord-token"},
+        }
+        values.update(overrides)
+        return build_render_image_service_payload(**values)
+
+    def test_builds_image_backed_service_pinned_to_digest(self):
+        payload = self.build()
+        self.assertEqual(payload["type"], "web_service")
+        self.assertEqual(payload["ownerId"], OWNER_ID)
+        self.assertEqual(payload["autoDeployTrigger"], "off")
+        self.assertEqual(payload["image"], {
+            "imagePath": IMAGE_REF,
+            "ownerId": OWNER_ID,
+            "registryCredentialId": CREDENTIAL_ID,
+        })
+        self.assertEqual(payload["serviceDetails"]["runtime"], "image")
+        self.assertEqual(
+            payload["serviceDetails"]["envSpecificDetails"]["dockerCommand"],
+            "python main.py",
+        )
+        self.assertNotIn("repo", payload)
+        self.assertNotIn("branch", payload)
+        self.assertNotIn("rootDir", payload)
+        self.assertIn({"key": "PORT", "value": "10000"}, payload["envVars"])
+
+    def test_rejects_mutable_tag_or_untrusted_image_namespace(self):
+        for image_ref in (
+            "ghcr.io/artemworkdesign20260-hue/grox-generated-projects:latest",
+            "ghcr.io/attacker/grox-generated-projects@" + IMAGE_DIGEST,
+            "ghcr.io/artemworkdesign20260-hue/other@" + IMAGE_DIGEST,
+            "ghcr.io/artemworkdesign20260-hue/grox-generated-projects@sha256:xyz",
+        ):
+            with self.subTest(image_ref=image_ref):
+                with self.assertRaises(ValueError):
+                    self.build(image_ref=image_ref)
+
+    def test_rejects_missing_or_invalid_registry_credential(self):
+        for credential_id in ("", "bad/id", "x" * 129):
+            with self.subTest(credential_id=credential_id):
+                with self.assertRaises(ValueError):
+                    self.build(registry_credential_id=credential_id)
+
+    def test_rejects_invalid_or_disallowed_environment(self):
+        with self.assertRaises(ValueError):
+            self.build(extra_env={"DISCORD_TOKEN": ""})
+        with self.assertRaises(ValueError):
+            self.build(extra_env={
+                "DISCORD_TOKEN": "discord-token",
+                "UNSAFE": "value",
+            })
+
+    def test_builds_bot2_environment_only_when_valid(self):
+        payload = self.build(
+            is_bot2_service=True,
+            extra_env={
+                "DISCORD_TOKEN": "discord-token",
+                "BOT2_MODE": "1",
+                "BOT2_MIN_GUILD_MEMBERS": "500",
+                "DATABASE_URL": "postgresql://user:pass@db.example/neondb",
+            },
+        )
+        self.assertEqual(payload["serviceDetails"]["healthCheckPath"], "/health")
+        self.assertIn(
+            {"key": "BOT2_MODE", "value": "1"},
+            payload["envVars"],
+        )
+
+    def test_recovery_requires_exact_image_and_credential(self):
+        service = {
+            "id": "srv-123",
+            "name": "grox-order-2001-abcdef",
+            "ownerId": OWNER_ID,
+            "type": "web_service",
+            "imagePath": IMAGE_REF,
+            "registryCredential": {"id": CREDENTIAL_ID, "name": "Grox GHCR"},
+            "serviceDetails": {"runtime": "image"},
+        }
+        expected = {
+            "service_name": service["name"],
+            "owner_id": OWNER_ID,
+            "image_ref": IMAGE_REF,
+            "registry_credential_id": CREDENTIAL_ID,
+        }
+        self.assertTrue(render_image_service_matches_request(service, **expected))
+        self.assertFalse(render_image_service_matches_request(
+            service, **{**expected, "image_ref": IMAGE_REF + "x"}
+        ))
+        self.assertFalse(render_image_service_matches_request(
+            service, **{**expected, "registry_credential_id": "other"}
+        ))
+
+
+if __name__ == "__main__":
+    unittest.main()
