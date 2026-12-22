@@ -199,12 +199,13 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("fetch_recovered_project",))
         if github_reconcile_error:
             raise github_reconcile_error
-        if github_reconcile_result is None:
+        recovery_evidence = github_reconcile_result or github_operation_result
+        if recovery_evidence is None:
             return None
         return {
             "files": state["recovered_project_files"],
-            "commit": github_reconcile_result["commit"],
-            "tree": github_reconcile_result["tree"],
+            "commit": recovery_evidence["commit"],
+            "tree": recovery_evidence["tree"],
             "branch": kwargs.get("branch", "generated-projects/order_2001_abcdef"),
         }
 
@@ -329,6 +330,102 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertNotIn("publish", event_names)
         self.assertNotIn("deploy", event_names)
         self.assertNotIn("release_token", event_names)
+
+    async def test_confirmed_github_operation_restores_exact_files_without_regeneration(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        evidence = {
+            "commit": "a" * 40,
+            "tree": "b" * 40,
+            "files": 1,
+            "branch": branch,
+            "branch_created": False,
+        }
+        order.project_repo_path = root
+        order.project_branch = branch
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result=evidence,
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+        )
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("get_provider_operation", names)
+        self.assertIn("fetch_recovered_project", names)
+        self.assertNotIn("generate", names)
+        self.assertNotIn("publish", names)
+        self.assertIn("deploy", names)
+        self.assertEqual(order.project_commit_sha, "a" * 40)
+
+    async def test_unknown_github_operation_recovers_manifest_before_requesting_token(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        evidence = {
+            "commit": "a" * 40,
+            "tree": "b" * 40,
+            "files": 1,
+            "branch": branch,
+            "branch_created": False,
+            "reconciled": True,
+        }
+        order.project_repo_path = root
+        order.project_branch = branch
+        function = load_build_function(
+            state,
+            github_operation_state="OUTCOME_UNKNOWN",
+            github_operation_identity={"file_manifest": manifest},
+            github_reconcile_result=evidence,
+            recovered_project_files=recovered_files,
+        )
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("observe_provider_operation", names)
+        self.assertNotIn("generate", names)
+        self.assertNotIn("publish", names)
+        self.assertIn("request_token", names)
+        self.assertEqual(state["github_operation_state"], "CONFIRMED")
+
+    async def test_unknown_github_operation_without_exact_branch_stays_interrupted(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        order.project_repo_path = "generated_projects/order_2001_abcdef"
+        order.project_branch = "generated-projects/order_2001_abcdef"
+        function = load_build_function(
+            state,
+            github_operation_state="OUTCOME_UNKNOWN",
+            github_operation_identity={"file_manifest": {"generated_projects/order_2001_abcdef/main.py": "c" * 40}},
+            github_reconcile_result=None,
+        )
+
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await function(order, FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("get_provider_operation", names)
+        self.assertIn("fetch_recovered_project", names)
+        self.assertNotIn("generate", names)
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("publish", names)
 
     async def test_happy_path_orders_generation_publish_persist_deploy_and_readiness(self):
         result, state = await self.run_build()
