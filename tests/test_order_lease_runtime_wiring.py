@@ -259,6 +259,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         source = ast.get_source_segment(self.source, node)
         self.assertIn("token_fingerprint", source)
         self.assertIn("bot_id", source)
+        self.assertIn("len(rows) != 1", source)
         self.assertIn(r"[0-9a-f]{64}", source)
         self.assertIn(r"[0-9]{17,20}", source)
 
