@@ -104,6 +104,27 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             self.assertNotIn("release_generated_discord_token", source)
             self.assertNotIn("retry_discord_request", source)
 
+    def test_deployment_handler_propagates_lease_loss_before_generic_failure_notice(self):
+        node = self.functions["process_order"]
+        candidates = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Try)
+            and any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "build_and_deploy_software_bot"
+                for statement in child.body
+                for call in ast.walk(statement)
+            )
+        ]
+        self.assertEqual(len(candidates), 1)
+        handlers = candidates[0].handlers
+        self.assertGreaterEqual(len(handlers), 2)
+        self.assertIsInstance(handlers[0].type, ast.Name)
+        self.assertEqual(handlers[0].type.id, "OrderLeaseOwnershipLost")
+        self.assertIsInstance(handlers[1].type, ast.Name)
+        self.assertEqual(handlers[1].type.id, "Exception")
+
     def test_pre_render_token_release_is_generation_fenced_at_every_callsite(self):
         node = self.functions["build_and_deploy_software_bot"]
         calls = [
