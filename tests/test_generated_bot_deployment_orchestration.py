@@ -363,6 +363,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "detect_bot_platform": lambda _task: "Discord",
         "validate_bot2_storage": lambda *_args: None,
         "infer_invite_permissions": lambda _files: 68608,
+        "validate_sandbox_repair_order_state": __import__("sandbox_repair").validate_sandbox_repair_order_state,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
 
@@ -400,6 +401,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             sandbox_repair_files_json=None,
             sandbox_repair_source_commit_sha=None,
             sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=None,
             deployment_url=None,
             error_type=None,
             error_stage=None,
