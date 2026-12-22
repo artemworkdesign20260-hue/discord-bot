@@ -7272,6 +7272,74 @@ async def github_upsert_file(
 # RENDER DEPLOY
 # ============================================================
 
+async def get_render_ghcr_credential_id() -> str:
+    """Resolve the one preconfigured Render credential allowed to pull Grox's private GHCR image."""
+    if not RENDER_API_KEY:
+        raise RenderServiceCreationError(
+            "RENDER_API_KEY не налаштований.", creation_uncertain=False
+        )
+    if not GITHUB_REPO:
+        raise RenderServiceCreationError(
+            "GITHUB_REPO не налаштований.", creation_uncertain=False
+        )
+
+    repo = validate_github_repo(GITHUB_REPO)
+    expected_username = repo.split("/", 1)[0].lower()
+    headers = {
+        "Authorization": f"Bearer {RENDER_API_KEY}",
+        "Accept": "application/json",
+    }
+    api_url = "https://api.render.com/v1"
+    async with aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=30)
+    ) as session:
+        async with session.get(f"{api_url}/owners", headers=headers) as response:
+            if response.status != 200:
+                raise RenderServiceCreationError(
+                    f"Render owners lookup failed HTTP {response.status}.",
+                    creation_uncertain=False,
+                )
+            owners_data = await response.json()
+        owner_id = render_owner_id_from_response(owners_data)
+        if owner_id is None:
+            raise RenderServiceCreationError(
+                "Render API не повернув коректний workspace ID.",
+                creation_uncertain=False,
+            )
+
+        async with session.get(
+            f"{api_url}/registrycredentials",
+            headers=headers,
+            params={
+                "ownerId": owner_id,
+                "name": RENDER_GHCR_CREDENTIAL_NAME,
+                "type": "GITHUB",
+                "limit": 100,
+            },
+        ) as response:
+            if response.status != 200:
+                raise RenderServiceCreationError(
+                    f"Render registry credential lookup failed HTTP {response.status}.",
+                    creation_uncertain=False,
+                )
+            credentials = await response.json()
+
+    try:
+        return select_render_ghcr_credential_id(
+            credentials,
+            credential_name=RENDER_GHCR_CREDENTIAL_NAME,
+            expected_username=expected_username,
+        )
+    except ValueError as error:
+        raise RenderServiceCreationError(
+            "Не знайдено єдиний Render GHCR credential "
+            f"'{RENDER_GHCR_CREDENTIAL_NAME}'. Додай у Render Workspace Settings "
+            "credential для GitHub Container Registry з GitHub username та PAT "
+            "із дозволом read:packages; після цього продовжимо.",
+            creation_uncertain=False,
+        ) from error
+
+
 async def reconcile_render_service(
     session: aiohttp.ClientSession,
     api_url: str,
