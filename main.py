@@ -6117,11 +6117,22 @@ def validate_generated_project(
                     argument = call.args[0]
                     return argument.id if isinstance(argument, ast.Name) else None
 
+                def _is_interaction_guild(call):
+                    receiver = call.func.value
+                    return (
+                        isinstance(receiver, ast.Attribute)
+                        and receiver.attr == "guild"
+                        and isinstance(receiver.value, ast.Name)
+                        and receiver.value.id == "interaction"
+                    )
+
                 if not fetch_calls or not all(
                     any(
                         fetch.lineno < action.lineno
                         and _call_argument_name(fetch) == _call_argument_name(action)
                         and _call_argument_name(action) is not None
+                        and _is_interaction_guild(fetch)
+                        and _is_interaction_guild(action)
                         for fetch in fetch_calls
                     )
                     for action in unban_calls
