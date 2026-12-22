@@ -6745,39 +6745,42 @@ async def build_and_deploy_software_bot(
     }
 
     async def submit_github_publish():
-        async with GITHUB_WRITE_LOCK:
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=120)
-            ) as github_session:
-                return await publish_files_atomically(
-                    github_session,
-                    GITHUB_API_URL,
-                    {
-                        "Authorization": f"Bearer {GITHUB_TOKEN}",
-                        "Accept": "application/vnd.github+json",
-                        "X-GitHub-Api-Version": "2022-11-28",
-                    },
-                    repo,
-                    project_branch,
-                    root_dir,
-                    files,
-                    github_commit_message,
-                    create_branch_if_missing=True,
-                    base_branch=GITHUB_BRANCH,
-                )
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=120)
+        ) as github_session:
+            return await publish_files_atomically(
+                github_session,
+                GITHUB_API_URL,
+                {
+                    "Authorization": f"Bearer {GITHUB_TOKEN}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+                repo,
+                project_branch,
+                root_dir,
+                files,
+                github_commit_message,
+                create_branch_if_missing=True,
+                base_branch=GITHUB_BRANCH,
+            )
 
     try:
-        publish_result = await execute_fenced_provider_operation(
-            order_writer,
-            order_id=order.order_id,
-            operation_key=github_operation_key,
-            provider="github",
-            operation_kind="publish_repository",
-            provider_identity=github_operation_identity,
-            fingerprint_version="sha256-json-v1",
-            request_fingerprint=github_request_fingerprint,
-            submit=submit_github_publish,
-        )
+        # Acquire the process-local publisher lock BEFORE committing
+        # SUBMISSION_POSSIBLE, so lock contention cannot leave an already
+        # authorized operation waiting to send its first provider request.
+        async with GITHUB_WRITE_LOCK:
+            publish_result = await execute_fenced_provider_operation(
+                order_writer,
+                order_id=order.order_id,
+                operation_key=github_operation_key,
+                provider="github",
+                operation_kind="publish_repository",
+                provider_identity=github_operation_identity,
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint=github_request_fingerprint,
+                submit=submit_github_publish,
+            )
     except OrderLeaseOwnershipLost:
         raise
     except ProviderOperationOutcomeUnknown as error:
