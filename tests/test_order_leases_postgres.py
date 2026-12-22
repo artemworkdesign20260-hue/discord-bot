@@ -1128,6 +1128,70 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(authorized[0].operation.last_owner_generation, second_generation)
 
+    async def test_no_effect_operation_cannot_be_retried_without_quiescence_gate(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        key = "render_create:no-effect-terminal"
+        planned = await ensure_operation_planned(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=key,
+            provider="render",
+            operation_kind="create_service",
+            provider_identity={"service_name": "grox-no-effect-terminal"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:no-effect-terminal",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        authorization = await authorize_operation_submission(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=key,
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertIsNotNone(authorization)
+        rejected = await record_operation_observation(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=key,
+            expected_state="SUBMISSION_POSSIBLE",
+            observation_state="REJECTED_NO_EFFECT",
+            evidence={
+                "provider_response": "definitive_rejection",
+                "sender_quiesced": False,
+            },
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertEqual(rejected.operation.state, "REJECTED_NO_EFFECT")
+        self.assertEqual(rejected.operation.attempt_count, 1)
+
+        # The schema deliberately has no retry transition yet. A provider
+        # rejection alone is insufficient until a reviewed quiescence gate
+        # exists in the production helper and recovery policy.
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.grox_order_operations
+                SET state = 'PLANNED', confirmed_at = NULL
+                WHERE operation_id = $1
+                """,
+                planned.operation.operation_id,
+            )
+        row = await self.connection.fetchrow(
+            """
+            SELECT state, attempt_count
+            FROM public.grox_order_operations
+            WHERE operation_id = $1
+            """,
+            planned.operation.operation_id,
+        )
+        self.assertEqual(row["state"], "REJECTED_NO_EFFECT")
+        self.assertEqual(row["attempt_count"], 1)
+
     async def test_operation_ledger_concurrent_same_key_creates_one_row(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
