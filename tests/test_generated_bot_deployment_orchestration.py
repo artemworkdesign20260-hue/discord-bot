@@ -197,6 +197,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("request_token",))
         return request_token_value
 
+    async def get_token_reservation(_order_id):
+        state["events"].append(("get_token_reservation",))
+        return ("f" * 64, "123456789012345678")
+
     async def release(_order_id, _token, writer):
         return await writer.release_pre_render_token_reservation(
             order_id=_order_id, token_fingerprint="f" * 64
@@ -280,6 +284,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "OrderLeaseOwnershipLost": OrderLeaseOwnershipLost,
         "generate_software_project": generate,
         "request_generated_discord_token": request_token,
+        "get_generated_discord_token_reservation": get_token_reservation,
         "reserve_generated_discord_token": reserve,
         "release_generated_discord_token": release,
         "publish_files_atomically": publish,
@@ -577,6 +582,64 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         first_save = next(event for event in state["events"] if event[0] == "save")
         self.assertTrue(first_save[1].startswith("generated_projects/order_2001_"))
         self.assertIsNone(first_save[5])
+
+    async def test_confirmed_render_operation_resumes_without_raw_token_or_second_create(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "python",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="CONFIRMED",
+            render_operation_result={
+                "id": "srv-confirmed",
+                "url": "https://confirmed.example",
+            },
+            render_operation_identity=render_identity,
+        )
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("get_token_reservation", names)
+        self.assertNotIn("request_token", names)
+        self.assertNotIn("reserve_token", names)
+        self.assertNotIn("deploy", names)
+        self.assertIn("readiness", names)
+        self.assertEqual(order.render_service_id, "srv-confirmed")
+        self.assertEqual(order.deployment_url, "https://confirmed.example")
+        readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
+        self.assertEqual(readiness["expected_bot_id"], "123456789012345678")
 
     async def test_retry_reuses_persisted_project_identity(self):
         state = {"events": [], "notifications": []}
