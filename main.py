@@ -45,6 +45,7 @@ from order_leases import prepare_order_for_resume
 from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
+from sandbox_repair import validate_sandbox_repair_order_state
 from generated_project_sandbox import (
     SandboxBranchMoved,
     SandboxGateError,
@@ -597,6 +598,8 @@ class Order:
     sandbox_repair_files_json: str | None = None
     sandbox_repair_source_commit_sha: str | None = None
     sandbox_repair_commit_sha: str | None = None
+    # Bind restart recovery to the exact persisted Gemini repair request and files.
+    sandbox_repair_request_fingerprint: str | None = None
     container_image_ref: str | None = None
     container_image_digest: str | None = None
     render_registry_credential_id: str | None = None
@@ -7895,24 +7898,16 @@ async def build_and_deploy_software_bot(
     # identity under the current lease before asking Gemini to regenerate code.
     recovered_github_operation = False
     files = None
-    repair_attempt = getattr(order, "sandbox_repair_attempt", 0)
-    repair_state_present = any(
-        getattr(order, field, None) is not None
-        for field in (
-            "sandbox_repair_operation_key",
-            "sandbox_repair_files_json",
-            "sandbox_repair_source_commit_sha",
-            "sandbox_repair_commit_sha",
+    try:
+        persisted_repair_state = validate_sandbox_repair_order_state(
+            order,
+            repository=repo,
         )
-    )
-    if (
-        isinstance(repair_attempt, bool)
-        or not isinstance(repair_attempt, int)
-        or repair_attempt < 0
-        or repair_attempt > 2
-        or (repair_attempt == 0 and repair_state_present)
-        or (repair_attempt > 0)
-    ):
+    except ValueError as error:
+        raise ProviderOperationRecoveryRequired(
+            "persisted sandbox repair state is incomplete or inconsistent"
+        ) from error
+    if persisted_repair_state is not None:
         # Until the complete repair/publish/restart path is integrated, never
         # fall through to the original GitHub snapshot and accidentally retest
         # or deploy stale source after a partially persisted repair attempt.
