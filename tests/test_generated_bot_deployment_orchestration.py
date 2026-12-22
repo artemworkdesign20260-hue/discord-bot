@@ -281,6 +281,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("readiness", kwargs))
         return readiness
 
+    async def get_render_credential():
+        state["events"].append(("render_credential",))
+        return "credential-123"
+
     async def wait_sandbox(*args, **kwargs):
         state["sandbox_calls"] = state.get("sandbox_calls", 0) + 1
         state["events"].append(("sandbox",))
@@ -310,7 +314,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "build_github_file_manifest": __import__("github_atomic_publish").build_github_file_manifest,
         "reconcile_render_service": reconcile_render,
         "render_owner_id_from_response": lambda _data: "owner-id",
-        "get_render_ghcr_credential_id": lambda: "credential-123",
+        "get_render_ghcr_credential_id": get_render_credential,
         "aiohttp": FakeAiohttp(),
         "GITHUB_TOKEN": "test-github-token",
         "GITHUB_REPO": "owner/projects",
