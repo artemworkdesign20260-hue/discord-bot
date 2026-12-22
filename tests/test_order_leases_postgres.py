@@ -26,6 +26,7 @@ from order_operation_ledger import (
     OperationStateConflict,
     authorize_operation_submission,
     ensure_operation_planned,
+    get_provider_operation,
     record_operation_observation,
 )
 from order_snapshot_persistence import (
