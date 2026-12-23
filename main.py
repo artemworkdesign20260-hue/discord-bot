@@ -6462,6 +6462,13 @@ def validate_generated_project(
                     ),
                 )
 
+                def _helper_helper_target_names(target):
+                    if isinstance(target, ast.Name):
+                        yield target.id
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for element in target.elts:
+                            yield from _helper_target_names(element)
+
                 def _dynamic_getattr_on_receiver(value):
                     return (
                         isinstance(value, ast.Call)
@@ -6494,10 +6501,10 @@ def validate_generated_project(
                             targets, value = [helper_node.target], helper_node.value
                         if isinstance(value, ast.Name) and value.id in receiver_aliases:
                             for target in targets:
-                                receiver_aliases.update(_target_names(target))
+                                receiver_aliases.update(_helper_target_names(target))
                         elif _dynamic_getattr_on_receiver(value):
                             for target in targets:
-                                dynamic_action_aliases.update(_target_names(target))
+                                dynamic_action_aliases.update(_helper_target_names(target))
                     elif isinstance(helper_node, ast.Call):
                         if (
                             isinstance(helper_node.func, ast.Name)
