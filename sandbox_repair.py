@@ -310,6 +310,69 @@ def prepare_sandbox_repair_payload(
     }
 
 
+
+def prepare_sandbox_repair_order_state(
+    order,
+    *,
+    repository: str,
+    branch: str,
+    root_dir: str,
+    source_commit_sha: str,
+    files: Mapping[str, str],
+    diagnostic: Mapping[str, object],
+) -> dict[str, object]:
+    """Persist a new bounded repair source snapshot on an order object.
+
+    All inputs are validated and fingerprints are computed before mutating the
+    order. The caller must save the order under its active lease before any
+    Gemini or GitHub provider operation is started.
+    """
+    previous_attempt = getattr(order, "sandbox_repair_attempt", 0)
+    if (
+        isinstance(previous_attempt, bool)
+        or not isinstance(previous_attempt, int)
+        or not 0 <= previous_attempt < MAX_SANDBOX_REPAIR_ATTEMPTS
+    ):
+        raise ValueError("Sandbox repair attempt budget is exhausted or invalid.")
+    if getattr(order, "project_commit_sha", None) != source_commit_sha:
+        raise ValueError("Sandbox repair source SHA does not match the persisted project commit.")
+
+    context = build_sandbox_repair_context(
+        source_commit_sha=source_commit_sha,
+        files=files,
+        diagnostic=diagnostic,
+    )
+    payload = prepare_sandbox_repair_payload(
+        repository=repository,
+        branch=branch,
+        root_dir=root_dir,
+        previous_attempt=previous_attempt,
+        source_commit_sha=source_commit_sha,
+        files=context["files"],
+    )
+
+    # No order fields are changed until every source, diagnostic, and identity
+    # check above has succeeded. A retry therefore cannot observe half a plan.
+    order.sandbox_repair_attempt = payload["attempt"]
+    order.sandbox_repair_operation_key = payload["operation_key"]
+    order.sandbox_repair_files_json = payload["files_json"]
+    order.sandbox_repair_source_commit_sha = payload["source_commit_sha"]
+    order.sandbox_repair_request_fingerprint = payload["request_fingerprint"]
+    order.sandbox_repair_commit_sha = None
+    order.sandbox_repair_output_files_json = None
+    order.sandbox_repair_publish_fingerprint = None
+
+    persisted_diagnostic = context["diagnostic"]
+    order.sandbox_diagnostic_artifact_id = persisted_diagnostic["artifact_id"]
+    order.sandbox_diagnostic_source_commit_sha = persisted_diagnostic["source_commit_sha"]
+    order.sandbox_diagnostic_workflow_run_id = persisted_diagnostic["workflow_run_id"]
+    order.sandbox_diagnostic_run_attempt = persisted_diagnostic["run_attempt"]
+    order.sandbox_diagnostic_exit_code = persisted_diagnostic["exit_code"]
+    order.sandbox_diagnostic_tail = persisted_diagnostic["diagnostic_tail"]
+    order.sandbox_diagnostic_truncated = persisted_diagnostic["truncated"]
+    return payload
+
+
 def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, object] | None:
     """Validate all persisted repair fields and restore the exact immutable plan.
 
