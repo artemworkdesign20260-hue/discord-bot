@@ -17,6 +17,7 @@ from generated_project_image import (
 
 WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml"
 SANDBOX_WORKFLOW_REPOSITORY = "artemworkdesign20260-hue/discord-bot"
+SANDBOX_WORKFLOW_REF = "main"
 
 
 class SandboxGateError(RuntimeError):
@@ -76,6 +77,14 @@ async def fetch_generated_project_sandbox_diagnostics(
         raise ValueError("workflow_repository must be owner/name")
     if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
         raise ValueError("commit_sha must be a lowercase 40-character SHA")
+    if project_root is None:
+        project_root = "generated_projects/" + branch.split("/", 1)[1]
+    if not isinstance(project_root, str) or not re.fullmatch(
+        r"generated_projects/order_[0-9]+_[0-9a-f]{6}", project_root
+    ):
+        raise ValueError("project_root is not a valid generated-project directory")
+    if project_root.rsplit("/", 1)[-1] != branch.rsplit("/", 1)[-1]:
+        raise ValueError("project_root and branch identify different projects")
     for name, value in (("run_id", run_id), ("run_attempt", run_attempt)):
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"{name} must be a positive integer")
@@ -246,6 +255,7 @@ async def wait_for_generated_project_sandbox(
     branch: str,
     commit_sha: str,
     *,
+    project_root: str | None = None,
     timeout_seconds: float = 900,
     poll_interval_seconds: float = 15,
     workflow_repository: str = SANDBOX_WORKFLOW_REPOSITORY,
@@ -290,6 +300,7 @@ async def wait_for_generated_project_sandbox(
     )
     expected_title = f"Grox sandbox {commit_sha}"
     deadline = monotonic() + timeout_seconds
+    dispatch_submitted = False
 
     while True:
         all_runs = []
@@ -327,10 +338,7 @@ async def wait_for_generated_project_sandbox(
             and run.get("event") == "workflow_dispatch"
             and run.get("path") == f"{WORKFLOW_PATH}@main"
         ]
-        if len(matches) > 1:
-            raise SandboxGateError("multiple sandbox runs match the same project SHA")
-
-        if matches:
+NaN
             run = matches[0]
             status = run.get("status")
             if status == "completed":
