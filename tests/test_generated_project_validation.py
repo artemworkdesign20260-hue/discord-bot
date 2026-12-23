@@ -2195,6 +2195,29 @@ async def ban(interaction, member):
             for error in errors
         ), errors)
 
+    def test_clear_validation_traces_getattr_purge_callbacks_forwarded_to_helpers(self):
+        cases = (
+            "async def perform_purge(callback, count):\\n"
+            "    await callback(limit=count)\\n"
+            "@bot.tree.command(name='clear')\\n"
+            "async def clear(interaction, count):\\n"
+            "    await perform_purge(getattr(interaction.channel, 'purge'), count)\\n",
+            "async def perform_purge(*, callback, count):\\n"
+            "    await callback(limit=count)\\n"
+            "@bot.tree.command(name='clear')\\n"
+            "async def clear(interaction, count):\\n"
+            "    await perform_purge(callback=getattr(interaction.channel, 'purge'), count=count)\\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
     def test_clear_validation_traces_purge_callbacks_forwarded_to_helpers(self):
         cases = (
             "async def perform_purge(callback, count):\n"
