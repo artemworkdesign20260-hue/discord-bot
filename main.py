@@ -6051,6 +6051,23 @@ def validate_generated_project(
                 ):
                     return class_functions.get(value.attr)
                 if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Call)
+                    and isinstance(value.value.func, ast.Name)
+                    and value.value.func.id == "type"
+                    and value.value.args
+                    and isinstance(value.value.args[0], ast.Name)
+                    and value.value.args[0].id in {"self", "cls"}
+                ):
+                    return class_functions.get(value.attr)
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Name)
+                    and handler_owner is not None
+                    and value.value.id == handler_owner.name
+                ):
+                    return class_functions.get(value.attr)
+                if (
                     isinstance(value, ast.Call)
                     and isinstance(value.func, ast.Name)
                     and value.func.id == "getattr"
