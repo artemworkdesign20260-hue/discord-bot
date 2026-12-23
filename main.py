@@ -7555,6 +7555,14 @@ def validate_generated_project(
                     )
                 ):
                     return True
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Attribute)
+                    and value.func.attr in {"pop", "get", "__getitem__"}
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in unban_callback_containers
+                ):
+                    return True
                 if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
                     return any(_is_unban_callback_source(item) for item in value.elts)
                 if isinstance(value, ast.Dict):
@@ -7564,9 +7572,21 @@ def validate_generated_project(
                         if item is not None
                     )
                 if (
-                    isinstance(value, ast.Subscript)
-                    and isinstance(value.value, ast.Name)
-                    and value.value.id in unban_callback_containers
+                    (
+                        isinstance(value, ast.Subscript)
+                        or (
+                            isinstance(value, ast.Call)
+                            and isinstance(value.func, ast.Attribute)
+                            and value.func.attr in {"pop", "get", "__getitem__"}
+                        )
+                    )
+                    and isinstance(
+                        value.value if isinstance(value, ast.Subscript) else value.func.value,
+                        ast.Name,
+                    )
+                    and (
+                        value.value if isinstance(value, ast.Subscript) else value.func.value
+                    ).id in unban_callback_containers
                 ):
                     return True
                 return False
@@ -7674,10 +7694,11 @@ def validate_generated_project(
                 ):
                     return True
                 if (
-                    isinstance(value, ast.Subscript)
-                    and isinstance(value.value, ast.Name)
-                    and value.value.id in unban_callback_containers
+                    isinstance(value, ast.Name)
+                    and value.id in unban_callback_containers
                 ):
+                    return True
+                if _is_unban_callback_source(value):
                     return True
                 return False
 
@@ -7690,6 +7711,7 @@ def validate_generated_project(
                         and node.func.attr == "unban"
                     )
                     or _is_unban_getattr_call(node.func)
+                    or _is_unban_callback_source(node.func)
                     or (
                         isinstance(node.func, ast.Name)
                         and node.func.id in unban_action_aliases
