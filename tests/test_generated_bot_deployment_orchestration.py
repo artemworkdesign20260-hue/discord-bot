@@ -614,6 +614,35 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertLess(event_names.index("sandbox"), event_names.index("deploy"))
         self.assertEqual(state["sandbox_calls"], 1)
 
+    async def test_invalid_immutable_image_evidence_blocks_render_before_credential_lookup(self):
+        valid_image = "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64
+        invalid_results = (
+            {"image_ref": "ghcr.io/owner/grox-generated-projects:latest", "image_digest": "sha256:" + "b" * 64},
+            {"image_ref": "ghcr.io/attacker/grox-generated-projects@sha256:" + "b" * 64, "image_digest": "sha256:" + "b" * 64},
+            {"image_ref": valid_image, "image_digest": "sha256:" + "c" * 64},
+            {"image_ref": valid_image},
+        )
+        for invalid_evidence in invalid_results:
+            state = {"events": [], "notifications": []}
+            sandbox_result = {
+                "run_id": 123,
+                "run_attempt": 1,
+                "commit_sha": "a" * 40,
+                "conclusion": "success",
+                "image_ref": valid_image,
+                "image_digest": "sha256:" + "b" * 64,
+                **invalid_evidence,
+            }
+            build = load_build_function(state, sandbox_result=sandbox_result)
+            with self.subTest(evidence=invalid_evidence):
+                result = await build(self.make_order(), FakeThread())
+                self.assertFalse(result)
+                event_names = [event[0] for event in state["events"]]
+                self.assertIn("sandbox", event_names)
+                self.assertNotIn("render_credential", event_names)
+                self.assertNotIn("deploy", event_names)
+                self.assertNotIn("readiness", event_names)
+
     async def test_unavailable_sandbox_keeps_order_pending_and_blocks_render(self):
         state = {"events": [], "notifications": []}
         build = load_build_function(
