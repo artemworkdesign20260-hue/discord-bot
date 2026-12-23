@@ -492,9 +492,16 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         "truncated": getattr(order, "sandbox_diagnostic_truncated", False),
     }
     diagnostic_present = any(
-        value is not None and value is not False
-        for value in diagnostic_fields.values()
-    )
+        diagnostic_fields[name] is not None
+        for name in (
+            "artifact_id",
+            "source_commit_sha",
+            "workflow_run_id",
+            "run_attempt",
+            "exit_code",
+            "diagnostic_tail",
+        )
+    ) or diagnostic_fields["truncated"] is not False
     diagnostic = None
     if diagnostic_present:
         if (
