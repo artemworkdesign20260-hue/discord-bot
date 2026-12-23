@@ -7558,14 +7558,49 @@ def validate_generated_project(
                 # closed when the returned callable is invoked or forwarded.
                 return _is_clear_channel_receiver(value.args[0])
 
+            clear_purge_containers = set()
+
             def _is_clear_purge_value(value, aliases):
-                return _is_clear_partial_purge(value, aliases) or _is_clear_methodcaller_purge(value) or _is_clear_attrgetter_purge(value) or (
-                    isinstance(value, ast.Attribute)
-                    and value.attr == "purge"
-                ) or _is_clear_getattr_purge(value) or (
-                    isinstance(value, ast.Name)
-                    and value.id in aliases
-                )
+                if (
+                    _is_clear_partial_purge(value, aliases)
+                    or _is_clear_methodcaller_purge(value)
+                    or _is_clear_attrgetter_purge(value)
+                    or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "purge"
+                    )
+                    or _is_clear_getattr_purge(value)
+                ):
+                    return True
+                if isinstance(value, ast.Name):
+                    return value.id in aliases or value.id in clear_purge_containers
+                if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+                    return any(_is_clear_purge_value(item, aliases) for item in value.elts)
+                if isinstance(value, ast.Dict):
+                    return any(
+                        item is not None and _is_clear_purge_value(item, aliases)
+                        for item in value.values
+                    )
+                if isinstance(value, ast.Subscript):
+                    return _is_clear_purge_value(value.value, aliases)
+                if isinstance(value, ast.Call):
+                    if (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr in {
+                            "pop", "popitem", "popleft", "get", "__getitem__"
+                        }
+                        and _is_clear_purge_value(value.func.value, aliases)
+                    ):
+                        return True
+                    if (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in {"iter", "next"}
+                    ):
+                        return any(
+                            _is_clear_purge_value(argument, aliases)
+                            for argument in value.args
+                        )
+                return False
 
             def _clear_purge_aliases(scope, inherited_purge_aliases=None):
                 aliases = set(inherited_purge_aliases or ())
@@ -7576,32 +7611,49 @@ def validate_generated_project(
                         getattr(node, "col_offset", 0),
                     ),
                 )
-                for node in nodes:
-                    if isinstance(node, ast.Assign):
-                        targets, value = node.targets, node.value
-                    elif isinstance(node, ast.AnnAssign):
-                        targets, value = [node.target], node.value
-                    elif isinstance(node, ast.NamedExpr):
-                        targets, value = [node.target], node.value
-                    else:
-                        continue
-                    is_purge_callable = _is_clear_purge_value(value, aliases)
-                    if is_purge_callable:
-                        for target in targets:
-                            if isinstance(target, ast.Name):
-                                aliases.add(target.id)
+                changed = True
+                while changed:
+                    changed = False
+                    for node in nodes:
+                        if isinstance(node, ast.Assign):
+                            targets, value = node.targets, node.value
+                        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr, ast.AugAssign)):
+                            targets, value = [node.target], node.value
+                        else:
+                            continue
+                        if _is_clear_purge_value(value, aliases):
+                            for target in targets:
+                                if isinstance(target, ast.Name) and target.id not in aliases:
+                                    aliases.add(target.id)
+                                    changed = True
+                    for candidate in nodes:
+                        if not isinstance(candidate, ast.Call) or not (
+                            isinstance(candidate.func, ast.Attribute)
+                            and candidate.func.attr in {
+                                "append", "extend", "insert", "update", "setdefault",
+                                "add", "appendleft"
+                            }
+                            and isinstance(candidate.func.value, ast.Name)
+                        ):
+                            continue
+                        if any(
+                            _is_clear_purge_value(argument, aliases)
+                            for argument in (
+                                list(candidate.args)
+                                + [keyword.value for keyword in candidate.keywords]
+                            )
+                        ):
+                            receiver = candidate.func.value.id
+                            if receiver not in aliases:
+                                aliases.add(receiver)
+                                clear_purge_containers.add(receiver)
+                                changed = True
                 return aliases
 
             def _is_clear_purge_call(node, aliases):
                 if not isinstance(node, ast.Call):
                     return False
-                return _is_clear_partial_purge(node.func, aliases) or _is_clear_methodcaller_purge(node.func) or _is_clear_attrgetter_purge(node.func) or (
-                    isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "purge"
-                ) or _is_clear_getattr_purge(node.func) or (
-                    isinstance(node.func, ast.Name)
-                    and node.func.id in aliases
-                )
+                return _is_clear_purge_value(node.func, aliases)
 
             def _clear_forwarded_purge_aliases(call, target, inherited_aliases):
                 forwarded = set(inherited_aliases or ())
