@@ -490,6 +490,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
         ])
         result = await publish_files_atomically(
             session, "https://api.github.com", {"Authorization": "Bearer test"},
@@ -502,7 +503,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "POST", "POST", "PATCH"],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
         )
         tree_payload = session.calls[2][2]["json"]
         self.assertEqual(len(tree_payload["tree"]), 2)
@@ -522,6 +523,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(201, {"ref": "refs/heads/generated-projects/order_1_ab12cd"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
         ])
         result = await publish_files_atomically(
             session,
@@ -540,14 +542,37 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["branch"], "generated-projects/order_1_ab12cd")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "GET", "POST", "POST", "POST"],
+            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
         self.assertEqual(
-            session.calls[-1][2]["json"],
+            session.calls[-2][2]["json"],
             {
                 "ref": "refs/heads/generated-projects/order_1_ab12cd",
                 "sha": "commit-new",
             },
+        )
+
+    async def test_rejects_branch_advanced_after_successful_update(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "unexpected-descendant"}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "branch head moved"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_race",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
         )
 
     async def test_recovers_when_existing_branch_update_succeeded_but_response_failed(self):
