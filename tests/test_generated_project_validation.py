@@ -2463,6 +2463,12 @@ async def ban(interaction, member):
             "        callbacks = []\n"
             "        callbacks.extend([member.ban])\n"
             "        await callbacks[0]()\n",
+            "        callbacks = []\n"
+            "        callbacks += [member.ban]\n"
+            "        await callbacks[0]()\n",
+            "        callbacks = {}\n"
+            "        callbacks |= {'ban': member.ban}\n"
+            "        await callbacks['ban']()\n",
         )
         for body in cases:
             with self.subTest(body=body):
