@@ -32,6 +32,7 @@ async def execute_fenced_provider_operation(
     submit: Callable[[], Awaitable[dict[str, Any]]],
     reconcile: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
     definitive_no_effect: Callable[[Exception], bool] | None = None,
+    reconcile_planned: bool = False,
 ) -> dict[str, Any]:
     """Authorize once, persist outcome, and never resubmit an unresolved attempt.
 
@@ -95,6 +96,28 @@ async def execute_fenced_provider_operation(
         raise ProviderOperationRecoveryRequired(
             f"provider operation is {operation.state}; reconcile its exact identity before retry"
         )
+
+    # A planned operation has not been authorized for submission yet. A
+    # provider-specific preflight lookup can therefore safely adopt an exact
+    # legacy resource before granting the one submission authorization.
+    if reconcile is not None and reconcile_planned:
+        try:
+            recovered = await reconcile()
+        except OrderLeaseOwnershipLost:
+            raise
+        except Exception as error:
+            raise ProviderOperationRecoveryRequired(
+                "provider preflight reconciliation failed while operation remained PLANNED"
+            ) from error
+        if isinstance(recovered, dict) and recovered:
+            await writer.observe_provider_operation(
+                order_id=order_id,
+                operation_key=operation_key,
+                expected_state="PLANNED",
+                observation_state="CONFIRMED",
+                evidence=recovered,
+            )
+            return recovered
 
     authorization = await writer.authorize_provider_operation(
         order_id=order_id,
