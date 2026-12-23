@@ -705,6 +705,9 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             sandbox_diagnostic_exit_code=1,
             sandbox_diagnostic_tail="RuntimeError: missing dependency",
             sandbox_diagnostic_truncated=False,
+            sandbox_repair_diagnostic_fingerprint=sandbox_repair_diagnostic_fingerprint({
+                "exit_code": 1, "diagnostic_tail": "RuntimeError: missing dependency",
+            }),
         )
         restored = validate_sandbox_repair_order_state(order, repository="owner/projects")
         self.assertEqual(restored["diagnostic"]["artifact_id"], 17)
