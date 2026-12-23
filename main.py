@@ -6209,22 +6209,6 @@ def validate_generated_project(
                         and len(value.args) >= 2
                         and isinstance(value.args[1], ast.Constant)
                         and value.args[1].value == action_name
-                    ) or (
-                        isinstance(value, ast.Call)
-                        and (
-                            (
-                                isinstance(value.func, ast.Name)
-                                and value.func.id in partial_aliases
-                            )
-                            or (
-                                isinstance(value.func, ast.Attribute)
-                                and value.func.attr == "partial"
-                                and isinstance(value.func.value, ast.Name)
-                                and value.func.value.id in functools_aliases
-                            )
-                        )
-                        and value.args
-                        and _is_direct_action_value(value.args[0])
                     )
 
                 if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -6561,11 +6545,13 @@ def validate_generated_project(
                         and (
                             (
                                 isinstance(value.func, ast.Name)
-                                and value.func.id == "partial"
+                                and value.func.id in partial_aliases
                             )
                             or (
                                 isinstance(value.func, ast.Attribute)
                                 and value.func.attr == "partial"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in functools_aliases
                             )
                         )
                         and value.args
