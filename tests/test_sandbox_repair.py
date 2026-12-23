@@ -6,6 +6,7 @@ from sandbox_repair import (
     build_sandbox_repair_context,
     sanitize_sandbox_diagnostic_tail,
     sandbox_repair_fingerprint,
+    sandbox_repair_publish_fingerprint,
     sandbox_repair_operation_key,
     serialize_sandbox_repair_files,
     deserialize_sandbox_repair_files,
@@ -406,6 +407,102 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match the order project commit"):
             validate_sandbox_repair_order_state(order, repository="owner/projects")
 
+    def test_publish_fingerprint_binds_exact_output_and_operation_identity(self):
+        common = {
+            "repository": "owner/projects",
+            "branch": "generated-projects/order_42_abcdef",
+            "root_dir": "generated_projects/order_42_abcdef",
+            "attempt": 1,
+            "source_commit_sha": "a" * 40,
+        }
+        first, _ = sandbox_repair_publish_fingerprint(files=self.files, **common)
+        changed = {**self.files, "main.py": "print('different output')\\n"}
+        second, _ = sandbox_repair_publish_fingerprint(files=changed, **common)
+        changed_source, _ = sandbox_repair_publish_fingerprint(
+            files=self.files, **{**common, "source_commit_sha": "b" * 40}
+        )
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, changed_source)
+        self.assertTrue(first.startswith("sha256:"))
+
+    def test_order_state_rejects_output_tampering_and_missing_publish_fingerprint(self):
+        from types import SimpleNamespace
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        repaired = {
+            "main.py": "print('repaired')\\n",
+            "requirements.txt": "discord.py\\n",
+        }
+        publish_fp, _ = sandbox_repair_publish_fingerprint(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            attempt=plan["attempt"],
+            source_commit_sha=plan["source_commit_sha"],
+            files=repaired,
+        )
+        base = dict(
+            sandbox_repair_attempt=plan["attempt"],
+            sandbox_repair_operation_key=plan["operation_key"],
+            sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_output_files_json=serialize_sandbox_repair_files(repaired),
+            sandbox_repair_source_commit_sha=plan["source_commit_sha"],
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=plan["request_fingerprint"],
+            sandbox_repair_publish_fingerprint=publish_fp,
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="a" * 40,
+        )
+        self.assertEqual(
+            validate_sandbox_repair_order_state(SimpleNamespace(**base), repository="owner/projects")["publish_fingerprint"],
+            publish_fp,
+        )
+        tampered = {**repaired, "main.py": "print('tampered')\\n"}
+        with self.assertRaisesRegex(ValueError, "publish fingerprint"):
+            validate_sandbox_repair_order_state(
+                SimpleNamespace(**{**base, "sandbox_repair_output_files_json": serialize_sandbox_repair_files(tampered)}),
+                repository="owner/projects",
+            )
+        with self.assertRaisesRegex(ValueError, "no valid publish fingerprint"):
+            validate_sandbox_repair_order_state(
+                SimpleNamespace(**{**base, "sandbox_repair_publish_fingerprint": None}),
+                repository="owner/projects",
+            )
+
+    def test_legacy_repair_state_without_output_remains_compatible(self):
+        from types import SimpleNamespace
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        order = SimpleNamespace(
+            sandbox_repair_attempt=plan["attempt"],
+            sandbox_repair_operation_key=plan["operation_key"],
+            sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_source_commit_sha=plan["source_commit_sha"],
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=plan["request_fingerprint"],
+            sandbox_repair_output_files_json=None,
+            sandbox_repair_publish_fingerprint=None,
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="a" * 40,
+        )
+        restored = validate_sandbox_repair_order_state(order, repository="owner/projects")
+        self.assertIsNone(restored["output_files"])
+        self.assertIsNone(restored["publish_fingerprint"])
+
     def test_order_state_validation_restores_exact_repaired_output_snapshot(self):
         from types import SimpleNamespace
         plan = prepare_sandbox_repair_payload(
@@ -425,6 +522,14 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             sandbox_repair_operation_key=plan["operation_key"],
             sandbox_repair_files_json=plan["files_json"],
             sandbox_repair_output_files_json=serialize_sandbox_repair_files(repaired_files),
+            sandbox_repair_publish_fingerprint=sandbox_repair_publish_fingerprint(
+                repository="owner/projects",
+                branch="generated-projects/order_42_abcdef",
+                root_dir="generated_projects/order_42_abcdef",
+                attempt=plan["attempt"],
+                source_commit_sha=plan["source_commit_sha"],
+                files=repaired_files,
+            )[0],
             sandbox_repair_source_commit_sha=plan["source_commit_sha"],
             sandbox_repair_commit_sha=None,
             sandbox_repair_request_fingerprint=plan["request_fingerprint"],
