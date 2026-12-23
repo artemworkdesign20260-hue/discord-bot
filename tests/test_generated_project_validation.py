@@ -2203,6 +2203,30 @@ async def ban(interaction, member):
                     for error in errors
                 ), errors)
 
+    def test_clear_validation_traces_operator_methodcaller_purge(self):
+        cases = (
+            "    await operator.methodcaller('purge', limit=count)(interaction.channel)\n",
+            "    purge = operator.methodcaller('purge', limit=count)\n"
+            "    await purge(interaction.channel)\n",
+            "    from operator import methodcaller\n"
+            "    purge = methodcaller('purge', limit=count)\n"
+            "    await purge(interaction.channel)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nimport operator\n"
+                    "@bot.tree.command(name='clear')\n"
+                    "async def clear(interaction, count):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
     def test_clear_validation_traces_dynamic_purge_alias_inside_helper(self):
         files = self.valid_files()
         files["main.py"] += (
