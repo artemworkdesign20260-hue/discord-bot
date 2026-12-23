@@ -6363,6 +6363,13 @@ def validate_generated_project(
 
                 action_containers = set()
 
+                def _action_target_names(target):
+                    if isinstance(target, ast.Name):
+                        yield target.id
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for element in target.elts:
+                            yield from _action_target_names(element)
+
                 def _is_action_value(value):
                     if (
                         isinstance(value, ast.Attribute)
@@ -6457,6 +6464,12 @@ def validate_generated_project(
                                 action_containers.add(receiver)
                                 changed_container_aliases = True
                     for candidate in nodes:
+                        if isinstance(candidate, (ast.For, ast.AsyncFor, ast.comprehension)):
+                            if _is_action_value(candidate.iter):
+                                for name in _action_target_names(candidate.target):
+                                    if name not in aliases:
+                                        aliases.add(name)
+                                        changed_container_aliases = True
                         if isinstance(candidate, ast.Assign):
                             targets, value = candidate.targets, candidate.value
                         elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
@@ -7609,10 +7622,23 @@ def validate_generated_project(
                         getattr(node, "col_offset", 0),
                     ),
                 )
+                def _clear_target_names(target):
+                    if isinstance(target, ast.Name):
+                        yield target.id
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for element in target.elts:
+                            yield from _clear_target_names(element)
+
                 changed = True
                 while changed:
                     changed = False
                     for node in nodes:
+                        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                            if _is_clear_purge_value(node.iter, aliases):
+                                for name in _clear_target_names(node.target):
+                                    if name not in aliases:
+                                        aliases.add(name)
+                                        changed = True
                         if isinstance(node, ast.Assign):
                             targets, value = node.targets, node.value
                         elif isinstance(node, (ast.AnnAssign, ast.NamedExpr, ast.AugAssign)):
