@@ -6371,7 +6371,7 @@ def validate_generated_project(
                     if (
                         isinstance(node.func, ast.Attribute)
                         and node.func.attr == action_name
-                    ) or _is_dynamic_class_dispatch(node.func):
+                    ) or _is_dynamic_class_dispatch(node):
                         reaches_action = True
                         break
                     target = _resolve_helper_call(node, local_functions)
@@ -6742,7 +6742,7 @@ def validate_generated_project(
                     if id(node) in aliased_action_calls:
                         sites.append(node)
                         continue
-                    if _is_action_callable(node.func) or _is_dynamic_class_dispatch(node.func):
+                    if _is_action_callable(node.func) or _is_dynamic_class_dispatch(node):
                         sites.append(node)
                         continue
                     target = _resolve_helper_call(node, local_functions)
