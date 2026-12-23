@@ -8496,13 +8496,21 @@ async def build_and_deploy_software_bot(
                     repair_snapshot_prepared = False
                     if truncated is False:
                         try:
+                            # Repair only the runtime inputs. README.md and
+                            # .gitignore remain inherited from the immutable source
+                            # commit and must not be dropped from the repair overlay.
+                            repair_source_files = {
+                                name: files[name]
+                                for name in ("main.py", "requirements.txt")
+                                if name in files
+                            }
                             prepare_sandbox_repair_order_state(
                                 order,
                                 repository=repo,
                                 branch=project_branch,
                                 root_dir=root_dir,
                                 source_commit_sha=published_commit_sha,
-                                files=files,
+                                files=repair_source_files,
                                 diagnostic=diagnostics,
                             )
                             repair_snapshot_prepared = True
