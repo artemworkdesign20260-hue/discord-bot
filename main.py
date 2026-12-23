@@ -639,6 +639,7 @@ RECOVERABLE_DEPLOYMENT_ERROR_STAGES = frozenset({
     "github_publish_outcome_unknown",
     "github_publish_reconciliation_required",
     "generated_project_sandbox_pending",
+    "generated_project_sandbox_repair_ready",
     "generated_project_sandbox_lookup",
     "generated_project_sandbox_evidence",
     "render_ghcr_credential",
@@ -8174,6 +8175,8 @@ async def build_and_deploy_software_bot(
                             f"{type(preparation_error).__name__}; "
                             "bounded repair budget or diagnostic validation prevented another attempt."
                         )
+            if prepared_next_attempt:
+                order.error_stage = "generated_project_sandbox_repair_ready"
             await order_writer.save(order)
             if prepared_next_attempt:
                 await retry_discord_request(
@@ -8884,6 +8887,8 @@ async def build_and_deploy_software_bot(
                         order.sandbox_diagnostic_exit_code = exit_code
                         order.sandbox_diagnostic_tail = safe_diagnostic_tail
                         order.sandbox_diagnostic_truncated = truncated
+                    else:
+                        order.error_stage = "generated_project_sandbox_repair_ready"
             await order_writer.save(order)
             await release_generated_discord_token(
                 order.order_id, generated_discord_token, order_writer
