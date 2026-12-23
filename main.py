@@ -915,6 +915,22 @@ async def initialize_database():
                 "Re-run migrations/2026-12-22-order-operation-ledger.sql as the database owner."
             )
 
+        has_ledger_runtime_privileges = await connection.fetchval(
+            """
+            SELECT
+                has_table_privilege(current_user, 'public.grox_order_operations', 'SELECT')
+                AND has_table_privilege(current_user, 'public.grox_order_operations', 'INSERT')
+                AND has_table_privilege(current_user, 'public.grox_order_operations', 'UPDATE')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_attempts', 'INSERT')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_observations', 'INSERT')
+            """
+        )
+        if not has_ledger_runtime_privileges:
+            raise RuntimeError(
+                "Grox database runtime role lacks the required provider-operation ledger "
+                "permissions. Re-run migrations/2026-12-22-order-operation-ledger.sql "
+                "with the correct runtime role name before deploying this runtime."
+            )
         restored = await connection.fetchval(
             "SELECT COUNT(*) FROM grox_orders"
         )
