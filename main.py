@@ -6146,11 +6146,23 @@ def validate_generated_project(
                         and dispatch.args[0].id in {"self", "cls"}
                     )
                 ) and dispatch.args:
+                    uses_explicit_receiver = (
+                        isinstance(target, ast.Attribute)
+                        and (
+                            (
+                                isinstance(target.value, ast.Name)
+                                and target.value.id == "object"
+                            )
+                            or (
+                                isinstance(target.value, ast.Call)
+                                and isinstance(target.value.func, ast.Name)
+                                and target.value.func.id == "type"
+                            )
+                        )
+                    )
                     method_name = (
                         dispatch.args[1]
-                        if isinstance(target, ast.Attribute)
-                        and isinstance(target.value, ast.Name)
-                        and target.value.id == "object"
+                        if uses_explicit_receiver
                         else dispatch.args[0]
                     )
                     return not (
