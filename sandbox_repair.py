@@ -335,6 +335,24 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
             or output_fingerprint is not None
         ):
             raise ValueError("Pristine sandbox repair state contains partial persisted fields.")
+        # A failed sandbox run may persist diagnostics before a durable repair
+        # snapshot is prepared. Never treat that order as pristine: doing so
+        # would let recovery fall through to ordinary generation and discard
+        # the exact failure evidence. The dedicated repair path must first
+        # persist its immutable source snapshot and attempt identity.
+        diagnostic_values = (
+            getattr(order, "sandbox_diagnostic_artifact_id", None),
+            getattr(order, "sandbox_diagnostic_source_commit_sha", None),
+            getattr(order, "sandbox_diagnostic_workflow_run_id", None),
+            getattr(order, "sandbox_diagnostic_run_attempt", None),
+            getattr(order, "sandbox_diagnostic_exit_code", None),
+            getattr(order, "sandbox_diagnostic_tail", None),
+        )
+        diagnostic_truncated = getattr(order, "sandbox_diagnostic_truncated", False)
+        if any(value is not None for value in diagnostic_values) or diagnostic_truncated is not False:
+            raise ValueError(
+                "Persisted sandbox diagnostics exist without a durable repair snapshot."
+            )
         return None
     if any(fields[name] is None for name in (
         "operation_key", "files_json", "source_commit_sha", "request_fingerprint"
