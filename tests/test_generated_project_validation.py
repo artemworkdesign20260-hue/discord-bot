@@ -103,6 +103,40 @@ def test_normalize_count():
 def run_self_tests():
     test_normalize_count()
 
+    def test_unban_validation_traces_dynamic_getattr_inside_reachable_helper(self):
+        cases = (
+            "async def perform(guild, member):\\n"
+            "    action = getattr(guild, 'unban')\\n"
+            "    await action(member)\\n"
+            "@bot.tree.command(name='unban')\\n"
+            "async def unban(interaction, member):\\n"
+            "    await perform(interaction.guild, member)\\n",
+            "import builtins\\n"
+            "async def perform(guild, member):\\n"
+            "    action = builtins.getattr(guild, 'unban')\\n"
+            "    await action(member)\\n"
+            "@bot.tree.command(name='unban')\\n"
+            "async def unban(interaction, member):\\n"
+            "    await perform(interaction.guild, member)\\n",
+            "async def perform(guild, member):\\n"
+            "    resolve = getattr\\n"
+            "    action = resolve(guild, 'unban')\\n"
+            "    await action(member)\\n"
+            "@bot.tree.command(name='unban')\\n"
+            "async def unban(interaction, member):\\n"
+            "    await perform(interaction.guild, member)\\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+
 if __name__ == "__main__":
     import sys
     if "--self-test" in sys.argv:
