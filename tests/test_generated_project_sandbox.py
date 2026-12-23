@@ -168,6 +168,29 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.post_requests[0][1]["json"]["ref"], "main")
         self.assertEqual(session.post_requests[0][1]["json"]["inputs"]["project_root"], PROJECT_ROOT)
 
+    async def test_dispatch_rejection_fails_closed(self):
+        session = FakeSession(
+            [(200, {"workflow_runs": []})],
+            post_responses=[(403, {"message": "Resource not accessible by integration"})],
+        )
+        with self.assertRaises(SandboxGateError):
+            await wait_for_generated_project_sandbox(
+                session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
+                project_root=PROJECT_ROOT,
+            )
+        self.assertEqual(len(session.post_requests), 1)
+        self.assertIn("/dispatches", session.post_requests[0][0])
+
+    async def test_project_root_must_match_branch_before_network(self):
+        session = FakeSession([])
+        with self.assertRaises(ValueError):
+            await wait_for_generated_project_sandbox(
+                session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
+                project_root="generated_projects/order_2002_abcdef",
+            )
+        self.assertEqual(session.requests, [])
+        self.assertEqual(session.post_requests, [])
+
     async def test_finds_exact_sandbox_run_after_first_page(self):
         digest = "sha256:" + "b" * 64
         image_ref = f"ghcr.io/owner/grox-generated-projects@{digest}"
