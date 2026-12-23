@@ -3136,6 +3136,16 @@ async def ban(interaction, member):
             "@bot.tree.command(name='unban')\n"
             "async def unban(interaction, member):\n"
             "    await perform(interaction.guild, member)\n",
+            "import operator\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    action = operator.attrgetter('unban')(interaction.guild)\n"
+            "    await action(member)\n",
+            "import operator\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    action = operator.methodcaller('unban', member)\n"
+            "    await action(interaction.guild)\n",
         )
         for source in cases:
             with self.subTest(source=source):
