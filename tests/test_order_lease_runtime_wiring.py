@@ -330,10 +330,13 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.func, ast.Name)
             and child.func.id == "generate_software_project"
         ]
-        self.assertEqual(len(operation_reads), 2)
-        self.assertEqual(len(generation_calls), 1)
+        operation_reads.sort(key=lambda call: call.lineno)
+        generation_calls.sort(key=lambda call: call.lineno)
+        self.assertEqual(len(operation_reads), 3)
+        self.assertEqual(len(generation_calls), 2)
         self.assertLess(operation_reads[0].lineno, generation_calls[0].lineno)
-        self.assertGreater(operation_reads[1].lineno, generation_calls[0].lineno)
+        self.assertLess(operation_reads[1].lineno, generation_calls[1].lineno)
+        self.assertGreater(operation_reads[2].lineno, generation_calls[1].lineno)
         source = ast.get_source_segment(self.source, node)
         self.assertIn('f"github_publish:', source)
         self.assertIn('f"render_create:', source)
