@@ -6315,8 +6315,11 @@ def validate_generated_project(
                         and value.func.value.id in operator_aliases
                     )
                     return is_attrgetter and any(
-                        isinstance(argument, ast.Constant)
-                        and argument.value == action_name
+                        not isinstance(argument, ast.Constant)
+                        or (
+                            isinstance(argument.value, str)
+                            and argument.value.split(".")[-1] == action_name
+                        )
                         for argument in value.args
                     )
 
