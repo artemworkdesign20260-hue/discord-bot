@@ -110,10 +110,23 @@ async def execute_fenced_provider_operation(
                 "provider preflight reconciliation failed while operation remained PLANNED"
             ) from error
         if isinstance(recovered, dict) and recovered:
+            # The ledger only permits observations after a durable submission
+            # authorization. Consume that authorization, then immediately
+            # confirm the exact pre-existing resource found by the read-only
+            # lookup. If confirmation persistence fails, the next worker sees
+            # SUBMISSION_POSSIBLE and repeats reconciliation without resending.
+            authorization = await writer.authorize_provider_operation(
+                order_id=order_id,
+                operation_key=operation_key,
+            )
+            if authorization is None:
+                raise ProviderOperationRecoveryRequired(
+                    "planned operation was concurrently authorized; reconciliation is required"
+                )
             await writer.observe_provider_operation(
                 order_id=order_id,
                 operation_key=operation_key,
-                expected_state="PLANNED",
+                expected_state="SUBMISSION_POSSIBLE",
                 observation_state="CONFIRMED",
                 evidence=recovered,
             )
