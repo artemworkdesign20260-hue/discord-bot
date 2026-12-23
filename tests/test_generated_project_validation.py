@@ -1979,6 +1979,29 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_traces_builtins_getattr_action_aliases(self):
+        cases = (
+            "    action = builtins.getattr(member, 'ban')\n"
+            "    await action()\n",
+            "    from builtins import getattr as resolve\n"
+            "    action = resolve(member, 'ban')\n"
+            "    await action()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nimport builtins\n"
+                    "@bot.tree.command(name='ban')\n"
+                    "async def ban(interaction, member):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_fails_closed_when_action_callable_is_passed_to_helper(self):
         cases = (
             """async def invoke(callback):
