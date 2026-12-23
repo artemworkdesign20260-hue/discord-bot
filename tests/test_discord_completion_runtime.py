@@ -136,6 +136,59 @@ class DiscordCompletionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(identity["bot_user_id"], "777")
         self.assertNotIn(content, repr(identity))
 
+    async def test_planned_notice_adopts_legacy_message_from_full_history(self):
+        writer = FakeWriter(state="PLANNED")
+        content = "🟢 Order #41 completed"
+        channel = FakeChannel(messages=[
+            SimpleNamespace(
+                id=987654321,
+                author=SimpleNamespace(id=777),
+                content=content,
+            )
+        ])
+        send_once = AsyncMock()
+
+        result = await send_order_completion_notice(
+            writer,
+            order_id=41,
+            channel=channel,
+            bot_user_id=777,
+            content=content,
+            send_once=send_once,
+            definitive_no_effect=lambda _error: False,
+            history_limit=None,
+            reconcile_planned=True,
+        )
+
+        self.assertEqual(result["message_id"], "987654321")
+        self.assertTrue(result["reconciled"])
+        self.assertEqual(channel.history_calls, [None])
+        send_once.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "observe"])
+        self.assertEqual(writer.calls[-1][1]["expected_state"], "PLANNED")
+
+    async def test_planned_notice_history_error_blocks_first_submission(self):
+        writer = FakeWriter(state="PLANNED")
+        channel = FakeChannel(history_error=TimeoutError("history unavailable"))
+        send_once = AsyncMock()
+
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await send_order_completion_notice(
+                writer,
+                order_id=41,
+                channel=channel,
+                bot_user_id=777,
+                content="🟢 Order #41 completed",
+                send_once=send_once,
+                definitive_no_effect=lambda _error: False,
+                history_limit=None,
+                reconcile_planned=True,
+            )
+
+        send_once.assert_not_awaited()
+        self.assertEqual(writer.state, "PLANNED")
+        self.assertEqual([call[0] for call in writer.calls], ["plan"])
+
     async def test_confirmed_notice_reuses_saved_evidence_without_sending(self):
         evidence = {"message_id": "987654321", "channel_id": "123"}
         writer = FakeWriter(state="CONFIRMED", result=evidence)
