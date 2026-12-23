@@ -6306,23 +6306,6 @@ def validate_generated_project(
                             ) or (
                                 isinstance(argument, ast.Name)
                                 and argument.id in inherited_action_aliases
-                            ) or (
-                                isinstance(argument, ast.Call)
-                                and argument.args
-                                and (
-                                    (
-                                        isinstance(argument.func, ast.Name)
-                                        and argument.func.id in partial_aliases
-                                    )
-                                    or (
-                                        isinstance(argument.func, ast.Attribute)
-                                        and argument.func.attr == "partial"
-                                        and isinstance(argument.func.value, ast.Name)
-                                        and argument.func.value.id in functools_aliases
-                                    )
-                                )
-                                and isinstance(argument.args[0], ast.Attribute)
-                                and argument.args[0].attr == action_name
                             )
                             if is_action_callback:
                                 forwarded_aliases.add(positional[index].arg)
