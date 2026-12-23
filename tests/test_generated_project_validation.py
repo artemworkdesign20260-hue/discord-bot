@@ -2408,19 +2408,19 @@ async def ban(interaction, member):
 
     def test_moderation_validation_fails_closed_on_dynamic_cog_dispatch(self):
         cases = (
-            "        method_name = 'perform_ban'\\n"
-            "        await getattr(self, method_name)(member)\\n",
-            "        method_name = 'perform_ban'\\n"
-            "        await self.__getattribute__(method_name)(member)\\n",
-            "        method_name = 'perform_ban'\\n"
-            "        get_method = getattr\\n"
-            "        await get_method(self, method_name)(member)\\n",
-            "        import builtins\\n"
-            "        method_name = 'perform_ban'\\n"
-            "        await builtins.getattr(self, method_name)(member)\\n",
-            "        method_name = 'perform_ban'\\n"
-            "        get_method = self.__getattribute__\\n"
-            "        await get_method(method_name)(member)\\n",
+            "        method_name = 'perform_ban'\n"
+            "        await getattr(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        await self.__getattribute__(method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        get_method = getattr\n"
+            "        await get_method(self, method_name)(member)\n",
+            "        import builtins\n"
+            "        method_name = 'perform_ban'\n"
+            "        await builtins.getattr(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        get_method = self.__getattribute__\n"
+            "        await get_method(method_name)(member)\n",
         )        for body in cases:
             with self.subTest(body=body):
                 files = self.valid_files()
