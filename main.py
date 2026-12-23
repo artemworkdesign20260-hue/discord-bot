@@ -5259,11 +5259,15 @@ def validate_generated_project(
         if self_test_runner is None:
             errors.append("Згенерований Discord-бот має містити run_self_tests() для ізольованої перевірки.")
         else:
+            if not isinstance(self_test_runner, ast.FunctionDef):
+                errors.append("run_self_tests() має бути звичайною синхронною функцією, щоб CLI запускав її без Gateway.")
             if not any(isinstance(node, ast.Assert) for node in ast.walk(self_test_runner)):
                 errors.append("run_self_tests() має містити assert-перевірки працездатності проєкту.")
             forbidden_self_test_calls = {
-                "run", "start", "connect", "create_pool", "ClientSession",
+                "run", "start", "main", "connect", "create_pool", "ClientSession",
                 "TCPSite", "create_subprocess_exec", "create_subprocess_shell",
+                "get", "post", "put", "delete", "request", "urlopen", "fetch",
+                "send", "open_connection", "create_connection",
             }
             if any(
                 isinstance(node, ast.Call)
@@ -5273,7 +5277,7 @@ def validate_generated_project(
                 )
                 for node in ast.walk(self_test_runner)
             ):
-                errors.append("run_self_tests() не повинен запускати Gateway, HTTP-сервер, базу даних або зовнішні процеси.")
+                errors.append("run_self_tests() не повинен запускати Gateway, HTTP-сервер, базу даних, мережеві запити або зовнішні процеси.")
             if any(isinstance(node, ast.Constant) and node.value == "DISCORD_TOKEN" for node in ast.walk(self_test_runner)):
                 errors.append("run_self_tests() не повинен читати DISCORD_TOKEN.")
 
