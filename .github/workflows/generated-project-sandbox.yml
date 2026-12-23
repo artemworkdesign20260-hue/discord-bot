@@ -171,6 +171,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/Grox.Dockerfile" <<'DOCKER'
+          # syntax=docker/dockerfile:1
           # Docker Official Image index digest for python:3.12-slim (multi-platform).
           FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
           ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -180,8 +181,8 @@ jobs:
           # then require those hashes during the actual installation.
           RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
                 --dry-run --ignore-installed --report /tmp/grox-pip-report.json \
-                -r requirements.txt \
-              && python - <<'PY'
+                -r requirements.txt
+          RUN python - <<'PY'
           import json
           import re
           from pathlib import Path
@@ -219,8 +220,8 @@ jobs:
               encoding="utf-8",
           )
           PY
-              && python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
-                   --require-hashes -r /tmp/grox-requirements.lock
+          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
+                --require-hashes -r /tmp/grox-requirements.lock
           COPY . .
           USER 65532:65532
           CMD ["python", "main.py"]
