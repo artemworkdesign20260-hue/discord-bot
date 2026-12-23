@@ -1995,6 +1995,17 @@ async def clear(interaction, count):
             "        action = getattr(victim, method_name)\n"
             "        await action()\n"
             "    await invoke(member, method_name)\n",
+            "    async def invoke(victim, method_name):\n"
+            "        action = getattr(victim, method_name)\n"
+            "        callback = action\n"
+            "        await callback()\n"
+            "    await invoke(member, method_name)\n",
+            "    async def invoke(victim, method_name):\n"
+            "        action = getattr(victim, method_name)\n"
+            "        async def inner(callback):\n"
+            "            await callback()\n"
+            "        await inner(action)\n"
+            "    await invoke(member, method_name)\n",
         )
         for body in cases:
             with self.subTest(body=body):
