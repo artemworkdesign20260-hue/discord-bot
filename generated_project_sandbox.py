@@ -141,7 +141,7 @@ async def fetch_generated_project_sandbox_diagnostics(
         raise SandboxGateError("sandbox diagnostic artifact metadata is invalid")
 
     parsed_url = urlsplit(download_url)
-    expected_path = f"/repos/{repository}/actions/artifacts/{artifact_id}/zip"
+    expected_path = f"/repos/{workflow_repository}/actions/artifacts/{artifact_id}/zip"
     if (
         parsed_url.scheme != "https"
         or parsed_url.hostname != "api.github.com"
