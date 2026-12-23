@@ -3179,6 +3179,13 @@ async def ban(interaction, member):
             "@bot.tree.command(name='ban')\n"
             "async def ban(interaction, member):\n"
             "    await invoke(member)\n",
+            "async def invoke(member):\n"
+            "    callbacks = dict(ban=member.ban)\n"
+            "    for callback in callbacks.values():\n"
+            "        await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
         )
         for source in cases:
             with self.subTest(source=source):
@@ -3200,6 +3207,13 @@ async def ban(interaction, member):
             "async def perform(channel, count):\n"
             "    callbacks = [channel.purge]\n"
             "    for purge in callbacks:\n"
+            "        await purge(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform(interaction.channel, count)\n",
+            "async def perform(channel, count):\n"
+            "    callbacks = dict(purge=channel.purge)\n"
+            "    for purge in callbacks.values():\n"
             "        await purge(limit=count)\n"
             "@bot.tree.command(name='clear')\n"
             "async def clear(interaction, count):\n"
