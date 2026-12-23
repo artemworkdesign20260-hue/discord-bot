@@ -2982,5 +2982,35 @@ async def ban(interaction, member):
                     for error in errors
                 ), errors)
 
+    def test_unban_validation_traces_callback_container_pop_and_get(self):
+        cases = (
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    await callbacks.pop()(member)\n",
+            "async def invoke(callbacks, member):\n"
+            "    await callbacks.pop()(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    await invoke(callbacks, member)\n",
+            "async def invoke(callbacks, member):\n"
+            "    callback = callbacks.get('unban')\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = {'unban': interaction.guild.unban}\n"
+            "    await invoke(callbacks, member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
 if __name__ == "__main__":
     unittest.main()
