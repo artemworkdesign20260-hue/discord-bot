@@ -9523,6 +9523,8 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
             content=completed_message(order),
             send_once=submit_completion_notice,
             definitive_no_effect=discord_notification_definitive_no_effect,
+            history_limit=None,
+            reconcile_planned=True,
         )
 
         order.status = "COMPLETED"
