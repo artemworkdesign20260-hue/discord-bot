@@ -17,6 +17,25 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
+    def test_startup_requires_complete_provider_operation_ledger_schema(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "required_ledger_columns",
+            "grox_order_operations",
+            "grox_order_operation_attempts",
+            "grox_order_operation_observations",
+            "grox_order_operations_record_attempt",
+            "grox_order_operations_immutable_update",
+            "grox_order_operations_no_delete",
+            "grox_order_operation_observations_no_update",
+            "grox_order_operation_attempts_no_update",
+            "2026-12-22-order-operation-ledger.sql",
+            "before deploying this runtime",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+
     def test_process_order_claims_and_supervises_a_database_lease(self):
         node = self.functions["process_order"]
         calls = [
