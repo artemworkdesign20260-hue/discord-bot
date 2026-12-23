@@ -352,6 +352,20 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "Pristine sandbox repair state"):
             validate_sandbox_repair_order_state(fingerprint_only, repository="owner/projects")
+        diagnostics_without_snapshot = SimpleNamespace(
+            sandbox_repair_attempt=0,
+            sandbox_diagnostic_artifact_id=17,
+            sandbox_diagnostic_source_commit_sha="a" * 40,
+            sandbox_diagnostic_workflow_run_id=23,
+            sandbox_diagnostic_run_attempt=1,
+            sandbox_diagnostic_exit_code=1,
+            sandbox_diagnostic_tail="ModuleNotFoundError: discord",
+            sandbox_diagnostic_truncated=False,
+        )
+        with self.assertRaisesRegex(ValueError, "without a durable repair snapshot"):
+            validate_sandbox_repair_order_state(
+                diagnostics_without_snapshot, repository="owner/projects"
+            )
         partial = SimpleNamespace(
             sandbox_repair_attempt=1,
             sandbox_repair_operation_key="op",
