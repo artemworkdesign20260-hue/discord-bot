@@ -7465,10 +7465,9 @@ def validate_generated_project(
                         )
                     )
                     and len(value.args) >= 2
-                    and isinstance(value.args[0], ast.Attribute)
-                    and value.args[0].attr == "guild"
-                    and isinstance(value.args[0].value, ast.Name)
-                    and value.args[0].value.id == "interaction"
+                    # Helpers may receive interaction.guild as a parameter
+                    # named "guild" (or another local alias). Once a helper is
+                    # reachable from /unban, any dynamic unban lookup is relevant.
                     and isinstance(value.args[1], ast.Constant)
                     and value.args[1].value == "unban"
                 )
