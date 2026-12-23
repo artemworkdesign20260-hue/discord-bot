@@ -76,6 +76,14 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             {**self.state["diagnostic"], "exit_code": 0},
             {**self.state["diagnostic"], "diagnostic_tail": "bad\x00log"},
             {**self.state["diagnostic"], "diagnostic_tail": "bad\x01log"},
+            {**self.state["diagnostic"], "artifact_id": True},
+            {**self.state["diagnostic"], "artifact_id": 0},
+            {**self.state["diagnostic"], "workflow_run_id": False},
+            {**self.state["diagnostic"], "workflow_run_id": 0},
+            {**self.state["diagnostic"], "run_attempt": 0},
+            {**self.state["diagnostic"], "run_attempt": True},
+            {**self.state["diagnostic"], "exit_code": True},
+            {**self.state["diagnostic"], "diagnostic_tail": "x" * 8001},
         )
         for diagnostic in invalid_diagnostics:
             with self.subTest(diagnostic=diagnostic):
