@@ -462,3 +462,166 @@ class SandboxRepairPublishTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(writer.operation.state, "CONFIRMED")
         self.assertFalse(hasattr(order, "project_commit_sha"))
+
+
+class SandboxRepairRestartBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    def make_publish_case(self):
+        output = {
+            "main.py": "print('fixed')\\n",
+            "requirements.txt": "discord.py\\n",
+        }
+        complete = {**FILES, **output, "README.md": "# Existing\\n"}
+        fingerprint, normalized = __import__(
+            "sandbox_repair"
+        ).sandbox_repair_publish_fingerprint(
+            repository=REPOSITORY,
+            branch=BRANCH,
+            root_dir=ROOT,
+            attempt=1,
+            source_commit_sha=SOURCE_SHA,
+            files=output,
+        )
+        state = {
+            "repository": REPOSITORY,
+            "branch": BRANCH,
+            "root_dir": ROOT,
+            "attempt": 1,
+            "source_commit_sha": SOURCE_SHA,
+            "output_files": normalized,
+            "publish_fingerprint": fingerprint,
+        }
+        return output, complete, state
+
+    async def test_restart_after_confirmed_publish_before_order_save_does_not_resubmit(self):
+        _, complete, state = self.make_publish_case()
+        writer = FakeOperationWriter()
+        repair_sha = "b" * 40
+        submit_calls = []
+        verify_calls = []
+        save_calls = []
+
+        async def submit(message, source):
+            submit_calls.append((message, source))
+            return {"commit": repair_sha, "tree": "c" * 40, "files": 2}
+
+        async def reconcile(_message):
+            self.fail("a successful first submission must not need ambiguous reconciliation")
+
+        async def verify(message, commit):
+            verify_calls.append((message, commit))
+            return {
+                "commit": commit,
+                "parent": SOURCE_SHA,
+                "tree": "c" * 40,
+                "changed_files": 2,
+            }
+
+        async def fail_first_save():
+            save_calls.append("crash-before-order-snapshot")
+            raise RuntimeError("simulated worker crash after provider confirmation")
+
+        first_order = SimpleNamespace(
+            order_id=7,
+            project_commit_sha=SOURCE_SHA,
+            sandbox_status="FAILED",
+            sandbox_run_id=17,
+            sandbox_run_attempt=1,
+            sandbox_commit_sha=SOURCE_SHA,
+            container_image_ref="old",
+            container_image_digest="old",
+        )
+        with self.assertRaises(RuntimeError):
+            await publish_sandbox_repair_overlay(
+                first_order,
+                repair_state=state,
+                complete_project_files=complete,
+                writer=writer,
+                submit_publish=submit,
+                reconcile_branch=reconcile,
+                verify_commit=verify,
+                save_order=fail_first_save,
+            )
+
+        self.assertEqual(writer.operation.state, "CONFIRMED")
+        self.assertEqual(first_order.project_commit_sha, repair_sha)
+
+        # A new worker reloads the pre-publish order snapshot, while the
+        # durable provider ledger still contains the confirmed GitHub result.
+        resumed_order = SimpleNamespace(
+            order_id=7,
+            project_commit_sha=SOURCE_SHA,
+            sandbox_status="FAILED",
+            sandbox_run_id=17,
+            sandbox_run_attempt=1,
+            sandbox_commit_sha=SOURCE_SHA,
+            container_image_ref="old",
+            container_image_digest="old",
+        )
+
+        async def save_after_restart():
+            save_calls.append("resumed-order-snapshot")
+
+        result = await publish_sandbox_repair_overlay(
+            resumed_order,
+            repair_state=state,
+            complete_project_files=complete,
+            writer=writer,
+            submit_publish=submit,
+            reconcile_branch=reconcile,
+            verify_commit=verify,
+            save_order=save_after_restart,
+        )
+
+        self.assertEqual(result["commit"], repair_sha)
+        self.assertEqual(resumed_order.project_commit_sha, repair_sha)
+        self.assertEqual(resumed_order.sandbox_status, "PENDING")
+        self.assertEqual(len(submit_calls), 1)
+        self.assertEqual(len(verify_calls), 2)
+        self.assertEqual(save_calls, [
+            "crash-before-order-snapshot",
+            "resumed-order-snapshot",
+        ])
+
+    async def test_lease_loss_during_publish_propagates_without_advancing_order(self):
+        from order_lease_persistence import OrderLeaseOwnershipLost
+
+        _, complete, state = self.make_publish_case()
+        writer = FakeOperationWriter()
+        order = SimpleNamespace(
+            order_id=7,
+            project_commit_sha=SOURCE_SHA,
+            sandbox_status="FAILED",
+        )
+        submit_calls = []
+        save_calls = []
+
+        async def submit(_message, _source):
+            submit_calls.append(True)
+            raise OrderLeaseOwnershipLost("lease expired during GitHub call")
+
+        async def reconcile(_message):
+            self.fail("lease loss must propagate, not start provider reconciliation")
+
+        async def verify(_message, _commit):
+            self.fail("lease loss must stop before commit verification")
+
+        async def save():
+            save_calls.append(True)
+
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await publish_sandbox_repair_overlay(
+                order,
+                repair_state=state,
+                complete_project_files=complete,
+                writer=writer,
+                submit_publish=submit,
+                reconcile_branch=reconcile,
+                verify_commit=verify,
+                save_order=save,
+            )
+
+        self.assertEqual(len(submit_calls), 1)
+        self.assertEqual(writer.operation.state, "SUBMISSION_POSSIBLE")
+        self.assertEqual(order.project_commit_sha, SOURCE_SHA)
+        self.assertEqual(order.sandbox_status, "FAILED")
+        self.assertEqual(save_calls, [])
