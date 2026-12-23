@@ -2,11 +2,12 @@ name: Generated project isolated smoke test
 run-name: Grox sandbox ${{ inputs.project_branch || 'missing-branch' }} ${{ inputs.project_root || 'missing-root' }} ${{ inputs.project_commit_sha || 'synthetic' }}
 
 on:
-  # Feature-branch validation runs are limited to edits of this workflow file.
-  # The fallback target is a synthetic fixture, never a customer project.
+  # Run only this trusted workflow on branch updates; the fallback target is a synthetic fixture.
   push:
     paths:
       - ".github/workflows/generated-project-sandbox.yml"
+  # Publishing-capable customer-project runs are manual only.
+  # workflow on arbitrary branch pushes with a packages:write token.
   workflow_dispatch:
     inputs:
       project_branch:
@@ -66,7 +67,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
-          PROJECT_BRANCH: ${{ inputs.project_branch }}
           PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
         run: |
           set -euo pipefail
@@ -175,11 +175,57 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/Grox.Dockerfile" <<'DOCKER'
-          FROM python:3.12-slim
+          # syntax=docker/dockerfile:1
+          # Docker Official Image index digest for python:3.12-slim (multi-platform).
+          FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
           ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
           WORKDIR /app
           COPY requirements.txt ./requirements.txt
-          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt
+          # Resolve the full dependency graph once, record the exact artifact hashes,
+          # then require those hashes during the actual installation.
+          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
+                --dry-run --ignore-installed --report /tmp/grox-pip-report.json \
+                -r requirements.txt
+          RUN python - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          report = json.loads(Path("/tmp/grox-pip-report.json").read_text(encoding="utf-8"))
+          installs = report.get("install")
+          if not isinstance(installs, list) or not installs or len(installs) > 250:
+              raise SystemExit("Dependency resolution report is empty or exceeds the safe package limit.")
+          lines = []
+          seen = set()
+          for item in installs:
+              metadata = item.get("metadata") if isinstance(item, dict) else None
+              download = item.get("download_info") if isinstance(item, dict) else None
+              archive = download.get("archive_info") if isinstance(download, dict) else None
+              hashes = archive.get("hashes") if isinstance(archive, dict) else None
+              name = metadata.get("name") if isinstance(metadata, dict) else None
+              version = metadata.get("version") if isinstance(metadata, dict) else None
+              digest = hashes.get("sha256") if isinstance(hashes, dict) else None
+              if (
+                  not isinstance(name, str)
+                  or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name)
+                  or not isinstance(version, str)
+                  or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.!+_-]{0,127}", version)
+                  or not isinstance(digest, str)
+                  or not re.fullmatch(r"[0-9a-f]{64}", digest)
+              ):
+                  raise SystemExit("Resolved dependency is missing a safe exact version or SHA-256.")
+              normalized = re.sub(r"[-_.]+", "-", name).lower()
+              if normalized in seen:
+                  raise SystemExit("Dependency resolution report contains a duplicate package.")
+              seen.add(normalized)
+              lines.append(f"{name}=={version} --hash=sha256:{digest}")
+          Path("/tmp/grox-requirements.lock").write_text(
+              "\n".join(sorted(lines, key=str.lower)) + "\n",
+              encoding="utf-8",
+          )
+          PY
+          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
+                --require-hashes -r /tmp/grox-requirements.lock
           COPY . .
           USER 65532:65532
           CMD ["python", "main.py"]
@@ -232,8 +278,27 @@ jobs:
           image_name="ghcr.io/$image_owner/grox-generated-projects"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker tag grox-generated-smoke "$image_name:$PROJECT_COMMIT_SHA"
-          docker push "$image_name:$PROJECT_COMMIT_SHA"
-          digest="$(docker buildx imagetools inspect "$image_name:$PROJECT_COMMIT_SHA" | awk '/^Digest:/ {print $2; exit}')"
+          # Capture the digest reported by this exact push. Resolving the
+          # mutable commit tag in a second request creates a tag-replacement race.
+          push_output="$(docker push "$image_name:$PROJECT_COMMIT_SHA" 2>&1)" || {
+            printf '%s\\n' "$push_output" >&2
+            exit 1
+          }
+          printf '%s\\n' "$push_output"
+          digest="$(printf '%s\\n' "$push_output" | python3 -c '
+          import re
+          import sys
+
+          output = sys.stdin.read()
+          matches = re.findall(
+              r"^.*: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$",
+              output,
+              re.MULTILINE,
+          )
+          if len(matches) != 1:
+              raise SystemExit("Docker push did not report exactly one manifest digest.")
+          print(matches[0])
+          ')"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           IMAGE_NAME="$image_name" IMAGE_DIGEST="$digest" PROJECT_BRANCH="$PROJECT_BRANCH" \
             PROJECT_COMMIT_SHA="$PROJECT_COMMIT_SHA" PROJECT_REPOSITORY="$PROJECT_REPOSITORY" \
