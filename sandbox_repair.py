@@ -311,6 +311,30 @@ def prepare_sandbox_repair_payload(
 
 
 
+def sandbox_repair_diagnostic_fingerprint(diagnostic: Mapping[str, object]) -> str:
+    """Fingerprint stable failure evidence, excluding run-specific metadata.
+
+    Exact normalized diagnostic text is intentional: false positives could
+    suppress a legitimate repair. Different runner/artifact IDs do not make
+    an otherwise identical failure look new.
+    """
+    if not isinstance(diagnostic, Mapping):
+        raise ValueError("Sandbox repair diagnostics must be an object.")
+    tail = diagnostic.get("diagnostic_tail")
+    exit_code = diagnostic.get("exit_code")
+    if (
+        isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code == 0
+        or not isinstance(tail, str) or not tail.strip() or len(tail) > 8_000
+        or any(ord(char) < 32 and char not in "\n\r\t" for char in tail)
+    ):
+        raise ValueError("Sandbox repair diagnostic fingerprint input is invalid.")
+    canonical = {
+        "exit_code": exit_code,
+        "diagnostic_tail": tail.replace("\r\n", "\n").replace("\r", "\n").rstrip(),
+    }
+    encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
 def prepare_sandbox_repair_order_state(
     order,
     *,
@@ -342,6 +366,15 @@ def prepare_sandbox_repair_order_state(
         files=files,
         diagnostic=diagnostic,
     )
+    diagnostic_fingerprint = sandbox_repair_diagnostic_fingerprint(context["diagnostic"])
+    previous_diagnostic_fingerprint = getattr(order, "sandbox_repair_diagnostic_fingerprint", None)
+    if previous_diagnostic_fingerprint is not None and (
+        not isinstance(previous_diagnostic_fingerprint, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", previous_diagnostic_fingerprint)
+    ):
+        raise ValueError("Persisted sandbox repair diagnostic fingerprint is invalid.")
+    if previous_attempt > 0 and previous_diagnostic_fingerprint == diagnostic_fingerprint:
+        raise ValueError("Sandbox repair stopped because the exact same diagnostic repeated.")
     payload = prepare_sandbox_repair_payload(
         repository=repository,
         branch=branch,
@@ -361,6 +394,7 @@ def prepare_sandbox_repair_order_state(
     order.sandbox_repair_commit_sha = None
     order.sandbox_repair_output_files_json = None
     order.sandbox_repair_publish_fingerprint = None
+    order.sandbox_repair_diagnostic_fingerprint = diagnostic_fingerprint
 
     persisted_diagnostic = context["diagnostic"]
     order.sandbox_diagnostic_artifact_id = persisted_diagnostic["artifact_id"]
@@ -396,6 +430,7 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
             any(value is not None for value in fields.values())
             or output_files_json is not None
             or output_fingerprint is not None
+            or getattr(order, "sandbox_repair_diagnostic_fingerprint", None) is not None
         ):
             raise ValueError("Pristine sandbox repair state contains partial persisted fields.")
         # A failed sandbox run may persist diagnostics before a durable repair
@@ -503,6 +538,12 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         )
     ) or diagnostic_fields["truncated"] is not False
     diagnostic = None
+    persisted_diagnostic_fingerprint = getattr(order, "sandbox_repair_diagnostic_fingerprint", None)
+    if persisted_diagnostic_fingerprint is not None and (
+        not isinstance(persisted_diagnostic_fingerprint, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", persisted_diagnostic_fingerprint)
+    ):
+        raise ValueError("Persisted sandbox repair diagnostic fingerprint is invalid.")
     if diagnostic_present:
         if (
             diagnostic_fields["source_commit_sha"] != fields["source_commit_sha"]
@@ -534,6 +575,13 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
                 diagnostic_fields["diagnostic_tail"]
             ),
         }
+        if (
+            persisted_diagnostic_fingerprint is not None
+            and sandbox_repair_diagnostic_fingerprint(diagnostic) != persisted_diagnostic_fingerprint
+        ):
+            raise ValueError("Persisted sandbox repair diagnostic fingerprint does not match its evidence.")
+    elif persisted_diagnostic_fingerprint is not None:
+        raise ValueError("Persisted sandbox repair diagnostic fingerprint has no diagnostic evidence.")
     return {
         **restored,
         "commit_sha": fields["commit_sha"],
