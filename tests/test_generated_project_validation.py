@@ -2027,6 +2027,40 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_traces_operator_dispatch_inside_helpers(self):
+        cases = (
+            "import operator\\n"
+            "async def perform(member):\\n"
+            "    action = operator.methodcaller('ban')\\n"
+            "    await action(member)\\n"
+            "@bot.tree.command(name='ban')\\n"
+            "async def ban(interaction, member):\\n"
+            "    await perform(member)\\n",
+            "import operator as op\\n"
+            "async def perform(member):\\n"
+            "    resolve = op.attrgetter('ban')\\n"
+            "    await resolve(member)()\\n"
+            "@bot.tree.command(name='ban')\\n"
+            "async def ban(interaction, member):\\n"
+            "    await perform(member)\\n",
+            "from operator import methodcaller as dispatch\\n"
+            "async def perform(member):\\n"
+            "    action = dispatch('ban')\\n"
+            "    await action(member)\\n"
+            "@bot.tree.command(name='ban')\\n"
+            "async def ban(interaction, member):\\n"
+            "    await perform(member)\\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_traces_operator_action_dispatch(self):
         cases = (
             "    await operator.methodcaller('ban')(member)\n",
