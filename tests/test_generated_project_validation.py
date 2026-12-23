@@ -238,6 +238,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("зовнішні процеси" in error for error in errors))
 
+    def test_bot1_rejects_aliased_process_import_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            "    from subprocess import Popen as launch_process\\n    launch_process([\"echo\", \"unsafe\"])\\n    assert bot is not None",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
     def test_bot1_rejects_shell_execution_inside_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
