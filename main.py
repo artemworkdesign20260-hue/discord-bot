@@ -6908,7 +6908,7 @@ def validate_generated_project(
                 ) or (
                     isinstance(node.func, ast.Call)
                     and isinstance(node.func.func, ast.Name)
-                    and node.func.id == "getattr"
+                    and node.func.func.id == "getattr"
                     and len(node.func.args) >= 2
                     and isinstance(node.func.args[1], ast.Constant)
                     and node.func.args[1].value == "purge"
