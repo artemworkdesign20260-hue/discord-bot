@@ -709,7 +709,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             {**base, "sandbox_diagnostic_run_attempt": True},
             {**base, "sandbox_diagnostic_exit_code": True},
             {**base, "sandbox_diagnostic_tail": "x" * 8_001},
-            {**base, "sandbox_diagnostic_tail": "bad\\x00log"},
+            {**base, "sandbox_diagnostic_tail": "bad\x00log"},
         )
         for values in invalid:
             with self.subTest(values=values), self.assertRaisesRegex(ValueError, "diagnostics"):
