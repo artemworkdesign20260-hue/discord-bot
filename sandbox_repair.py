@@ -99,6 +99,47 @@ def sandbox_repair_fingerprint(
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest(), normalized
 
 
+def sandbox_repair_publish_fingerprint(
+    *,
+    repository: str,
+    branch: str,
+    root_dir: str,
+    attempt: int,
+    source_commit_sha: str,
+    files: Mapping[str, str],
+) -> tuple[str, dict[str, str]]:
+    """Bind publication to the exact repaired output, not the source snapshot."""
+    normalized = normalize_sandbox_repair_files(files)
+    if (
+        not isinstance(repository, str)
+        or not re.fullmatch(
+            r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/"
+            r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?",
+            repository,
+        )
+    ):
+        raise ValueError("Sandbox repair repository is invalid.")
+    if not isinstance(source_commit_sha, str) or not _SHA_RE.fullmatch(source_commit_sha):
+        raise ValueError("Sandbox repair source commit SHA is invalid.")
+    sandbox_repair_operation_key(root_dir, branch, attempt)
+    payload = {
+        "purpose": "sandbox_repair_publish",
+        "repository": repository,
+        "branch": branch,
+        "root_dir": root_dir,
+        "attempt": attempt,
+        "source_commit_sha": source_commit_sha,
+        "output_files": {
+            name: hashlib.sha256(content.encode("utf-8")).hexdigest()
+            for name, content in sorted(normalized.items())
+        },
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest(), normalized
+
+
 def serialize_sandbox_repair_files(files: Mapping[str, str]) -> str:
     """Return a canonical, bounded JSON snapshot suitable for durable order state."""
     normalized = normalize_sandbox_repair_files(files)
@@ -330,15 +371,32 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         expected_operation_key=fields["operation_key"],
         expected_fingerprint=fields["request_fingerprint"],
     )
-    output_files = (
-        deserialize_sandbox_repair_files(output_files_json)
-        if output_files_json is not None
-        else None
-    )
+    output_fingerprint = getattr(order, "sandbox_repair_publish_fingerprint", None)
+    if output_files_json is None:
+        if output_fingerprint is not None:
+            raise ValueError("Persisted sandbox repair publish fingerprint has no output snapshot.")
+        output_files = None
+    else:
+        if not isinstance(output_fingerprint, str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", output_fingerprint
+        ):
+            raise ValueError("Persisted sandbox repair output has no valid publish fingerprint.")
+        output_files = deserialize_sandbox_repair_files(output_files_json)
+        expected_output_fingerprint, output_files = sandbox_repair_publish_fingerprint(
+            repository=repository,
+            branch=branch,
+            root_dir=root_dir,
+            attempt=attempt,
+            source_commit_sha=fields["source_commit_sha"],
+            files=output_files,
+        )
+        if expected_output_fingerprint != output_fingerprint:
+            raise ValueError("Persisted sandbox repair output does not match its publish fingerprint.")
     return {
         **restored,
         "commit_sha": fields["commit_sha"],
         "output_files": output_files,
+        "publish_fingerprint": output_fingerprint,
         "phase": "published" if fields["commit_sha"] is not None else "prepared",
     }
 
