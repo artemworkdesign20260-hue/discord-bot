@@ -2,6 +2,7 @@ import io
 import json
 import unittest
 import zipfile
+from types import SimpleNamespace
 
 from generated_project_sandbox import (
     SandboxBranchMoved,
@@ -60,6 +61,35 @@ class FakeSession:
             raise AssertionError("unexpected workflow dispatch")
         status, payload = self.post_responses.pop(0)
         return FakeResponse(status, payload)
+
+
+class FakeProviderWriter:
+    def __init__(self):
+        self.state = "PLANNED"
+        self.result = None
+        self.fail_next_observe = False
+        self.calls = []
+
+    async def plan_provider_operation(self, **kwargs):
+        self.calls.append(("plan", kwargs))
+        return SimpleNamespace(
+            operation=SimpleNamespace(state=self.state, result=self.result)
+        )
+
+    async def authorize_provider_operation(self, **kwargs):
+        self.calls.append(("authorize", kwargs))
+        if self.state != "PLANNED":
+            return None
+        self.state = "SUBMISSION_POSSIBLE"
+        return object()
+
+    async def observe_provider_operation(self, **kwargs):
+        self.calls.append(("observe", kwargs))
+        if self.fail_next_observe:
+            self.fail_next_observe = False
+            raise TimeoutError("simulated crash before durable confirmation")
+        self.state = kwargs["observation_state"]
+        self.result = kwargs["evidence"]
 
 
 def run(*, status="completed", conclusion="success", title=None):
@@ -341,6 +371,60 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
             await wait_for_generated_project_sandbox(
                 session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
             )
+
+
+    async def test_dispatch_restart_reconciles_exact_run_without_second_post(self):
+        writer = FakeProviderWriter()
+        writer.fail_next_observe = True
+        first_session = FakeSession(
+            [(200, {"workflow_runs": []})],
+            post_responses=[(204, {})],
+        )
+        with self.assertRaises(TimeoutError):
+            await wait_for_generated_project_sandbox(
+                first_session,
+                "https://api.github.com",
+                {},
+                REPOSITORY,
+                BRANCH,
+                SHA,
+                project_root=PROJECT_ROOT,
+                provider_operation_writer=writer,
+                order_id=41,
+            )
+        self.assertEqual(writer.state, "SUBMISSION_POSSIBLE")
+        self.assertEqual(len(first_session.post_requests), 1)
+
+        # The provider accepted the first dispatch, but the worker died before
+        # recording CONFIRMED. On restart, the fenced runtime must discover the
+        # exact run and continue polling without another POST.
+        second_session = FakeSession([
+            (200, {"workflow_runs": [run(status="in_progress")]}),
+            (200, {"workflow_runs": [run(status="in_progress")]}),
+        ])
+        ticks = iter([0.0, 1.0])
+        with self.assertRaises(SandboxWaitTimeout):
+            await wait_for_generated_project_sandbox(
+                second_session,
+                "https://api.github.com",
+                {},
+                REPOSITORY,
+                BRANCH,
+                SHA,
+                project_root=PROJECT_ROOT,
+                provider_operation_writer=writer,
+                order_id=41,
+                timeout_seconds=0.1,
+                poll_interval_seconds=0.1,
+                monotonic=lambda: next(ticks),
+            )
+        self.assertEqual(writer.state, "CONFIRMED")
+        self.assertEqual(writer.result["run_id"], 123)
+        self.assertEqual(second_session.post_requests, [])
+        self.assertEqual(
+            [name for name, _ in writer.calls],
+            ["plan", "authorize", "observe", "plan", "observe"],
+        )
 
 
 if __name__ == "__main__":
