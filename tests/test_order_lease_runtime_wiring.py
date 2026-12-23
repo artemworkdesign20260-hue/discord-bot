@@ -301,7 +301,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsInstance(assignment.value.func, ast.Name)
         self.assertEqual(assignment.value.func.id, "parse_int_setting")
 
-    def test_owner_resume_command_requires_unresolved_operation_and_prepares_order(self):
+    def test_owner_resume_command_requires_unresolved_operation_and_atomic_lease(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
         self.assertIn("interaction.user.id != GROX_OWNER_ID", source)
@@ -309,7 +309,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("'CONFIRMED'", source)
         self.assertIn("'OUTCOME_UNKNOWN'", source)
         self.assertIn('"DEPLOYMENT_RECOVERED"', source)
-        self.assertIn("prepare_order_for_resume", source)
+        self.assertIn("OrderLeaseContext.claim_resumable(", source)
         self.assertIn("resume_interrupted_deployment", source)
 
     def test_resume_worker_claims_lease_before_replaying_build_and_completion(self):
