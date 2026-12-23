@@ -5245,6 +5245,72 @@ def validate_generated_project(
                     "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
                 )
 
+    # Every generated Discord bot must expose a deterministic, offline self-test.
+    # Bot 2 has additional domain-specific assertions below; Bot 1 still needs
+    # an import/startup contract that can run without DISCORD_TOKEN or network access.
+    main_tree_for_self_test = python_trees.get("main.py")
+    if main_tree_for_self_test is not None:
+        self_test_functions = {
+            node.name: node
+            for node in ast.walk(main_tree_for_self_test)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        self_test_runner = self_test_functions.get("run_self_tests")
+        if self_test_runner is None:
+            errors.append("Згенерований Discord-бот має містити run_self_tests() для ізольованої перевірки.")
+        else:
+            if not any(isinstance(node, ast.Assert) for node in ast.walk(self_test_runner)):
+                errors.append("run_self_tests() має містити assert-перевірки працездатності проєкту.")
+            forbidden_self_test_calls = {
+                "run", "start", "connect", "create_pool", "ClientSession",
+                "TCPSite", "create_subprocess_exec", "create_subprocess_shell",
+            }
+            if any(
+                isinstance(node, ast.Call)
+                and (
+                    (isinstance(node.func, ast.Name) and node.func.id in forbidden_self_test_calls)
+                    or (isinstance(node.func, ast.Attribute) and node.func.attr in forbidden_self_test_calls)
+                )
+                for node in ast.walk(self_test_runner)
+            ):
+                errors.append("run_self_tests() не повинен запускати Gateway, HTTP-сервер, базу даних або зовнішні процеси.")
+            if any(isinstance(node, ast.Constant) and node.value == "DISCORD_TOKEN" for node in ast.walk(self_test_runner)):
+                errors.append("run_self_tests() не повинен читати DISCORD_TOKEN.")
+
+        self_test_cli_ready = False
+        for guard in ast.walk(main_tree_for_self_test):
+            is_main_guard = (
+                isinstance(guard, ast.If)
+                and isinstance(guard.test, ast.Compare)
+                and isinstance(guard.test.left, ast.Name)
+                and guard.test.left.id == "__name__"
+                and any(isinstance(item, ast.Constant) and item.value == "__main__" for item in guard.test.comparators)
+            )
+            if not is_main_guard:
+                continue
+            for candidate in ast.walk(guard):
+                if not isinstance(candidate, ast.If):
+                    continue
+                has_flag = any(isinstance(item, ast.Constant) and item.value == "--self-test" for item in ast.walk(candidate.test))
+                calls_runner = any(
+                    isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id == "run_self_tests"
+                    for statement in candidate.body for item in ast.walk(statement)
+                )
+                starts_main_in_else = any(
+                    isinstance(item, ast.Call)
+                    and isinstance(item.func, ast.Attribute)
+                    and item.func.attr == "run"
+                    and any(isinstance(child, ast.Name) and child.id == "main" for child in ast.walk(item))
+                    for statement in candidate.orelse for item in ast.walk(statement)
+                )
+                if has_flag and calls_runner and starts_main_in_else:
+                    self_test_cli_ready = True
+                    break
+            if self_test_cli_ready:
+                break
+        if not self_test_cli_ready:
+            errors.append("main entrypoint має запускати run_self_tests() для --self-test, а asyncio.run(main()) — лише в іншій гілці.")
+
     if not bot2 or not main_code:
         return errors
 
