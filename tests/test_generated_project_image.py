@@ -136,6 +136,51 @@ class GeneratedProjectImageEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 BRANCH, SHA, 123, 2,
             )
 
+    async def test_artifact_redirect_uses_trusted_blob_host_without_github_auth(self):
+        blob_url = "https://account.blob.core.windows.net/container/evidence.zip?sig=temporary"
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": [artifact()]}),
+            FakeResponse(302, {}, headers={"Location": blob_url}),
+            FakeResponse(200, body=archive_bytes(evidence())),
+        ])
+        result = await fetch_generated_project_image_evidence(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            REPOSITORY, BRANCH, SHA, 123, 2,
+        )
+        self.assertEqual(result["image_ref"], IMAGE)
+        self.assertFalse(session.requests[1][1]["allow_redirects"])
+        self.assertEqual(session.requests[1][1]["headers"], {"Authorization": "Bearer test"})
+        self.assertFalse(session.requests[2][1]["allow_redirects"])
+        self.assertEqual(session.requests[2][1]["headers"], {})
+
+    async def test_rejects_untrusted_image_artifact_redirect_without_following_it(self):
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": [artifact()]}),
+            FakeResponse(302, {}, headers={"Location": "https://evil.example/evidence.zip"}),
+        ])
+        with self.assertRaises(GeneratedImageEvidenceError):
+            await fetch_generated_project_image_evidence(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                REPOSITORY, BRANCH, SHA, 123, 2,
+            )
+        self.assertEqual(len(session.requests), 2)
+
+    async def test_rejects_image_artifact_redirect_loop_after_bounded_hops(self):
+        responses = [FakeResponse(200, {"artifacts": [artifact()]})]
+        responses.extend(
+            FakeResponse(
+                302, {}, headers={"Location": f"https://account.blob.core.windows.net/{index}"}
+            )
+            for index in range(4)
+        )
+        session = FakeSession(responses)
+        with self.assertRaises(GeneratedImageEvidenceError):
+            await fetch_generated_project_image_evidence(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                REPOSITORY, BRANCH, SHA, 123, 2,
+            )
+        self.assertEqual(len(session.requests), 5)
+
     async def test_rejects_untrusted_download_host(self):
         session = FakeSession([
             FakeResponse(200, {"artifacts": [artifact(download_url="https://evil.example/evidence.zip")]}),
