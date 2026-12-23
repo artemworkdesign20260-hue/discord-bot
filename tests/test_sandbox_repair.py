@@ -358,6 +358,11 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
 
 
 
+    def test_order_state_validation_rejects_repair_commit_equal_to_source(self):
+        order = self.make_order_with_repair_state(commit_sha="a" * 40, source_commit_sha="a" * 40)
+        with self.assertRaisesRegex(ValueError, "must differ from its source"):
+            validate_sandbox_repair_order_state(order, repository="owner/repo")
+
     def test_order_state_validation_restores_prepared_and_published_phases(self):
         from types import SimpleNamespace
         plan = prepare_sandbox_repair_payload(
