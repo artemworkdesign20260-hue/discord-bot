@@ -23,6 +23,25 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         self.assertTrue(sql)
         self.assertTrue(any("WHERE o.status = 'INTERRUPTED'" in query for query in sql))
 
+    def test_image_recovery_requires_environment_fingerprint_and_checks_it_atomically(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "recover_unlinked_render_services"
+        )
+        function_source = ast.get_source_segment(source, function)
+
+        self.assertIn("render_environment_fingerprints_from_order(", function_source)
+        self.assertIn("expected_env_fingerprints=expected_env_fingerprints", function_source)
+        self.assertIn("expected_request_fingerprint", function_source)
+        self.assertIn("row[\"request_fingerprint\"] != expected_request_fingerprint", function_source)
+        self.assertIn("payload->'render_environment_fingerprints' = $9::jsonb", function_source)
+        self.assertIn("container_image_digest", function_source)
+        self.assertIn("identity.get(\"image_digest\")", function_source)
+
     def test_recovery_update_cannot_overwrite_terminal_order_statuses(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
