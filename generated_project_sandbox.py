@@ -278,6 +278,12 @@ async def wait_for_generated_project_sandbox(
         f"{WORKFLOW_PATH.rsplit('/', 1)[-1]}/runs"
     )
     expected_title = f"Grox sandbox {commit_sha}"
+    dispatch_url = (
+        f"{root}/repos/{repository}/actions/workflows/"
+        f"{WORKFLOW_PATH.rsplit('/', 1)[-1]}/dispatches"
+    )
+    project_root = "generated_projects/" + branch.split("/", 1)[1]
+    dispatched = False
     deadline = monotonic() + timeout_seconds
 
     while True:
@@ -288,7 +294,7 @@ async def wait_for_generated_project_sandbox(
                 workflow_url,
                 headers=headers,
                 params={
-                    "event": "workflow_run",
+                    "event": "workflow_dispatch",
                     "per_page": "100",
                     "page": str(page),
                 },
@@ -313,11 +319,33 @@ async def wait_for_generated_project_sandbox(
             run for run in all_runs
             if isinstance(run, dict)
             and run.get("display_title") == expected_title
-            and run.get("event") == "workflow_run"
+            and run.get("event") == "workflow_dispatch"
             and run.get("path") == f"{WORKFLOW_PATH}@main"
         ]
         if len(matches) > 1:
             raise SandboxGateError("multiple sandbox runs match the same project SHA")
+
+        if not matches and not dispatched:
+            # Dispatch only after checking for an existing exact run. This makes
+            # ordinary worker resumes reuse a visible run instead of starting a
+            # second sandbox for the same immutable project commit.
+            async with session.post(
+                dispatch_url,
+                headers=headers,
+                json={
+                    "ref": "main",
+                    "inputs": {
+                        "project_branch": branch,
+                        "project_root": project_root,
+                        "project_commit_sha": commit_sha,
+                    },
+                },
+            ) as dispatch_response:
+                if dispatch_response.status != 204:
+                    raise SandboxGateError(
+                        f"GitHub sandbox dispatch returned HTTP {dispatch_response.status}"
+                    )
+            dispatched = True
 
         if matches:
             run = matches[0]
