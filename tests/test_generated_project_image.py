@@ -292,6 +292,21 @@ class GeneratedProjectImageEvidenceTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(len(session.requests), 2)
 
+    async def test_rejects_oversized_stream_even_without_content_length(self):
+        session = FakeSession([
+            FakeResponse(200, {"artifacts": [artifact()]}),
+            FakeResponse(
+                200,
+                body=archive_bytes(evidence()) + b"x" * 2048,
+            ),
+        ])
+        with self.assertRaises(GeneratedImageEvidenceError):
+            await fetch_generated_project_image_evidence(
+                session, "https://api.github.com", {}, REPOSITORY,
+                BRANCH, SHA, 123, 2, max_archive_bytes=1024,
+            )
+        self.assertEqual(len(session.requests), 2)
+
     async def test_rejects_oversized_archive(self):
         session = FakeSession([
             FakeResponse(200, {"artifacts": [artifact(size=2_000_000)]}),
