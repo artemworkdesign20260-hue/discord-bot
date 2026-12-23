@@ -2469,6 +2469,12 @@ async def ban(interaction, member):
             "        callbacks = {}\n"
             "        callbacks |= {'ban': member.ban}\n"
             "        await callbacks['ban']()\n",
+            "        callbacks = object()\n"
+            "        setattr(callbacks, 'handler', member.ban)\n"
+            "        await getattr(callbacks, 'handler')()\n",
+            "        callbacks = object()\n"
+            "        setattr(callbacks, dynamic_name, member.ban)\n"
+            "        await getattr(callbacks, dynamic_name)()\n",
         )
         for body in cases:
             with self.subTest(body=body):
