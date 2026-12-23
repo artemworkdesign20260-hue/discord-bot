@@ -5268,6 +5268,9 @@ def validate_generated_project(
                 "TCPSite", "create_subprocess_exec", "create_subprocess_shell",
                 "get", "post", "put", "delete", "request", "urlopen", "fetch",
                 "send", "open_connection", "create_connection",
+                "Popen", "system", "popen", "spawn", "fork", "execv", "execve",
+                "eval", "exec", "compile", "__import__", "Process",
+                "start_new_thread", "run_in_executor",
             }
             if any(
                 isinstance(node, ast.Call)
