@@ -6421,6 +6421,35 @@ def validate_generated_project(
                                     imported.asname or imported.name
                                 )
 
+                changed_getattr_aliases = True
+                while changed_getattr_aliases:
+                    changed_getattr_aliases = False
+                    for alias_node in ast.walk(main_tree):
+                        if isinstance(alias_node, ast.Assign):
+                            targets, value = alias_node.targets, alias_node.value
+                        elif isinstance(alias_node, (ast.AnnAssign, ast.NamedExpr)):
+                            targets, value = [alias_node.target], alias_node.value
+                        else:
+                            continue
+                        is_getattr_alias = (
+                            isinstance(value, ast.Attribute)
+                            and value.attr == "getattr"
+                            and isinstance(value.value, ast.Name)
+                            and value.value.id in builtins_aliases
+                        ) or (
+                            isinstance(value, ast.Name)
+                            and value.id in action_getattr_aliases
+                        )
+                        if not is_getattr_alias:
+                            continue
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in action_getattr_aliases
+                            ):
+                                action_getattr_aliases.add(target.id)
+                                changed_getattr_aliases = True
+
                 def _is_getattr_action_call(value):
                     if not isinstance(value, ast.Call):
                         return False
