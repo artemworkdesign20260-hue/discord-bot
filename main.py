@@ -5686,7 +5686,7 @@ def validate_generated_project(
                             or isinstance(call.func, ast.Name)
                             and call.func.id == "TCPSite"
                         )
-                        and len(dispatch.args) >= 2
+                        and len(call.args) >= 2
                         and isinstance(call.args[1], ast.Constant)
                         and call.args[1].value == "0.0.0.0"
                         and (len(call.args) >= 3 or any(
@@ -7731,7 +7731,7 @@ def validate_generated_project(
                         and isinstance(target.value, ast.Name)
                         and target.value.id in unban_builtins_aliases
                     )
-                ) and len(dispatch.args) >= 2:
+                ) and len(call.args) >= 2:
                     receiver, method_name = call.args[:2]
                     if (
                         isinstance(receiver, ast.Name)
