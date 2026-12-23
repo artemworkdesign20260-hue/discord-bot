@@ -269,7 +269,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "    assert bot is not None",
-            '    getattr(os, "system")("echo unsafe")\\n    assert bot is not None',
+            '    getattr(os, "system")("echo unsafe")\n    assert bot is not None',
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("зовнішні процеси" in error for error in errors))
@@ -278,7 +278,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "    assert bot is not None",
-            '    os.__dict__["system"]("echo unsafe")\\n    assert bot is not None',
+            '    os.__dict__["system"]("echo unsafe")\n    assert bot is not None',
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("зовнішні процеси" in error for error in errors))
