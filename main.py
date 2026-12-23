@@ -7713,8 +7713,48 @@ def validate_generated_project(
                                 unban_getattr_aliases.add(target.id)
                                 changed_unban_getattr_aliases = True
 
-            def _is_unban_getattr_call(value):
+            unban_guild_aliases = {"guild"}
+            changed_unban_guild_aliases = True
+            while changed_unban_guild_aliases:
+                changed_unban_guild_aliases = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_guild_value = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "guild"
+                        and isinstance(value.value, ast.Name)
+                        and value.value.id == "interaction"
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in unban_guild_aliases
+                    )
+                    if is_guild_value:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in unban_guild_aliases
+                            ):
+                                unban_guild_aliases.add(target.id)
+                                changed_unban_guild_aliases = True
+
+            def _is_unban_guild_receiver(value):
                 return (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "guild"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id == "interaction"
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in unban_guild_aliases
+                )
+
+            def _is_unban_getattr_call(value):
+                is_getattr_call = (
                     isinstance(value, ast.Call)
                     and (
                         (
@@ -7728,13 +7768,21 @@ def validate_generated_project(
                             and value.func.value.id in unban_builtins_aliases
                         )
                     )
-                    and len(value.args) >= 2
-                    # Helpers may receive interaction.guild as a parameter
-                    # named "guild" (or another local alias). Once a helper is
-                    # reachable from /unban, any dynamic unban lookup is relevant.
-                    and isinstance(value.args[1], ast.Constant)
-                    and value.args[1].value == "unban"
                 )
+                if not is_getattr_call or len(value.args) < 2:
+                    return False
+                method_name = value.args[1]
+                if (
+                    isinstance(method_name, ast.Constant)
+                    and isinstance(method_name.value, str)
+                ):
+                    return (
+                        method_name.value == "unban"
+                        and _is_unban_guild_receiver(value.args[0])
+                    )
+                # A non-constant method selected from the guild may resolve to
+                # unban. Fail closed for direct calls and forwarded callbacks.
+                return _is_unban_guild_receiver(value.args[0])
 
             unban_bound_getattribute_aliases = set()
             unban_unbound_getattribute_aliases = set()
