@@ -123,6 +123,31 @@ def decide_sandbox_repair_recovery(
                     "plan_publish",
                     "exact repaired output is durable; create its fenced provider operation without regenerating code",
                 )
+            diagnostic = repair_state.get("diagnostic")
+            if (
+                not isinstance(diagnostic, dict)
+                or diagnostic.get("source_commit_sha") != source_sha
+                or isinstance(diagnostic.get("artifact_id"), bool)
+                or not isinstance(diagnostic.get("artifact_id"), int)
+                or diagnostic.get("artifact_id") <= 0
+                or isinstance(diagnostic.get("workflow_run_id"), bool)
+                or not isinstance(diagnostic.get("workflow_run_id"), int)
+                or diagnostic.get("workflow_run_id") <= 0
+                or isinstance(diagnostic.get("run_attempt"), bool)
+                or not isinstance(diagnostic.get("run_attempt"), int)
+                or diagnostic.get("run_attempt") <= 0
+                or isinstance(diagnostic.get("exit_code"), bool)
+                or not isinstance(diagnostic.get("exit_code"), int)
+                or diagnostic.get("exit_code") == 0
+                or diagnostic.get("truncated") is not False
+                or not isinstance(diagnostic.get("diagnostic_tail"), str)
+                or not diagnostic.get("diagnostic_tail").strip()
+                or len(diagnostic.get("diagnostic_tail")) > 8_000
+            ):
+                return SandboxRepairRecoveryDecision(
+                    "stop",
+                    "exact untruncated sandbox diagnostics are required before Gemini repair generation",
+                )
             return SandboxRepairRecoveryDecision(
                 "generate_repair", "restore exact source and diagnostics before generating"
             )
