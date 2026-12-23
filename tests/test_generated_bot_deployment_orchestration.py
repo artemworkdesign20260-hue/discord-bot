@@ -620,7 +620,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             {"image_ref": "ghcr.io/owner/grox-generated-projects:latest", "image_digest": "sha256:" + "b" * 64},
             {"image_ref": "ghcr.io/attacker/grox-generated-projects@sha256:" + "b" * 64, "image_digest": "sha256:" + "b" * 64},
             {"image_ref": valid_image, "image_digest": "sha256:" + "c" * 64},
-            {"image_ref": valid_image},
+            {"image_ref": valid_image, "image_digest": None},
         )
         for invalid_evidence in invalid_results:
             state = {"events": [], "notifications": []}
