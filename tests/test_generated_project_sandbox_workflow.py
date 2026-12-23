@@ -121,9 +121,10 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
 
     def test_build_uses_wheels_only_for_untrusted_dependencies(self):
         self.assertIn(
-            "RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt",
+            "RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile",
             self.source,
         )
+        self.assertIn("--require-hashes -r /tmp/grox-requirements.lock", self.source)
 
     def test_dependencies_are_allowlisted_and_exactly_pinned_before_build(self):
         self.assertIn("Reject unapproved or unpinned Python dependencies", self.source)
