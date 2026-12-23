@@ -95,6 +95,7 @@ async def fetch_generated_project_image_evidence(
         and item.get("name") == expected_name
         and item.get("expired") is False
         and isinstance(item.get("workflow_run"), dict)
+        and _positive_int(item["workflow_run"].get("id"))
         and item["workflow_run"].get("id") == run_id
     ]
     if len(matches) != 1:
@@ -187,6 +188,14 @@ async def fetch_generated_project_image_evidence(
     owner = repository.split("/", 1)[0].lower()
     expected_image_name = f"ghcr.io/{owner}/grox-generated-projects"
     digest = evidence.get("image_digest")
+    if (
+        not _positive_int(evidence.get("schema_version"))
+        or evidence.get("schema_version") != 1
+        or not _positive_int(evidence.get("workflow_run_id"))
+        or not _positive_int(evidence.get("run_attempt"))
+    ):
+        raise GeneratedImageEvidenceError("sandbox image evidence has invalid numeric identity fields")
+
     expected = {
         "schema_version": 1,
         "repository": repository,
