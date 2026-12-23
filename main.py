@@ -6294,11 +6294,68 @@ def validate_generated_project(
                         reaches_action = True
                         break
                     target = _resolve_helper_call(node, local_functions)
-                    if target is not None and _helper_reaches_action(
-                        target, visiting, memo, inherited_action_aliases
-                    ):
-                        reaches_action = True
-                        break
+                    if target is not None:
+                        forwarded_aliases = set(inherited_action_aliases)
+                        positional = [*target.args.posonlyargs, *target.args.args]
+                        for index, argument in enumerate(node.args):
+                            if index >= len(positional):
+                                break
+                            is_action_callback = (
+                                isinstance(argument, ast.Attribute)
+                                and argument.attr == action_name
+                            ) or (
+                                isinstance(argument, ast.Name)
+                                and argument.id in inherited_action_aliases
+                            ) or (
+                                isinstance(argument, ast.Call)
+                                and argument.args
+                                and (
+                                    (
+                                        isinstance(argument.func, ast.Name)
+                                        and argument.func.id in partial_aliases
+                                    )
+                                    or (
+                                        isinstance(argument.func, ast.Attribute)
+                                        and argument.func.attr == "partial"
+                                        and isinstance(argument.func.value, ast.Name)
+                                        and argument.func.value.id in functools_aliases
+                                    )
+                                )
+                                and isinstance(argument.args[0], ast.Attribute)
+                                and argument.args[0].attr == action_name
+                            )
+                            if is_action_callback:
+                                forwarded_aliases.add(positional[index].arg)
+                        for keyword in node.keywords:
+                            if keyword.arg is None:
+                                continue
+                            parameter = next(
+                                (
+                                    argument for argument in [
+                                        *target.args.posonlyargs,
+                                        *target.args.args,
+                                        *target.args.kwonlyargs,
+                                    ]
+                                    if argument.arg == keyword.arg
+                                ),
+                                None,
+                            )
+                            if parameter is not None and (
+                                (
+                                    isinstance(keyword.value, ast.Attribute)
+                                    and keyword.value.attr == action_name
+                                )
+                                or (
+                                    isinstance(keyword.value, ast.Name)
+                                    and keyword.value.id in inherited_action_aliases
+                                )
+                            ):
+                                forwarded_aliases.add(parameter.arg)
+                        if _helper_reaches_action(
+                            target, visiting, memo, forwarded_aliases
+                        ):
+                            reaches_action = True
+                            break
                 visiting.remove(helper_key)
                 # Cache positive reachability only. A negative result reached
                 # through a recursion cycle is provisional: another entry
