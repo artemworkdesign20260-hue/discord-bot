@@ -24,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
 concurrency:
   group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}-${{ inputs.project_commit_sha || github.sha }}
@@ -185,6 +186,7 @@ jobs:
           docker build --pull --tag grox-generated-smoke --file "$RUNNER_TEMP/Grox.Dockerfile" "$RUNNER_TEMP/grox-project"
 
       - name: Run self-test without network or secrets
+        id: self-test
         shell: bash
         run: |
           set -euo pipefail
@@ -193,6 +195,7 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
+          set +e
           timeout --signal=TERM --kill-after=10s 120s docker run \
             --name "$container_name" \
             --rm \
@@ -207,4 +210,106 @@ jobs:
             --user 65532:65532 \
             --env HOME=/tmp \
             --env PYTHONDONTWRITEBYTECODE=1 \
-            grox-generated-smoke
+            grox-generated-smoke 2>&1 | tee "$RUNNER_TEMP/grox-self-test.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Publish tested image to GitHub Container Registry
+        if: success() && github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+          PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
+          IMAGE_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          image_owner="$(printf '%s' "$IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image_name="ghcr.io/$image_owner/grox-generated-projects"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag grox-generated-smoke "$image_name:$PROJECT_COMMIT_SHA"
+          docker push "$image_name:$PROJECT_COMMIT_SHA"
+          digest="$(docker buildx imagetools inspect "$image_name:$PROJECT_COMMIT_SHA" | awk '/^Digest:/ {print $2; exit}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          IMAGE_NAME="$image_name" IMAGE_DIGEST="$digest" PROJECT_BRANCH="$PROJECT_BRANCH" \
+            PROJECT_COMMIT_SHA="$PROJECT_COMMIT_SHA" PROJECT_REPOSITORY="$PROJECT_REPOSITORY" \
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          digest = os.environ["IMAGE_DIGEST"]
+          image_name = os.environ["IMAGE_NAME"]
+          evidence = {
+              "schema_version": 1,
+              "repository": os.environ["PROJECT_REPOSITORY"],
+              "project_branch": os.environ["PROJECT_BRANCH"],
+              "project_commit_sha": os.environ["PROJECT_COMMIT_SHA"],
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "image_ref": f"{image_name}@{digest}",
+              "image_digest": digest,
+              "platform": "linux/amd64",
+              "sandbox_conclusion": "success",
+          }
+          Path("evidence.json").write_text(json.dumps(evidence, sort_keys=True), encoding="utf-8")
+          PY
+
+      - name: Upload immutable image evidence
+        if: success() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grox-image-evidence-${{ inputs.project_commit_sha }}
+          path: evidence.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Create bounded failure diagnostics
+        if: failure() && github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+          PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
+          SELF_TEST_EXIT_CODE: ${{ steps.self-test.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          log_path = Path(os.environ["RUNNER_TEMP"]) / "grox-self-test.log"
+          raw = log_path.read_bytes() if log_path.exists() else b""
+          limit = 65536
+          truncated = len(raw) > limit
+          tail = raw[-limit:].decode("utf-8", errors="replace")
+          try:
+              exit_code = int(os.environ.get("SELF_TEST_EXIT_CODE") or "1")
+          except ValueError:
+              exit_code = 1
+          if exit_code == 0:
+              exit_code = 1
+              tail = (tail + "\nWorkflow failed after the isolated self-test; inspect the failed workflow step.").strip()
+          report = {
+              "schema_version": 1,
+              "repository": os.environ["PROJECT_REPOSITORY"],
+              "source_commit_sha": os.environ["PROJECT_COMMIT_SHA"],
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "exit_code": exit_code,
+              "diagnostic_tail": tail or "Sandbox workflow failed before diagnostic output was captured.",
+              "truncated": truncated,
+          }
+          Path("diagnostic.txt").write_text(json.dumps(report, sort_keys=True), encoding="utf-8")
+          PY
+
+      - name: Upload bounded failure diagnostics
+        if: failure() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grox-sandbox-diagnostics-${{ inputs.project_commit_sha }}-${{ github.run_attempt }}
+          path: diagnostic.txt
+          if-no-files-found: error
+          retention-days: 7
