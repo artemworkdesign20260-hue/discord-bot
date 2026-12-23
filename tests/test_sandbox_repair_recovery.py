@@ -30,8 +30,10 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
         }
         args.update(overrides)
         if args["publish_operation_state"] is not None:
-            args.setdefault("publish_operation_key", self.state["operation_key"])
-            args.setdefault("publish_operation_fingerprint", self.state["request_fingerprint"])
+            if args["publish_operation_key"] is None:
+                args["publish_operation_key"] = self.state["operation_key"]
+            if args["publish_operation_fingerprint"] is None:
+                args["publish_operation_fingerprint"] = self.state["request_fingerprint"]
         return decide_sandbox_repair_recovery(**args).action
 
     def test_pristine_order_has_no_repair(self):
