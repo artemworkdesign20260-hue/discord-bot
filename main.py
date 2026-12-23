@@ -1138,6 +1138,8 @@ LIMIT 100
                               AND COALESCE(payload->>'project_branch', '') = $6
                               AND ($7::text IS NULL OR COALESCE(payload->>'container_image_ref', '') = $7)
                               AND ($8::text IS NULL OR COALESCE(payload->>'render_registry_credential_id', '') = $8)
+                              AND ($9::jsonb IS NULL OR payload->'render_environment_fingerprints' = $9::jsonb)
+                              AND ($10::text IS NULL OR COALESCE(payload->>'container_image_digest', '') = $10)
                             """,
                             row["order_id"],
                             json.dumps(render_recovery_payload_updates(
@@ -1149,6 +1151,11 @@ LIMIT 100
                             identity["branch"],
                             identity.get("image_ref"),
                             identity.get("registry_credential_id"),
+                            (
+                                json.dumps(payload.get("render_environment_fingerprints"))
+                                if identity.get("image_ref") else None
+                            ),
+                            identity.get("image_digest"),
                         )
                     if result.endswith(" 1"):
                         recovered_count += 1
