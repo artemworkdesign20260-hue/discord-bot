@@ -289,7 +289,7 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.run_id, 123)
         self.assertEqual(raised.exception.run_attempt, 1)
         self.assertEqual(len(session.requests), 3)
-        self.assertIn("/actions/runs/123/artifacts", session.requests[1][0])
+        self.assertIn("/actions/runs/123/artifacts", session.requests[1][1])
 
     async def test_failed_run_does_not_accept_diagnostics_for_another_attempt(self):
         artifact, archive = diagnostic_fixture(attempt=2)
