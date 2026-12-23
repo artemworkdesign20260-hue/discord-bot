@@ -144,7 +144,7 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         self.assertIn("OrderLeaseContext.claim(", function_source)
         self.assertIn("OrderLeaseWriter(lease_context)", function_source)
         self.assertIn("send_order_completion_notice(", function_source)
-        self.assertNotIn("await send_discord_message_once(", function_source)
+        self.assertIn("async def submit_completion_notice", function_source)
         self.assertNotIn("UPDATE grox_orders", function_source)
         self.assertIn("lease_writer.save(order)", function_source)
 
@@ -167,7 +167,7 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         self.assertIn("completed_message(order)", function_source)
         self.assertIn("history_limit=None", function_source)
         self.assertIn("reconcile_planned=True", function_source)
-        self.assertIn("thread.history(limit=None)", (source_path.parent / "discord_completion_runtime.py").read_text(encoding="utf-8"))
+        self.assertIn("channel.history(limit=history_limit)", (source_path.parent / "discord_completion_runtime.py").read_text(encoding="utf-8"))
         runtime_source = (source_path.parent / "discord_completion_runtime.py").read_text(encoding="utf-8")
         self.assertIn('"enforce_nonce": True', runtime_source)
         self.assertNotIn(
