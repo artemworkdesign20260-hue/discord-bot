@@ -41,8 +41,7 @@ jobs:
           from pathlib import Path
 
           workflow = Path(".github/workflows/generated-project-sandbox.yml").read_text(encoding="utf-8")
-          marker = """cat > "$RUNNER_TEMP/Grox.Dockerfile" <<'DOCKER'
-          """
+          marker = "cat > " + chr(34) + "$RUNNER_TEMP/Grox.Dockerfile" + chr(34) + " <<'DOCKER'" + chr(10)
           start = workflow.index(marker) + len(marker)
           end = workflow.index(chr(10) + "          DOCKER", start)
           raw_lines = workflow[start:end].splitlines()
