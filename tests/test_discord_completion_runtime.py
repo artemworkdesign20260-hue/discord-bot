@@ -164,8 +164,8 @@ class DiscordCompletionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["reconciled"])
         self.assertEqual(channel.history_calls, [None])
         send_once.assert_not_awaited()
-        self.assertEqual([call[0] for call in writer.calls], ["plan", "observe"])
-        self.assertEqual(writer.calls[-1][1]["expected_state"], "PLANNED")
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+        self.assertEqual(writer.calls[-1][1]["expected_state"], "SUBMISSION_POSSIBLE")
 
     async def test_planned_notice_history_error_blocks_first_submission(self):
         writer = FakeWriter(state="PLANNED")
