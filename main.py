@@ -7886,12 +7886,33 @@ def validate_generated_project(
                                 changed_unban_getattr_aliases = True
 
             def _is_unban_guild_receiver(value):
-                return (
+                is_interaction_guild = (
                     isinstance(value, ast.Attribute)
                     and value.attr == "guild"
                     and isinstance(value.value, ast.Name)
                     and value.value.id == "interaction"
-                ) or (
+                )
+                is_getattr_guild = (
+                    isinstance(value, ast.Call)
+                    and len(value.args) >= 2
+                    and (
+                        (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in unban_getattr_aliases
+                        )
+                        or (
+                            isinstance(value.func, ast.Attribute)
+                            and value.func.attr == "getattr"
+                            and isinstance(value.func.value, ast.Name)
+                            and value.func.value.id in unban_builtins_aliases
+                        )
+                    )
+                    and isinstance(value.args[0], ast.Name)
+                    and value.args[0].id == "interaction"
+                    and isinstance(value.args[1], ast.Constant)
+                    and value.args[1].value == "guild"
+                )
+                return is_interaction_guild or is_getattr_guild or (
                     isinstance(value, ast.Name)
                     and value.id in unban_guild_aliases
                 )
