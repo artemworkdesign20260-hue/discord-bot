@@ -7684,6 +7684,9 @@ def validate_generated_project(
             unban_nodes = list(_unban_handler_nodes(unban_handler))
             pending_helpers = []
             local_functions = _unban_local_functions(unban_handler)
+            unban_call_scopes = {
+                id(node): local_functions for node in unban_nodes
+            }
             for node in unban_nodes:
                 if isinstance(node, ast.Call):
                     helper = _resolve_unban_helper(node, local_functions)
@@ -7698,6 +7701,8 @@ def validate_generated_project(
                 helper_nodes = list(_unban_handler_nodes(helper))
                 unban_nodes.extend(helper_nodes)
                 local_functions = _unban_local_functions(helper)
+                for node in helper_nodes:
+                    unban_call_scopes[id(node)] = local_functions
                 for node in helper_nodes:
                     if isinstance(node, ast.Call):
                         target = _resolve_unban_helper(node, local_functions)
@@ -7794,7 +7799,10 @@ def validate_generated_project(
 
                     if not isinstance(candidate, ast.Call):
                         continue
-                    helper = _resolve_unban_helper(candidate, unban_root_functions)
+                    helper = _resolve_unban_helper(
+                        candidate,
+                        unban_call_scopes.get(id(candidate), unban_root_functions),
+                    )
                     if helper is None:
                         continue
                     parameters = [
