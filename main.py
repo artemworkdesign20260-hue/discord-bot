@@ -6409,6 +6409,18 @@ def validate_generated_project(
                         return _is_action_value(value.value)
                     if isinstance(value, ast.Call):
                         if (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in {"list", "tuple", "set", "dict"}
+                            and (
+                                any(_is_action_value(argument) for argument in value.args)
+                                or any(
+                                    _is_action_value(keyword.value)
+                                    for keyword in value.keywords
+                                )
+                            )
+                        ):
+                            return True
+                        if (
                             isinstance(value.func, ast.Attribute)
                             and value.func.attr in {
                                 "pop", "popitem", "popleft", "get", "values", "items", "__getitem__"
@@ -7595,6 +7607,21 @@ def validate_generated_project(
                 if isinstance(value, ast.Subscript):
                     return _is_clear_purge_value(value.value, aliases)
                 if isinstance(value, ast.Call):
+                    if (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in {"list", "tuple", "set", "dict"}
+                        and (
+                            any(
+                                _is_clear_purge_value(argument, aliases)
+                                for argument in value.args
+                            )
+                            or any(
+                                _is_clear_purge_value(keyword.value, aliases)
+                                for keyword in value.keywords
+                            )
+                        )
+                    ):
+                        return True
                     if (
                         isinstance(value.func, ast.Attribute)
                         and value.func.attr in {
