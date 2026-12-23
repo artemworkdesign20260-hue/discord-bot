@@ -6209,6 +6209,22 @@ def validate_generated_project(
                         and len(value.args) >= 2
                         and isinstance(value.args[1], ast.Constant)
                         and value.args[1].value == action_name
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in partial_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "partial"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in functools_aliases
+                            )
+                        )
+                        and value.args
+                        and _is_direct_action_value(value.args[0])
                     )
 
                 if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -6317,6 +6333,17 @@ def validate_generated_project(
 
                 action_aliases = set()
                 action_attrgetter_aliases = set()
+                partial_aliases = set()
+                functools_aliases = {"functools"}
+                for import_node in ast.walk(main_tree):
+                    if isinstance(import_node, ast.Import):
+                        for imported in import_node.names:
+                            if imported.name == "functools":
+                                functools_aliases.add(imported.asname or imported.name)
+                    elif isinstance(import_node, ast.ImportFrom) and import_node.module == "functools":
+                        for imported in import_node.names:
+                            if imported.name == "partial":
+                                partial_aliases.add(imported.asname or imported.name)
 
                 def _is_attrgetter_factory(value):
                     if not isinstance(value, ast.Call) or not value.args:
