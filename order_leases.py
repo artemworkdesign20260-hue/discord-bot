@@ -104,17 +104,17 @@ async def claim_order_lease(
     return int(generation) if generation is not None else None
 
 
-async def claim_recovered_order_lease(
+async def claim_resumable_order_lease(
     connection,
     *,
     order_id: int,
     owner_id: uuid.UUID,
     lease_seconds: int = 90,
 ) -> int | None:
-    """Atomically transition DEPLOYMENT_RECOVERED and claim its lease.
+    """Atomically resume a recoverable order and claim its lease.
 
     The status transition and fencing lease are one PostgreSQL statement, so
-    a crash cannot strand the order as IN_PROGRESS without an owner.
+    a crash cannot strand a recoverable order as IN_PROGRESS without an owner.
     """
     _validate_lease_arguments(order_id, owner_id, lease_seconds)
     generation = await connection.fetchval(
@@ -125,7 +125,7 @@ async def claim_recovered_order_lease(
             lease_generation = lease_generation + 1,
             lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
         WHERE order_id = $1
-          AND status = 'DEPLOYMENT_RECOVERED'
+          AND status IN ('INTERRUPTED', 'IN_PROGRESS', 'DEPLOYMENT_RECOVERED')
           AND lease_generation >= 0
           AND (
               (lease_owner IS NULL AND lease_expires_at IS NULL)
