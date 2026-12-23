@@ -96,7 +96,7 @@ def run(*, status="completed", conclusion="success", title=None):
     return {
         "id": 123,
         "run_attempt": 1,
-        "display_title": title or f"Grox sandbox {SHA}",
+        "display_title": title or f"Grox sandbox {BRANCH} {PROJECT_ROOT} {SHA}",
         "event": "workflow_dispatch",
         "path": WORKFLOW_PATH,
         "status": status,
