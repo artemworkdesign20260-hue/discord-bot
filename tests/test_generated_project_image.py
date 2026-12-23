@@ -42,12 +42,22 @@ def archive_bytes(value):
     return stream.getvalue()
 
 
+class FakeContent:
+    def __init__(self, body):
+        self.body = body
+
+    async def iter_chunked(self, size):
+        for offset in range(0, len(self.body), size):
+            yield self.body[offset:offset + size]
+
+
 class FakeResponse:
     def __init__(self, status, payload=None, body=b"", headers=None):
         self.status = status
         self.payload = payload
         self.body = body
         self.headers = headers or {}
+        self.content = FakeContent(body)
 
     async def __aenter__(self):
         return self
