@@ -688,7 +688,7 @@ class RenderRecoveryIdentityTests(unittest.TestCase):
                     **base, **partial
                 }))
 
-    def test_image_recovery_rejects_mismatched_digest_namespace_and_credential(self):
+    def test_image_recovery_rejects_mismatched_digest_and_credential(self):
         from render_deploy import render_recovery_identity_from_order
 
         base = {
