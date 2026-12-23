@@ -6329,6 +6329,8 @@ def validate_generated_project(
                     elif isinstance(target, (ast.Tuple, ast.List)):
                         for element in target.elts:
                             yield from _target_names(element)
+                    elif isinstance(target, ast.Subscript):
+                        yield from _target_names(target.value)
 
                 def _is_attrgetter_action_result(value):
                     if not isinstance(value, ast.Call):
@@ -6401,12 +6403,27 @@ def validate_generated_project(
                     if isinstance(alias_node, ast.Assign):
                         alias_targets = alias_node.targets
                         alias_value = alias_node.value
+                        destination_targets = alias_targets
+                        source_values = [alias_value]
                     elif isinstance(alias_node, ast.AnnAssign):
-                        alias_targets = [alias_node.target]
-                        alias_value = alias_node.value
+                        destination_targets = [alias_node.target]
+                        source_values = [alias_node.value]
                     elif isinstance(alias_node, ast.NamedExpr):
-                        alias_targets = [alias_node.target]
-                        alias_value = alias_node.value
+                        destination_targets = [alias_node.target]
+                        source_values = [alias_node.value]
+                    elif (
+                        isinstance(alias_node, ast.Call)
+                        and isinstance(alias_node.func, ast.Attribute)
+                        and alias_node.func.attr in {
+                            "append", "extend", "insert", "update", "setdefault",
+                        }
+                    ):
+                        # Track moderation callables inserted into lists/dicts,
+                        # including callbacks registered after container creation.
+                        destination_targets = [alias_node.func.value]
+                        source_values = list(alias_node.args) + [
+                            keyword.value for keyword in alias_node.keywords
+                        ]
                     else:
                         continue
                     contains_action_alias = any(
@@ -6416,11 +6433,13 @@ def validate_generated_project(
                             isinstance(descendant, ast.Name)
                             and descendant.id in action_aliases
                         )
-                        for descendant in ast.walk(alias_value)
+                        for source_value in source_values
+                        if source_value is not None
+                        for descendant in ast.walk(source_value)
                     )
                     if contains_action_alias:
                         action_aliases.update(
-                            name for target in alias_targets
+                            name for target in destination_targets
                             for name in _target_names(target)
                         )
 
