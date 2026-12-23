@@ -31,6 +31,9 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn('[[ "$actual_sha" == "$PROJECT_COMMIT_SHA" ]]', self.source)
         self.assertIn("git ls-remote", self.source)
         self.assertIn('"refs/heads/$PROJECT_BRANCH"', self.source)
+        verify_step = self.source.split("- name: Verify the exact generated project commit", 1)[1].split("- name: Prepare a clean build context", 1)[0]
+        self.assertIn("PROJECT_BRANCH: ${{ inputs.project_branch }}", verify_step)
+        self.assertIn('"refs/heads/$PROJECT_BRANCH"', verify_step)
         self.assertIn('[[ "$remote_branch_sha" == "$PROJECT_COMMIT_SHA" ]]', self.source)
         self.assertIn('ref: ${{ inputs.project_commit_sha || inputs.project_branch', self.source)
         self.assertIn("permissions:\n  contents: read", self.source)
