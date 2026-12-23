@@ -266,6 +266,27 @@ async def publish_files_atomically(
                 "target branch; publication outcome requires inspection. "
                 "No Render service was created."
             ) from write_error
+    else:
+        # A successful PATCH/POST response is not enough: another writer may
+        # have advanced the branch between our initial read and this write.
+        # Require the exact commit to be the current branch head before the
+        # caller is allowed to proceed to sandbox/Render.
+        try:
+            current_ref = await request_json(
+                "GET", f"{base_url}/ref/heads/{branch_ref}"
+            )
+        except Exception as verify_error:
+            raise RuntimeError(
+                "GitHub accepted the ref update but its exact branch head "
+                "could not be verified. No Render service was created."
+            ) from verify_error
+        current_sha = (current_ref.get("object") or {}).get("sha")
+        if current_sha != new_commit_sha:
+            raise RuntimeError(
+                "GitHub branch head moved after publication; the exact "
+                "published commit is not the current branch head. "
+                "No Render service was created."
+            )
 
 
     return {
