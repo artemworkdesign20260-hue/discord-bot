@@ -2295,21 +2295,21 @@ async def ban(interaction, member):
 
     def test_clear_validation_fails_closed_on_dynamic_channel_getattr_dispatch(self):
         cases = (
-            "    await getattr(interaction.channel, method_name)(limit=count)\\n",
-            "    resolve = getattr\\n"
-            "    await resolve(interaction.channel, method_name)(limit=count)\\n",
-            "    channel = interaction.channel\\n"
-            "    await getattr(channel, method_name)(limit=count)\\n",
-            "async def perform_purge(callback, count):\\n"
-            "    await callback(limit=count)\\n"
-            "@bot.tree.command(name='clear')\\n"
-            "async def clear(interaction, count, method_name):\\n"
-            "    await perform_purge(getattr(interaction.channel, method_name), count)\\n",
+            "    await getattr(interaction.channel, method_name)(limit=count)\n",
+            "    resolve = getattr\n"
+            "    await resolve(interaction.channel, method_name)(limit=count)\n",
+            "    channel = interaction.channel\n"
+            "    await getattr(channel, method_name)(limit=count)\n",
+            "async def perform_purge(callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count, method_name):\n"
+            "    await perform_purge(getattr(interaction.channel, method_name), count)\n",
         )
         for source in cases:
             with self.subTest(source=source):
                 files = self.valid_files()
-                files["main.py"] += "\\n" + source
+                files["main.py"] += "\n" + source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
                     "Команда /clear має блокувати кількість поза межами 1–100" in error
