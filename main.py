@@ -765,6 +765,25 @@ async def initialize_database():
                 "Run migrations/2026-12-17-discord-application-identity.sql "
                 "as the database owner."
             )
+        has_order_reservation_unique_index = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_indexes
+                WHERE schemaname = 'public'
+                  AND tablename = 'grox_discord_token_reservations'
+                  AND indexname = 'grox_discord_token_reservations_order_id_key'
+                  AND indexdef ILIKE '%UNIQUE%'
+                  AND indexdef ILIKE '%(order_id)%'
+            )
+            """
+        )
+        if not has_order_reservation_unique_index:
+            raise RuntimeError(
+                "Grox database is missing the unique token-reservation-per-order index. "
+                "Run migrations/2026-12-21-token-reservation-order-uniqueness.sql "
+                "as the database owner before deploying this runtime."
+            )
         # The provider-operation ledger is a required runtime dependency,
         # not an optional feature. Fail during startup with an actionable
         # migration error instead of letting the first provider operation
