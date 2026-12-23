@@ -10,32 +10,28 @@ class GeneratedProjectSandboxBootstrapWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.source = WORKFLOW.read_text(encoding="utf-8")
 
-    def test_push_bootstrap_is_limited_to_main_and_workflow_file(self):
+    def test_workflow_is_manual_only_and_has_no_push_trigger(self):
         trigger = self.source.split("\non:", 1)[1].split("\npermissions:", 1)[0]
-        self.assertIn("\n  push:\n", trigger)
-        self.assertIn("\n    branches:\n      - main\n", trigger)
-        self.assertIn(
-            '\n    paths:\n      - ".github/workflows/generated-project-sandbox.yml"\n',
-            trigger,
-        )
+        self.assertIn("\n  workflow_dispatch:\n", trigger)
+        self.assertNotIn("\n  push:", trigger)
         self.assertNotIn("\n  pull_request:", trigger)
+        self.assertIn("Publishing-capable sandbox runs are manual only.", self.source)
 
-    def test_customer_project_runs_are_manual_and_require_exact_identity(self):
+    def test_customer_project_dispatch_requires_exact_identity(self):
         dispatch = self.source.split("\n  workflow_dispatch:", 1)[1].split("\npermissions:", 1)[0]
         for field in ("project_branch:", "project_root:", "project_commit_sha:"):
             self.assertIn(field, dispatch)
         self.assertEqual(dispatch.count("required: true"), 3)
-        self.assertIn('if: github.event_name == \'workflow_dispatch\'', self.source)
-        self.assertIn("Verify the exact generated project commit", self.source)
+        self.assertIn("inputs.project_commit_sha", self.source)
+        self.assertIn('[[ "$PROJECT_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]', self.source)
         self.assertIn('[[ "$actual_sha" == "$PROJECT_COMMIT_SHA" ]]', self.source)
         self.assertIn('[[ "$remote_branch_sha" == "$PROJECT_COMMIT_SHA" ]]', self.source)
 
-    def test_push_event_uses_only_the_non_customer_synthetic_fixture(self):
+    def test_fallback_fixture_never_claims_customer_commit_identity(self):
         self.assertIn("generated-projects/order_0_b2c3d4", self.source)
         self.assertIn("generated_projects/order_0_b2c3d4", self.source)
-        self.assertIn("PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha || '' }}", self.source)
-        self.assertIn('if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then', self.source)
         self.assertIn('[[ -z "$PROJECT_COMMIT_SHA" ]]', self.source)
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", self.source)
 
     def test_image_publication_and_evidence_are_manual_dispatch_only(self):
         for step in (
