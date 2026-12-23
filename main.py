@@ -7571,24 +7571,22 @@ def validate_generated_project(
                         for item in value.values
                         if item is not None
                     )
-                if (
-                    (
-                        isinstance(value, ast.Subscript)
-                        or (
-                            isinstance(value, ast.Call)
-                            and isinstance(value.func, ast.Attribute)
-                            and value.func.attr in {"pop", "get", "__getitem__"}
-                        )
-                    )
-                    and isinstance(
-                        value.value if isinstance(value, ast.Subscript) else value.func.value,
-                        ast.Name,
-                    )
-                    and (
-                        value.value if isinstance(value, ast.Subscript) else value.func.value
-                    ).id in unban_callback_containers
+                if isinstance(value, ast.Subscript) or (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Attribute)
+                    and value.func.attr in {"pop", "get", "__getitem__"}
                 ):
-                    return True
+                    container = (
+                        value.value if isinstance(value, ast.Subscript)
+                        else value.func.value
+                    )
+                    while isinstance(container, ast.Subscript):
+                        container = container.value
+                    if (
+                        isinstance(container, ast.Name)
+                        and container.id in unban_callback_containers
+                    ):
+                        return True
                 return False
 
             unban_callback_containers = set()
