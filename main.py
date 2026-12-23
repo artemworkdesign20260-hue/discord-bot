@@ -9020,33 +9020,6 @@ async def build_and_deploy_software_bot(
             f"🧪 Sandbox: перевірка успішна для коміту {published_commit_sha}."
         )
 
-    # Persist the deterministic Render identity immediately before the
-    # create request. From this point onward, recovery must conservatively
-    # assume Render may have accepted the request even if the process stops.
-    order.render_service_name = service_name
-    try:
-        await order_writer.save(order)
-    except OrderLeaseOwnershipLost:
-        # Do not release shared credentials after lease ownership is lost.
-        raise
-    except Exception as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "persist_render_service_name"
-        try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer
-            )
-        except OrderLeaseOwnershipLost:
-            raise
-        except Exception as release_error:
-            print(
-                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
-                "reservation retained for manual review."
-            )
-        raise
-
-    await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
-
     render_env: dict[str, str] = {}
 
     if generated_groq_key:
@@ -9151,7 +9124,32 @@ async def build_and_deploy_software_bot(
         render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint
     else:
         order.render_environment_fingerprints = dict(render_env_fingerprint)
+
+    # Persist the exact image, credential, service and environment identity
+    # together immediately before the create operation can be submitted.
+    order.render_service_name = service_name
+    try:
         await order_writer.save(order)
+    except OrderLeaseOwnershipLost:
+        raise
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_render_service_name"
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token, order_writer
+            )
+        except OrderLeaseOwnershipLost:
+            raise
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
+    await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
+
     render_fingerprint_payload = {
         "identity": render_operation_identity,
         "environment_sha256": render_env_fingerprint,
