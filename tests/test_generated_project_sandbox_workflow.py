@@ -133,12 +133,12 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
 
     def test_hash_lock_dockerfile_uses_separate_valid_heredoc_instructions(self):
         dockerfile_start = self.source.index('cat > "$RUNNER_TEMP/Grox.Dockerfile"')
-        dockerfile_end = self.source.index("\\n          DOCKER", dockerfile_start)
+        dockerfile_end = self.source.index("\n          DOCKER", dockerfile_start)
         dockerfile = self.source[dockerfile_start:dockerfile_end]
         self.assertIn("# syntax=docker/dockerfile:1", dockerfile)
         self.assertIn("RUN python - <<'PY'", dockerfile)
         self.assertIn("RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile", dockerfile)
-        self.assertNotIn("PY\\n              && python -m pip install", dockerfile)
+        self.assertNotIn("PY\n              && python -m pip install", dockerfile)
 
     def test_build_uses_wheels_only_for_untrusted_dependencies(self):
         self.assertIn(
