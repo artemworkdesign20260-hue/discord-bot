@@ -509,6 +509,85 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertIsNone(restored["output_files"])
         self.assertIsNone(restored["publish_fingerprint"])
 
+    def test_order_state_restores_exact_sandbox_diagnostics_for_restart(self):
+        from types import SimpleNamespace
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        order = SimpleNamespace(
+            sandbox_repair_attempt=plan["attempt"],
+            sandbox_repair_operation_key=plan["operation_key"],
+            sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_source_commit_sha=plan["source_commit_sha"],
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=plan["request_fingerprint"],
+            sandbox_repair_output_files_json=None,
+            sandbox_repair_publish_fingerprint=None,
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="a" * 40,
+            sandbox_diagnostic_artifact_id=17,
+            sandbox_diagnostic_source_commit_sha="a" * 40,
+            sandbox_diagnostic_workflow_run_id=23,
+            sandbox_diagnostic_run_attempt=2,
+            sandbox_diagnostic_exit_code=1,
+            sandbox_diagnostic_tail="RuntimeError: missing dependency",
+            sandbox_diagnostic_truncated=False,
+        )
+        restored = validate_sandbox_repair_order_state(order, repository="owner/projects")
+        self.assertEqual(restored["diagnostic"]["artifact_id"], 17)
+        self.assertEqual(restored["diagnostic"]["workflow_run_id"], 23)
+        self.assertEqual(restored["diagnostic"]["run_attempt"], 2)
+        self.assertEqual(restored["diagnostic"]["source_commit_sha"], "a" * 40)
+        self.assertEqual(restored["diagnostic"]["diagnostic_tail"], "RuntimeError: missing dependency")
+
+    def test_order_state_rejects_partial_or_mismatched_persisted_diagnostics(self):
+        from types import SimpleNamespace
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        base = dict(
+            sandbox_repair_attempt=plan["attempt"],
+            sandbox_repair_operation_key=plan["operation_key"],
+            sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_source_commit_sha=plan["source_commit_sha"],
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=plan["request_fingerprint"],
+            sandbox_repair_output_files_json=None,
+            sandbox_repair_publish_fingerprint=None,
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="a" * 40,
+            sandbox_diagnostic_artifact_id=17,
+            sandbox_diagnostic_source_commit_sha="a" * 40,
+            sandbox_diagnostic_workflow_run_id=23,
+            sandbox_diagnostic_run_attempt=1,
+            sandbox_diagnostic_exit_code=1,
+            sandbox_diagnostic_tail="failure",
+            sandbox_diagnostic_truncated=False,
+        )
+        invalid = (
+            {**base, "sandbox_diagnostic_source_commit_sha": "b" * 40},
+            {**base, "sandbox_diagnostic_truncated": True},
+            {**base, "sandbox_diagnostic_tail": None},
+            {**base, "sandbox_diagnostic_artifact_id": 0},
+        )
+        for values in invalid:
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, "diagnostics"):
+                validate_sandbox_repair_order_state(
+                    SimpleNamespace(**values), repository="owner/projects"
+                )
+
     def test_order_state_validation_restores_exact_repaired_output_snapshot(self):
         from types import SimpleNamespace
         plan = prepare_sandbox_repair_payload(
