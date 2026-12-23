@@ -6517,22 +6517,37 @@ def validate_generated_project(
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             } if clear_owner is not None else {}
 
+            def _clear_class_method_from_value(value):
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in {"self", "cls"}
+                ):
+                    return clear_class_functions.get(value.attr)
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "getattr"
+                    and len(value.args) >= 2
+                    and isinstance(value.args[0], ast.Name)
+                    and value.args[0].id in {"self", "cls"}
+                    and isinstance(value.args[1], ast.Constant)
+                    and isinstance(value.args[1].value, str)
+                ):
+                    return clear_class_functions.get(value.args[1].value)
+                return None
+
             def _resolve_clear_helper(call, local_functions):
                 if isinstance(call.func, ast.Name):
                     return (
                         local_functions.get(call.func.id)
                         or clear_module_functions.get(call.func.id)
                     )
-                if (
-                    isinstance(call.func, ast.Attribute)
-                    and isinstance(call.func.value, ast.Name)
-                    and call.func.value.id in {"self", "cls"}
-                ):
-                    return clear_class_functions.get(call.func.attr)
-                return None
+                return _clear_class_method_from_value(call.func)
 
             def _clear_local_functions(scope):
                 local = {}
+                assignments = []
                 pending = list(scope.body)
                 while pending:
                     candidate = pending.pop()
@@ -6541,7 +6556,28 @@ def validate_generated_project(
                         continue
                     if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
                         continue
+                    if isinstance(candidate, ast.Assign):
+                        assignments.append((candidate.targets, candidate.value))
+                    elif isinstance(candidate, ast.AnnAssign):
+                        assignments.append(([candidate.target], candidate.value))
+                    elif isinstance(candidate, ast.NamedExpr):
+                        assignments.append(([candidate.target], candidate.value))
                     pending.extend(ast.iter_child_nodes(candidate))
+                changed = True
+                while changed:
+                    changed = False
+                    for targets, value in assignments:
+                        target_function = (
+                            local.get(value.id) or clear_module_functions.get(value.id)
+                            if isinstance(value, ast.Name) else
+                            _clear_class_method_from_value(value)
+                        )
+                        if target_function is None:
+                            continue
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in local:
+                                local[target.id] = target_function
+                                changed = True
                 return local
 
             def _reachable_clear_helper_nodes(entry_helper):
@@ -6766,22 +6802,37 @@ def validate_generated_project(
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             } if unban_owner is not None else {}
 
+            def _unban_class_method_from_value(value):
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in {"self", "cls"}
+                ):
+                    return unban_class_functions.get(value.attr)
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "getattr"
+                    and len(value.args) >= 2
+                    and isinstance(value.args[0], ast.Name)
+                    and value.args[0].id in {"self", "cls"}
+                    and isinstance(value.args[1], ast.Constant)
+                    and isinstance(value.args[1].value, str)
+                ):
+                    return unban_class_functions.get(value.args[1].value)
+                return None
+
             def _resolve_unban_helper(call, local_functions):
                 if isinstance(call.func, ast.Name):
                     return (
                         local_functions.get(call.func.id)
                         or unban_module_functions.get(call.func.id)
                     )
-                if (
-                    isinstance(call.func, ast.Attribute)
-                    and isinstance(call.func.value, ast.Name)
-                    and call.func.value.id in {"self", "cls"}
-                ):
-                    return unban_class_functions.get(call.func.attr)
-                return None
+                return _unban_class_method_from_value(call.func)
 
             def _unban_local_functions(scope):
                 local = {}
+                assignments = []
                 pending = list(scope.body)
                 while pending:
                     candidate = pending.pop()
@@ -6790,7 +6841,28 @@ def validate_generated_project(
                         continue
                     if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
                         continue
+                    if isinstance(candidate, ast.Assign):
+                        assignments.append((candidate.targets, candidate.value))
+                    elif isinstance(candidate, ast.AnnAssign):
+                        assignments.append(([candidate.target], candidate.value))
+                    elif isinstance(candidate, ast.NamedExpr):
+                        assignments.append(([candidate.target], candidate.value))
                     pending.extend(ast.iter_child_nodes(candidate))
+                changed = True
+                while changed:
+                    changed = False
+                    for targets, value in assignments:
+                        target_function = (
+                            local.get(value.id) or unban_module_functions.get(value.id)
+                            if isinstance(value, ast.Name) else
+                            _unban_class_method_from_value(value)
+                        )
+                        if target_function is None:
+                            continue
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in local:
+                                local[target.id] = target_function
+                                changed = True
                 return local
 
             unban_nodes = list(_unban_handler_nodes(unban_handler))
