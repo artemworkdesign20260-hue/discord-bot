@@ -3127,6 +3127,42 @@ async def ban(interaction, member):
                 ), errors)
 
 
+    def test_moderation_validation_traces_class_helper_container_iteration(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='ban')\n"
+            "    async def ban(self, interaction, member):\n"
+            "        await self.perform_ban(member)\n"
+            "    async def perform_ban(self, member):\n"
+            "        callbacks = [member.ban]\n"
+            "        for callback in callbacks:\n"
+            "            await callback()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_clear_validation_traces_class_helper_container_iteration(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='clear')\n"
+            "    async def clear(self, interaction, channel, count):\n"
+            "        await self.perform_purge(channel, count)\n"
+            "    async def perform_purge(self, channel, count):\n"
+            "        callbacks = [channel.purge]\n"
+            "        for purge in callbacks:\n"
+            "            await purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
     def test_moderation_validation_traces_callbacks_iterated_from_containers(self):
         cases = (
             "async def invoke(member):\n"
