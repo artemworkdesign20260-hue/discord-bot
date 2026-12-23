@@ -615,6 +615,10 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         published = validate_sandbox_repair_order_state(order, repository="owner/projects")
         self.assertEqual(published["phase"], "published")
         self.assertEqual(published["commit_sha"], "b" * 40)
+        order.sandbox_repair_output_files_json = None
+        order.sandbox_repair_publish_fingerprint = None
+        with self.assertRaisesRegex(ValueError, "no exact durable output snapshot"):
+            validate_sandbox_repair_order_state(order, repository="owner/projects")
 
 
 
