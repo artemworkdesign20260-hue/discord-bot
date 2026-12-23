@@ -92,18 +92,21 @@ Grox ignores messages from every Discord account except the configured owner ID.
 
 Grox requires a dedicated `GROX_DATABASE_URL` connection string. The database stores task details, requirement conversations, statuses, thread IDs, deployment metadata, and SHA-256 fingerprints of reserved Discord bot tokens. Raw bot tokens are never stored in Neon.
 
-**Before connecting a new Neon database**, run both migrations in order in the Neon SQL Editor as the database owner:
+**Before deploying a runtime that uses the current lease-fenced provider workflow**, apply these migrations in order in the Neon SQL Editor as the database owner (or the owner of the named tables):
 
-1. `migrations/001_grox_database.sql` creates the order tables and ID sequence, sets the sequence default, and grants the runtime role its required table/sequence permissions.
-2. `migrations/2026-12-17-discord-application-identity.sql` adds the `bot_id` column and its unique partial index, which the current runtime requires when reserving generated Discord bots. Its legacy backfill affects only the existing order `1049` if that row is present.
+1. `migrations/001_grox_database.sql` creates the order tables and ID sequence, sets the sequence default, and grants the runtime role its required base-table/sequence permissions.
+2. `migrations/2026-12-17-discord-application-identity.sql` adds the `bot_id` column and its unique partial index, which the runtime requires when reserving generated Discord bots.
+3. `migrations/2026-12-21-active-order-leases.sql` adds the owner, generation, and expiry columns required for cross-process order leases.
+4. `migrations/2026-12-21-token-reservation-order-uniqueness.sql` adds the one-reservation-per-order unique index. It reports duplicate reservations and stops rather than deleting data.
+5. `migrations/2026-12-22-order-operation-ledger.sql` creates the durable provider-operation, attempt, and observation tables, their immutable-state triggers, and the least-privilege grants required by `grox_runtime`.
 
-Both migrations are safe to rerun. The first never moves an already-used sequence backwards. The scripts grant access to the production role `grox_runtime`; change that role name in the GRANT statements of the first migration if your runtime connection uses a different role.
+The runtime validates the lease columns and the complete provider-operation ledger schema/protection triggers at startup. If any required migration is missing or incomplete, startup stops with an actionable error rather than accepting orders that cannot be safely persisted. The operation-ledger migration is not run automatically by the application; it must be applied explicitly before deploying this workflow.
 
-The runtime allocates IDs with PostgreSQL `nextval()` and does not run privileged ALTER TABLE or ALTER SEQUENCE commands during startup. Set `GROX_DATABASE_URL` to the connection string for the runtime role, not the database owner.
+The scripts grant access to the production role `grox_runtime`; change that role name in the GRANT statements if your Render connection uses a different role. The runtime allocates IDs with PostgreSQL `nextval()` and does not run privileged ALTER TABLE or ALTER SEQUENCE commands during startup. Set `GROX_DATABASE_URL` to the connection string for the runtime role, not the database owner.
 
 Keep the connection string private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
 
-On startup, Grox validates that the owner-run migration created an order-ID sequence that is not behind saved records, counts saved records, and marks unfinished orders as INTERRUPTED. The runtime role performs no privileged ALTER operations; if the sequence is missing or behind, startup stops with instructions to rerun the migration. Grox does not reload interrupted orders into active tasks or automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
+On startup, Grox validates that the owner-run migrations created an order-ID sequence that is not behind saved records, the required lease columns, and the provider-operation ledger. It counts saved records and marks unfinished orders as INTERRUPTED only when no live lease exists. Grox does not reload interrupted orders into active tasks or automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
 
 ## Local syntax check
 
