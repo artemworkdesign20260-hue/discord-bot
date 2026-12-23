@@ -29,7 +29,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_r
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints
+from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
@@ -622,6 +622,7 @@ class Order:
     container_image_ref: str | None = None
     container_image_digest: str | None = None
     render_registry_credential_id: str | None = None
+    render_environment_fingerprints: dict[str, str] | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
@@ -956,6 +957,18 @@ LIMIT 100
                     )
                     if not identity["image_ref"].startswith(expected_image_prefix):
                         continue
+                expected_env_fingerprints = None
+                if identity.get("image_ref"):
+                    expected_env_fingerprints = render_environment_fingerprints_from_order(
+                        payload,
+                        expected_token_fingerprint=row["token_fingerprint"],
+                    )
+                    if expected_env_fingerprints is None:
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has no exact "
+                            "persisted environment fingerprint; left interrupted."
+                        )
+                        continue
 
                 root_match = re.fullmatch(
                     rf"generated_projects/order_{row['order_id']}_([0-9a-f]{{6}})",
@@ -1048,6 +1061,7 @@ LIMIT 100
                         root_dir=identity["root_dir"],
                         image_ref=identity.get("image_ref"),
                         registry_credential_id=identity.get("registry_credential_id"),
+                        expected_env_fingerprints=expected_env_fingerprints,
                         plan=identity.get("plan", "free"),
                         region=identity.get("region", "frankfurt"),
                         health_check_path=identity.get("health_check_path", "/"),
@@ -9082,10 +9096,25 @@ async def build_and_deploy_software_bot(
         key: hashlib.sha256(value.encode("utf-8")).hexdigest()
         for key, value in sorted(render_env.items())
     }
-    if render_operation_recovery:
-        # The raw Discord token is intentionally unavailable during recovery;
-        # its previously stored SHA-256 fingerprint is the immutable evidence.
+    if render_operation_recovery and not legacy_render_recovery:
+        # Reuse exact durable hashes; do not rebuild them from incomplete env values.
+        recovered_fingerprints = render_environment_fingerprints_from_order(
+            asdict(order),
+            expected_token_fingerprint=recovered_token_fingerprint,
+        )
+        if recovered_fingerprints is None:
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render environment fingerprints are missing or invalid"
+            )
+        render_env_fingerprint = {
+            key: value for key, value in recovered_fingerprints.items()
+            if key != "PORT"
+        }
+    elif render_operation_recovery:
         render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint
+    else:
+        order.render_environment_fingerprints = dict(render_env_fingerprint)
+        await order_writer.save(order)
     render_fingerprint_payload = {
         "identity": render_operation_identity,
         "environment_sha256": render_env_fingerprint,
