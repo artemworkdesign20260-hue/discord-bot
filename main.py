@@ -6182,7 +6182,7 @@ def validate_generated_project(
                                 changed = True
                 return local
 
-            def _aliased_action_calls(scope):
+            def _aliased_action_calls(scope, inherited_action_aliases=None):
                 # Resolve simple local aliases such as:
                 # action = member.ban; await action()
                 # action = getattr(member, "ban"); await action()
@@ -6195,7 +6195,7 @@ def validate_generated_project(
                         getattr(node, "col_offset", 0),
                     ),
                 )
-                aliases = set()
+                aliases = set(inherited_action_aliases or ())
                 calls = []
 
                 def _is_action_value(value):
@@ -6271,7 +6271,9 @@ def validate_generated_project(
                 if helper_key in visiting:
                     return False
                 visiting.add(helper_key)
-                reaches_action = bool(_aliased_action_calls(helper))
+                reaches_action = bool(
+                    _aliased_action_calls(helper, inherited_action_aliases)
+                )
                 local_functions = _local_functions(helper)
                 for node in _handler_nodes(helper):
                     if reaches_action:
