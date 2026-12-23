@@ -7379,11 +7379,98 @@ def validate_generated_project(
                         if target is not None:
                             pending_helpers.append(target)
 
+            unban_getattr_aliases = {"getattr"}
+            unban_builtins_aliases = {"builtins"}
+            for import_node in ast.walk(main_tree):
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        if imported.name == "builtins":
+                            unban_builtins_aliases.add(
+                                imported.asname or imported.name
+                            )
+                elif (
+                    isinstance(import_node, ast.ImportFrom)
+                    and import_node.module == "builtins"
+                ):
+                    for imported in import_node.names:
+                        if imported.name == "getattr":
+                            unban_getattr_aliases.add(
+                                imported.asname or imported.name
+                            )
+
+            def _is_unban_getattr_call(value):
+                return (
+                    isinstance(value, ast.Call)
+                    and (
+                        (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in unban_getattr_aliases
+                        )
+                        or (
+                            isinstance(value.func, ast.Attribute)
+                            and value.func.attr == "getattr"
+                            and isinstance(value.func.value, ast.Name)
+                            and value.func.value.id in unban_builtins_aliases
+                        )
+                    )
+                    and len(value.args) >= 2
+                    and isinstance(value.args[0], ast.Attribute)
+                    and value.args[0].attr == "guild"
+                    and isinstance(value.args[0].value, ast.Name)
+                    and value.args[0].value.id == "interaction"
+                    and isinstance(value.args[1], ast.Constant)
+                    and value.args[1].value == "unban"
+                )
+
+            unban_action_aliases = set()
+            changed_unban_aliases = True
+            while changed_unban_aliases:
+                changed_unban_aliases = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_action = (
+                        _is_unban_getattr_call(value)
+                        or (
+                            isinstance(value, ast.Attribute)
+                            and value.attr == "unban"
+                            and isinstance(value.value, ast.Attribute)
+                            and value.value.attr == "guild"
+                            and isinstance(value.value.value, ast.Name)
+                            and value.value.value.id == "interaction"
+                        )
+                        or (
+                            isinstance(value, ast.Name)
+                            and value.id in unban_action_aliases
+                        )
+                    )
+                    if is_action:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in unban_action_aliases
+                            ):
+                                unban_action_aliases.add(target.id)
+                                changed_unban_aliases = True
+
             all_unban_calls = [
                 node for node in unban_nodes
                 if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "unban"
+                and (
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "unban"
+                    )
+                    or _is_unban_getattr_call(node.func)
+                    or (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in unban_action_aliases
+                    )
+                )
             ]
             def _call_argument_name(call):
                 if not call.args:
