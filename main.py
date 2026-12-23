@@ -1039,6 +1039,36 @@ LIMIT 100
                     "request_fingerprint": row["request_fingerprint"],
                     "result": operation_result,
                 }
+                if identity.get("image_ref"):
+                    expected_fingerprint_payload = {
+                        "identity": expected_operation_identity,
+                        "environment_sha256": {
+                            key: value
+                            for key, value in expected_env_fingerprints.items()
+                            if key != "PORT"
+                        },
+                        "build_command": None,
+                        "start_command": "image-entrypoint: python main.py",
+                    }
+                    expected_request_fingerprint = "sha256:" + hashlib.sha256(
+                        json.dumps(
+                            expected_fingerprint_payload,
+                            ensure_ascii=False,
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            allow_nan=False,
+                        ).encode("utf-8")
+                    ).hexdigest()
+                    if (
+                        row["fingerprint_version"] != "sha256-json-v1"
+                        or row["request_fingerprint"] != expected_request_fingerprint
+                    ):
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} environment "
+                            "evidence does not match the durable create fingerprint; "
+                            "left interrupted."
+                        )
+                        continue
                 if not render_recovery_operation_matches(
                     operation_record,
                     expected_identity=expected_operation_identity,
