@@ -11,14 +11,14 @@ class GeneratedProjectSandboxBootstrapWorkflowTests(unittest.TestCase):
         cls.source = WORKFLOW.read_text(encoding="utf-8")
 
     def test_workflow_is_manual_only_for_explicit_customer_project_runs(self):
-        trigger = self.source.split("\\non:", 1)[1].split("\\npermissions:", 1)[0]
-        self.assertIn("\\n  workflow_dispatch:\\n", trigger)
-        self.assertNotIn("\\n  push:", trigger)
-        self.assertNotIn("\\n  pull_request:", trigger)
+        trigger = self.source.split("\non:", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("\n  workflow_dispatch:\n", trigger)
+        self.assertNotIn("\n  push:", trigger)
+        self.assertNotIn("\n  pull_request:", trigger)
         self.assertNotIn("order_0_b2c3d4", self.source)
 
     def test_customer_project_runs_require_exact_identity(self):
-        dispatch = self.source.split("\\n  workflow_dispatch:", 1)[1].split("\\npermissions:", 1)[0]
+        dispatch = self.source.split("\n  workflow_dispatch:", 1)[1].split("\npermissions:", 1)[0]
         for field in ("project_branch:", "project_root:", "project_commit_sha:"):
             self.assertIn(field, dispatch)
         self.assertEqual(dispatch.count("required: true"), 3)
@@ -38,12 +38,12 @@ class GeneratedProjectSandboxBootstrapWorkflowTests(unittest.TestCase):
         ):
             marker = f"- name: {step}"
             self.assertIn(marker, self.source)
-            section = self.source.split(marker, 1)[1].split("\\n      - name:", 1)[0]
+            section = self.source.split(marker, 1)[1].split("\n      - name:", 1)[0]
             self.assertIn("if: success()", section)
         for step in ("Create bounded failure diagnostics", "Upload bounded failure diagnostics"):
             marker = f"- name: {step}"
             self.assertIn(marker, self.source)
-            section = self.source.split(marker, 1)[1].split("\\n      - name:", 1)[0]
+            section = self.source.split(marker, 1)[1].split("\n      - name:", 1)[0]
             self.assertIn("if: failure()", section)
 
     def test_generated_code_runs_without_secrets_or_network(self):
