@@ -6032,6 +6032,27 @@ def validate_generated_project(
                 node.name: node for node in main_tree.body
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
+            handler_owner = parent_nodes.get(handler)
+            while handler_owner is not None and not isinstance(handler_owner, ast.ClassDef):
+                handler_owner = parent_nodes.get(handler_owner)
+            class_functions = {
+                node.name: node for node in handler_owner.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            } if handler_owner is not None else {}
+
+            def _resolve_helper_call(call, local_functions):
+                if isinstance(call.func, ast.Name):
+                    return (
+                        local_functions.get(call.func.id)
+                        or module_functions.get(call.func.id)
+                    )
+                if (
+                    isinstance(call.func, ast.Attribute)
+                    and isinstance(call.func.value, ast.Name)
+                    and call.func.value.id in {"self", "cls"}
+                ):
+                    return class_functions.get(call.func.attr)
+                return None
 
             def _local_functions(scope):
                 # Collect function definitions in this lexical scope, but do
@@ -6143,16 +6164,12 @@ def validate_generated_project(
                     ):
                         reaches_action = True
                         break
-                    if isinstance(node.func, ast.Name):
-                        target = (
-                            local_functions.get(node.func.id)
-                            or module_functions.get(node.func.id)
-                        )
-                        if target is not None and _helper_reaches_action(
-                            target, visiting, memo
-                        ):
-                            reaches_action = True
-                            break
+                    target = _resolve_helper_call(node, local_functions)
+                    if target is not None and _helper_reaches_action(
+                        target, visiting, memo
+                    ):
+                        reaches_action = True
+                        break
                 visiting.remove(helper_key)
                 # Cache positive reachability only. A negative result reached
                 # through a recursion cycle is provisional: another entry
@@ -6278,13 +6295,10 @@ def validate_generated_project(
                     if _is_action_callable(node.func):
                         sites.append(node)
                         continue
-                    if isinstance(node.func, ast.Name):
-                        target = (
-                            local_functions.get(node.func.id)
-                            or module_functions.get(node.func.id)
-                        )
-                        if target is None:
-                            continue
+                    target = _resolve_helper_call(node, local_functions)
+                    if target is None:
+                        continue
+                    if isinstance(node.func, (ast.Name, ast.Attribute)):
                         # Passing a moderation callable into a helper is
                         # conservatively treated as an action site. The AST
                         # cannot prove how arbitrary helper code uses it;
