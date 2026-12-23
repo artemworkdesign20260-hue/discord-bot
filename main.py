@@ -765,6 +765,106 @@ async def initialize_database():
                 "Run migrations/2026-12-17-discord-application-identity.sql "
                 "as the database owner."
             )
+        # The provider-operation ledger is a required runtime dependency,
+        # not an optional feature. Fail during startup with an actionable
+        # migration error instead of letting the first provider operation
+        # fail halfway through an order.
+        required_ledger_columns = (
+            ("grox_order_operations", "operation_id"),
+            ("grox_order_operations", "order_id"),
+            ("grox_order_operations", "operation_key"),
+            ("grox_order_operations", "provider"),
+            ("grox_order_operations", "operation_kind"),
+            ("grox_order_operations", "state"),
+            ("grox_order_operations", "provider_identity"),
+            ("grox_order_operations", "fingerprint_version"),
+            ("grox_order_operations", "request_fingerprint"),
+            ("grox_order_operations", "result"),
+            ("grox_order_operations", "last_owner_generation"),
+            ("grox_order_operations", "attempt_count"),
+            ("grox_order_operations", "intent_at"),
+            ("grox_order_operations", "submission_possible_at"),
+            ("grox_order_operations", "confirmed_at"),
+            ("grox_order_operations", "updated_at"),
+            ("grox_order_operation_attempts", "operation_id"),
+            ("grox_order_operation_attempts", "attempt_number"),
+            ("grox_order_operation_attempts", "owner_generation"),
+            ("grox_order_operation_attempts", "authorized_at"),
+            ("grox_order_operation_observations", "observation_id"),
+            ("grox_order_operation_observations", "operation_id"),
+            ("grox_order_operation_observations", "from_state"),
+            ("grox_order_operation_observations", "to_state"),
+            ("grox_order_operation_observations", "evidence"),
+            ("grox_order_operation_observations", "owner_generation"),
+            ("grox_order_operation_observations", "observed_at"),
+        )
+        ledger_column_count = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM information_schema.columns AS actual
+            JOIN (
+                VALUES
+                    ('grox_order_operations', 'operation_id'),
+                    ('grox_order_operations', 'order_id'),
+                    ('grox_order_operations', 'operation_key'),
+                    ('grox_order_operations', 'provider'),
+                    ('grox_order_operations', 'operation_kind'),
+                    ('grox_order_operations', 'state'),
+                    ('grox_order_operations', 'provider_identity'),
+                    ('grox_order_operations', 'fingerprint_version'),
+                    ('grox_order_operations', 'request_fingerprint'),
+                    ('grox_order_operations', 'result'),
+                    ('grox_order_operations', 'last_owner_generation'),
+                    ('grox_order_operations', 'attempt_count'),
+                    ('grox_order_operations', 'intent_at'),
+                    ('grox_order_operations', 'submission_possible_at'),
+                    ('grox_order_operations', 'confirmed_at'),
+                    ('grox_order_operations', 'updated_at'),
+                    ('grox_order_operation_attempts', 'operation_id'),
+                    ('grox_order_operation_attempts', 'attempt_number'),
+                    ('grox_order_operation_attempts', 'owner_generation'),
+                    ('grox_order_operation_attempts', 'authorized_at'),
+                    ('grox_order_operation_observations', 'observation_id'),
+                    ('grox_order_operation_observations', 'operation_id'),
+                    ('grox_order_operation_observations', 'from_state'),
+                    ('grox_order_operation_observations', 'to_state'),
+                    ('grox_order_operation_observations', 'evidence'),
+                    ('grox_order_operation_observations', 'owner_generation'),
+                    ('grox_order_operation_observations', 'observed_at')
+            ) AS required(table_name, column_name)
+              ON actual.table_name = required.table_name
+             AND actual.column_name = required.column_name
+            WHERE actual.table_schema = 'public'
+            """
+        )
+        if int(ledger_column_count or 0) != len(required_ledger_columns):
+            raise RuntimeError(
+                "Grox database is missing or has an incomplete provider operation ledger. "
+                "Run migrations/2026-12-22-order-operation-ledger.sql as the database owner "
+                "before deploying this runtime."
+            )
+        required_ledger_triggers = (
+            "grox_order_operations_record_attempt",
+            "grox_order_operations_immutable_update",
+            "grox_order_operations_no_delete",
+            "grox_order_operation_observations_no_update",
+            "grox_order_operation_attempts_no_update",
+        )
+        ledger_trigger_count = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM pg_catalog.pg_trigger
+            WHERE NOT tgisinternal
+              AND tgname = ANY($1::text[])
+            """,
+            list(required_ledger_triggers),
+        )
+        if int(ledger_trigger_count or 0) != len(required_ledger_triggers):
+            raise RuntimeError(
+                "Grox database provider operation ledger protections are incomplete. "
+                "Re-run migrations/2026-12-22-order-operation-ledger.sql as the database owner."
+            )
+
         restored = await connection.fetchval(
             "SELECT COUNT(*) FROM grox_orders"
         )
