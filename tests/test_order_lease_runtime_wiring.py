@@ -21,6 +21,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         node = self.functions["initialize_database"]
         source = ast.get_source_segment(self.source, node)
         for required in (
+            "has_order_reservation_unique_index",
+            "2026-12-21-token-reservation-order-uniqueness.sql",
             "required_ledger_columns",
             "grox_order_operations",
             "grox_order_operation_attempts",
