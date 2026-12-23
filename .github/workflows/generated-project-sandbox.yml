@@ -6,7 +6,7 @@ on:
   push:
     paths:
       - ".github/workflows/generated-project-sandbox.yml"
-  # Publishing-capable customer-project runs are manual only.
+  # Publishing-capable customer-project runs are manual only. Do not execute this
   # workflow on arbitrary branch pushes with a packages:write token.
   workflow_dispatch:
     inputs:
