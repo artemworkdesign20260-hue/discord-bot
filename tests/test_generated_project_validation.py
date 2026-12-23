@@ -2974,6 +2974,13 @@ async def ban(interaction, member):
             "        resolve = self.__getattribute__\n"
             "        lookup = resolve\n"
             "        await lookup(method_name)(interaction.guild, member)\n",
+            "        resolve = getattr(self, '__getattribute__')\n"
+            "        await resolve(method_name)(interaction.guild, member)\n",
+            "        import builtins\n"
+            "        resolve = builtins.getattr(self, '__getattribute__')\n"
+            "        await resolve(method_name)(interaction.guild, member)\n",
+            "        resolve = getattr(object, '__getattribute__')\n"
+            "        await resolve(self, method_name)(interaction.guild, member)\n",
         )
         for body in cases:
             with self.subTest(body=body):
