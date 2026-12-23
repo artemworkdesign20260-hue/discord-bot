@@ -7535,6 +7535,39 @@ def validate_generated_project(
                                 unban_action_aliases.add(target.id)
                                 changed_unban_aliases = True
 
+            def _is_unban_callback_source(value):
+                if (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "unban"
+                    and isinstance(value.value, ast.Attribute)
+                    and value.value.attr == "guild"
+                    and isinstance(value.value.value, ast.Name)
+                    and value.value.value.id == "interaction"
+                ):
+                    return True
+                if _is_unban_getattr_call(value):
+                    return True
+                if (
+                    isinstance(value, ast.Name)
+                    and value.id in unban_action_aliases
+                ):
+                    return True
+                if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+                    return any(_is_unban_callback_source(item) for item in value.elts)
+                if isinstance(value, ast.Dict):
+                    return any(
+                        _is_unban_callback_source(item)
+                        for item in value.values
+                        if item is not None
+                    )
+                if (
+                    isinstance(value, ast.Subscript)
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in unban_callback_containers
+                ):
+                    return True
+                return False
+
             unban_callback_containers = set()
             changed_unban_containers = True
             while changed_unban_containers:
@@ -7546,6 +7579,13 @@ def validate_generated_project(
                         targets, value = [candidate.target], candidate.value
                     else:
                         continue
+                    if isinstance(candidate, ast.AugAssign):
+                        if (
+                            isinstance(candidate.target, ast.Name)
+                            and candidate.target.id in unban_callback_containers
+                            and _is_unban_callback_source(candidate.value)
+                        ):
+                            continue
                     contains_callback = (
                         isinstance(value, (ast.List, ast.Tuple, ast.Set))
                         and any(
@@ -7594,6 +7634,30 @@ def validate_generated_project(
                             ):
                                 unban_callback_containers.add(target.id)
                                 changed_unban_containers = True
+
+                for call in (
+                    child
+                    for root in unban_nodes
+                    for child in ast.walk(root)
+                    if isinstance(child, ast.Call)
+                ):
+                    if not (
+                        isinstance(call.func, ast.Attribute)
+                        and call.func.attr in {
+                            "append", "extend", "insert", "update", "setdefault"
+                        }
+                        and isinstance(call.func.value, ast.Name)
+                        and call.func.value.id in unban_callback_containers
+                    ):
+                        continue
+                    if any(
+                        _is_unban_callback_source(argument)
+                        for argument in (
+                            list(call.args)
+                            + [keyword.value for keyword in call.keywords]
+                        )
+                    ):
+                        continue
 
             def _contains_unban_callback_value(value):
                 if (
