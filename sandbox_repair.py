@@ -539,11 +539,13 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
     ) or diagnostic_fields["truncated"] is not False
     diagnostic = None
     persisted_diagnostic_fingerprint = getattr(order, "sandbox_repair_diagnostic_fingerprint", None)
-    if persisted_diagnostic_fingerprint is not None and (
+    if (
         not isinstance(persisted_diagnostic_fingerprint, str)
         or not re.fullmatch(r"sha256:[0-9a-f]{64}", persisted_diagnostic_fingerprint)
     ):
-        raise ValueError("Persisted sandbox repair diagnostic fingerprint is invalid.")
+        raise ValueError("Persisted sandbox repair diagnostic fingerprint is missing or invalid.")
+    if not diagnostic_present:
+        raise ValueError("Persisted sandbox repair diagnostic fingerprint has no diagnostic evidence.")
     if diagnostic_present:
         if (
             diagnostic_fields["source_commit_sha"] != fields["source_commit_sha"]
@@ -564,7 +566,7 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
             or not diagnostic_fields["diagnostic_tail"].strip()
             or len(diagnostic_fields["diagnostic_tail"]) > 8_000
             or any(
-                ord(char) < 32 and char not in "\\n\\r\\t"
+                ord(char) < 32 and char not in "\n\r\t"
                 for char in diagnostic_fields["diagnostic_tail"]
             )
         ):
@@ -575,13 +577,8 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
                 diagnostic_fields["diagnostic_tail"]
             ),
         }
-        if (
-            persisted_diagnostic_fingerprint is not None
-            and sandbox_repair_diagnostic_fingerprint(diagnostic) != persisted_diagnostic_fingerprint
-        ):
+        if sandbox_repair_diagnostic_fingerprint(diagnostic) != persisted_diagnostic_fingerprint:
             raise ValueError("Persisted sandbox repair diagnostic fingerprint does not match its evidence.")
-    elif persisted_diagnostic_fingerprint is not None:
-        raise ValueError("Persisted sandbox repair diagnostic fingerprint has no diagnostic evidence.")
     return {
         **restored,
         "commit_sha": fields["commit_sha"],
