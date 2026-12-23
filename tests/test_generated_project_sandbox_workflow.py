@@ -128,8 +128,20 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             self.source.index("Build disposable test image"),
         )
 
+    def test_successful_manual_run_publishes_digest_evidence_and_failure_diagnostics(self):
+        self.assertIn("packages: write", self.source)
+        self.assertIn("docker push", self.source)
+        self.assertIn("docker buildx imagetools inspect", self.source)
+        self.assertIn("grox-image-evidence-\${{ inputs.project_commit_sha }}", self.source)
+        self.assertIn("grox-sandbox-diagnostics-\${{ inputs.project_commit_sha }}-\${{ github.run_attempt }}", self.source)
+        self.assertIn("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", self.source)
+        self.assertIn('"image_digest": digest', self.source)
+        self.assertIn('"sandbox_conclusion": "success"', self.source)
+        self.assertIn('"diagnostic_tail": tail', self.source)
+
     def test_self_test_receives_no_discord_or_database_secrets(self):
-        self.assertIn('ENTRYPOINT ["python", "main.py", "--self-test"]', self.source)
+        self.assertIn('CMD ["python", "main.py"]', self.source)
+        self.assertIn("grox-generated-smoke python main.py --self-test", self.source)
         self.assertIn("--env HOME=/tmp", self.source)
         self.assertNotIn("DISCORD_TOKEN", self.source)
         self.assertNotIn("DATABASE_URL", self.source)
