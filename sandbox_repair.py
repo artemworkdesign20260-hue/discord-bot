@@ -398,11 +398,56 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
             raise ValueError("Persisted sandbox repair output does not match its publish fingerprint.")
     if fields["commit_sha"] is not None and output_files is None:
         raise ValueError("Published sandbox repair has no exact durable output snapshot.")
+    # Restore the exact sandbox diagnostic identity alongside the source
+    # snapshot. Older repair snapshots may predate these fields; preserve
+    # compatibility only when every diagnostic field is absent.
+    diagnostic_fields = {
+        "artifact_id": getattr(order, "sandbox_diagnostic_artifact_id", None),
+        "source_commit_sha": getattr(order, "sandbox_diagnostic_source_commit_sha", None),
+        "workflow_run_id": getattr(order, "sandbox_diagnostic_workflow_run_id", None),
+        "run_attempt": getattr(order, "sandbox_diagnostic_run_attempt", None),
+        "exit_code": getattr(order, "sandbox_diagnostic_exit_code", None),
+        "diagnostic_tail": getattr(order, "sandbox_diagnostic_tail", None),
+        "truncated": getattr(order, "sandbox_diagnostic_truncated", False),
+    }
+    diagnostic_present = any(
+        value is not None and value is not False
+        for value in diagnostic_fields.values()
+    )
+    diagnostic = None
+    if diagnostic_present:
+        if (
+            diagnostic_fields["source_commit_sha"] != fields["source_commit_sha"]
+            or isinstance(diagnostic_fields["artifact_id"], bool)
+            or not isinstance(diagnostic_fields["artifact_id"], int)
+            or diagnostic_fields["artifact_id"] <= 0
+            or isinstance(diagnostic_fields["workflow_run_id"], bool)
+            or not isinstance(diagnostic_fields["workflow_run_id"], int)
+            or diagnostic_fields["workflow_run_id"] <= 0
+            or isinstance(diagnostic_fields["run_attempt"], bool)
+            or not isinstance(diagnostic_fields["run_attempt"], int)
+            or diagnostic_fields["run_attempt"] <= 0
+            or isinstance(diagnostic_fields["exit_code"], bool)
+            or not isinstance(diagnostic_fields["exit_code"], int)
+            or diagnostic_fields["exit_code"] == 0
+            or diagnostic_fields["truncated"] is not False
+            or not isinstance(diagnostic_fields["diagnostic_tail"], str)
+            or not diagnostic_fields["diagnostic_tail"].strip()
+            or len(diagnostic_fields["diagnostic_tail"]) > 8_000
+        ):
+            raise ValueError("Persisted sandbox repair diagnostics are incomplete or mismatched.")
+        diagnostic = {
+            **diagnostic_fields,
+            "diagnostic_tail": sanitize_sandbox_diagnostic_tail(
+                diagnostic_fields["diagnostic_tail"]
+            ),
+        }
     return {
         **restored,
         "commit_sha": fields["commit_sha"],
         "output_files": output_files,
         "publish_fingerprint": output_fingerprint,
+        "diagnostic": diagnostic,
         "phase": "published" if fields["commit_sha"] is not None else "prepared",
     }
 
