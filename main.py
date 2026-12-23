@@ -7558,9 +7558,20 @@ def validate_generated_project(
                 if (
                     isinstance(value, ast.Call)
                     and isinstance(value.func, ast.Attribute)
-                    and value.func.attr in {"pop", "get", "__getitem__"}
+                    and value.func.attr in {
+                        "pop", "popitem", "popleft", "get", "__getitem__"
+                    }
                     and isinstance(value.func.value, ast.Name)
                     and value.func.value.id in unban_callback_containers
+                ):
+                    return True
+                # Iteration is another common way to extract a callback:
+                # next(iter(callbacks))(...).
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id in {"iter", "next"}
+                    and any(_is_unban_callback_source(arg) for arg in value.args)
                 ):
                     return True
                 if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
@@ -7571,10 +7582,14 @@ def validate_generated_project(
                         for item in value.values
                         if item is not None
                     )
+                if isinstance(value, ast.Subscript) and _is_unban_callback_source(value.value):
+                    return True
                 if isinstance(value, ast.Subscript) or (
                     isinstance(value, ast.Call)
                     and isinstance(value.func, ast.Attribute)
-                    and value.func.attr in {"pop", "get", "__getitem__"}
+                    and value.func.attr in {
+                        "pop", "popitem", "popleft", "get", "__getitem__"
+                    }
                 ):
                     container = (
                         value.value if isinstance(value, ast.Subscript)
