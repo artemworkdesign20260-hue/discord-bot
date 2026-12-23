@@ -260,7 +260,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "    assert bot is not None",
-            "    from subprocess import check_output as capture\\n    capture([\"echo\", \"unsafe\"])\\n    assert bot is not None",
+            "    from subprocess import check_output as capture\n    capture([\"echo\", \"unsafe\"])\n    assert bot is not None",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("зовнішні процеси" in error for error in errors))
