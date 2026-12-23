@@ -14,6 +14,7 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             "source_commit_sha": self.source_sha,
             "operation_key": "github_publish:repair:1",
             "request_fingerprint": "sha256:" + "c" * 64,
+            "publish_fingerprint": "sha256:" + "e" * 64,
         }
 
     def decide(self, **overrides):
@@ -33,7 +34,7 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             if args["publish_operation_key"] is None:
                 args["publish_operation_key"] = self.state["operation_key"]
             if args["publish_operation_fingerprint"] is None:
-                args["publish_operation_fingerprint"] = self.state["request_fingerprint"]
+                args["publish_operation_fingerprint"] = self.state["publish_fingerprint"]
         return decide_sandbox_repair_recovery(**args).action
 
     def test_pristine_order_has_no_repair(self):
@@ -98,6 +99,24 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             "stop",
         )
 
+    def test_publish_must_match_exact_output_fingerprint_not_source_fingerprint(self):
+        self.assertEqual(
+            self.decide(
+                publish_operation_state="PLANNED",
+                output_files_persisted=True,
+                publish_operation_fingerprint=self.state["request_fingerprint"],
+            ),
+            "stop",
+        )
+        self.assertEqual(
+            self.decide(
+                publish_operation_state="PLANNED",
+                output_files_persisted=True,
+                publish_operation_fingerprint=self.state["publish_fingerprint"],
+            ),
+            "publish_repair",
+        )
+
     def test_confirmed_publish_with_stale_prepared_phase_requires_reconciliation(self):
         # A crash can happen after the provider ledger confirms GitHub but
         # before the order snapshot advances from prepared to published.
@@ -116,7 +135,7 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             "repair_state": published,
             "publish_operation_state": "CONFIRMED",
             "publish_operation_key": self.state["operation_key"],
-            "publish_operation_fingerprint": self.state["request_fingerprint"],
+            "publish_operation_fingerprint": self.state["publish_fingerprint"],
             "publish_operation_result": {"commit": self.repair_sha},
             "output_files_persisted": True,
             "project_commit_sha": self.repair_sha,
@@ -163,7 +182,7 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
                         repair_state=published,
                         publish_operation_state="CONFIRMED",
                         publish_operation_key=self.state["operation_key"],
-                        publish_operation_fingerprint=self.state["request_fingerprint"],
+                        publish_operation_fingerprint=self.state["publish_fingerprint"],
                         publish_operation_result={"commit": self.repair_sha},
                         output_files_persisted=True,
                         project_commit_sha=project_sha,
