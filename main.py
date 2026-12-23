@@ -6627,6 +6627,31 @@ def validate_generated_project(
                 action_receiver_names = {
                     "member", "target", "user", "target_member", "moderated_member"
                 }
+                # Track simple aliases of the target object so renaming it
+                # cannot hide a dynamic ban/kick dispatch from validation.
+                changed_receiver_aliases = True
+                while changed_receiver_aliases:
+                    changed_receiver_aliases = False
+                    for receiver_node in _handler_nodes(entry_handler):
+                        if isinstance(receiver_node, ast.Assign):
+                            receiver_targets, receiver_value = (
+                                receiver_node.targets, receiver_node.value
+                            )
+                        elif isinstance(receiver_node, (ast.AnnAssign, ast.NamedExpr)):
+                            receiver_targets, receiver_value = (
+                                [receiver_node.target], receiver_node.value
+                            )
+                        else:
+                            continue
+                        if (
+                            isinstance(receiver_value, ast.Name)
+                            and receiver_value.id in action_receiver_names
+                        ):
+                            for receiver_target in receiver_targets:
+                                for receiver_name in _target_names(receiver_target):
+                                    if receiver_name not in action_receiver_names:
+                                        action_receiver_names.add(receiver_name)
+                                        changed_receiver_aliases = True
 
                 def _is_getattr_action_call(value):
                     if not isinstance(value, ast.Call) or len(value.args) < 2:
