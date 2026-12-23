@@ -1988,6 +1988,8 @@ async def clear(interaction, count):
             "    await resolve(member, method_name)()\n",
             "    target = member\n"
             "    await getattr(target, method_name)()\n",
+            "    victim = member\n"
+            "    await getattr(victim, method_name)()\n",
             "    await getattr(user, method_name)()\n",
         )
         for body in cases:
