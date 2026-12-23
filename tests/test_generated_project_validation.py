@@ -2575,21 +2575,21 @@ async def ban(interaction, member):
 
     def test_moderation_validation_traces_functools_partial_aliases(self):
         cases = (
-            "        from functools import partial as defer\\n"
-            "        action = defer(member.ban)\\n"
-            "        await action()\\n",
-            "        import functools as ft\\n"
-            "        action = ft.partial(member.ban)\\n"
-            "        await action()\\n",
-            "        from functools import partial as defer\\n"
-            "        await defer(member.ban)()\\n",
+            "        from functools import partial as defer\n"
+            "        action = defer(member.ban)\n"
+            "        await action()\n",
+            "        import functools as ft\n"
+            "        action = ft.partial(member.ban)\n"
+            "        await action()\n",
+            "        from functools import partial as defer\n"
+            "        await defer(member.ban)()\n",
         )
         for body in cases:
             with self.subTest(body=body):
                 files = self.valid_files()
                 files["main.py"] += (
-                    "\\n@bot.tree.command(name='ban')\\n"
-                    "async def ban(interaction, member):\\n"
+                    "\n@bot.tree.command(name='ban')\n"
+                    "async def ban(interaction, member):\n"
                     + body
                 )
                 errors = validate_generated_project(files, require_discord=True)
