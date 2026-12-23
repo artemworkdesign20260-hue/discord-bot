@@ -346,6 +346,12 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         from types import SimpleNamespace
         pristine = SimpleNamespace(sandbox_repair_attempt=0)
         self.assertIsNone(validate_sandbox_repair_order_state(pristine, repository="owner/projects"))
+        fingerprint_only = SimpleNamespace(
+            sandbox_repair_attempt=0,
+            sandbox_repair_publish_fingerprint="sha256:" + "f" * 64,
+        )
+        with self.assertRaisesRegex(ValueError, "Pristine sandbox repair state"):
+            validate_sandbox_repair_order_state(fingerprint_only, repository="owner/projects")
         partial = SimpleNamespace(
             sandbox_repair_attempt=1,
             sandbox_repair_operation_key="op",
