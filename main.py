@@ -5252,7 +5252,7 @@ def validate_generated_project(
     if main_tree_for_self_test is not None:
         self_test_functions = {
             node.name: node
-            for node in ast.walk(main_tree_for_self_test)
+            for node in main_tree_for_self_test.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
         self_test_runner = self_test_functions.get("run_self_tests")
@@ -5281,6 +5281,10 @@ def validate_generated_project(
             if any(isinstance(node, ast.Constant) and node.value == "DISCORD_TOKEN" for node in ast.walk(self_test_runner)):
                 errors.append("run_self_tests() не повинен читати DISCORD_TOKEN.")
 
+        has_sys_import = any(
+            isinstance(node, ast.Import) and any(alias.name == "sys" for alias in node.names)
+            for node in main_tree_for_self_test.body
+        )
         self_test_cli_ready = False
         for guard in ast.walk(main_tree_for_self_test):
             is_main_guard = (
@@ -5296,6 +5300,13 @@ def validate_generated_project(
                 if not isinstance(candidate, ast.If):
                     continue
                 has_flag = any(isinstance(item, ast.Constant) and item.value == "--self-test" for item in ast.walk(candidate.test))
+                uses_sys_argv = any(
+                    isinstance(item, ast.Attribute)
+                    and isinstance(item.value, ast.Name)
+                    and item.value.id == "sys"
+                    and item.attr == "argv"
+                    for item in ast.walk(candidate.test)
+                )
                 calls_runner = any(
                     isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id == "run_self_tests"
                     for statement in candidate.body for item in ast.walk(statement)
@@ -5307,13 +5318,13 @@ def validate_generated_project(
                     and any(isinstance(child, ast.Name) and child.id == "main" for child in ast.walk(item))
                     for statement in candidate.orelse for item in ast.walk(statement)
                 )
-                if has_flag and calls_runner and starts_main_in_else:
+                if has_flag and uses_sys_argv and calls_runner and starts_main_in_else and has_sys_import:
                     self_test_cli_ready = True
                     break
             if self_test_cli_ready:
                 break
         if not self_test_cli_ready:
-            errors.append("main entrypoint має запускати run_self_tests() для --self-test, а asyncio.run(main()) — лише в іншій гілці.")
+            errors.append("main entrypoint має використовувати import sys та sys.argv для --self-test, запускати run_self_tests(), а asyncio.run(main()) — лише в іншій гілці.")
 
     if not bot2 or not main_code:
         return errors
