@@ -131,7 +131,9 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
     def test_successful_manual_run_publishes_digest_evidence_and_failure_diagnostics(self):
         self.assertIn("packages: write", self.source)
         self.assertIn("docker push", self.source)
-        self.assertIn("docker buildx imagetools inspect", self.source)
+        self.assertIn('push_output="$(docker push "$image_name:$PROJECT_COMMIT_SHA" 2>&1)"', self.source)
+        self.assertIn("matches = re.findall(", self.source)
+        self.assertNotIn("docker buildx imagetools inspect", self.source)
         self.assertIn("grox-image-evidence-${{ inputs.project_commit_sha }}", self.source)
         self.assertIn("grox-sandbox-diagnostics-${{ inputs.project_commit_sha }}-${{ github.run_attempt }}", self.source)
         self.assertIn("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", self.source)
