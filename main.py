@@ -6861,6 +6861,23 @@ def validate_generated_project(
                                 changed = True
                 return local
 
+            def _is_clear_methodcaller_purge(value):
+                if not isinstance(value, ast.Call) or not value.args:
+                    return False
+                is_methodcaller = (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in methodcaller_aliases
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "methodcaller"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in operator_aliases
+                )
+                return is_methodcaller and (
+                    not isinstance(value.args[0], ast.Constant)
+                    or value.args[0].value == "purge"
+                )
+
             def _is_clear_attrgetter_purge(value):
                 if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Call):
                     return False
@@ -6884,7 +6901,7 @@ def validate_generated_project(
                 )
 
             def _is_clear_purge_value(value, aliases):
-                return _is_clear_attrgetter_purge(value) or (
+                return _is_clear_methodcaller_purge(value) or _is_clear_attrgetter_purge(value) or (
                     isinstance(value, ast.Attribute)
                     and value.attr == "purge"
                 ) or (
@@ -6927,7 +6944,7 @@ def validate_generated_project(
             def _is_clear_purge_call(node, aliases):
                 if not isinstance(node, ast.Call):
                     return False
-                return _is_clear_attrgetter_purge(node.func) or (
+                return _is_clear_methodcaller_purge(node.func) or _is_clear_attrgetter_purge(node.func) or (
                     isinstance(node.func, ast.Attribute)
                     and node.func.attr == "purge"
                 ) or (
