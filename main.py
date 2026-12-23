@@ -6068,9 +6068,18 @@ def validate_generated_project(
                     return False
                 target = call.func
                 if (
-                    isinstance(target, ast.Name)
-                    and target.id == "getattr"
-                    and len(call.args) >= 2
+                    (
+                        isinstance(target, ast.Name)
+                        and target.id in dynamic_getattr_aliases
+                    )
+                    or (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "getattr"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id in builtins_aliases
+                    )
+                ) and (
+                    len(call.args) >= 2
                     and isinstance(call.args[0], ast.Name)
                     and call.args[0].id in {"self", "cls"}
                 ):
@@ -6080,12 +6089,17 @@ def validate_generated_project(
                         and isinstance(method_name.value, str)
                     )
                 if (
-                    isinstance(target, ast.Attribute)
-                    and target.attr == "__getattribute__"
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id in {"self", "cls"}
-                    and call.args
-                ):
+                    (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "__getattribute__"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id in {"self", "cls"}
+                    )
+                    or (
+                        isinstance(target, ast.Name)
+                        and target.id in getattribute_aliases
+                    )
+                ) and call.args:
                     method_name = call.args[0]
                     return not (
                         isinstance(method_name, ast.Constant)
