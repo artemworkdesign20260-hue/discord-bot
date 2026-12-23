@@ -7155,18 +7155,78 @@ def validate_generated_project(
                     for argument in factory.args
                 )
 
+            clear_getattr_aliases = {"getattr"}
+            clear_builtins_aliases = {"builtins"}
+            for import_node in ast.walk(main_tree):
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        if imported.name == "builtins":
+                            clear_builtins_aliases.add(
+                                imported.asname or imported.name
+                            )
+                elif (
+                    isinstance(import_node, ast.ImportFrom)
+                    and import_node.module == "builtins"
+                ):
+                    for imported in import_node.names:
+                        if imported.name == "getattr":
+                            clear_getattr_aliases.add(
+                                imported.asname or imported.name
+                            )
+
+            changed_clear_getattr_aliases = True
+            while changed_clear_getattr_aliases:
+                changed_clear_getattr_aliases = False
+                for candidate in ast.walk(main_tree):
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_getattr_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in clear_getattr_aliases
+                    ) or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "getattr"
+                        and isinstance(value.value, ast.Name)
+                        and value.value.id in clear_builtins_aliases
+                    )
+                    if is_getattr_alias:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in clear_getattr_aliases
+                            ):
+                                clear_getattr_aliases.add(target.id)
+                                changed_clear_getattr_aliases = True
+
+            def _is_clear_getattr_purge(value):
+                return (
+                    isinstance(value, ast.Call)
+                    and len(value.args) >= 2
+                    and isinstance(value.args[1], ast.Constant)
+                    and value.args[1].value == "purge"
+                    and (
+                        (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in clear_getattr_aliases
+                        )
+                        or (
+                            isinstance(value.func, ast.Attribute)
+                            and value.func.attr == "getattr"
+                            and isinstance(value.func.value, ast.Name)
+                            and value.func.value.id in clear_builtins_aliases
+                        )
+                    )
+                )
+
             def _is_clear_purge_value(value, aliases):
                 return _is_clear_partial_purge(value, aliases) or _is_clear_methodcaller_purge(value) or _is_clear_attrgetter_purge(value) or (
                     isinstance(value, ast.Attribute)
                     and value.attr == "purge"
-                ) or (
-                    isinstance(value, ast.Call)
-                    and isinstance(value.func, ast.Name)
-                    and value.func.id == "getattr"
-                    and len(value.args) >= 2
-                    and isinstance(value.args[1], ast.Constant)
-                    and value.args[1].value == "purge"
-                ) or (
+                ) or _is_clear_getattr_purge(value) or (
                     isinstance(value, ast.Name)
                     and value.id in aliases
                 )
@@ -7202,14 +7262,7 @@ def validate_generated_project(
                 return _is_clear_partial_purge(node.func, aliases) or _is_clear_methodcaller_purge(node.func) or _is_clear_attrgetter_purge(node.func) or (
                     isinstance(node.func, ast.Attribute)
                     and node.func.attr == "purge"
-                ) or (
-                    isinstance(node.func, ast.Call)
-                    and isinstance(node.func.func, ast.Name)
-                    and node.func.func.id == "getattr"
-                    and len(node.func.args) >= 2
-                    and isinstance(node.func.args[1], ast.Constant)
-                    and node.func.args[1].value == "purge"
-                ) or (
+                ) or _is_clear_getattr_purge(node.func) or (
                     isinstance(node.func, ast.Name)
                     and node.func.id in aliases
                 )
