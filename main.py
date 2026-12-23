@@ -7929,15 +7929,7 @@ def validate_generated_project(
                         targets, value = [candidate.target], candidate.value
                     else:
                         targets, value = [], None
-                    is_guild_value = (
-                        isinstance(value, ast.Attribute)
-                        and value.attr == "guild"
-                        and isinstance(value.value, ast.Name)
-                        and value.value.id == "interaction"
-                    ) or (
-                        isinstance(value, ast.Name)
-                        and value.id in unban_guild_aliases
-                    )
+                    is_guild_value = _is_unban_guild_receiver(value)
                     if is_guild_value:
                         for target in targets:
                             if (
