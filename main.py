@@ -7772,7 +7772,11 @@ def validate_generated_project(
                     helper = _resolve_unban_helper(candidate, unban_root_functions)
                     if helper is None:
                         continue
-                    parameters = [*helper.args.posonlyargs, *helper.args.args]
+                    parameters = [
+                        *helper.args.posonlyargs,
+                        *helper.args.args,
+                        *helper.args.kwonlyargs,
+                    ]
                     offset = (
                         1
                         if isinstance(candidate.func, ast.Attribute)
