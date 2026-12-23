@@ -366,6 +366,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "infer_invite_permissions": lambda _files: 68608,
         "validate_sandbox_repair_order_state": __import__("sandbox_repair").validate_sandbox_repair_order_state,
         "sanitize_sandbox_diagnostic_tail": __import__("sandbox_repair").sanitize_sandbox_diagnostic_tail,
+        "prepare_sandbox_repair_order_state": __import__("sandbox_repair").prepare_sandbox_repair_order_state,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
 
