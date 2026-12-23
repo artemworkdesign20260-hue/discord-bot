@@ -604,8 +604,10 @@ class Order:
     sandbox_repair_output_files_json: str | None = None
     sandbox_repair_source_commit_sha: str | None = None
     sandbox_repair_commit_sha: str | None = None
-    # Bind restart recovery to the exact persisted Gemini repair request and files.
+    # Bind restart recovery to the exact persisted Gemini repair request and source files.
     sandbox_repair_request_fingerprint: str | None = None
+    # Bind the fenced GitHub publish operation to the exact persisted repaired output.
+    sandbox_repair_publish_fingerprint: str | None = None
     container_image_ref: str | None = None
     container_image_digest: str | None = None
     render_registry_credential_id: str | None = None
