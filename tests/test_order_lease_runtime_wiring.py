@@ -37,7 +37,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             "tgenabled IN ('O', 'A')",
             "has_ledger_runtime_privileges",
             "has_table_privilege(current_user",
-            "lacks the required provider-operation ledger permissions",
+            "lacks the required provider-operation ledger ",
+            "permissions. Re-run",
             "before deploying this runtime",
         ):
             with self.subTest(required=required):
