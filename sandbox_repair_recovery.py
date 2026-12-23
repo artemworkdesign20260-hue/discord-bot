@@ -50,6 +50,8 @@ def decide_sandbox_repair_recovery(
       - no_repair: no repair snapshot exists;
       - generate_repair: the immutable source/diagnostic snapshot is prepared,
         and no GitHub publish operation has been created;
+      - plan_publish: the exact repaired output is durable but the provider
+        operation has not yet been created; planning it is safe;
       - publish_repair: a durable repaired-file snapshot exists and its
         provider operation is still PLANNED;
       - reconcile_publish: submission may have reached GitHub; never resubmit;
@@ -118,7 +120,8 @@ def decide_sandbox_repair_recovery(
                 )
             if output_files_persisted:
                 return SandboxRepairRecoveryDecision(
-                    "stop", "repair output exists without its fenced publish operation"
+                    "plan_publish",
+                    "exact repaired output is durable; create its fenced provider operation without regenerating code",
                 )
             return SandboxRepairRecoveryDecision(
                 "generate_repair", "restore exact source and diagnostics before generating"
