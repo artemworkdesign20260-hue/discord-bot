@@ -35,6 +35,7 @@ from order_snapshot_persistence import (
 )
 from order_leases import (
     claim_order_lease,
+    claim_recovered_order_lease,
     prepare_order_for_resume,
     finalize_order_lease,
     release_order_lease,
@@ -162,6 +163,51 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.connection.fetchval(
             "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'DELETE')"
         ))
+
+    async def test_recovered_order_status_and_lease_are_claimed_atomically(self):
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET status = 'DEPLOYMENT_RECOVERED' WHERE order_id = $1",
+            self.order_id,
+        )
+
+        generation = await claim_recovered_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            owner_id=self.owner_a,
+        )
+        self.assertEqual(generation, 1)
+
+        row = await self.connection.fetchrow(
+            """
+            SELECT status, lease_owner, lease_generation, lease_expires_at
+            FROM public.grox_orders
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        self.assertEqual(row["status"], "IN_PROGRESS")
+        self.assertEqual(row["lease_owner"], self.owner_a)
+        self.assertEqual(row["lease_generation"], 1)
+        self.assertIsNotNone(row["lease_expires_at"])
+
+        rejected = await claim_recovered_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            owner_id=self.owner_b,
+        )
+        self.assertIsNone(rejected)
+
+        unchanged = await self.connection.fetchrow(
+            """
+            SELECT status, lease_owner, lease_generation
+            FROM public.grox_orders
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        self.assertEqual(unchanged["status"], "IN_PROGRESS")
+        self.assertEqual(unchanged["lease_owner"], self.owner_a)
+        self.assertEqual(unchanged["lease_generation"], 1)
 
     async def test_live_lease_owner_can_release_pre_render_token_reservation(self):
         generation = await claim_order_lease(
