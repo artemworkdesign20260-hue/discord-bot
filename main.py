@@ -1576,18 +1576,7 @@ async def verify_recovered_render_orders():
                             # Move the recovery-only state back through the normal
                             # lease lifecycle. All completion notices must use the same
                             # durable provider-operation ledger as the normal order path.
-                            prepared = await prepare_order_for_resume(
-                                connection,
-                                order_id=order_id,
-                            )
-                            if not prepared:
-                                print(
-                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
-                                    "could not be safely claimed for completion; left incomplete."
-                                )
-                                continue
-
-                            lease_context = await OrderLeaseContext.claim(
+                            lease_context = await OrderLeaseContext.claim_recovered(
                                 db_pool,
                                 order_id=order_id,
                                 owner_id=uuid.uuid4(),
