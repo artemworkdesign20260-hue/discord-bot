@@ -16,6 +16,7 @@ from generated_project_image import (
 
 
 WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml"
+SANDBOX_WORKFLOW_REPOSITORY = "artemworkdesign20260-hue/discord-bot"
 
 
 class SandboxGateError(RuntimeError):
@@ -56,6 +57,7 @@ async def fetch_generated_project_sandbox_diagnostics(
     run_id: int,
     run_attempt: int,
     *,
+    workflow_repository: str = SANDBOX_WORKFLOW_REPOSITORY,
     max_archive_bytes: int = 131_072,
 ) -> dict:
     """Fetch one bounded diagnostic artifact belonging to the exact failed run.
@@ -68,6 +70,10 @@ async def fetch_generated_project_sandbox_diagnostics(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
     ):
         raise ValueError("repository must be owner/name")
+    if not isinstance(workflow_repository, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", workflow_repository
+    ):
+        raise ValueError("workflow_repository must be owner/name")
     if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
         raise ValueError("commit_sha must be a lowercase 40-character SHA")
     for name, value in (("run_id", run_id), ("run_attempt", run_attempt)):
@@ -82,7 +88,7 @@ async def fetch_generated_project_sandbox_diagnostics(
         raise ValueError("max_archive_bytes is outside the safe range")
 
     root = api_url.rstrip("/")
-    artifacts_url = f"{root}/repos/{repository}/actions/runs/{run_id}/artifacts"
+    artifacts_url = f"{root}/repos/{workflow_repository}/actions/runs/{run_id}/artifacts"
     artifacts = []
     page = 1
     while True:
@@ -242,6 +248,7 @@ async def wait_for_generated_project_sandbox(
     *,
     timeout_seconds: float = 900,
     poll_interval_seconds: float = 15,
+    workflow_repository: str = SANDBOX_WORKFLOW_REPOSITORY,
     sleep=asyncio.sleep,
     monotonic=time.monotonic,
 ) -> dict:
@@ -259,6 +266,10 @@ async def wait_for_generated_project_sandbox(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
     ):
         raise ValueError("repository must be owner/name")
+    if not isinstance(workflow_repository, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", workflow_repository
+    ):
+        raise ValueError("workflow_repository must be owner/name")
     if not isinstance(branch, str) or not re.fullmatch(
         r"generated-projects/order_[0-9]+_[0-9a-f]{6}", branch
     ):
@@ -274,7 +285,7 @@ async def wait_for_generated_project_sandbox(
 
     root = api_url.rstrip("/")
     workflow_url = (
-        f"{root}/repos/{repository}/actions/workflows/"
+        f"{root}/repos/{workflow_repository}/actions/workflows/"
         f"{WORKFLOW_PATH.rsplit('/', 1)[-1]}/runs"
     )
     expected_title = f"Grox sandbox {commit_sha}"
@@ -288,7 +299,7 @@ async def wait_for_generated_project_sandbox(
                 workflow_url,
                 headers=headers,
                 params={
-                    "event": "workflow_run",
+                    "event": "workflow_dispatch",
                     "per_page": "100",
                     "page": str(page),
                 },
@@ -313,7 +324,7 @@ async def wait_for_generated_project_sandbox(
             run for run in all_runs
             if isinstance(run, dict)
             and run.get("display_title") == expected_title
-            and run.get("event") == "workflow_run"
+            and run.get("event") == "workflow_dispatch"
             and run.get("path") == f"{WORKFLOW_PATH}@main"
         ]
         if len(matches) > 1:
@@ -334,7 +345,8 @@ async def wait_for_generated_project_sandbox(
                     diagnostics = None
                     try:
                         diagnostics = await fetch_generated_project_sandbox_diagnostics(
-                            session, root, headers, repository, commit_sha, run_id, attempt
+                            session, root, headers, repository, commit_sha, run_id, attempt,
+                            workflow_repository=workflow_repository,
                         )
                     except Exception:
                         # The failed run remains definitive; missing diagnostics
@@ -345,6 +357,7 @@ async def wait_for_generated_project_sandbox(
                         diagnostics=diagnostics,
                         run_id=run_id,
                         run_attempt=attempt,
+                        workflow_repository=workflow_repository,
                     )
                 branch_url = (
                     f"{root}/repos/{repository}/git/ref/heads/"
