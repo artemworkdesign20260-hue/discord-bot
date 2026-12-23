@@ -16,6 +16,7 @@ from generated_project_sandbox import (
 SHA = "a" * 40
 BRANCH = "generated-projects/order_2001_abcdef"
 REPOSITORY = "owner/projects"
+WORKFLOW_REPOSITORY = "artemworkdesign20260-hue/discord-bot"
 WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml@main"
 
 
@@ -56,7 +57,7 @@ def run(*, status="completed", conclusion="success", title=None):
         "id": 123,
         "run_attempt": 1,
         "display_title": title or f"Grox sandbox {SHA}",
-        "event": "workflow_run",
+        "event": "workflow_dispatch",
         "path": WORKFLOW_PATH,
         "status": status,
         "conclusion": conclusion,
@@ -83,7 +84,7 @@ def diagnostic_fixture(*, commit_sha=SHA, attempt=1, run_id=123, repository=REPO
         "expired": False,
         "size_in_bytes": len(content),
         "archive_download_url": (
-            f"https://api.github.com/repos/{repository}/actions/artifacts/789/zip"
+            f"https://api.github.com/repos/{WORKFLOW_REPOSITORY}/actions/artifacts/789/zip"
         ),
         "workflow_run": {"id": run_id},
     }
@@ -115,7 +116,7 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
             "expired": False,
             "size_in_bytes": 100,
             "archive_download_url": (
-                f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/456/zip"
+                f"https://api.github.com/repos/{WORKFLOW_REPOSITORY}/actions/artifacts/456/zip"
             ),
             "workflow_run": {"id": 123},
         }
@@ -136,9 +137,9 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["image_ref"], image_ref)
         self.assertEqual(result["image_digest"], digest)
         self.assertEqual(result["artifact_id"], 456)
-        self.assertIn("actions/workflows/generated-project-sandbox.yml/runs", session.requests[0][0])
+        self.assertIn(f"repos/{WORKFLOW_REPOSITORY}/actions/workflows/generated-project-sandbox.yml/runs", session.requests[0][0])
         self.assertIn("generated-projects%2Forder_2001_abcdef", session.requests[1][0])
-        self.assertIn("/actions/runs/123/artifacts", session.requests[2][0])
+        self.assertIn(f"/repos/{WORKFLOW_REPOSITORY}/actions/runs/123/artifacts", session.requests[2][0])
 
     async def test_ignores_runs_for_other_sha_or_workflow(self):
         other = run(title="Grox sandbox " + "b" * 40)
@@ -226,7 +227,7 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.run_id, 123)
         self.assertEqual(raised.exception.run_attempt, 1)
         self.assertEqual(len(session.requests), 3)
-        self.assertIn("/actions/runs/123/artifacts", session.requests[1][0])
+        self.assertIn(f"/repos/{WORKFLOW_REPOSITORY}/actions/runs/123/artifacts", session.requests[1][0])
 
     async def test_failed_run_does_not_accept_diagnostics_for_another_attempt(self):
         artifact, archive = diagnostic_fixture(attempt=2)
