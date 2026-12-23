@@ -2106,6 +2106,42 @@ async def ban(interaction, member):
             for error in errors
         ), errors)
 
+    def test_moderation_validation_traces_action_aliases_captured_by_nested_helpers(self):
+        cases = (
+            """@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    action = member.ban
+    async def invoke():
+        await action()
+    await invoke()
+""",
+            """@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    action = member.ban
+    async def outer():
+        async def inner():
+            await action()
+        await inner()
+    await outer()
+""",
+            """@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callbacks = [member.ban]
+    async def invoke():
+        await callbacks[0]()
+    await invoke()
+""",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += chr(10) + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_ignores_safe_helper_calls(self):
         files = self.valid_files()
         files["main.py"] += (
