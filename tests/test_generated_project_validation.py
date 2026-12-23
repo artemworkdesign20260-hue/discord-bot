@@ -229,6 +229,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("мережеві запити" in error for error in errors))
 
+    def test_bot1_rejects_process_creation_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    subprocess.Popen(["echo", "unsafe"])\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_shell_execution_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    os.system("echo unsafe")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_dynamic_code_execution_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    eval("1 + 1")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
     def test_bot1_rejects_self_test_runner_nested_inside_another_function(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
