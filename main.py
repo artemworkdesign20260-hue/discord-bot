@@ -5272,14 +5272,36 @@ def validate_generated_project(
                 "eval", "exec", "compile", "__import__", "Process",
                 "start_new_thread", "run_in_executor",
             }
-            if any(
+            forbidden_self_test_modules = {"subprocess", "multiprocessing", "importlib"}
+            imports_unsafe_runtime = any(
+                (
+                    isinstance(node, ast.Import)
+                    and any(
+                        alias.name.split(".", 1)[0] in forbidden_self_test_modules
+                        for alias in node.names
+                    )
+                )
+                or (
+                    isinstance(node, ast.ImportFrom)
+                    and (
+                        (node.module or "").split(".", 1)[0] in forbidden_self_test_modules
+                        or any(
+                            alias.name in forbidden_self_test_calls
+                            for alias in node.names
+                        )
+                    )
+                )
+                for node in ast.walk(self_test_runner)
+            )
+            calls_unsafe_runtime = any(
                 isinstance(node, ast.Call)
                 and (
                     (isinstance(node.func, ast.Name) and node.func.id in forbidden_self_test_calls)
                     or (isinstance(node.func, ast.Attribute) and node.func.attr in forbidden_self_test_calls)
                 )
                 for node in ast.walk(self_test_runner)
-            ):
+            )
+            if imports_unsafe_runtime or calls_unsafe_runtime:
                 errors.append("run_self_tests() не повинен запускати Gateway, HTTP-сервер, базу даних, мережеві запити або зовнішні процеси.")
             if any(isinstance(node, ast.Constant) and node.value == "DISCORD_TOKEN" for node in ast.walk(self_test_runner)):
                 errors.append("run_self_tests() не повинен читати DISCORD_TOKEN.")
