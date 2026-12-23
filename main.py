@@ -8430,6 +8430,8 @@ async def build_and_deploy_software_bot(
                     published_commit_sha,
                     project_root=root_dir,
                     workflow_repository=SANDBOX_WORKFLOW_REPOSITORY,
+                    provider_operation_writer=order_writer,
+                    order_id=order.order_id,
                 )
         except OrderLeaseOwnershipLost:
             raise
