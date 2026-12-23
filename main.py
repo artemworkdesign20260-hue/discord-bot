@@ -7544,6 +7544,60 @@ def validate_generated_project(
                     and value.args[1].value == "unban"
                 )
 
+            unban_bound_getattribute_aliases = set()
+            unban_unbound_getattribute_aliases = set()
+            changed_unban_getattribute_aliases = True
+            while changed_unban_getattribute_aliases:
+                changed_unban_getattribute_aliases = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    alias_kind = None
+                    if (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "__getattribute__"
+                    ):
+                        receiver = value.value
+                        if (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id in {"self", "cls"}
+                        ):
+                            alias_kind = "bound"
+                        elif (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id == "object"
+                        ) or (
+                            isinstance(receiver, ast.Call)
+                            and isinstance(receiver.func, ast.Name)
+                            and receiver.func.id == "type"
+                            and receiver.args
+                            and isinstance(receiver.args[0], ast.Name)
+                            and receiver.args[0].id in {"self", "cls"}
+                        ):
+                            alias_kind = "unbound"
+                    elif isinstance(value, ast.Name):
+                        if value.id in unban_bound_getattribute_aliases:
+                            alias_kind = "bound"
+                        elif value.id in unban_unbound_getattribute_aliases:
+                            alias_kind = "unbound"
+                    if alias_kind:
+                        destination = (
+                            unban_bound_getattribute_aliases
+                            if alias_kind == "bound"
+                            else unban_unbound_getattribute_aliases
+                        )
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in destination
+                            ):
+                                destination.add(target.id)
+                                changed_unban_getattribute_aliases = True
+
             unban_action_aliases = set()
             changed_unban_aliases = True
             while changed_unban_aliases:
@@ -7761,6 +7815,28 @@ def validate_generated_project(
                     and call.args
                 ):
                     method_name = call.args[0]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id in unban_bound_getattribute_aliases
+                    and call.args
+                ):
+                    method_name = call.args[0]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id in unban_unbound_getattribute_aliases
+                    and len(call.args) >= 2
+                    and isinstance(call.args[0], ast.Name)
+                    and call.args[0].id in {"self", "cls"}
+                ):
+                    method_name = call.args[1]
                     return not (
                         isinstance(method_name, ast.Constant)
                         and isinstance(method_name.value, str)
