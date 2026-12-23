@@ -28,6 +28,7 @@ from order_operation_ledger import (
 from order_leases import (
     TERMINAL_ORDER_STATUSES,
     claim_order_lease,
+    claim_recovered_order_lease,
     finalize_order_lease,
     renew_order_lease,
     release_pre_render_token_reservation,
@@ -101,6 +102,50 @@ class OrderLeaseContext:
         renew_timeout_seconds: float = 10.0,
     ) -> "OrderLeaseContext | None":
         """Claim an active row once; return None if another owner holds it."""
+        return await cls._claim(
+            pool,
+            order_id=order_id,
+            owner_id=owner_id,
+            lease_seconds=lease_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            renew_timeout_seconds=renew_timeout_seconds,
+            recovered=False,
+        )
+
+    @classmethod
+    async def claim_recovered(
+        cls,
+        pool,
+        *,
+        order_id: int,
+        owner_id: uuid.UUID,
+        lease_seconds: int = 90,
+        heartbeat_interval_seconds: float = 25.0,
+        renew_timeout_seconds: float = 10.0,
+    ) -> "OrderLeaseContext | None":
+        """Atomically move a recovered deployment to IN_PROGRESS and claim it."""
+        return await cls._claim(
+            pool,
+            order_id=order_id,
+            owner_id=owner_id,
+            lease_seconds=lease_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            renew_timeout_seconds=renew_timeout_seconds,
+            recovered=True,
+        )
+
+    @classmethod
+    async def _claim(
+        cls,
+        pool,
+        *,
+        order_id: int,
+        owner_id: uuid.UUID,
+        lease_seconds: int,
+        heartbeat_interval_seconds: float,
+        renew_timeout_seconds: float,
+        recovered: bool,
+    ) -> "OrderLeaseContext | None":
         # Validate all local configuration before touching PostgreSQL. A bad
         # heartbeat setting must never leave behind a claimed lease.
         context = cls(
@@ -113,7 +158,8 @@ class OrderLeaseContext:
             renew_timeout_seconds=renew_timeout_seconds,
         )
         async with pool.acquire() as connection:
-            generation = await claim_order_lease(
+            claim = claim_recovered_order_lease if recovered else claim_order_lease
+            generation = await claim(
                 connection,
                 order_id=order_id,
                 owner_id=owner_id,
