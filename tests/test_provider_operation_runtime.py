@@ -119,8 +119,8 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, evidence)
         reconcile.assert_awaited_once()
         submit.assert_not_awaited()
-        self.assertEqual([call[0] for call in writer.calls], ["plan", "observe"])
-        self.assertEqual(writer.calls[-1][1]["expected_state"], "PLANNED")
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+        self.assertEqual(writer.calls[-1][1]["expected_state"], "SUBMISSION_POSSIBLE")
         self.assertEqual(writer.calls[-1][1]["observation_state"], "CONFIRMED")
 
     async def test_planned_preflight_negative_lookup_authorizes_only_one_fresh_submit(self):
