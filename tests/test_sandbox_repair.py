@@ -377,8 +377,33 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             sandbox_repair_request_fingerprint=plan["request_fingerprint"],
             project_branch="generated-projects/order_42_abcdef",
             project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="a" * 40,
         )
         with self.assertRaisesRegex(ValueError, "must differ from its source"):
+            validate_sandbox_repair_order_state(order, repository="owner/projects")
+
+    def test_order_state_validation_rejects_stale_order_project_commit(self):
+        from types import SimpleNamespace
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        order = SimpleNamespace(
+            sandbox_repair_attempt=plan["attempt"],
+            sandbox_repair_operation_key=plan["operation_key"],
+            sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_source_commit_sha=plan["source_commit_sha"],
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=plan["request_fingerprint"],
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="b" * 40,
+        )
+        with self.assertRaisesRegex(ValueError, "does not match the order project commit"):
             validate_sandbox_repair_order_state(order, repository="owner/projects")
 
     def test_order_state_validation_restores_prepared_and_published_phases(self):
@@ -405,6 +430,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertEqual(prepared["phase"], "prepared")
         self.assertEqual(prepared["files"], self.files)
         order.sandbox_repair_commit_sha = "b" * 40
+        order.project_commit_sha = "b" * 40
         published = validate_sandbox_repair_order_state(order, repository="owner/projects")
         self.assertEqual(published["phase"], "published")
         self.assertEqual(published["commit_sha"], "b" * 40)
