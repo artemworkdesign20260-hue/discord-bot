@@ -6416,6 +6416,11 @@ def validate_generated_project(
                     elif isinstance(alias_node, ast.NamedExpr):
                         destination_targets = [alias_node.target]
                         source_values = [alias_node.value]
+                    elif isinstance(alias_node, ast.AugAssign):
+                        # Augmented container updates (+=, |=) can insert a
+                        # moderation callback just like append()/update().
+                        destination_targets = [alias_node.target]
+                        source_values = [alias_node.value]
                     elif (
                         isinstance(alias_node, ast.Call)
                         and isinstance(alias_node.func, ast.Attribute)
