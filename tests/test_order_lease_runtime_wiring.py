@@ -31,6 +31,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             "grox_order_operation_observations_no_update",
             "grox_order_operation_attempts_no_update",
             "2026-12-22-order-operation-ledger.sql",
+            "UNIQUE (order_id, operation_key)",
+            "tgenabled <> 'D'",
             "before deploying this runtime",
         ):
             with self.subTest(required=required):
