@@ -2027,6 +2027,34 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_traces_operator_action_dispatch(self):
+        cases = (
+            "    await operator.methodcaller('ban')(member)\\n",
+            "    await operator.attrgetter('ban')(member)()\\n",
+            "    import operator as op\\n"
+            "    await op.methodcaller('ban')(member)\\n",
+            "    import operator as op\\n"
+            "    await op.attrgetter('ban')(member)()\\n",
+            "    from operator import methodcaller as dispatch\\n"
+            "    await dispatch('ban')(member)\\n",
+            "    from operator import attrgetter as resolve\\n"
+            "    await resolve('ban')(member)()\\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\\nimport operator\\n"
+                    "@bot.tree.command(name='ban')\\n"
+                    "async def ban(interaction, member):\\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_traces_builtins_getattr_action_aliases(self):
         cases = (
             "    action = builtins.getattr(member, 'ban')\n"
