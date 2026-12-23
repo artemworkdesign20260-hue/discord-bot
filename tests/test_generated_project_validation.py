@@ -3039,7 +3039,7 @@ async def ban(interaction, member):
         for source in cases:
             with self.subTest(source=source):
                 files = self.valid_files()
-                files["main.py"] += "\\n" + source
+                files["main.py"] += "\n" + source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
                     "Команда /unban має виконати interaction.guild.fetch_ban()" in error
