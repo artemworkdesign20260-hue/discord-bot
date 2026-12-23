@@ -17,6 +17,21 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
+    def test_startup_validates_exact_order_lease_column_schema(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "lease_schema_valid",
+            "data_type = 'uuid'",
+            "data_type = 'bigint'",
+            "data_type = 'timestamp with time zone'",
+            "is_nullable = 'NO'",
+            "column_default IS NOT NULL",
+            "2026-12-21-active-order-leases.sql",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+
     def test_startup_requires_complete_provider_operation_ledger_schema(self):
         node = self.functions["initialize_database"]
         source = ast.get_source_segment(self.source, node)
