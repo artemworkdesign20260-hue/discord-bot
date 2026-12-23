@@ -20,6 +20,8 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
 
     def test_workflow_is_manual_and_read_only(self):
         self.assertIn("workflow_dispatch:", self.source)
+        self.assertNotIn("\n  push:\n", self.source)
+        self.assertIn("Publishing-capable sandbox runs are manual only.", self.source)
         self.assertIn("run-name: Grox sandbox ${{ inputs.project_branch || 'missing-branch' }} ${{ inputs.project_root || 'missing-root' }} ${{ inputs.project_commit_sha || 'synthetic' }}", self.source)
         self.assertIn("project_commit_sha:", self.source)
         self.assertIn('required: true\n        type: string', self.source)
@@ -117,6 +119,8 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn('hashes.get("sha256")', self.source)
         self.assertIn('re.fullmatch(r"[0-9a-f]{64}", digest)', self.source)
         self.assertIn("--require-hashes -r /tmp/grox-requirements.lock", self.source)
+        self.assertIn('".join(sorted(lines, key=str.lower)) + "\\n"', self.source)
+        self.assertNotIn('"\\\\n".join(sorted(lines, key=str.lower))', self.source)
         self.assertIn("Resolved dependency is missing a safe exact version or SHA-256.", self.source)
 
     def test_build_uses_wheels_only_for_untrusted_dependencies(self):
