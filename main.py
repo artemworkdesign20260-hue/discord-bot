@@ -6462,7 +6462,7 @@ def validate_generated_project(
                     ),
                 )
 
-                def _helper_helper_target_names(target):
+                def _helper_target_names(target):
                     if isinstance(target, ast.Name):
                         yield target.id
                     elif isinstance(target, (ast.Tuple, ast.List)):
