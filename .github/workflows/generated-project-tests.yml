@@ -25,3 +25,38 @@ jobs:
         run: pip install "google-genai==1.75.0"
       - name: Run generated-project validation tests
         run: python -m unittest discover -s tests -v
+
+  dockerfile-frontend-check:
+    name: Validate sandbox Dockerfile with BuildKit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Extract the exact Dockerfile embedded in the sandbox workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          workflow = Path(".github/workflows/generated-project-sandbox.yml").read_text(encoding="utf-8")
+          marker = "cat > \\"$RUNNER_TEMP/Grox.Dockerfile\\" <<'DOCKER'\\n"
+          start = workflow.index(marker) + len(marker)
+          end = workflow.index("\\n          DOCKER", start)
+          raw_lines = workflow[start:end].splitlines()
+          if not raw_lines or any(not line.startswith("          ") for line in raw_lines):
+              raise SystemExit("Embedded Dockerfile indentation is malformed.")
+          dockerfile = "\\n".join(line[10:] for line in raw_lines) + "\\n"
+          if not dockerfile.startswith("# syntax=docker/dockerfile:1\\n"):
+              raise SystemExit("Embedded Dockerfile is missing its BuildKit syntax declaration.")
+          Path("/tmp/Grox.Dockerfile").write_text(dockerfile, encoding="utf-8")
+          PY
+      - name: Check Dockerfile syntax and BuildKit instructions
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx version
+          mkdir -p "$RUNNER_TEMP/grox-docker-context"
+          : > "$RUNNER_TEMP/grox-docker-context/requirements.txt"
+          : > "$RUNNER_TEMP/grox-docker-context/main.py"
+          docker buildx build --check --file /tmp/Grox.Dockerfile "$RUNNER_TEMP/grox-docker-context"
