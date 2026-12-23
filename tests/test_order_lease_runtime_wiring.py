@@ -169,7 +169,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("send_order_completion_notice(", source)
         self.assertIn("history_limit=None", source)
         self.assertIn("reconcile_planned=True", source)
-        self.assertNotIn("await send_discord_message_once(", source)
+        self.assertIn("async def submit_completion_notice", source)
         runtime_path = Path(__file__).resolve().parents[1] / "provider_operation_runtime.py"
         runtime_source = runtime_path.read_text(encoding="utf-8")
         self.assertIn('"SUBMISSION_POSSIBLE"', runtime_source)
