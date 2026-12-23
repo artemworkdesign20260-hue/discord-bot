@@ -96,6 +96,57 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 submit.assert_not_awaited()
                 self.assertEqual([call[0] for call in writer.calls], ["plan"])
 
+    async def test_planned_operation_adopts_exact_legacy_resource_before_authorizing_submit(self):
+        writer = FakeWriter(state="PLANNED")
+        evidence = {"message_id": "987654321"}
+        reconcile = AsyncMock(return_value=evidence)
+        submit = AsyncMock()
+
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="discord_completion_notice:123",
+            provider="discord",
+            operation_kind="send_completion_notice",
+            provider_identity={"channel_id": "123"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=submit,
+            reconcile=reconcile,
+            reconcile_planned=True,
+        )
+
+        self.assertEqual(result, evidence)
+        reconcile.assert_awaited_once()
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "observe"])
+        self.assertEqual(writer.calls[-1][1]["expected_state"], "PLANNED")
+        self.assertEqual(writer.calls[-1][1]["observation_state"], "CONFIRMED")
+
+    async def test_planned_preflight_negative_lookup_authorizes_only_one_fresh_submit(self):
+        writer = FakeWriter(state="PLANNED")
+        reconcile = AsyncMock(return_value=None)
+        submit = AsyncMock(return_value={"message_id": "987654321"})
+
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="discord_completion_notice:123",
+            provider="discord",
+            operation_kind="send_completion_notice",
+            provider_identity={"channel_id": "123"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=submit,
+            reconcile=reconcile,
+            reconcile_planned=True,
+        )
+
+        self.assertEqual(result, {"message_id": "987654321"})
+        reconcile.assert_awaited_once()
+        submit.assert_awaited_once()
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+
     async def test_unknown_operation_reconciles_exact_resource_before_resume(self):
         evidence = {"commit": "recovered-sha", "files": 2}
         writer = FakeWriter(state="OUTCOME_UNKNOWN")
