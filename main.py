@@ -22,6 +22,8 @@ from github_atomic_publish import (
     build_github_file_manifest,
     fetch_published_project_files,
     fetch_published_project_files_at_commit,
+    reconcile_published_project_overlay,
+    reconcile_published_project_overlay_at_commit,
 )
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
@@ -54,6 +56,7 @@ from sandbox_repair import (
 from sandbox_repair_runtime import (
     SandboxRepairPreparationError,
     prepare_sandbox_repair_output,
+    publish_sandbox_repair_overlay,
 )
 from generated_project_sandbox import (
     SandboxBranchMoved,
@@ -7928,11 +7931,10 @@ async def build_and_deploy_software_bot(
             raise ProviderOperationRecoveryRequired(
                 "persisted repair has no exact GitHub project identity"
             )
+
         source_attempt = persisted_repair_state["attempt"] - 1
         if source_attempt == 0:
-            source_publish_key = (
-                f"github_publish:{repair_root_dir}:{repair_branch}"
-            )
+            source_publish_key = f"github_publish:{repair_root_dir}:{repair_branch}"
             source_commit_message = (
                 f"Grox: publish complete project for order #{order.order_id}"
             )
@@ -7948,11 +7950,13 @@ async def build_and_deploy_software_bot(
             operation_key=source_publish_key,
         )
 
+        source_recovery = {}
+
         async def fetch_exact_repair_source(manifest, source_sha, commit_message):
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=120)
             ) as repair_source_session:
-                return await fetch_published_project_files_at_commit(
+                recovered = await fetch_published_project_files_at_commit(
                     repair_source_session,
                     GITHUB_API_URL,
                     {
@@ -7966,6 +7970,8 @@ async def build_and_deploy_software_bot(
                     source_sha,
                     commit_message,
                 )
+            source_recovery["value"] = recovered
+            return recovered
 
         try:
             await prepare_sandbox_repair_output(
@@ -7983,18 +7989,278 @@ async def build_and_deploy_software_bot(
                 ),
                 save_order=lambda: order_writer.save(order),
             )
+            persisted_repair_state = validate_sandbox_repair_order_state(
+                order,
+                repository=repo,
+            )
+            if not isinstance(persisted_repair_state, dict):
+                raise ProviderOperationRecoveryRequired(
+                    "repair output was not durably restored after generation"
+                )
+            recovered_source = source_recovery.get("value")
+            if (
+                not isinstance(recovered_source, dict)
+                or recovered_source.get("commit") != persisted_repair_state["source_commit_sha"]
+                or not isinstance(recovered_source.get("files"), dict)
+            ):
+                raise ProviderOperationRecoveryRequired(
+                    "complete immutable repair source is unavailable"
+                )
+            files = dict(recovered_source["files"])
+            repair_overlay = persisted_repair_state.get("output_files")
+            if not isinstance(repair_overlay, dict):
+                raise ProviderOperationRecoveryRequired(
+                    "durable Gemini repair output is unavailable"
+                )
+            files.update(repair_overlay)
+
+            async def submit_repair_publish(commit_message, source_sha):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=120)
+                ) as repair_publish_session:
+                    return await publish_files_atomically(
+                        repair_publish_session,
+                        GITHUB_API_URL,
+                        {
+                            "Authorization": f"Bearer {GITHUB_TOKEN}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                        repo,
+                        repair_branch,
+                        repair_root_dir,
+                        repair_overlay,
+                        commit_message,
+                        expected_base_commit_sha=source_sha,
+                    )
+
+            async def reconcile_repair_branch(commit_message):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=120)
+                ) as repair_reconcile_session:
+                    return await reconcile_published_project_overlay(
+                        repair_reconcile_session,
+                        GITHUB_API_URL,
+                        {
+                            "Authorization": f"Bearer {GITHUB_TOKEN}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                        repo,
+                        repair_branch,
+                        repair_root_dir,
+                        repair_overlay,
+                        commit_message,
+                        persisted_repair_state["source_commit_sha"],
+                    )
+
+            async def verify_repair_commit(commit_message, commit_sha):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=120)
+                ) as repair_verify_session:
+                    return await reconcile_published_project_overlay_at_commit(
+                        repair_verify_session,
+                        GITHUB_API_URL,
+                        {
+                            "Authorization": f"Bearer {GITHUB_TOKEN}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                        repo,
+                        repair_root_dir,
+                        repair_overlay,
+                        commit_message,
+                        persisted_repair_state["source_commit_sha"],
+                        commit_sha,
+                    )
+
+            await notify_order_progress(
+                thread,
+                f"🛠️ **Публікую перевірене виправлення (спроба {persisted_repair_state['attempt']}/2)...**",
+            )
+            async with GITHUB_WRITE_LOCK:
+                repair_publish_result = await publish_sandbox_repair_overlay(
+                    order,
+                    repair_state={
+                        **persisted_repair_state,
+                        "repository": repo,
+                        "branch": repair_branch,
+                        "root_dir": repair_root_dir,
+                    },
+                    complete_project_files=files,
+                    writer=order_writer,
+                    submit_publish=submit_repair_publish,
+                    reconcile_branch=reconcile_repair_branch,
+                    verify_commit=verify_repair_commit,
+                    save_order=lambda: order_writer.save(order),
+                )
         except (OrderLeaseOwnershipLost, ProviderOperationRecoveryRequired):
             raise
         except Exception as error:
             raise ProviderOperationRecoveryRequired(
-                "exact source restoration or bounded Gemini repair preparation failed"
+                "exact source recovery or fenced repair publication could not be completed safely"
             ) from error
 
-        # The exact Gemini output is now durable. Publishing remains blocked
-        # until the dedicated fenced repair-publish and exact-SHA sandbox path
-        # is executed; never fall through to ordinary generation or deploy.
-        raise ProviderOperationRecoveryRequired(
-            "durable repair output is prepared; fenced repair publication is not yet enabled"
+        repair_commit_sha = repair_publish_result["commit"]
+        await notify_order_progress(
+            thread,
+            f"✅ GitHub: виправлення опубліковано в коміті \`{repair_commit_sha}\`. Перевіряю саме цей коміт у Sandbox.",
+        )
+
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=30)
+            ) as repair_sandbox_session:
+                sandbox_result = await wait_for_generated_project_sandbox(
+                    repair_sandbox_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    repair_branch,
+                    repair_commit_sha,
+                    project_root=repair_root_dir,
+                    workflow_repository=SANDBOX_WORKFLOW_REPOSITORY,
+                    provider_operation_writer=order_writer,
+                    order_id=order.order_id,
+                )
+        except OrderLeaseOwnershipLost:
+            raise
+        except SandboxRunFailed as error:
+            order.sandbox_status = "FAILED"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox"
+            diagnostics = getattr(error, "diagnostics", None)
+            prepared_next_attempt = False
+            if isinstance(diagnostics, dict):
+                try:
+                    safe_tail = sanitize_sandbox_diagnostic_tail(
+                        diagnostics.get("diagnostic_tail")
+                    )
+                except (TypeError, ValueError):
+                    safe_tail = None
+                if (
+                    diagnostics.get("source_commit_sha") == repair_commit_sha
+                    and diagnostics.get("truncated") is False
+                    and isinstance(safe_tail, str)
+                    and bool(safe_tail.strip())
+                    and diagnostics.get("workflow_run_id") == getattr(error, "run_id", None)
+                    and diagnostics.get("run_attempt") == getattr(error, "run_attempt", None)
+                ):
+                    try:
+                        prepare_sandbox_repair_order_state(
+                            order,
+                            repository=repo,
+                            branch=repair_branch,
+                            root_dir=repair_root_dir,
+                            source_commit_sha=repair_commit_sha,
+                            files={
+                                name: files[name]
+                                for name in ("main.py", "requirements.txt")
+                            },
+                            diagnostic={
+                                **diagnostics,
+                                "diagnostic_tail": safe_tail,
+                            },
+                        )
+                        prepared_next_attempt = True
+                    except ValueError as preparation_error:
+                        print(
+                            "[SANDBOX REPAIR RETRY BLOCKED] "
+                            f"{type(preparation_error).__name__}; "
+                            "bounded repair budget or diagnostic validation prevented another attempt."
+                        )
+            await order_writer.save(order)
+            if prepared_next_attempt:
+                await retry_discord_request(
+                    thread.send,
+                    "❌ **Виправлений код не пройшов Sandbox.**\n\n"
+                    "Діагностику збережено. Grox підготує наступну обмежену спробу виправлення перед будь-яким Render-деплоєм.",
+                )
+            else:
+                await retry_discord_request(
+                    thread.send,
+                    "❌ **Виправлений код не пройшов Sandbox.**\n\n"
+                    "Повторне автоматичне виправлення зупинено: діагностика неповна або ліміт спроб вичерпано. Render не запускався.",
+                )
+            return False
+        except SandboxBranchMoved as error:
+            order.sandbox_status = "FAILED"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_branch_moved"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Гілка GitHub змінилася після публікації виправлення.**\n\n"
+                "Sandbox не підтвердив точний коміт, тому Render не запускався.",
+            )
+            return False
+        except SandboxGateError as error:
+            order.sandbox_status = "PENDING"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_pending"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "⏳ **Очікую на точний результат Sandbox для виправленого коміту.**\n\n"
+                "Render не запускався; замовлення збережено для безпечного продовження.",
+            )
+            return False
+        except Exception as error:
+            order.sandbox_status = "PENDING"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_lookup"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Не вдалося підтвердити Sandbox для виправленого коміту.**\n\n"
+                "Render не запускався.",
+            )
+            return False
+
+        if (
+            not isinstance(sandbox_result, dict)
+            or sandbox_result.get("conclusion") != "success"
+            or sandbox_result.get("commit_sha") != repair_commit_sha
+            or isinstance(sandbox_result.get("run_id"), bool)
+            or not isinstance(sandbox_result.get("run_id"), int)
+            or sandbox_result["run_id"] <= 0
+            or isinstance(sandbox_result.get("run_attempt"), bool)
+            or not isinstance(sandbox_result.get("run_attempt"), int)
+            or sandbox_result["run_attempt"] <= 0
+            or not isinstance(sandbox_result.get("image_ref"), str)
+            or not re.fullmatch(
+                rf"ghcr.io/{re.escape(repo.split('/', 1)[0].lower())}/grox-generated-projects@sha256:[0-9a-f]{{64}}",
+                sandbox_result["image_ref"],
+            )
+            or sandbox_result.get("image_digest") != sandbox_result["image_ref"].rsplit("@", 1)[-1]
+        ):
+            order.sandbox_status = "PENDING"
+            order.error_type = "InvalidSandboxEvidence"
+            order.error_stage = "generated_project_sandbox_evidence"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Sandbox не надав повного підтвердження виправленого коміту.**\n\n"
+                "Render не запускався.",
+            )
+            return False
+
+        order.sandbox_status = "PASSED"
+        order.sandbox_run_id = sandbox_result["run_id"]
+        order.sandbox_run_attempt = sandbox_result["run_attempt"]
+        order.sandbox_commit_sha = repair_commit_sha
+        order.container_image_ref = sandbox_result["image_ref"]
+        order.container_image_digest = sandbox_result["image_digest"]
+        order.error_type = None
+        order.error_stage = None
+        await order_writer.save(order)
+        await notify_order_progress(
+            thread,
+            f"🧪 Sandbox успішно перевірив точний виправлений коміт \`{repair_commit_sha}\`.",
         )
     existing_root_dir = getattr(order, "project_repo_path", None)
     existing_project_branch = getattr(order, "project_branch", None)
