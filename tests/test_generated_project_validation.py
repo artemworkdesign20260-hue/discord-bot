@@ -2061,6 +2061,23 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_kick_validation_traces_operator_dispatch_inside_helpers(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nimport operator as op\n"
+            "async def perform(target):\n"
+            "    dispatch = op.methodcaller('kick')\n"
+            "    await dispatch(target)\n"
+            "@bot.tree.command(name='kick')\n"
+            "async def kick(interaction, member):\n"
+            "    await perform(member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            for error in errors
+        ), errors)
+
     def test_moderation_validation_traces_operator_action_dispatch(self):
         cases = (
             "    await operator.methodcaller('ban')(member)\n",
