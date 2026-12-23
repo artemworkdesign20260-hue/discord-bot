@@ -6861,6 +6861,22 @@ def validate_generated_project(
                                 changed = True
                 return local
 
+            def _is_clear_purge_value(value, aliases):
+                return (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "purge"
+                ) or (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "getattr"
+                    and len(value.args) >= 2
+                    and isinstance(value.args[1], ast.Constant)
+                    and value.args[1].value == "purge"
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in aliases
+                )
+
             def _clear_purge_aliases(scope, inherited_purge_aliases=None):
                 aliases = set(inherited_purge_aliases or ())
                 nodes = sorted(
@@ -6879,20 +6895,7 @@ def validate_generated_project(
                         targets, value = [node.target], node.value
                     else:
                         continue
-                    is_purge_callable = (
-                        isinstance(value, ast.Attribute)
-                        and value.attr == "purge"
-                    ) or (
-                        isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Name)
-                        and value.func.id == "getattr"
-                        and len(value.args) >= 2
-                        and isinstance(value.args[1], ast.Constant)
-                        and value.args[1].value == "purge"
-                    ) or (
-                        isinstance(value, ast.Name)
-                        and value.id in aliases
-                    )
+                    is_purge_callable = _is_clear_purge_value(value, aliases)
                     if is_purge_callable:
                         for target in targets:
                             if isinstance(target, ast.Name):
@@ -6947,13 +6950,7 @@ def validate_generated_project(
                                 for index, argument in enumerate(node.args):
                                     if index >= len(positional):
                                         break
-                                    if (
-                                        isinstance(argument, ast.Attribute)
-                                        and argument.attr == "purge"
-                                    ) or (
-                                        isinstance(argument, ast.Name)
-                                        and argument.id in purge_aliases
-                                    ):
+                                    if _is_clear_purge_value(argument, purge_aliases):
                                         forwarded_aliases.add(positional[index].arg)
                                 for keyword in node.keywords:
                                     if keyword.arg is None:
@@ -6969,14 +6966,8 @@ def validate_generated_project(
                                         ),
                                         None,
                                     )
-                                    if parameter is not None and (
-                                        (
-                                            isinstance(keyword.value, ast.Attribute)
-                                            and keyword.value.attr == "purge"
-                                        ) or (
-                                            isinstance(keyword.value, ast.Name)
-                                            and keyword.value.id in purge_aliases
-                                        )
+                                    if parameter is not None and _is_clear_purge_value(
+                                        keyword.value, purge_aliases
                                     ):
                                         forwarded_aliases.add(parameter.arg)
                                 pending.append((target, forwarded_aliases))
