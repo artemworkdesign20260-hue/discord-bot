@@ -843,6 +843,23 @@ async def initialize_database():
                 "Run migrations/2026-12-22-order-operation-ledger.sql as the database owner "
                 "before deploying this runtime."
             )
+        has_ledger_operation_key_constraint = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_constraint
+                WHERE conrelid = 'public.grox_order_operations'::regclass
+                  AND contype = 'u'
+                  AND pg_get_constraintdef(oid) = 'UNIQUE (order_id, operation_key)'
+            )
+            """
+        )
+        if not has_ledger_operation_key_constraint:
+            raise RuntimeError(
+                "Grox database provider operation ledger is missing its unique "
+                "(order_id, operation_key) constraint. Re-run "
+                "migrations/2026-12-22-order-operation-ledger.sql as the database owner."
+            )
         required_ledger_triggers = (
             ("grox_order_operations", "grox_order_operations_record_attempt"),
             ("grox_order_operations", "grox_order_operations_immutable_update"),
@@ -870,6 +887,7 @@ async def initialize_database():
               ON actual.tgrelid = relation.oid
              AND actual.tgname = required.trigger_name
              AND NOT actual.tgisinternal
+             AND actual.tgenabled <> 'D'
             """
         )
         if int(ledger_trigger_count or 0) != len(required_ledger_triggers):
