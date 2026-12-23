@@ -357,7 +357,6 @@ async def wait_for_generated_project_sandbox(
                         diagnostics=diagnostics,
                         run_id=run_id,
                         run_attempt=attempt,
-                        workflow_repository=workflow_repository,
                     )
                 branch_url = (
                     f"{root}/repos/{repository}/git/ref/heads/"
@@ -389,6 +388,7 @@ async def wait_for_generated_project_sandbox(
                         commit_sha,
                         run_id,
                         attempt,
+                        workflow_repository=workflow_repository,
                     )
                 except GeneratedImageEvidenceError as error:
                     raise SandboxGateError(
