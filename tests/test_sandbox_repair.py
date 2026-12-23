@@ -545,6 +545,16 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertEqual(restored["diagnostic"]["run_attempt"], 2)
         self.assertEqual(restored["diagnostic"]["source_commit_sha"], "a" * 40)
         self.assertEqual(restored["diagnostic"]["diagnostic_tail"], "RuntimeError: missing dependency")
+        repair_context = build_sandbox_repair_context(
+            source_commit_sha=restored["source_commit_sha"],
+            files=restored["files"],
+            diagnostic=restored["diagnostic"],
+        )
+        self.assertEqual(repair_context["files"], self.files)
+        self.assertEqual(repair_context["commit_sha"], "a" * 40)
+        self.assertEqual(
+            repair_context["diagnostic"]["workflow_run_id"], 23
+        )
 
     def test_order_state_rejects_partial_or_mismatched_persisted_diagnostics(self):
         from types import SimpleNamespace
