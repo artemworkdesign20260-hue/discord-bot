@@ -176,6 +176,19 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('"OUTCOME_UNKNOWN"', runtime_source)
         self.assertIn('"REJECTED_NO_EFFECT"', runtime_source)
 
+    def test_owner_resume_uses_exhaustive_completion_notice_reconciliation(self):
+        node = self.functions["resume_interrupted_deployment"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "send_order_completion_notice"
+        ]
+        self.assertEqual(len(calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+        self.assertEqual(ast.unparse(keywords["history_limit"]), "None")
+        self.assertEqual(ast.unparse(keywords["reconcile_planned"]), "True")
+
     def test_completion_notice_is_confirmed_before_terminal_order_save(self):
         node = self.functions["process_order"]
         notice_calls = [
