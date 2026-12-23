@@ -2601,26 +2601,26 @@ async def ban(interaction, member):
 
     def test_moderation_validation_traces_callbacks_passed_to_helpers(self):
         cases = (
-            "async def invoke(callback):\\n"
-            "    await callback()\\n"
-            "@bot.tree.command(name='ban')\\n"
-            "async def ban(interaction, member):\\n"
-            "    await invoke(member.ban)\\n",
-            "async def invoke(*, callback):\\n"
-            "    await callback()\\n"
-            "@bot.tree.command(name='ban')\\n"
-            "async def ban(interaction, member):\\n"
-            "    await invoke(callback=member.ban)\\n",
-            "@bot.tree.command(name='ban')\\n"
-            "async def ban(interaction, member):\\n"
-            "    async def invoke(callback):\\n"
-            "        await callback()\\n"
-            "    await invoke(member.ban)\\n",
+            "async def invoke(callback):\n"
+            "    await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member.ban)\n",
+            "async def invoke(*, callback):\n"
+            "    await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(callback=member.ban)\n",
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    async def invoke(callback):\n"
+            "        await callback()\n"
+            "    await invoke(member.ban)\n",
         )
         for source in cases:
             with self.subTest(source=source):
                 files = self.valid_files()
-                files["main.py"] += "\\n" + source
+                files["main.py"] += "\n" + source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
                     "Команда /ban не має повного захисту" in error
