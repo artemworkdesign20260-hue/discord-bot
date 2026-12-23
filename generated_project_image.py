@@ -26,6 +26,7 @@ async def fetch_generated_project_image_evidence(
     run_id: int,
     run_attempt: int,
     *,
+    workflow_repository: str = "artemworkdesign20260-hue/discord-bot",
     max_archive_bytes: int = 1_048_576,
 ) -> dict:
     """Download and validate one exact run-scoped GHCR digest evidence artifact.
@@ -38,6 +39,10 @@ async def fetch_generated_project_image_evidence(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
     ):
         raise ValueError("repository must be owner/name")
+    if not isinstance(workflow_repository, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", workflow_repository
+    ):
+        raise ValueError("workflow_repository must be owner/name")
     if not isinstance(branch, str) or not re.fullmatch(
         r"generated-projects/order_[0-9]+_[0-9a-f]{6}", branch
     ):
@@ -55,7 +60,7 @@ async def fetch_generated_project_image_evidence(
         raise ValueError("max_archive_bytes is outside the safe range")
 
     root = api_url.rstrip("/")
-    artifacts_url = f"{root}/repos/{repository}/actions/runs/{run_id}/artifacts"
+    artifacts_url = f"{root}/repos/{workflow_repository}/actions/runs/{run_id}/artifacts"
     # Scan every page before accepting exactly one match. Checking only the
     # first 100 artifacts could miss a duplicate on a later page and would make
     # the result depend on GitHub's ordering.
@@ -112,7 +117,7 @@ async def fetch_generated_project_image_evidence(
         raise GeneratedImageEvidenceError("sandbox image artifact metadata is invalid")
 
     parsed_url = urlsplit(download_url)
-    expected_path = f"/repos/{repository}/actions/artifacts/{artifact_id}/zip"
+    expected_path = f"/repos/{workflow_repository}/actions/artifacts/{artifact_id}/zip"
     if (
         parsed_url.scheme != "https"
         or parsed_url.hostname != "api.github.com"
