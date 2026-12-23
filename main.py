@@ -7549,7 +7549,10 @@ def validate_generated_project(
                     return True
                 if (
                     isinstance(value, ast.Name)
-                    and value.id in unban_action_aliases
+                    and (
+                        value.id in unban_action_aliases
+                        or value.id in unban_callback_containers
+                    )
                 ):
                     return True
                 if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
@@ -7579,13 +7582,6 @@ def validate_generated_project(
                         targets, value = [candidate.target], candidate.value
                     else:
                         continue
-                    if isinstance(candidate, ast.AugAssign):
-                        if (
-                            isinstance(candidate.target, ast.Name)
-                            and candidate.target.id in unban_callback_containers
-                            and _is_unban_callback_source(candidate.value)
-                        ):
-                            continue
                     contains_callback = (
                         isinstance(value, (ast.List, ast.Tuple, ast.Set))
                         and any(
@@ -7647,17 +7643,18 @@ def validate_generated_project(
                             "append", "extend", "insert", "update", "setdefault"
                         }
                         and isinstance(call.func.value, ast.Name)
-                        and call.func.value.id in unban_callback_containers
                     ):
                         continue
+                    receiver = call.func.value.id
                     if any(
                         _is_unban_callback_source(argument)
                         for argument in (
                             list(call.args)
                             + [keyword.value for keyword in call.keywords]
                         )
-                    ):
-                        continue
+                    ) and receiver not in unban_callback_containers:
+                        unban_callback_containers.add(receiver)
+                        changed_unban_containers = True
 
             def _contains_unban_callback_value(value):
                 if (
