@@ -5686,7 +5686,7 @@ def validate_generated_project(
                             or isinstance(call.func, ast.Name)
                             and call.func.id == "TCPSite"
                         )
-                        and len(call.args) >= 2
+                        and len(dispatch.args) >= 2
                         and isinstance(call.args[1], ast.Constant)
                         and call.args[1].value == "0.0.0.0"
                         and (len(call.args) >= 3 or any(
@@ -6086,7 +6086,11 @@ def validate_generated_project(
                 # moderation action site so required guards cannot be bypassed.
                 if not isinstance(call, ast.Call):
                     return False
-                target = call.func
+                # A dynamically resolved method is commonly invoked as
+                # getattr(self, name)(...), so the outer call's func is itself
+                # the inner attribute-resolution Call. Inspect that resolver.
+                dispatch = call.func if isinstance(call.func, ast.Call) else call
+                target = dispatch.func
                 if (
                     (
                         isinstance(target, ast.Name)
@@ -6099,11 +6103,11 @@ def validate_generated_project(
                         and target.value.id in builtins_aliases
                     )
                 ) and (
-                    len(call.args) >= 2
-                    and isinstance(call.args[0], ast.Name)
-                    and call.args[0].id in {"self", "cls"}
+                    len(dispatch.args) >= 2
+                    and isinstance(dispatch.args[0], ast.Name)
+                    and dispatch.args[0].id in {"self", "cls"}
                 ):
-                    method_name = call.args[1]
+                    method_name = dispatch.args[1]
                     return not (
                         isinstance(method_name, ast.Constant)
                         and isinstance(method_name.value, str)
@@ -6124,9 +6128,9 @@ def validate_generated_project(
                         and target.attr == "__getattribute__"
                         and isinstance(target.value, ast.Name)
                         and target.value.id == "object"
-                        and len(call.args) >= 2
-                        and isinstance(call.args[0], ast.Name)
-                        and call.args[0].id in {"self", "cls"}
+                        and len(dispatch.args) >= 2
+                        and isinstance(dispatch.args[0], ast.Name)
+                        and dispatch.args[0].id in {"self", "cls"}
                     )
                     or (
                         isinstance(target, ast.Attribute)
@@ -6138,16 +6142,16 @@ def validate_generated_project(
                         and isinstance(target.value.args[0], ast.Name)
                         and target.value.args[0].id in {"self", "cls"}
                         and call.args
-                        and isinstance(call.args[0], ast.Name)
-                        and call.args[0].id in {"self", "cls"}
+                        and isinstance(dispatch.args[0], ast.Name)
+                        and dispatch.args[0].id in {"self", "cls"}
                     )
-                ) and call.args:
+                ) and dispatch.args:
                     method_name = (
-                        call.args[1]
+                        dispatch.args[1]
                         if isinstance(target, ast.Attribute)
                         and isinstance(target.value, ast.Name)
                         and target.value.id == "object"
-                        else call.args[0]
+                        else dispatch.args[0]
                     )
                     return not (
                         isinstance(method_name, ast.Constant)
@@ -7727,7 +7731,7 @@ def validate_generated_project(
                         and isinstance(target.value, ast.Name)
                         and target.value.id in unban_builtins_aliases
                     )
-                ) and len(call.args) >= 2:
+                ) and len(dispatch.args) >= 2:
                     receiver, method_name = call.args[:2]
                     if (
                         isinstance(receiver, ast.Name)
