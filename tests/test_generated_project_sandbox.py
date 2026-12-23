@@ -36,6 +36,7 @@ class FakeResponse:
         self.status = status
         self.payload = payload
         self.headers = dict(headers or {})
+        self.content = FakeContent(payload if isinstance(payload, bytes) else b"")
 
     async def __aenter__(self):
         return self
@@ -147,15 +148,13 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         artifact, content = diagnostic_fixture()
         oversized = content + b"x" * 2048
         session = FakeSession([
-            (200, {"workflow_runs": [run(conclusion="failure")]}),
-            (200, {"object": {"sha": SHA}}),
             (200, {"artifacts": [artifact]}),
             (200, oversized),
         ])
         with self.assertRaises(SandboxGateError):
             await fetch_generated_project_sandbox_diagnostics(
                 session, "https://api.github.com", {}, REPOSITORY,
-                BRANCH, SHA, 123, 1, max_archive_bytes=1024,
+                SHA, 123, 1, max_archive_bytes=1024,
             )
 
     async def test_accepts_only_exact_success_and_rechecks_branch_sha(self):
