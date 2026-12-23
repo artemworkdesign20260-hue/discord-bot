@@ -958,5 +958,140 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.calls), 1)
 
 
+    async def test_immutable_repair_commit_reconciles_after_branch_advancement(self):
+        from github_atomic_publish import (
+            git_blob_sha,
+            reconcile_published_project_overlay_at_commit,
+        )
+
+        source_sha = "a" * 40
+        repair_sha = "b" * 40
+        main_source = "print('broken')\\n"
+        main_fixed = "print('fixed')\\n"
+        requirements = "discord.py\\n"
+        readme = "# Existing project\\n"
+        source_main_sha = git_blob_sha(main_source)
+        fixed_main_sha = git_blob_sha(main_fixed)
+        requirements_sha = git_blob_sha(requirements)
+        readme_sha = git_blob_sha(readme)
+        root = "generated_projects/order_41_ab12cd"
+        session = FakeSession([
+            FakeResponse(200, {
+                "sha": repair_sha,
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": "c" * 40},
+            }),
+            FakeResponse(200, {
+                "sha": source_sha,
+                "tree": {"sha": "d" * 40},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": fixed_main_sha},
+                    {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": requirements_sha},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": readme_sha},
+                ],
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": source_main_sha},
+                    {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": requirements_sha},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": readme_sha},
+                ],
+            }),
+        ])
+
+        result = await reconcile_published_project_overlay_at_commit(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            root,
+            {"main.py": main_fixed, "requirements.txt": requirements},
+            "Grox: repair project for order #41 attempt 1",
+            source_sha,
+            repair_sha,
+        )
+        self.assertEqual(result, {
+            "commit": repair_sha,
+            "tree": "c" * 40,
+            "parent": source_sha,
+            "files": 2,
+            "changed_files": 1,
+            "reconciled": True,
+        })
+        self.assertEqual(len(session.calls), 4)
+
+    async def test_immutable_repair_reconciliation_rejects_unexpected_changed_file(self):
+        from github_atomic_publish import (
+            git_blob_sha,
+            reconcile_published_project_overlay_at_commit,
+        )
+
+        source_sha = "a" * 40
+        repair_sha = "b" * 40
+        root = "generated_projects/order_41_ab12cd"
+        fixed_main = "print('fixed')"
+        requirements = "discord.py"
+        readme_sha = git_blob_sha("# Original")
+        changed_readme_sha = git_blob_sha("# Tampered")
+        session = FakeSession([
+            FakeResponse(200, {
+                "sha": repair_sha,
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": "c" * 40},
+            }),
+            FakeResponse(200, {"sha": source_sha, "tree": {"sha": "d" * 40}}),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": git_blob_sha(fixed_main)},
+                    {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": git_blob_sha(requirements)},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": changed_readme_sha},
+                ],
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": git_blob_sha("print('broken')")},
+                    {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": git_blob_sha(requirements)},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": readme_sha},
+                ],
+            }),
+        ])
+
+        result = await reconcile_published_project_overlay_at_commit(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", root,
+            {"main.py": fixed_main, "requirements.txt": requirements},
+            "Grox: repair project for order #41 attempt 1", source_sha, repair_sha,
+        )
+        self.assertIsNone(result)
+
+    async def test_immutable_repair_reconciliation_rejects_wrong_parent_before_tree_reads(self):
+        from github_atomic_publish import reconcile_published_project_overlay_at_commit
+
+        session = FakeSession([
+            FakeResponse(200, {
+                "sha": "b" * 40,
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": "e" * 40}],
+                "tree": {"sha": "c" * 40},
+            }),
+        ])
+        result = await reconcile_published_project_overlay_at_commit(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated_projects/order_41_ab12cd",
+            {"main.py": "print('fixed')", "requirements.txt": "discord.py"},
+            "Grox: repair project for order #41 attempt 1", "a" * 40, "b" * 40,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(len(session.calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
