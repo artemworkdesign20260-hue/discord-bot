@@ -321,6 +321,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "re": __import__("re"),
         "hashlib": __import__("hashlib"),
         "json": __import__("json"),
+        "asdict": lambda order: vars(order),
+        "render_environment_fingerprints_from_order": __import__("render_deploy").render_environment_fingerprints_from_order,
         "ProviderOperationOutcomeUnknown": __import__("provider_operation_runtime").ProviderOperationOutcomeUnknown,
         "ProviderOperationRecoveryRequired": __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
         "ProviderOperationRejectedNoEffect": __import__("provider_operation_runtime").ProviderOperationRejectedNoEffect,
@@ -982,6 +984,145 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(order.deployment_url, "https://confirmed.example")
         readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
         self.assertEqual(readiness["expected_bot_id"], "123456789012345678")
+
+    async def test_confirmed_image_render_operation_reconciles_live_service_before_readiness(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        digest = "sha256:" + "b" * 64
+        image_ref = "ghcr.io/owner/grox-generated-projects@" + digest
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        order.container_image_ref = image_ref
+        order.container_image_digest = digest
+        order.render_registry_credential_id = "credential-123"
+        order.render_environment_fingerprints = {"DISCORD_TOKEN": "f" * 64}
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "image",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+            "image_ref": image_ref,
+            "image_digest": digest,
+            "registry_credential_id": "credential-123",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="CONFIRMED",
+            render_operation_result={
+                "id": "srv-confirmed",
+                "url": "https://confirmed.example",
+            },
+            render_operation_identity=render_identity,
+            render_operation_request_fingerprint="sha256:" + "0" * 64,
+            render_reconcile_result={
+                "id": "srv-confirmed",
+                "url": "https://confirmed.example",
+                "name": "grox-order-2001-abcdef",
+            },
+        )
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_render", names)
+        self.assertNotIn("deploy", names)
+        self.assertIn("readiness", names)
+        readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
+        self.assertEqual(readiness["service_id"], "srv-confirmed")
+
+    async def test_confirmed_image_render_operation_rejects_replaced_service_id(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        digest = "sha256:" + "b" * 64
+        image_ref = "ghcr.io/owner/grox-generated-projects@" + digest
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        order.container_image_ref = image_ref
+        order.container_image_digest = digest
+        order.render_registry_credential_id = "credential-123"
+        order.render_environment_fingerprints = {"DISCORD_TOKEN": "f" * 64}
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "image",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+            "image_ref": image_ref,
+            "image_digest": digest,
+            "registry_credential_id": "credential-123",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="CONFIRMED",
+            render_operation_result={
+                "id": "srv-confirmed",
+                "url": "https://confirmed.example",
+            },
+            render_operation_identity=render_identity,
+            render_operation_request_fingerprint="sha256:" + "0" * 64,
+            render_reconcile_result={
+                "id": "srv-replaced",
+                "url": "https://replaced.example",
+                "name": "grox-order-2001-abcdef",
+            },
+        )
+
+        with self.assertRaisesRegex(
+            __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
+            "service ID differs",
+        ):
+            await function(order, FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_render", names)
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("readiness", names)
 
     async def test_unknown_render_operation_reconciles_without_token_reentry(self):
         state = {"events": [], "notifications": []}
