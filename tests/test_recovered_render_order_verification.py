@@ -235,7 +235,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             return {"message_id": "987654321", "channel_id": str(thread.id)}
 
 
-        async def claim_recovered_order_lease_context(pool, *, order_id, owner_id):
+        async def claim_resumable_order_lease_context(pool, *, order_id, owner_id):
             return FakeLeaseContext(pool.connection)
 
         async def fenced_completion_notice(
@@ -289,7 +289,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "OrderLeaseContext": type(
                 "FakeOrderLeaseContextFactory",
                 (),
-                {"claim_recovered": staticmethod(claim_recovered_order_lease_context)},
+                {"claim_recovered": staticmethod(claim_resumable_order_lease_context)},
             ),
             "OrderLeaseWriter": FakeLeaseWriter,
             "completed_message": lambda order: f"completed {order.order_id}",
