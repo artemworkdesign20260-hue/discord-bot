@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from sandbox_repair_runtime import (
     SandboxRepairPreparationError,
     prepare_sandbox_repair_output,
+    publish_sandbox_repair_overlay,
 )
 
 
@@ -204,3 +205,260 @@ class SandboxRepairRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeOperationWriter:
+    def __init__(self):
+        self.operation = None
+
+    async def plan_provider_operation(self, *, order_id, **values):
+        if self.operation is None:
+            self.operation = SimpleNamespace(
+                order_id=order_id,
+                operation_key=values["operation_key"],
+                provider=values["provider"],
+                operation_kind=values["operation_kind"],
+                provider_identity=values["provider_identity"],
+                fingerprint_version=values["fingerprint_version"],
+                request_fingerprint=values["request_fingerprint"],
+                state="PLANNED",
+                result=None,
+            )
+        else:
+            for name in (
+                "operation_key", "provider", "operation_kind",
+                "provider_identity", "fingerprint_version", "request_fingerprint",
+            ):
+                if getattr(self.operation, name) != values[name]:
+                    raise AssertionError(f"provider operation identity changed: {name}")
+        return SimpleNamespace(operation=self.operation)
+
+    async def authorize_provider_operation(self, *, order_id, operation_key):
+        if self.operation.state != "PLANNED":
+            return None
+        self.operation.state = "SUBMISSION_POSSIBLE"
+        return object()
+
+    async def observe_provider_operation(
+        self, *, order_id, operation_key, expected_state,
+        observation_state, evidence,
+    ):
+        if self.operation.state != expected_state:
+            raise AssertionError("unexpected provider operation state")
+        self.operation.state = observation_state
+        if observation_state == "CONFIRMED":
+            self.operation.result = evidence
+
+
+class SandboxRepairPublishTests(unittest.IsolatedAsyncioTestCase):
+    async def test_publish_is_fenced_exact_and_restart_reuses_confirmed_commit(self):
+        order = SimpleNamespace(
+            order_id=7,
+            sandbox_repair_commit_sha=None,
+            project_commit_sha=SOURCE_SHA,
+            sandbox_status="FAILED",
+            sandbox_run_id=10,
+            sandbox_run_attempt=1,
+            sandbox_commit_sha=SOURCE_SHA,
+            container_image_ref="old",
+            container_image_digest="old",
+        )
+        output = {
+            "main.py": "print('fixed')\\n",
+            "requirements.txt": "discord.py\\n",
+        }
+        full_project = {
+            **FILES,
+            **output,
+            "README.md": "# Original project\\n",
+        }
+        fingerprint, normalized = __import__(
+            "sandbox_repair"
+        ).sandbox_repair_publish_fingerprint(
+            repository=REPOSITORY,
+            branch=BRANCH,
+            root_dir=ROOT,
+            attempt=1,
+            source_commit_sha=SOURCE_SHA,
+            files=output,
+        )
+        state = {
+            "repository": REPOSITORY,
+            "branch": BRANCH,
+            "root_dir": ROOT,
+            "attempt": 1,
+            "source_commit_sha": SOURCE_SHA,
+            "output_files": normalized,
+            "publish_fingerprint": fingerprint,
+        }
+        writer = FakeOperationWriter()
+        events = []
+        repair_sha = "b" * 40
+
+        async def submit(message, source):
+            events.append(("submit", message, source))
+            return {"commit": repair_sha, "tree": "c" * 40, "files": 2}
+
+        async def reconcile(message):
+            events.append(("reconcile", message))
+            return None
+
+        async def verify(message, commit):
+            events.append(("verify", message, commit))
+            return {
+                "commit": commit,
+                "parent": SOURCE_SHA,
+                "tree": "c" * 40,
+                "changed_files": 2,
+            }
+
+        async def save():
+            events.append(("save", order.project_commit_sha))
+
+        first = await publish_sandbox_repair_overlay(
+            order,
+            repair_state=state,
+            complete_project_files=full_project,
+            writer=writer,
+            submit_publish=submit,
+            reconcile_branch=reconcile,
+            verify_commit=verify,
+            save_order=save,
+        )
+        self.assertEqual(first["commit"], repair_sha)
+        self.assertEqual(order.project_commit_sha, repair_sha)
+        self.assertEqual(order.sandbox_repair_commit_sha, repair_sha)
+        self.assertEqual(order.sandbox_status, "PENDING")
+        self.assertIsNone(order.container_image_ref)
+        self.assertEqual([event[0] for event in events], ["submit", "verify", "save"])
+
+        # A worker restart sees CONFIRMED evidence: no second GitHub write.
+        second = await publish_sandbox_repair_overlay(
+            order,
+            repair_state=state,
+            complete_project_files=full_project,
+            writer=writer,
+            submit_publish=submit,
+            reconcile_branch=reconcile,
+            verify_commit=verify,
+            save_order=save,
+        )
+        self.assertEqual(second["commit"], repair_sha)
+        self.assertEqual([event[0] for event in events], [
+            "submit", "verify", "save", "verify", "save"
+        ])
+
+    async def test_ambiguous_publish_reconciles_without_resubmitting(self):
+        order = SimpleNamespace(order_id=7)
+        output = {
+            "main.py": "print('fixed')\\n",
+            "requirements.txt": "discord.py\\n",
+        }
+        fingerprint, normalized = __import__(
+            "sandbox_repair"
+        ).sandbox_repair_publish_fingerprint(
+            repository=REPOSITORY,
+            branch=BRANCH,
+            root_dir=ROOT,
+            attempt=1,
+            source_commit_sha=SOURCE_SHA,
+            files=output,
+        )
+        state = {
+            "repository": REPOSITORY, "branch": BRANCH, "root_dir": ROOT,
+            "attempt": 1, "source_commit_sha": SOURCE_SHA,
+            "output_files": normalized, "publish_fingerprint": fingerprint,
+        }
+        writer = FakeOperationWriter()
+        writer.operation = SimpleNamespace(
+            order_id=7,
+            operation_key=f"github_publish:{ROOT}:{BRANCH}:repair:1",
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={
+                "repository": REPOSITORY, "branch": BRANCH, "root_dir": ROOT,
+                "attempt": 1, "source_commit_sha": SOURCE_SHA,
+                "file_manifest": __import__(
+                    "github_atomic_publish"
+                ).build_github_file_manifest(ROOT, {**FILES, **output, "README.md": "# Existing\\n"}),
+            },
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint=fingerprint,
+            state="OUTCOME_UNKNOWN",
+            result=None,
+        )
+        events = []
+        repair_sha = "d" * 40
+
+        async def submit(_message, _source):
+            events.append("submit")
+            raise AssertionError("ambiguous operations must never be resubmitted")
+
+        async def reconcile(message):
+            events.append("reconcile")
+            return {"commit": repair_sha, "tree": "e" * 40, "files": 2}
+
+        async def verify(_message, commit):
+            events.append("verify")
+            return {"commit": commit, "parent": SOURCE_SHA}
+
+        async def save():
+            events.append("save")
+
+        result = await publish_sandbox_repair_overlay(
+            order,
+            repair_state=state,
+            complete_project_files={**FILES, **output, "README.md": "# Existing\\n"},
+            writer=writer,
+            submit_publish=submit,
+            reconcile_branch=reconcile,
+            verify_commit=verify,
+            save_order=save,
+        )
+        self.assertEqual(result["commit"], repair_sha)
+        self.assertEqual(events, ["reconcile", "verify", "save"])
+        self.assertEqual(writer.operation.state, "CONFIRMED")
+
+    async def test_publish_stops_when_immutable_commit_verification_fails(self):
+        order = SimpleNamespace(order_id=7)
+        output = {
+            "main.py": "print('fixed')\\n",
+            "requirements.txt": "discord.py\\n",
+        }
+        fingerprint, normalized = __import__(
+            "sandbox_repair"
+        ).sandbox_repair_publish_fingerprint(
+            repository=REPOSITORY,
+            branch=BRANCH,
+            root_dir=ROOT,
+            attempt=1,
+            source_commit_sha=SOURCE_SHA,
+            files=output,
+        )
+        writer = FakeOperationWriter()
+        async def submit(_message, _source):
+            return {"commit": "f" * 40}
+        async def reconcile(_message):
+            return None
+        async def verify(_message, commit):
+            return {"commit": commit, "parent": "0" * 40}
+        async def save():
+            self.fail("order must not advance after failed immutable verification")
+
+        with self.assertRaises(SandboxRepairPreparationError):
+            await publish_sandbox_repair_overlay(
+                order,
+                repair_state={
+                    "repository": REPOSITORY, "branch": BRANCH, "root_dir": ROOT,
+                    "attempt": 1, "source_commit_sha": SOURCE_SHA,
+                    "output_files": normalized, "publish_fingerprint": fingerprint,
+                },
+                complete_project_files={**FILES, **output, "README.md": "# Existing\\n"},
+                writer=writer,
+                submit_publish=submit,
+                reconcile_branch=reconcile,
+                verify_commit=verify,
+                save_order=save,
+            )
+        self.assertEqual(writer.operation.state, "CONFIRMED")
+        self.assertFalse(hasattr(order, "project_commit_sha"))
