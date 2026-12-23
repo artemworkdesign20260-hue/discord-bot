@@ -7579,6 +7579,42 @@ def validate_generated_project(
                             and receiver.args[0].id in {"self", "cls"}
                         ):
                             alias_kind = "unbound"
+                    elif (
+                        isinstance(value, ast.Call)
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == "__getattribute__"
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in unban_getattr_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in unban_builtins_aliases
+                            )
+                        )
+                    ):
+                        receiver = value.args[0]
+                        if (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id in {"self", "cls"}
+                        ):
+                            alias_kind = "bound"
+                        elif (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id == "object"
+                        ) or (
+                            isinstance(receiver, ast.Call)
+                            and isinstance(receiver.func, ast.Name)
+                            and receiver.func.id == "type"
+                            and receiver.args
+                            and isinstance(receiver.args[0], ast.Name)
+                            and receiver.args[0].id in {"self", "cls"}
+                        ):
+                            alias_kind = "unbound"
                     elif isinstance(value, ast.Name):
                         if value.id in unban_bound_getattribute_aliases:
                             alias_kind = "bound"
