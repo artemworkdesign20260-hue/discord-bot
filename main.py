@@ -7449,6 +7449,34 @@ def validate_generated_project(
                                 imported.asname or imported.name
                             )
 
+            changed_unban_getattr_aliases = True
+            while changed_unban_getattr_aliases:
+                changed_unban_getattr_aliases = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_getattr_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in unban_getattr_aliases
+                    ) or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "getattr"
+                        and isinstance(value.value, ast.Name)
+                        and value.value.id in unban_builtins_aliases
+                    )
+                    if is_getattr_alias:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in unban_getattr_aliases
+                            ):
+                                unban_getattr_aliases.add(target.id)
+                                changed_unban_getattr_aliases = True
+
             def _is_unban_getattr_call(value):
                 return (
                     isinstance(value, ast.Call)
