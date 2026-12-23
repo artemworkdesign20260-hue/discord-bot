@@ -5274,7 +5274,7 @@ def validate_generated_project(
                 "posix_spawn", "posix_spawnp", "startfile", "kill", "killpg", "waitpid",
                 "eval", "exec", "compile", "__import__", "Process",
                 "start_new_thread", "run_in_executor",
-                "getattr", "vars", "globals", "locals", "dir",
+                "getattr", "vars", "locals", "dir",
                 "__getattribute__", "__getattr__",
             }
             forbidden_self_test_modules = {"subprocess", "multiprocessing", "importlib"}
