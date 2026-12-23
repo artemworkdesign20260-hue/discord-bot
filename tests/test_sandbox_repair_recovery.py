@@ -20,6 +20,8 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
         args = {
             "repair_state": self.state,
             "publish_operation_state": None,
+            "publish_operation_key": None,
+            "publish_operation_fingerprint": None,
             "publish_operation_result": None,
             "output_files_persisted": False,
             "project_commit_sha": self.source_sha,
@@ -27,6 +29,9 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             "sandbox_commit_sha": self.source_sha,
         }
         args.update(overrides)
+        if args["publish_operation_state"] is not None:
+            args.setdefault("publish_operation_key", self.state["operation_key"])
+            args.setdefault("publish_operation_fingerprint", self.state["request_fingerprint"])
         return decide_sandbox_repair_recovery(**args).action
 
     def test_pristine_order_has_no_repair(self):
@@ -34,6 +39,8 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             decide_sandbox_repair_recovery(
                 repair_state=None,
                 publish_operation_state=None,
+                publish_operation_key=None,
+                publish_operation_fingerprint=None,
                 publish_operation_result=None,
                 output_files_persisted=False,
                 project_commit_sha=None,
@@ -71,11 +78,31 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
     def test_prepared_snapshot_rejects_stale_order_commit(self):
         self.assertEqual(self.decide(project_commit_sha=self.repair_sha), "stop")
 
+    def test_provider_operation_must_match_exact_repair_identity(self):
+        self.assertEqual(
+            self.decide(
+                publish_operation_state="PLANNED",
+                output_files_persisted=True,
+                publish_operation_key="github_publish:other-order",
+            ),
+            "stop",
+        )
+        self.assertEqual(
+            self.decide(
+                publish_operation_state="PLANNED",
+                output_files_persisted=True,
+                publish_operation_fingerprint="sha256:" + "d" * 64,
+            ),
+            "stop",
+        )
+
     def test_published_repair_requires_confirmed_exact_provider_evidence(self):
         published = {**self.state, "phase": "published", "commit_sha": self.repair_sha}
         base = {
             "repair_state": published,
             "publish_operation_state": "CONFIRMED",
+            "publish_operation_key": self.state["operation_key"],
+            "publish_operation_fingerprint": self.state["request_fingerprint"],
             "publish_operation_result": {"commit": self.repair_sha},
             "output_files_persisted": True,
             "project_commit_sha": self.repair_sha,
@@ -102,6 +129,8 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             decide_sandbox_repair_recovery(
                 repair_state=published,
                 publish_operation_state="OUTCOME_UNKNOWN",
+                publish_operation_key=self.state["operation_key"],
+                publish_operation_fingerprint=self.state["request_fingerprint"],
                 publish_operation_result=None,
                 output_files_persisted=True,
                 project_commit_sha=self.repair_sha,
@@ -119,6 +148,8 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
                     decide_sandbox_repair_recovery(
                         repair_state=published,
                         publish_operation_state="CONFIRMED",
+                        publish_operation_key=self.state["operation_key"],
+                        publish_operation_fingerprint=self.state["request_fingerprint"],
                         publish_operation_result={"commit": self.repair_sha},
                         output_files_persisted=True,
                         project_commit_sha=project_sha,
