@@ -185,6 +185,23 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 f"invalid-planned:{uuid.uuid4()}",
             )
 
+    async def test_operation_ledger_installs_startup_required_planned_state_constraint(self):
+        valid = await self.connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_constraint
+                WHERE conrelid = 'public.grox_order_operations'::regclass
+                  AND conname = 'grox_order_operations_state_attempt_consistency'
+                  AND contype = 'c'
+                  AND pg_get_constraintdef(oid) ILIKE '%state = ''PLANNED''%'
+                  AND pg_get_constraintdef(oid) ILIKE '%attempt_count = 0%'
+                  AND pg_get_constraintdef(oid) ILIKE '%submission_possible_at IS NULL%'
+            )
+            """
+        )
+        self.assertTrue(valid)
+
     async def test_resumable_order_status_and_lease_are_claimed_atomically(self):
         second = await asyncpg.connect(DATABASE_URL)
         try:
