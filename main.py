@@ -7625,7 +7625,7 @@ def validate_generated_project(
                     if (
                         isinstance(value.func, ast.Attribute)
                         and value.func.attr in {
-                            "pop", "popitem", "popleft", "get", "__getitem__"
+                            "pop", "popitem", "popleft", "get", "values", "items", "__getitem__"
                         }
                         and _is_clear_purge_value(value.func.value, aliases)
                     ):
