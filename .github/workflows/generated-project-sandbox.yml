@@ -178,7 +178,51 @@ jobs:
           ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
           WORKDIR /app
           COPY requirements.txt ./requirements.txt
-          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt
+          # Resolve the full dependency graph once, record the exact artifact hashes,
+          # then require those hashes during the actual installation.
+          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
+                --dry-run --ignore-installed --report /tmp/grox-pip-report.json \
+                -r requirements.txt \
+              && python - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          report = json.loads(Path("/tmp/grox-pip-report.json").read_text(encoding="utf-8"))
+          installs = report.get("install")
+          if not isinstance(installs, list) or not installs or len(installs) > 250:
+              raise SystemExit("Dependency resolution report is empty or exceeds the safe package limit.")
+          lines = []
+          seen = set()
+          for item in installs:
+              metadata = item.get("metadata") if isinstance(item, dict) else None
+              download = item.get("download_info") if isinstance(item, dict) else None
+              archive = download.get("archive_info") if isinstance(download, dict) else None
+              hashes = archive.get("hashes") if isinstance(archive, dict) else None
+              name = metadata.get("name") if isinstance(metadata, dict) else None
+              version = metadata.get("version") if isinstance(metadata, dict) else None
+              digest = hashes.get("sha256") if isinstance(hashes, dict) else None
+              if (
+                  not isinstance(name, str)
+                  or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name)
+                  or not isinstance(version, str)
+                  or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.!+_-]{0,127}", version)
+                  or not isinstance(digest, str)
+                  or not re.fullmatch(r"[0-9a-f]{64}", digest)
+              ):
+                  raise SystemExit("Resolved dependency is missing a safe exact version or SHA-256.")
+              normalized = re.sub(r"[-_.]+", "-", name).lower()
+              if normalized in seen:
+                  raise SystemExit("Dependency resolution report contains a duplicate package.")
+              seen.add(normalized)
+              lines.append(f"{name}=={version} --hash=sha256:{digest}")
+          Path("/tmp/grox-requirements.lock").write_text(
+              "\\n".join(sorted(lines, key=str.lower)) + "\\n",
+              encoding="utf-8",
+          )
+          PY
+              && python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
+                   --require-hashes -r /tmp/grox-requirements.lock
           COPY . .
           USER 65532:65532
           CMD ["python", "main.py"]
