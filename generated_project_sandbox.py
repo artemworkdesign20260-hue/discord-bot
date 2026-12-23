@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import re
@@ -9,6 +10,7 @@ import time
 import zipfile
 from urllib.parse import quote, urlsplit
 
+from provider_operation_runtime import execute_fenced_provider_operation
 from generated_project_image import (
     GeneratedImageEvidenceError,
     fetch_generated_project_image_evidence,
@@ -255,6 +257,8 @@ async def wait_for_generated_project_sandbox(
     timeout_seconds: float = 900,
     poll_interval_seconds: float = 15,
     workflow_repository: str = SANDBOX_WORKFLOW_REPOSITORY,
+    provider_operation_writer=None,
+    order_id: int | None = None,
     sleep=asyncio.sleep,
     monotonic=time.monotonic,
 ) -> dict:
@@ -288,6 +292,11 @@ async def wait_for_generated_project_sandbox(
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
             raise ValueError(f"{name} must be a positive number")
 
+    if (provider_operation_writer is None) != (order_id is None):
+        raise ValueError("provider_operation_writer and order_id must be supplied together")
+    if order_id is not None and (isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0):
+        raise ValueError("order_id must be a positive integer")
+
     root = api_url.rstrip("/")
     workflow_name = WORKFLOW_PATH.rsplit("/", 1)[-1]
     workflow_url = f"{root}/repos/{workflow_repository}/actions/workflows/{workflow_name}/runs"
@@ -295,6 +304,121 @@ async def wait_for_generated_project_sandbox(
     expected_title = f"Grox sandbox {commit_sha}"
     deadline = monotonic() + timeout_seconds
     dispatch_submitted = False
+
+    if provider_operation_writer is not None:
+        # A dispatch is an external side effect. Persist its identity and
+        # submission fence before POST; on restart reconcile the exact SHA
+        # instead of sending a second workflow_dispatch request.
+        provider_identity = {
+            "repository": repository,
+            "workflow_repository": workflow_repository,
+            "workflow_path": WORKFLOW_PATH,
+            "workflow_ref": SANDBOX_WORKFLOW_REF,
+            "branch": branch,
+            "project_root": project_root,
+            "commit_sha": commit_sha,
+        }
+        fingerprint_payload = json.dumps(
+            provider_identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode("utf-8")
+        request_fingerprint = "sha256:" + hashlib.sha256(fingerprint_payload).hexdigest()
+        operation_key = f"sandbox_dispatch:{commit_sha}"
+
+        async def reconcile_dispatch():
+            runs = []
+            page_number = 1
+            while True:
+                async with session.get(
+                    workflow_url,
+                    headers=headers,
+                    params={
+                        "event": "workflow_dispatch",
+                        "per_page": "100",
+                        "page": str(page_number),
+                    },
+                ) as response:
+                    if response.status != 200:
+                        raise SandboxGateError(
+                            f"GitHub sandbox reconciliation returned HTTP {response.status}"
+                        )
+                    payload = await response.json()
+                if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+                    raise SandboxGateError("GitHub returned an invalid sandbox reconciliation response")
+                page_runs = payload["workflow_runs"]
+                runs.extend(page_runs)
+                if len(page_runs) < 100:
+                    break
+                page_number += 1
+                if page_number > 1000:
+                    raise SandboxGateError("GitHub sandbox reconciliation exceeds the safe page limit")
+
+            exact = [
+                run for run in runs
+                if isinstance(run, dict)
+                and run.get("display_title") == expected_title
+                and run.get("event") == "workflow_dispatch"
+                and run.get("path") == f"{WORKFLOW_PATH}@refs/heads/{SANDBOX_WORKFLOW_REF}"
+                and isinstance(run.get("id"), int)
+                and not isinstance(run.get("id"), bool)
+                and run.get("id") > 0
+            ]
+            if len(exact) > 1:
+                raise SandboxGateError("multiple sandbox runs match the fenced dispatch identity")
+            if not exact:
+                return None
+            matched = exact[0]
+            attempt = matched.get("run_attempt")
+            if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt <= 0:
+                raise SandboxGateError("reconciled sandbox run has an invalid attempt")
+            return {
+                "run_id": matched["id"],
+                "run_attempt": attempt,
+                "commit_sha": commit_sha,
+                "branch": branch,
+                "project_root": project_root,
+                "workflow_path": WORKFLOW_PATH,
+                "workflow_ref": SANDBOX_WORKFLOW_REF,
+                "reconciled": True,
+            }
+
+        async def submit_dispatch():
+            dispatch_payload = {
+                "ref": SANDBOX_WORKFLOW_REF,
+                "inputs": {
+                    "project_branch": branch,
+                    "project_root": project_root,
+                    "project_commit_sha": commit_sha,
+                },
+            }
+            async with session.post(
+                dispatch_url, headers=headers, json=dispatch_payload
+            ) as response:
+                if response.status != 204:
+                    raise SandboxGateError(
+                        f"GitHub sandbox workflow dispatch returned HTTP {response.status}"
+                    )
+            return {
+                "accepted": True,
+                "commit_sha": commit_sha,
+                "branch": branch,
+                "project_root": project_root,
+                "workflow_path": WORKFLOW_PATH,
+                "workflow_ref": SANDBOX_WORKFLOW_REF,
+            }
+
+        await execute_fenced_provider_operation(
+            provider_operation_writer,
+            order_id=order_id,
+            operation_key=operation_key,
+            provider="github",
+            operation_kind="workflow_dispatch",
+            provider_identity=provider_identity,
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint=request_fingerprint,
+            submit=submit_dispatch,
+            reconcile=reconcile_dispatch,
+        )
+        dispatch_submitted = True
 
     while True:
         all_runs = []
