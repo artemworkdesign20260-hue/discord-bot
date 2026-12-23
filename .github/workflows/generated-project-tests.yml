@@ -2,7 +2,7 @@ name: Generated project validation tests
 
 on:
   push:
-    branches: ["fix/**", "feat/**"]
+    branches: ["fix/**"]
   pull_request:
     branches: [main, "fix/**"]
 
