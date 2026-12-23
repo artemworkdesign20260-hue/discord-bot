@@ -6314,11 +6314,18 @@ def validate_generated_project(
                         and isinstance(value.func.value, ast.Name)
                         and value.func.value.id in operator_aliases
                     )
-                    return (
-                        is_attrgetter
-                        and isinstance(value.args[0], ast.Constant)
-                        and value.args[0].value == action_name
+                    return is_attrgetter and any(
+                        isinstance(argument, ast.Constant)
+                        and argument.value == action_name
+                        for argument in value.args
                     )
+
+                def _target_names(target):
+                    if isinstance(target, ast.Name):
+                        yield target.id
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for element in target.elts:
+                            yield from _target_names(element)
 
                 def _is_attrgetter_action_result(value):
                     if not isinstance(value, ast.Call):
@@ -6384,8 +6391,8 @@ def validate_generated_project(
                         and alias_value.id in action_attrgetter_aliases
                     ):
                         action_attrgetter_aliases.update(
-                            target.id for target in alias_targets
-                            if isinstance(target, ast.Name)
+                            name for target in alias_targets
+                            for name in _target_names(target)
                         )
                 for alias_node in alias_nodes:
                     if isinstance(alias_node, ast.Assign):
@@ -6410,8 +6417,8 @@ def validate_generated_project(
                     )
                     if contains_action_alias:
                         action_aliases.update(
-                            target.id for target in alias_targets
-                            if isinstance(target, ast.Name)
+                            name for target in alias_targets
+                            for name in _target_names(target)
                         )
 
                 def _is_action_callable(value):
