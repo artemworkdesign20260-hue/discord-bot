@@ -1,0 +1,133 @@
+"""Regression tests for deterministic sandbox-repair restart decisions."""
+import unittest
+
+from sandbox_repair_recovery import decide_sandbox_repair_recovery
+
+
+class SandboxRepairRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.source_sha = "a" * 40
+        self.repair_sha = "b" * 40
+        self.state = {
+            "phase": "prepared",
+            "attempt": 1,
+            "source_commit_sha": self.source_sha,
+            "operation_key": "github_publish:repair:1",
+            "request_fingerprint": "sha256:" + "c" * 64,
+        }
+
+    def decide(self, **overrides):
+        args = {
+            "repair_state": self.state,
+            "publish_operation_state": None,
+            "publish_operation_result": None,
+            "output_files_persisted": False,
+            "project_commit_sha": self.source_sha,
+            "sandbox_status": "FAILED",
+            "sandbox_commit_sha": self.source_sha,
+        }
+        args.update(overrides)
+        return decide_sandbox_repair_recovery(**args).action
+
+    def test_pristine_order_has_no_repair(self):
+        self.assertEqual(
+            decide_sandbox_repair_recovery(
+                repair_state=None,
+                publish_operation_state=None,
+                publish_operation_result=None,
+                output_files_persisted=False,
+                project_commit_sha=None,
+                sandbox_status=None,
+                sandbox_commit_sha=None,
+            ).action,
+            "no_repair",
+        )
+
+    def test_prepared_snapshot_without_provider_write_resumes_generation(self):
+        self.assertEqual(self.decide(), "generate_repair")
+
+    def test_repaired_output_must_not_exist_without_publish_intent(self):
+        self.assertEqual(self.decide(output_files_persisted=True), "stop")
+
+    def test_planned_publish_requires_durable_repaired_files(self):
+        self.assertEqual(self.decide(publish_operation_state="PLANNED"), "stop")
+        self.assertEqual(
+            self.decide(
+                publish_operation_state="PLANNED",
+                output_files_persisted=True,
+            ),
+            "publish_repair",
+        )
+
+    def test_uncertain_publish_is_reconciled_never_resubmitted(self):
+        for state in ("SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"):
+            with self.subTest(state=state):
+                self.assertEqual(self.decide(publish_operation_state=state), "reconcile_publish")
+
+    def test_rejected_or_unknown_operation_states_fail_closed(self):
+        self.assertEqual(self.decide(publish_operation_state="REJECTED_NO_EFFECT"), "stop")
+        self.assertEqual(self.decide(publish_operation_state="UNRECOGNIZED"), "stop")
+
+    def test_prepared_snapshot_rejects_stale_order_commit(self):
+        self.assertEqual(self.decide(project_commit_sha=self.repair_sha), "stop")
+
+    def test_published_repair_requires_confirmed_exact_provider_evidence(self):
+        published = {**self.state, "phase": "published", "commit_sha": self.repair_sha}
+        base = {
+            "repair_state": published,
+            "publish_operation_state": "CONFIRMED",
+            "publish_operation_result": {"commit": self.repair_sha},
+            "output_files_persisted": True,
+            "project_commit_sha": self.repair_sha,
+            "sandbox_status": "PENDING",
+            "sandbox_commit_sha": self.source_sha,
+        }
+        self.assertEqual(decide_sandbox_repair_recovery(**base).action, "run_sandbox")
+        self.assertEqual(
+            decide_sandbox_repair_recovery(
+                **{**base, "sandbox_status": "PASSED", "sandbox_commit_sha": self.repair_sha}
+            ).action,
+            "complete",
+        )
+        self.assertEqual(
+            decide_sandbox_repair_recovery(
+                **{**base, "publish_operation_result": {"commit": self.source_sha}}
+            ).action,
+            "stop",
+        )
+
+    def test_published_repair_with_unresolved_operation_requires_reconciliation(self):
+        published = {**self.state, "phase": "published", "commit_sha": self.repair_sha}
+        self.assertEqual(
+            decide_sandbox_repair_recovery(
+                repair_state=published,
+                publish_operation_state="OUTCOME_UNKNOWN",
+                publish_operation_result=None,
+                output_files_persisted=True,
+                project_commit_sha=self.repair_sha,
+                sandbox_status="PENDING",
+                sandbox_commit_sha=self.source_sha,
+            ).action,
+            "reconcile_publish",
+        )
+
+    def test_published_repair_rejects_missing_or_mismatched_sha(self):
+        published = {**self.state, "phase": "published", "commit_sha": self.repair_sha}
+        for project_sha in (self.source_sha, None, "invalid"):
+            with self.subTest(project_sha=project_sha):
+                self.assertEqual(
+                    decide_sandbox_repair_recovery(
+                        repair_state=published,
+                        publish_operation_state="CONFIRMED",
+                        publish_operation_result={"commit": self.repair_sha},
+                        output_files_persisted=True,
+                        project_commit_sha=project_sha,
+                        sandbox_status="PASSED",
+                        sandbox_commit_sha=self.repair_sha,
+                    ).action,
+                    "stop",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
