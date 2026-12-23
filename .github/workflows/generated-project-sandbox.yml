@@ -181,7 +181,7 @@ jobs:
           RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt
           COPY . .
           USER 65532:65532
-          ENTRYPOINT ["python", "main.py", "--self-test"]
+          CMD ["python", "main.py"]
           DOCKER
           docker build --pull --tag grox-generated-smoke --file "$RUNNER_TEMP/Grox.Dockerfile" "$RUNNER_TEMP/grox-project"
 
@@ -210,7 +210,7 @@ jobs:
             --user 65532:65532 \
             --env HOME=/tmp \
             --env PYTHONDONTWRITEBYTECODE=1 \
-            grox-generated-smoke 2>&1 | tee "$RUNNER_TEMP/grox-self-test.log"
+            grox-generated-smoke python main.py --self-test 2>&1 | tee "$RUNNER_TEMP/grox-self-test.log"
           status=${PIPESTATUS[0]}
           set -e
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
@@ -222,6 +222,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+          PROJECT_BRANCH: ${{ inputs.project_branch }}
           PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
           IMAGE_OWNER: ${{ github.repository_owner }}
         run: |
