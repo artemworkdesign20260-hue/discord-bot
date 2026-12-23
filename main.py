@@ -9253,9 +9253,20 @@ async def build_and_deploy_software_bot(
             raise ProviderOperationRecoveryRequired(
                 "persisted Render operation identity does not match the recovered project"
             )
-        if recovered_render_info is None:
+
+        # A CONFIRMED ledger result proves the original POST was accepted, but
+        # it does not prove that the live image service still has the same
+        # immutable image, registry credential, and exact environment. For
+        # image deployments always re-read Render before readiness; legacy
+        # Git-backed orders retain their historical confirmed-result path.
+        confirmed_render_info = recovered_render_info
+        must_reconcile_confirmed_image = (
+            recovered_render_operation.state == "CONFIRMED"
+            and not legacy_render_recovery
+        )
+        if recovered_render_info is None or must_reconcile_confirmed_image:
             try:
-                recovered_render_info = await reconcile_render_create()
+                reconciled_render_info = await reconcile_render_create()
             except OrderLeaseOwnershipLost:
                 raise
             except Exception as error:
@@ -9263,22 +9274,34 @@ async def build_and_deploy_software_bot(
                     "persisted Render operation could not be reconciled by exact service identity"
                 ) from error
             if (
-                not isinstance(recovered_render_info, dict)
-                or not isinstance(recovered_render_info.get("id"), str)
-                or not recovered_render_info.get("id")
-                or not isinstance(recovered_render_info.get("url"), str)
-                or not recovered_render_info["url"].startswith("https://")
+                not isinstance(reconciled_render_info, dict)
+                or not isinstance(reconciled_render_info.get("id"), str)
+                or not reconciled_render_info.get("id")
+                or not isinstance(reconciled_render_info.get("url"), str)
+                or not reconciled_render_info["url"].startswith("https://")
             ):
                 raise ProviderOperationRecoveryRequired(
                     "persisted Render operation remains unresolved; exact service was not found"
                 )
-            await order_writer.observe_provider_operation(
-                order_id=order.order_id,
-                operation_key=render_operation_key,
-                expected_state=recovered_render_operation.state,
-                observation_state="CONFIRMED",
-                evidence=recovered_render_info,
-            )
+            if (
+                must_reconcile_confirmed_image
+                and (
+                    not isinstance(confirmed_render_info, dict)
+                    or confirmed_render_info.get("id") != reconciled_render_info["id"]
+                )
+            ):
+                raise ProviderOperationRecoveryRequired(
+                    "confirmed Render service ID differs from the exact live service identity"
+                )
+            recovered_render_info = reconciled_render_info
+            if recovered_render_operation.state != "CONFIRMED":
+                await order_writer.observe_provider_operation(
+                    order_id=order.order_id,
+                    operation_key=render_operation_key,
+                    expected_state=recovered_render_operation.state,
+                    observation_state="CONFIRMED",
+                    evidence=recovered_render_info,
+                )
         render_info = recovered_render_info
     else:
         try:
