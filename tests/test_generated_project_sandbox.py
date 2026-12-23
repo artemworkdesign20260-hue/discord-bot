@@ -22,6 +22,15 @@ PROJECT_ROOT = "generated_projects/order_2001_abcdef"
 WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml@refs/heads/main"
 
 
+class FakeContent:
+    def __init__(self, body):
+        self.body = body
+
+    async def iter_chunked(self, size):
+        for offset in range(0, len(self.body), size):
+            yield self.body[offset:offset + size]
+
+
 class FakeResponse:
     def __init__(self, status, payload, headers=None):
         self.status = status
