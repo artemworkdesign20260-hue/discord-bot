@@ -61,3 +61,37 @@ jobs:
           : > "$RUNNER_TEMP/grox-docker-context/requirements.txt"
           : > "$RUNNER_TEMP/grox-docker-context/main.py"
           docker buildx build --check --file /tmp/Grox.Dockerfile "$RUNNER_TEMP/grox-docker-context"
+      - name: Build the exact Dockerfile with a synthetic project
+        shell: bash
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/grox-docker-context"
+          printf '%s\n' 'discord.py==2.7.1' 'aiohttp==3.14.5' > "$context/requirements.txt"
+          cat > "$context/main.py" <<'PY'
+          import argparse
+
+          parser = argparse.ArgumentParser()
+          parser.add_argument("--self-test", action="store_true")
+          args = parser.parse_args()
+          if not args.self_test:
+              raise SystemExit("Synthetic CI fixture requires --self-test.")
+          print("synthetic sandbox self-test passed")
+          PY
+          docker build --pull --platform linux/amd64 --tag grox-sandbox-ci-smoke --file /tmp/Grox.Dockerfile "$context"
+      - name: Run synthetic image self-test under sandbox restrictions
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 120s docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --pids-limit 64 \
+            --memory 512m \
+            --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --user 65532:65532 \
+            --env HOME=/tmp \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            grox-sandbox-ci-smoke python main.py --self-test
