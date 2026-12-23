@@ -143,6 +143,10 @@ def decide_sandbox_repair_recovery(
                 or not isinstance(diagnostic.get("diagnostic_tail"), str)
                 or not diagnostic.get("diagnostic_tail").strip()
                 or len(diagnostic.get("diagnostic_tail")) > 8_000
+                or any(
+                    ord(char) < 32 and char not in "\\n\\r\\t"
+                    for char in diagnostic.get("diagnostic_tail", "")
+                )
             ):
                 return SandboxRepairRecoveryDecision(
                     "stop",
