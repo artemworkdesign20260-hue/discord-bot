@@ -2408,20 +2408,20 @@ async def ban(interaction, member):
 
     def test_clear_validation_traces_getattr_cog_purge_helpers(self):
         cases = (
-            "        await getattr(self, 'perform_purge')(channel, count)\\n",
-            "        helper = getattr(self, 'perform_purge')\\n"
-            "        await helper(channel, count)\\n",
+            "        await getattr(self, 'perform_purge')(channel, count)\n",
+            "        helper = getattr(self, 'perform_purge')\n"
+            "        await helper(channel, count)\n",
         )
         for body in cases:
             with self.subTest(body=body):
                 files = self.valid_files()
                 files["main.py"] += (
-                    "\\nclass ModerationCog:\\n"
-                    "    @bot.tree.command(name='clear')\\n"
-                    "    async def clear(self, interaction, channel, count):\\n"
+                    "\nclass ModerationCog:\n"
+                    "    @bot.tree.command(name='clear')\n"
+                    "    async def clear(self, interaction, channel, count):\n"
                     + body
-                    + "    async def perform_purge(self, channel, count):\\n"
-                    "        await channel.purge(limit=count)\\n"
+                    + "    async def perform_purge(self, channel, count):\n"
+                    "        await channel.purge(limit=count)\n"
                 )
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
@@ -2431,20 +2431,20 @@ async def ban(interaction, member):
 
     def test_unban_validation_traces_getattr_cog_unban_helpers(self):
         cases = (
-            "        await getattr(self, 'perform_unban')(interaction.guild, member)\\n",
-            "        helper = getattr(self, 'perform_unban')\\n"
-            "        await helper(interaction.guild, member)\\n",
+            "        await getattr(self, 'perform_unban')(interaction.guild, member)\n",
+            "        helper = getattr(self, 'perform_unban')\n"
+            "        await helper(interaction.guild, member)\n",
         )
         for body in cases:
             with self.subTest(body=body):
                 files = self.valid_files()
                 files["main.py"] += (
-                    "\\nclass ModerationCog:\\n"
-                    "    @bot.tree.command(name='unban')\\n"
-                    "    async def unban(self, interaction, member):\\n"
+                    "\nclass ModerationCog:\n"
+                    "    @bot.tree.command(name='unban')\n"
+                    "    async def unban(self, interaction, member):\n"
                     + body
-                    + "    async def perform_unban(self, guild, member):\\n"
-                    "        await guild.unban(member)\\n"
+                    + "    async def perform_unban(self, guild, member):\n"
+                    "        await guild.unban(member)\n"
                 )
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
