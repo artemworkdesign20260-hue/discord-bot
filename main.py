@@ -6119,8 +6119,36 @@ def validate_generated_project(
                         isinstance(target, ast.Name)
                         and target.id in getattribute_aliases
                     )
+                    or (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "__getattribute__"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "object"
+                        and len(call.args) >= 2
+                        and isinstance(call.args[0], ast.Name)
+                        and call.args[0].id in {"self", "cls"}
+                    )
+                    or (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "__getattribute__"
+                        and isinstance(target.value, ast.Call)
+                        and isinstance(target.value.func, ast.Name)
+                        and target.value.func.id == "type"
+                        and target.value.args
+                        and isinstance(target.value.args[0], ast.Name)
+                        and target.value.args[0].id in {"self", "cls"}
+                        and call.args
+                        and isinstance(call.args[0], ast.Name)
+                        and call.args[0].id in {"self", "cls"}
+                    )
                 ) and call.args:
-                    method_name = call.args[0]
+                    method_name = (
+                        call.args[1]
+                        if isinstance(target, ast.Attribute)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "object"
+                        else call.args[0]
+                    )
                     return not (
                         isinstance(method_name, ast.Constant)
                         and isinstance(method_name.value, str)
