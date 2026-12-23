@@ -169,6 +169,30 @@ class GeneratedProjectImageEvidenceTests(unittest.IsolatedAsyncioTestCase):
                         BRANCH, SHA, 123, 2,
                     )
 
+    async def test_rejects_boolean_numeric_identity_fields(self):
+        for field in ("schema_version", "workflow_run_id", "run_attempt"):
+            payload = evidence(**{field: True})
+            session = FakeSession([
+                FakeResponse(200, {"artifacts": [artifact()]}),
+                FakeResponse(200, body=archive_bytes(payload)),
+            ])
+            with self.subTest(field=field):
+                with self.assertRaises(GeneratedImageEvidenceError):
+                    await fetch_generated_project_image_evidence(
+                        session, "https://api.github.com", {}, REPOSITORY,
+                        BRANCH, SHA, 123, 2,
+                    )
+
+        # bool is a subclass of int in Python; True must not impersonate run ID 1.
+        malformed = artifact(run_id=True)
+        session = FakeSession([FakeResponse(200, {"artifacts": [malformed]})])
+        with self.assertRaises(GeneratedImageEvidenceError):
+            await fetch_generated_project_image_evidence(
+                session, "https://api.github.com", {}, REPOSITORY,
+                BRANCH, SHA, 1, 2,
+            )
+        self.assertEqual(len(session.requests), 1)
+
     async def test_finds_exact_artifact_after_first_page(self):
         fillers = [{"name": f"unrelated-{index}"} for index in range(100)]
         session = FakeSession([
