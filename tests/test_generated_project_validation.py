@@ -2452,6 +2452,17 @@ async def ban(interaction, member):
             "        _name, action = operator.attrgetter('name', 'ban')(member)\n"
             "        await action(reason='test')\n",
             "        await ModerationCog.perform_ban(member)\n",
+            "        callbacks = [member.ban]\n"
+            "        await callbacks[0]()\n",
+            "        callbacks = {}\n"
+            "        callbacks['ban'] = member.ban\n"
+            "        await callbacks.pop('ban')()\n",
+            "        callbacks = []\n"
+            "        callbacks.append(member.ban)\n"
+            "        await callbacks.pop()()\n",
+            "        callbacks = []\n"
+            "        callbacks.extend([member.ban])\n"
+            "        await callbacks[0]()\n",
         )
         for body in cases:
             with self.subTest(body=body):
