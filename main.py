@@ -7928,12 +7928,24 @@ async def build_and_deploy_software_bot(
             raise ProviderOperationRecoveryRequired(
                 "persisted repair has no exact GitHub project identity"
             )
-        original_publish_key = (
-            f"github_publish:{repair_root_dir}:{repair_branch}"
-        )
-        original_publish_operation = await order_writer.get_provider_operation(
+        source_attempt = persisted_repair_state["attempt"] - 1
+        if source_attempt == 0:
+            source_publish_key = (
+                f"github_publish:{repair_root_dir}:{repair_branch}"
+            )
+            source_commit_message = (
+                f"Grox: publish complete project for order #{order.order_id}"
+            )
+        else:
+            source_publish_key = (
+                f"github_publish:{repair_root_dir}:{repair_branch}:repair:{source_attempt}"
+            )
+            source_commit_message = (
+                f"Grox: repair project for order #{order.order_id} attempt {source_attempt}"
+            )
+        source_publish_operation = await order_writer.get_provider_operation(
             order_id=order.order_id,
-            operation_key=original_publish_key,
+            operation_key=source_publish_key,
         )
 
         async def fetch_exact_repair_source(manifest, source_sha, commit_message):
@@ -7962,7 +7974,8 @@ async def build_and_deploy_software_bot(
                 repository=repo,
                 branch=repair_branch,
                 root_dir=repair_root_dir,
-                original_publish_operation=original_publish_operation,
+                original_publish_operation=source_publish_operation,
+                source_commit_message=source_commit_message,
                 fetch_source_files=fetch_exact_repair_source,
                 generate_project=lambda repair_context: generate_software_project(
                     order.task,
