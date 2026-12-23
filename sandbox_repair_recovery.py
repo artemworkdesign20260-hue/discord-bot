@@ -101,6 +101,11 @@ def decide_sandbox_repair_recovery(
     ):
         return SandboxRepairRecoveryDecision("stop", "repair snapshot identity is incomplete or invalid")
 
+    if output_files_persisted != isinstance(publish_fingerprint, str):
+        return SandboxRepairRecoveryDecision(
+            "stop", "durable repaired-output snapshot and publish fingerprint are inconsistent"
+        )
+
     if phase == "prepared":
         if project_commit_sha != source_sha:
             return SandboxRepairRecoveryDecision(
