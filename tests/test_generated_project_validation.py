@@ -256,6 +256,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("зовнішні процеси" in error for error in errors))
 
+    def test_bot1_rejects_aliased_subprocess_check_output_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            "    from subprocess import check_output as capture\\n    capture([\"echo\", \"unsafe\"])\\n    assert bot is not None",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
     def test_bot1_rejects_dynamic_code_execution_inside_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
