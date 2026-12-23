@@ -348,6 +348,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("run_self_tests()", prompt)
             self.assertIn('"--self-test" in sys.argv', prompt)
             self.assertIn("не запускай\nGateway", prompt)
+            self.assertIn("subprocess", prompt)
             return {"content": "import discord", "finish_reason": "stop"}
         async def reviewer(**kwargs):
             events.append("review")
