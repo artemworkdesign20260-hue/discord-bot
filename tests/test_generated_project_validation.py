@@ -2365,13 +2365,13 @@ async def ban(interaction, member):
     def test_moderation_validation_traces_aliased_cog_helper_methods(self):
         files = self.valid_files()
         files["main.py"] += (
-            "\\nclass ModerationCog:\\n"
-            "    @bot.tree.command(name='ban')\\n"
-            "    async def ban(self, interaction, member):\\n"
-            "        helper = self.perform_ban\\n"
-            "        await helper(member)\\n"
-            "    async def perform_ban(self, member):\\n"
-            "        await member.ban()\\n"
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='ban')\n"
+            "    async def ban(self, interaction, member):\n"
+            "        helper = self.perform_ban\n"
+            "        await helper(member)\n"
+            "    async def perform_ban(self, member):\n"
+            "        await member.ban()\n"
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
