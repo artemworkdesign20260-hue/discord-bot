@@ -103,6 +103,23 @@ def test_normalize_count():
 def run_self_tests():
     test_normalize_count()
 
+    def test_moderation_validation_traces_class_method_helper_calls(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nclass ModerationCog:\\n"
+            "    @bot.tree.command(name=\\\"ban\\\")\\n"
+            "    async def ban(self, interaction, member):\\n"
+            "        await self.perform_ban(member)\\n"
+            "    async def perform_ban(self, member):\\n"
+            "        await member.ban()\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+
 if __name__ == "__main__":
     import sys
     if "--self-test" in sys.argv:
