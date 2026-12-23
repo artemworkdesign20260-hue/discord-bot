@@ -6428,18 +6428,22 @@ def validate_generated_project(
                 return calls
 
             def _helper_reaches_action(
-                helper, visiting=None, memo=None, inherited_action_aliases=None
+                helper, visiting=None, memo=None, inherited_action_aliases=None,
+                inherited_receiver_aliases=None,
             ):
                 if visiting is None:
                     visiting = set()
                 if memo is None:
                     memo = {}
                 inherited_action_aliases = set(inherited_action_aliases or ())
-                # A nested helper may close over a callback or callback
-                # container created in its caller. Include that environment
-                # in the traversal key so unrelated call paths cannot share
-                # an incorrect negative result.
-                helper_key = (id(helper), tuple(sorted(inherited_action_aliases)))
+                inherited_receiver_aliases = set(inherited_receiver_aliases or ())
+                # Include callback and target-object environments in the key:
+                # the same helper can be reached with different arguments.
+                helper_key = (
+                    id(helper),
+                    tuple(sorted(inherited_action_aliases)),
+                    tuple(sorted(inherited_receiver_aliases)),
+                )
                 if helper_key in memo:
                     return memo[helper_key]
                 if helper_key in visiting:
@@ -6448,6 +6452,60 @@ def validate_generated_project(
                 reaches_action = bool(
                     _aliased_action_calls(helper, inherited_action_aliases)
                 )
+                receiver_aliases = set(inherited_receiver_aliases)
+                dynamic_action_aliases = set()
+                helper_nodes = sorted(
+                    _handler_nodes(helper),
+                    key=lambda node: (
+                        getattr(node, "lineno", 0),
+                        getattr(node, "col_offset", 0),
+                    ),
+                )
+
+                def _dynamic_getattr_on_receiver(value):
+                    return (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in dynamic_getattr_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in builtins_aliases
+                            )
+                        )
+                        and len(value.args) >= 2
+                        and isinstance(value.args[0], ast.Name)
+                        and value.args[0].id in receiver_aliases
+                        and not (
+                            isinstance(value.args[1], ast.Constant)
+                            and isinstance(value.args[1].value, str)
+                        )
+                    )
+
+                for helper_node in helper_nodes:
+                    if isinstance(helper_node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+                        if isinstance(helper_node, ast.Assign):
+                            targets, value = helper_node.targets, helper_node.value
+                        else:
+                            targets, value = [helper_node.target], helper_node.value
+                        if isinstance(value, ast.Name) and value.id in receiver_aliases:
+                            for target in targets:
+                                receiver_aliases.update(_target_names(target))
+                        elif _dynamic_getattr_on_receiver(value):
+                            for target in targets:
+                                dynamic_action_aliases.update(_target_names(target))
+                    elif isinstance(helper_node, ast.Call):
+                        if (
+                            isinstance(helper_node.func, ast.Name)
+                            and helper_node.func.id in dynamic_action_aliases
+                        ) or _dynamic_getattr_on_receiver(helper_node.func):
+                            reaches_action = True
+                            break
+
                 local_functions = _local_functions(helper)
                 for node in _handler_nodes(helper):
                     if reaches_action:
@@ -6510,8 +6568,34 @@ def validate_generated_project(
                                 )
                             ):
                                 forwarded_aliases.add(parameter.arg)
+                        forwarded_receivers = set()
+                        target_parameters = [
+                            *target.args.posonlyargs,
+                            *target.args.args,
+                            *target.args.kwonlyargs,
+                        ]
+                        for index, argument in enumerate(node.args):
+                            if (
+                                index < len(target_parameters)
+                                and isinstance(argument, ast.Name)
+                                and argument.id in receiver_aliases
+                            ):
+                                forwarded_receivers.add(target_parameters[index].arg)
+                        for keyword in node.keywords:
+                            if keyword.arg is None or not (
+                                isinstance(keyword.value, ast.Name)
+                                and keyword.value.id in receiver_aliases
+                            ):
+                                continue
+                            parameter = next(
+                                (item for item in target_parameters if item.arg == keyword.arg),
+                                None,
+                            )
+                            if parameter is not None:
+                                forwarded_receivers.add(parameter.arg)
                         if _helper_reaches_action(
-                            target, visiting, memo, forwarded_aliases
+                            target, visiting, memo, forwarded_aliases,
+                            forwarded_receivers,
                         ):
                             reaches_action = True
                             break
@@ -6896,10 +6980,36 @@ def validate_generated_project(
                             for keyword in node.keywords
                             for descendant in ast.walk(keyword.value)
                         )
+                        forwarded_receivers = set()
+                        target_parameters = [
+                            *target.args.posonlyargs,
+                            *target.args.args,
+                            *target.args.kwonlyargs,
+                        ]
+                        for index, argument in enumerate(node.args):
+                            if (
+                                index < len(target_parameters)
+                                and isinstance(argument, ast.Name)
+                                and argument.id in action_receiver_names
+                            ):
+                                forwarded_receivers.add(target_parameters[index].arg)
+                        for keyword in node.keywords:
+                            if keyword.arg is None or not (
+                                isinstance(keyword.value, ast.Name)
+                                and keyword.value.id in action_receiver_names
+                            ):
+                                continue
+                            parameter = next(
+                                (item for item in target_parameters if item.arg == keyword.arg),
+                                None,
+                            )
+                            if parameter is not None:
+                                forwarded_receivers.add(parameter.arg)
                         if passed_action or _helper_reaches_action(
                             target,
                             memo=memo,
                             inherited_action_aliases=action_aliases,
+                            inherited_receiver_aliases=forwarded_receivers,
                         ):
                             sites.append(node)
                 return sites
