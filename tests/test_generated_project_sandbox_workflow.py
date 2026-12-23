@@ -128,7 +128,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             "FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
             self.source,
         )
-        self.assertNotIn("FROM python:3.12-slim\\n", self.source)
+        self.assertNotIn("FROM python:3.12-slim" + chr(10), self.source)
         self.assertIn("docker build --pull --platform linux/amd64", self.source)
 
     def test_build_uses_wheels_only_for_untrusted_dependencies(self):
