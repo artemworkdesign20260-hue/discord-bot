@@ -456,5 +456,33 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def test_lease_loss_before_dispatch_never_sends_or_reconciles_workflow(self):
+        from order_lease_persistence import OrderLeaseOwnershipLost
+
+        class LeaseLostWriter(FakeProviderWriter):
+            async def authorize_provider_operation(self, **kwargs):
+                self.calls.append(("authorize", kwargs))
+                raise OrderLeaseOwnershipLost("lease expired before workflow dispatch")
+
+        writer = LeaseLostWriter()
+        session = FakeSession([])
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await wait_for_generated_project_sandbox(
+                session,
+                "https://api.github.com",
+                {},
+                REPOSITORY,
+                BRANCH,
+                SHA,
+                project_root=PROJECT_ROOT,
+                provider_operation_writer=writer,
+                order_id=41,
+            )
+
+        self.assertEqual([name for name, _ in writer.calls], ["plan", "authorize"])
+        self.assertEqual(session.post_requests, [])
+        self.assertEqual(session.requests, [])
+
+
 if __name__ == "__main__":
     unittest.main()
