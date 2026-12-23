@@ -6055,9 +6055,10 @@ def validate_generated_project(
                 return None
 
             def _local_functions(scope):
-                # Collect function definitions in this lexical scope, but do
-                # not descend into their bodies; each helper gets its own map.
+                # Collect function definitions and statically assigned aliases
+                # in this lexical scope, without descending into nested bodies.
                 local = {}
+                assignments = []
                 pending = list(scope.body)
                 while pending:
                     candidate = pending.pop()
@@ -6066,7 +6067,42 @@ def validate_generated_project(
                         continue
                     if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
                         continue
+                    if isinstance(candidate, ast.Assign):
+                        assignments.append((candidate.targets, candidate.value))
+                    elif isinstance(candidate, ast.AnnAssign):
+                        assignments.append(([candidate.target], candidate.value))
+                    elif isinstance(candidate, ast.NamedExpr):
+                        assignments.append(([candidate.target], candidate.value))
                     pending.extend(ast.iter_child_nodes(candidate))
+
+                # Resolve aliases such as helper = self.perform_ban and
+                # chained aliases such as second = helper. Iterate to a fixed
+                # point so source ordering does not hide a statically known call.
+                changed = True
+                while changed:
+                    changed = False
+                    for targets, value in assignments:
+                        target_function = None
+                        if isinstance(value, ast.Name):
+                            target_function = (
+                                local.get(value.id)
+                                or module_functions.get(value.id)
+                            )
+                        elif (
+                            isinstance(value, ast.Attribute)
+                            and isinstance(value.value, ast.Name)
+                            and value.value.id in {"self", "cls"}
+                        ):
+                            target_function = class_functions.get(value.attr)
+                        if target_function is None:
+                            continue
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in local
+                            ):
+                                local[target.id] = target_function
+                                changed = True
                 return local
 
             def _aliased_action_calls(scope):
