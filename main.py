@@ -8262,6 +8262,7 @@ async def build_and_deploy_software_bot(
             thread,
             f"🧪 Sandbox успішно перевірив точний виправлений коміт \`{repair_commit_sha}\`.",
         )
+        recovered_github_operation = True
     existing_root_dir = getattr(order, "project_repo_path", None)
     existing_project_branch = getattr(order, "project_branch", None)
     existing_render_name = getattr(order, "render_service_name", None)
@@ -8284,77 +8285,78 @@ async def build_and_deploy_software_bot(
             raise ProviderOperationRecoveryRequired(
                 "persisted GitHub identity does not match the order's deterministic branch"
             )
-        existing_operation_key = (
-            f"github_publish:{existing_root_dir}:{existing_project_branch}"
-        )
-        existing_operation = await order_writer.get_provider_operation(
-            order_id=order.order_id,
-            operation_key=existing_operation_key,
-        )
-        if existing_operation is not None and existing_operation.state in {
-            "SUBMISSION_POSSIBLE",
-            "OUTCOME_UNKNOWN",
-            "CONFIRMED",
-        }:
-            manifest = (existing_operation.provider_identity or {}).get("file_manifest")
-            if not isinstance(manifest, dict) or not manifest:
-                raise ProviderOperationRecoveryRequired(
-                    "interrupted GitHub operation has no recoverable file manifest"
-                )
-            expected_commit = None
-            if existing_operation.state == "CONFIRMED":
-                stored_result = existing_operation.result
-                expected_commit = (
-                    stored_result.get("commit")
-                    if isinstance(stored_result, dict) else None
-                )
-                if not isinstance(expected_commit, str):
-                    raise ProviderOperationRecoveryRequired(
-                        "confirmed GitHub operation has no stored commit SHA"
-                    )
-            commit_message = (
-                f"Grox: publish complete project for order #{order.order_id}"
+        if not recovered_github_operation:
+            existing_operation_key = (
+                f"github_publish:{existing_root_dir}:{existing_project_branch}"
             )
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=120)
-            ) as recovery_session:
-                recovered_project = await fetch_published_project_files(
-                    recovery_session,
-                    GITHUB_API_URL,
-                    {
-                        "Authorization": f"Bearer {GITHUB_TOKEN}",
-                        "Accept": "application/vnd.github+json",
-                        "X-GitHub-Api-Version": "2022-11-28",
-                    },
-                    repo,
-                    existing_project_branch,
-                    existing_root_dir,
-                    manifest,
-                    commit_message,
-                    expected_commit_sha=expected_commit,
+            existing_operation = await order_writer.get_provider_operation(
+                order_id=order.order_id,
+                operation_key=existing_operation_key,
+            )
+            if existing_operation is not None and existing_operation.state in {
+                "SUBMISSION_POSSIBLE",
+                "OUTCOME_UNKNOWN",
+                "CONFIRMED",
+            }:
+                manifest = (existing_operation.provider_identity or {}).get("file_manifest")
+                if not isinstance(manifest, dict) or not manifest:
+                    raise ProviderOperationRecoveryRequired(
+                        "interrupted GitHub operation has no recoverable file manifest"
+                    )
+                expected_commit = None
+                if existing_operation.state == "CONFIRMED":
+                    stored_result = existing_operation.result
+                    expected_commit = (
+                        stored_result.get("commit")
+                        if isinstance(stored_result, dict) else None
+                    )
+                    if not isinstance(expected_commit, str):
+                        raise ProviderOperationRecoveryRequired(
+                            "confirmed GitHub operation has no stored commit SHA"
+                        )
+                commit_message = (
+                    f"Grox: publish complete project for order #{order.order_id}"
                 )
-            if recovered_project is None:
-                raise ProviderOperationRecoveryRequired(
-                    "the persisted GitHub branch does not yet prove the exact project contents"
-                )
-            files = recovered_project["files"]
-            order.project_commit_sha = recovered_project["commit"]
-            if existing_operation.state != "CONFIRMED":
-                await order_writer.observe_provider_operation(
-                    order_id=order.order_id,
-                    operation_key=existing_operation_key,
-                    expected_state=existing_operation.state,
-                    observation_state="CONFIRMED",
-                    evidence={
-                        "commit": recovered_project["commit"],
-                        "tree": recovered_project["tree"],
-                        "files": len(files),
-                        "branch": existing_project_branch,
-                        "branch_created": False,
-                        "reconciled": True,
-                    },
-                )
-            recovered_github_operation = True
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=120)
+                ) as recovery_session:
+                    recovered_project = await fetch_published_project_files(
+                        recovery_session,
+                        GITHUB_API_URL,
+                        {
+                            "Authorization": f"Bearer {GITHUB_TOKEN}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                        repo,
+                        existing_project_branch,
+                        existing_root_dir,
+                        manifest,
+                        commit_message,
+                        expected_commit_sha=expected_commit,
+                    )
+                if recovered_project is None:
+                    raise ProviderOperationRecoveryRequired(
+                        "the persisted GitHub branch does not yet prove the exact project contents"
+                    )
+                files = recovered_project["files"]
+                order.project_commit_sha = recovered_project["commit"]
+                if existing_operation.state != "CONFIRMED":
+                    await order_writer.observe_provider_operation(
+                        order_id=order.order_id,
+                        operation_key=existing_operation_key,
+                        expected_state=existing_operation.state,
+                        observation_state="CONFIRMED",
+                        evidence={
+                            "commit": recovered_project["commit"],
+                            "tree": recovered_project["tree"],
+                            "files": len(files),
+                            "branch": existing_project_branch,
+                            "branch_created": False,
+                            "reconciled": True,
+                        },
+                    )
+                recovered_github_operation = True
 
     # Fresh projects are generated and validated by Gemini. An interrupted
     # publication with a durable file manifest is restored from GitHub above,
