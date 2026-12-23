@@ -166,6 +166,8 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         self.assertLess(send_at, status_update_at)
         self.assertIn("completed_message(order)", function_source)
         self.assertIn("completion_notice_nonce", function_source)
+        self.assertIn("thread.history(limit=None)", function_source)
+        self.assertNotIn("thread.history(limit=1000)", function_source)
         runtime_source = (source_path.parent / "discord_completion_runtime.py").read_text(encoding="utf-8")
         self.assertIn('"enforce_nonce": True', runtime_source)
         self.assertNotIn(
