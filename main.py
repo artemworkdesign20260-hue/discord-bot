@@ -48,6 +48,7 @@ from order_lease_worker import OrderLeaseWriter
 from sandbox_repair import (
     validate_sandbox_repair_order_state,
     sanitize_sandbox_diagnostic_tail,
+    prepare_sandbox_repair_order_state,
 )
 from generated_project_sandbox import (
     SandboxBranchMoved,
@@ -8492,13 +8493,37 @@ async def build_and_deploy_software_bot(
                     and diagnostic_run_attempt > 0
                     and diagnostic_run_attempt == getattr(error, "run_attempt", None)
                 ):
-                    order.sandbox_diagnostic_artifact_id = artifact_id
-                    order.sandbox_diagnostic_source_commit_sha = diagnostic_source_sha
-                    order.sandbox_diagnostic_workflow_run_id = diagnostic_run_id
-                    order.sandbox_diagnostic_run_attempt = diagnostic_run_attempt
-                    order.sandbox_diagnostic_exit_code = exit_code
-                    order.sandbox_diagnostic_tail = safe_diagnostic_tail
-                    order.sandbox_diagnostic_truncated = truncated
+                    repair_snapshot_prepared = False
+                    if truncated is False:
+                        try:
+                            prepare_sandbox_repair_order_state(
+                                order,
+                                repository=repo,
+                                branch=project_branch,
+                                root_dir=root_dir,
+                                source_commit_sha=published_commit_sha,
+                                files=files,
+                                diagnostic=diagnostics,
+                            )
+                            repair_snapshot_prepared = True
+                        except ValueError as preparation_error:
+                            # Keep the verified failure evidence, but do not
+                            # authorize repair generation from an unsupported
+                            # source shape, exhausted attempt budget, or
+                            # mismatched source identity.
+                            print(
+                                "[SANDBOX REPAIR PREPARATION BLOCKED] "
+                                f"{type(preparation_error).__name__}; "
+                                "no repair provider call will be authorized."
+                            )
+                    if not repair_snapshot_prepared:
+                        order.sandbox_diagnostic_artifact_id = artifact_id
+                        order.sandbox_diagnostic_source_commit_sha = diagnostic_source_sha
+                        order.sandbox_diagnostic_workflow_run_id = diagnostic_run_id
+                        order.sandbox_diagnostic_run_attempt = diagnostic_run_attempt
+                        order.sandbox_diagnostic_exit_code = exit_code
+                        order.sandbox_diagnostic_tail = safe_diagnostic_tail
+                        order.sandbox_diagnostic_truncated = truncated
             await order_writer.save(order)
             await release_generated_discord_token(
                 order.order_id, generated_discord_token, order_writer
