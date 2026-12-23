@@ -211,6 +211,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("не повинен запускати Gateway" in error for error in errors))
 
+    def test_bot1_rejects_async_self_test_runner(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():",
+            "async def run_self_tests():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("синхронною функцією" in error for error in errors))
+
+    def test_bot1_rejects_network_request_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    requests.get("https://example.invalid")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("мережеві запити" in error for error in errors))
+
     def test_bot1_rejects_missing_self_test_cli_branch(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace("--self-test", "--offline-check")
