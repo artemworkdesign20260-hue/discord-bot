@@ -128,7 +128,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("save", order.project_repo_path,
                                 order.project_branch, order.render_service_name,
                                 order.render_service_id,
-                                getattr(order, "project_commit_sha", None)))
+                                getattr(order, "project_commit_sha", None),
+                                getattr(order, "render_environment_fingerprints", None)))
         state.setdefault("saved_repair_files_json", []).append(
             getattr(order, "sandbox_repair_files_json", None)
         )
@@ -787,8 +788,14 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIsNone(first_save[3])
         commit_save = [event for event in state["events"] if event[0] == "save"][1]
         self.assertEqual(commit_save[5], "a" * 40)
-        render_identity_save = [event for event in state["events"] if event[0] == "save"][4]
-        self.assertTrue(render_identity_save[3].startswith("grox-order-2001-"))
+        render_identity_save = next(
+            event for event in state["events"]
+            if event[0] == "save" and event[3] == "grox-order-2001-abcdef"
+        )
+        self.assertEqual(
+            render_identity_save[6]["DISCORD_TOKEN"],
+            hashlib.sha256(b"separate-discord-token").hexdigest(),
+        )
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))
