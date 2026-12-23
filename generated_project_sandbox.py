@@ -301,7 +301,7 @@ async def wait_for_generated_project_sandbox(
     workflow_name = WORKFLOW_PATH.rsplit("/", 1)[-1]
     workflow_url = f"{root}/repos/{workflow_repository}/actions/workflows/{workflow_name}/runs"
     dispatch_url = f"{root}/repos/{workflow_repository}/actions/workflows/{workflow_name}/dispatches"
-    expected_title = f"Grox sandbox {commit_sha}"
+    expected_title = f"Grox sandbox {branch} {project_root} {commit_sha}"
     deadline = monotonic() + timeout_seconds
     dispatch_submitted = False
 
