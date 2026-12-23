@@ -165,49 +165,45 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ))
 
     async def test_resumable_order_status_and_lease_are_claimed_atomically(self):
-        await self.connection.execute(
-            "UPDATE public.grox_orders SET status = 'DEPLOYMENT_RECOVERED' WHERE order_id = $1",
-            self.order_id,
-        )
+        second = await asyncpg.connect(DATABASE_URL)
+        try:
+            await self.connection.execute(
+                "UPDATE public.grox_orders SET status = 'DEPLOYMENT_RECOVERED' WHERE order_id = $1",
+                self.order_id,
+            )
 
-        generation = await claim_resumable_order_lease(
-            self.connection,
-            order_id=self.order_id,
-            owner_id=self.owner_a,
-        )
-        self.assertEqual(generation, 1)
+            results = await asyncio.gather(
+                claim_resumable_order_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    owner_id=self.owner_a,
+                ),
+                claim_resumable_order_lease(
+                    second,
+                    order_id=self.order_id,
+                    owner_id=self.owner_b,
+                ),
+            )
+            winners = [index for index, generation in enumerate(results) if generation is not None]
+            self.assertEqual(len(winners), 1)
+            self.assertEqual(results[winners[0]], 1)
 
-        row = await self.connection.fetchrow(
-            """
-            SELECT status, lease_owner, lease_generation, lease_expires_at
-            FROM public.grox_orders
-            WHERE order_id = $1
-            """,
-            self.order_id,
-        )
-        self.assertEqual(row["status"], "IN_PROGRESS")
-        self.assertEqual(row["lease_owner"], self.owner_a)
-        self.assertEqual(row["lease_generation"], 1)
-        self.assertIsNotNone(row["lease_expires_at"])
+            row = await self.connection.fetchrow(
+                """
+                SELECT status, lease_owner, lease_generation, lease_expires_at
+                FROM public.grox_orders
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            expected_owner = (self.owner_a, self.owner_b)[winners[0]]
+            self.assertEqual(row["status"], "IN_PROGRESS")
+            self.assertEqual(row["lease_owner"], expected_owner)
+            self.assertEqual(row["lease_generation"], 1)
+            self.assertIsNotNone(row["lease_expires_at"])
+        finally:
+            await second.close()
 
-        rejected = await claim_resumable_order_lease(
-            self.connection,
-            order_id=self.order_id,
-            owner_id=self.owner_b,
-        )
-        self.assertIsNone(rejected)
-
-        unchanged = await self.connection.fetchrow(
-            """
-            SELECT status, lease_owner, lease_generation
-            FROM public.grox_orders
-            WHERE order_id = $1
-            """,
-            self.order_id,
-        )
-        self.assertEqual(unchanged["status"], "IN_PROGRESS")
-        self.assertEqual(unchanged["lease_owner"], self.owner_a)
-        self.assertEqual(unchanged["lease_generation"], 1)
 
     async def test_live_lease_owner_can_release_pre_render_token_reservation(self):
         generation = await claim_order_lease(
