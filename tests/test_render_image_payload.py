@@ -113,6 +113,52 @@ class RenderImagePayloadTests(unittest.TestCase):
         ))
         self.assertFalse(render_environment_matches_fingerprints(actual + [actual[0]], expected))
 
+    def test_startup_recovery_requires_exact_persisted_environment_hashes(self):
+        import hashlib
+        from render_deploy import render_environment_fingerprints_from_order
+
+        token_hash = hashlib.sha256(b"token").hexdigest()
+        stored = {
+            "DISCORD_TOKEN": token_hash,
+            "GROQ_API_KEY": hashlib.sha256(b"groq").hexdigest(),
+        }
+        expected = {
+            **stored,
+            "PORT": hashlib.sha256(b"10000").hexdigest(),
+        }
+        self.assertEqual(
+            render_environment_fingerprints_from_order(
+                {"render_environment_fingerprints": stored},
+                expected_token_fingerprint=token_hash,
+            ),
+            expected,
+        )
+        self.assertIsNone(render_environment_fingerprints_from_order(
+            {}, expected_token_fingerprint=token_hash
+        ))
+        self.assertIsNone(render_environment_fingerprints_from_order(
+            {"render_environment_fingerprints": stored},
+            expected_token_fingerprint="f" * 64,
+        ))
+        self.assertIsNone(render_environment_fingerprints_from_order(
+            {"render_environment_fingerprints": {
+                **stored, "PORT": expected["PORT"]
+            }},
+            expected_token_fingerprint=token_hash,
+        ))
+        self.assertIsNone(render_environment_fingerprints_from_order(
+            {"render_environment_fingerprints": {
+                **stored, "DISCORD_TOKEN": "not-a-hash"
+            }},
+            expected_token_fingerprint=token_hash,
+        ))
+        self.assertIsNone(render_environment_fingerprints_from_order(
+            {"render_environment_fingerprints": {
+                **stored, "UNSAFE KEY": "a" * 64
+            }},
+            expected_token_fingerprint=token_hash,
+        ))
+
     def test_environment_recovery_rejects_malformed_api_payload(self):
         self.assertFalse(render_environment_matches_fingerprints(None, {"PORT": "a" * 64}))
         self.assertFalse(render_environment_matches_fingerprints(
