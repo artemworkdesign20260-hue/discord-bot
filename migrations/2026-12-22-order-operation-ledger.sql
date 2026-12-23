@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS public.grox_order_operations (
         (state = 'CONFIRMED' AND confirmed_at IS NOT NULL AND result IS NOT NULL)
         OR (state <> 'CONFIRMED' AND confirmed_at IS NULL)
     ),
-    CHECK (
+    CONSTRAINT grox_order_operations_state_attempt_consistency CHECK (
         (state = 'PLANNED' AND attempt_count = 0 AND submission_possible_at IS NULL)
         OR (
             state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN', 'CONFIRMED', 'REJECTED_NO_EFFECT')
