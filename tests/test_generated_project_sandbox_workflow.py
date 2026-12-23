@@ -111,6 +111,14 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, self.source)
 
+    def test_dependency_installation_uses_resolved_sha256_hashes(self):
+        self.assertIn("--dry-run --ignore-installed --report /tmp/grox-pip-report.json", self.source)
+        self.assertIn("report.get(\"install\")", self.source)
+        self.assertIn('hashes.get("sha256")', self.source)
+        self.assertIn('re.fullmatch(r"[0-9a-f]{64}", digest)', self.source)
+        self.assertIn("--require-hashes -r /tmp/grox-requirements.lock", self.source)
+        self.assertIn("Resolved dependency is missing a safe exact version or SHA-256.", self.source)
+
     def test_build_uses_wheels_only_for_untrusted_dependencies(self):
         self.assertIn(
             "RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile -r requirements.txt",
