@@ -6624,23 +6624,36 @@ def validate_generated_project(
                                 action_getattr_aliases.add(target.id)
                                 changed_getattr_aliases = True
 
+                action_receiver_names = {
+                    "member", "target", "user", "target_member", "moderated_member"
+                }
+
                 def _is_getattr_action_call(value):
-                    if not isinstance(value, ast.Call):
+                    if not isinstance(value, ast.Call) or len(value.args) < 2:
                         return False
-                    return (
+                    is_getattr = (
                         isinstance(value.func, ast.Name)
                         and value.func.id in action_getattr_aliases
-                        and len(value.args) >= 2
-                        and isinstance(value.args[1], ast.Constant)
-                        and value.args[1].value == action_name
                     ) or (
                         isinstance(value.func, ast.Attribute)
                         and value.func.attr == "getattr"
                         and isinstance(value.func.value, ast.Name)
                         and value.func.value.id in builtins_aliases
-                        and len(value.args) >= 2
-                        and isinstance(value.args[1], ast.Constant)
-                        and value.args[1].value == action_name
+                    )
+                    if not is_getattr:
+                        return False
+                    method_name = value.args[1]
+                    if (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    ):
+                        return method_name.value == action_name
+                    # Dynamic method names on a member-like receiver may hide
+                    # ban/kick. Treat these as moderation actions and require
+                    # the same authorization and hierarchy guards.
+                    return (
+                        isinstance(value.args[0], ast.Name)
+                        and value.args[0].id in action_receiver_names
                     )
 
                 def _is_direct_action_value(value):
