@@ -7452,7 +7452,7 @@ def validate_generated_project(
             changed_unban_getattr_aliases = True
             while changed_unban_getattr_aliases:
                 changed_unban_getattr_aliases = False
-                for candidate in unban_nodes:
+                for candidate in ast.walk(main_tree):
                     if isinstance(candidate, ast.Assign):
                         targets, value = candidate.targets, candidate.value
                     elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
