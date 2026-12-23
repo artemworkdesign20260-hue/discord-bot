@@ -325,10 +325,15 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         "request_fingerprint": getattr(order, "sandbox_repair_request_fingerprint", None),
     }
     output_files_json = getattr(order, "sandbox_repair_output_files_json", None)
+    output_fingerprint = getattr(order, "sandbox_repair_publish_fingerprint", None)
     if isinstance(attempt, bool) or not isinstance(attempt, int) or not 0 <= attempt <= MAX_SANDBOX_REPAIR_ATTEMPTS:
         raise ValueError("Persisted sandbox repair attempt is invalid.")
     if attempt == 0:
-        if any(value is not None for value in fields.values()) or output_files_json is not None:
+        if (
+            any(value is not None for value in fields.values())
+            or output_files_json is not None
+            or output_fingerprint is not None
+        ):
             raise ValueError("Pristine sandbox repair state contains partial persisted fields.")
         return None
     if any(fields[name] is None for name in (
@@ -371,7 +376,6 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         expected_operation_key=fields["operation_key"],
         expected_fingerprint=fields["request_fingerprint"],
     )
-    output_fingerprint = getattr(order, "sandbox_repair_publish_fingerprint", None)
     if output_files_json is None:
         if output_fingerprint is not None:
             raise ValueError("Persisted sandbox repair publish fingerprint has no output snapshot.")
