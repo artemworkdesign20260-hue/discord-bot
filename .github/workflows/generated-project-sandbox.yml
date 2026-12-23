@@ -4,6 +4,8 @@ run-name: Grox sandbox ${{ inputs.project_branch || 'missing-branch' }} ${{ inpu
 on:
   # Run only this trusted workflow on branch updates; the fallback target is a synthetic fixture.
   push:
+    branches:
+      - main
     paths:
       - ".github/workflows/generated-project-sandbox.yml"
   # Publishing-capable customer-project runs are manual only. Do not execute this
@@ -67,6 +69,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
+          PROJECT_BRANCH: ${{ inputs.project_branch }}
           PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
         run: |
           set -euo pipefail
