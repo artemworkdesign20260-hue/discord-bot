@@ -5268,7 +5268,10 @@ def validate_generated_project(
                 "TCPSite", "create_subprocess_exec", "create_subprocess_shell",
                 "get", "post", "put", "delete", "request", "urlopen", "fetch",
                 "send", "open_connection", "create_connection",
-                "Popen", "system", "popen", "spawn", "fork", "execv", "execve",
+                "Popen", "call", "check_call", "check_output", "getoutput",
+                "getstatusoutput", "system", "popen", "spawn", "fork", "forkpty",
+                "execv", "execve", "execl", "execlp", "execle", "execvp", "execvpe",
+                "posix_spawn", "posix_spawnp", "startfile", "kill", "killpg", "waitpid",
                 "eval", "exec", "compile", "__import__", "Process",
                 "start_new_thread", "run_in_executor",
             }
