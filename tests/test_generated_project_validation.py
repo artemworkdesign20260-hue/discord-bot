@@ -2421,7 +2421,8 @@ async def ban(interaction, member):
             "        method_name = 'perform_ban'\n"
             "        get_method = self.__getattribute__\n"
             "        await get_method(method_name)(member)\n",
-        )        for body in cases:
+        )
+        for body in cases:
             with self.subTest(body=body):
                 files = self.valid_files()
                 files["main.py"] += (
