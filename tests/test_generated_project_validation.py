@@ -2757,6 +2757,36 @@ async def ban(interaction, member):
                     for error in errors
                 ), errors)
 
+    def test_unban_validation_fails_closed_when_helper_receives_unban_callback(self):
+        cases = (
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    await invoke(interaction.guild.unban, member)\n",
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    action = interaction.guild.unban\n"
+            "    await invoke(action, member)\n",
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    await invoke(callbacks[0], member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
     def test_unban_validation_traces_getattr_cog_unban_helpers(self):
         cases = (
             "        await getattr(self, 'perform_unban')(interaction.guild, member)\n",
