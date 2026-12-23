@@ -7778,7 +7778,11 @@ async def reconcile_render_service(
         collected = []
         cursor = None
         seen_cursors = set()
+        page_count = 0
         while True:
+            page_count += 1
+            if page_count > 100:
+                raise RuntimeError(f"{label} exceeded the safe 100-page limit.")
             page_params = dict(params)
             if cursor is not None:
                 page_params["cursor"] = cursor
