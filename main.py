@@ -7202,7 +7202,11 @@ def validate_generated_project(
                                 clear_getattr_aliases.add(target.id)
                                 changed_clear_getattr_aliases = True
 
-            clear_channel_aliases = set()
+            # Common slash-command parameter names can already represent a
+            # Discord channel even when no local assignment is present.
+            clear_channel_aliases = {
+                "channel", "target_channel", "text_channel", "guild_channel"
+            }
             changed_clear_channel_aliases = True
             while changed_clear_channel_aliases:
                 changed_clear_channel_aliases = False
