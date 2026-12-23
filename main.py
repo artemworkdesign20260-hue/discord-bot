@@ -1408,7 +1408,7 @@ async def verify_recovered_render_orders():
                             )
                             already_notified = notification_state == "CONFIRMED"
                             if not already_notified:
-                                async for message in thread.history(limit=1000):
+                                async for message in thread.history(limit=None):
                                     if (
                                         message.author.id == bot.user.id
                                         and message.content == expected_notice
