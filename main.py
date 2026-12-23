@@ -7713,6 +7713,17 @@ def validate_generated_project(
                                 unban_getattr_aliases.add(target.id)
                                 changed_unban_getattr_aliases = True
 
+            def _is_unban_guild_receiver(value):
+                return (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "guild"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id == "interaction"
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in unban_guild_aliases
+                )
+
             unban_guild_aliases = {"guild"}
             unban_root_functions = _unban_local_functions(unban_handler)
             changed_unban_guild_aliases = True
@@ -7775,17 +7786,6 @@ def validate_generated_project(
                         if parameter is not None and parameter.arg not in unban_guild_aliases:
                             unban_guild_aliases.add(parameter.arg)
                             changed_unban_guild_aliases = True
-
-            def _is_unban_guild_receiver(value):
-                return (
-                    isinstance(value, ast.Attribute)
-                    and value.attr == "guild"
-                    and isinstance(value.value, ast.Name)
-                    and value.value.id == "interaction"
-                ) or (
-                    isinstance(value, ast.Name)
-                    and value.id in unban_guild_aliases
-                )
 
             def _is_unban_getattr_call(value):
                 is_getattr_call = (
