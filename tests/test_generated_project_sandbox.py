@@ -23,10 +23,10 @@ WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml@refs/heads/main
 
 
 class FakeResponse:
-    def __init__(self, status, payload):
+    def __init__(self, status, payload, headers=None):
         self.status = status
         self.payload = payload
-        self.headers = {}
+        self.headers = dict(headers or {})
 
     async def __aenter__(self):
         return self
@@ -52,8 +52,10 @@ class FakeSession:
         self.requests.append((url, kwargs))
         if not self.responses:
             raise AssertionError("unexpected extra HTTP request")
-        status, payload = self.responses.pop(0)
-        return FakeResponse(status, payload)
+        item = self.responses.pop(0)
+        status, payload = item[:2]
+        response_headers = item[2] if len(item) > 2 else None
+        return FakeResponse(status, payload, response_headers)
 
     def post(self, url, **kwargs):
         self.post_requests.append((url, kwargs))
@@ -366,6 +368,60 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
                         session, "https://api.github.com", {}, REPOSITORY, SHA, 123, 1,
                     )
                 self.assertEqual(len(session.requests), 1)
+
+    async def test_artifact_redirect_uses_trusted_blob_host_without_github_auth(self):
+        artifact, archive = diagnostic_fixture()
+        blob_url = "https://storageaccount.blob.core.windows.net/container/archive?sig=secret"
+        session = FakeSession([
+            (200, {"artifacts": [artifact]}),
+            (302, b"", {"Location": blob_url}),
+            (200, archive),
+        ])
+        result = await fetch_generated_project_sandbox_diagnostics(
+            session, "https://api.github.com", {"Authorization": "Bearer secret"},
+            REPOSITORY, SHA, 123, 1,
+        )
+        self.assertEqual(result["artifact_id"], 789)
+        self.assertEqual(session.requests[1][1]["headers"], {"Authorization": "Bearer secret"})
+        self.assertEqual(session.requests[2][1]["headers"], {})
+        self.assertFalse(session.requests[1][1]["allow_redirects"])
+        self.assertFalse(session.requests[2][1]["allow_redirects"])
+
+    async def test_rejects_untrusted_artifact_redirect_without_following_it(self):
+        artifact, _archive = diagnostic_fixture()
+        untrusted_locations = (
+            "https://attacker.example/archive.zip",
+            "http://storageaccount.blob.core.windows.net/archive.zip",
+            "https://storageaccount.blob.core.windows.net.evil.example/archive.zip",
+            "https://user@storageaccount.blob.core.windows.net/archive.zip",
+            "https://storageaccount.blob.core.windows.net:444/archive.zip",
+            "//storageaccount.blob.core.windows.net/archive.zip",
+        )
+        for location in untrusted_locations:
+            session = FakeSession([
+                (200, {"artifacts": [artifact]}),
+                (302, b"", {"Location": location}),
+            ])
+            with self.subTest(location=location), self.assertRaises(SandboxGateError):
+                await fetch_generated_project_sandbox_diagnostics(
+                    session, "https://api.github.com", {"Authorization": "Bearer secret"},
+                    REPOSITORY, SHA, 123, 1,
+                )
+            self.assertEqual(len(session.requests), 2)
+
+    async def test_rejects_artifact_redirect_loop_after_bounded_hops(self):
+        artifact, _archive = diagnostic_fixture()
+        location = "https://storageaccount.blob.core.windows.net/archive.zip"
+        session = FakeSession(
+            [(200, {"artifacts": [artifact]})]
+            + [(302, b"", {"Location": location})] * 4
+        )
+        with self.assertRaises(SandboxGateError):
+            await fetch_generated_project_sandbox_diagnostics(
+                session, "https://api.github.com", {"Authorization": "Bearer secret"},
+                REPOSITORY, SHA, 123, 1,
+            )
+        self.assertEqual(len(session.requests), 5)
 
     async def test_failed_run_does_not_accept_diagnostics_for_another_attempt(self):
         artifact, archive = diagnostic_fixture(attempt=2)
