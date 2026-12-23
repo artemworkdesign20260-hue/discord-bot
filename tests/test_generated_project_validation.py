@@ -3127,6 +3127,58 @@ async def ban(interaction, member):
                 ), errors)
 
 
+    def test_moderation_validation_traces_callbacks_iterated_from_containers(self):
+        cases = (
+            "async def invoke(member):\n"
+            "    callbacks = [member.ban]\n"
+            "    for callback in callbacks:\n"
+            "        await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+            "async def invoke(member):\n"
+            "    callbacks = {'ban': member.ban}\n"
+            "    for callback in callbacks.values():\n"
+            "        await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_purge_callbacks_iterated_from_containers(self):
+        cases = (
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    callbacks = [interaction.channel.purge]\n"
+            "    for purge in callbacks:\n"
+            "        await purge(limit=count)\n",
+            "async def perform(channel, count):\n"
+            "    callbacks = [channel.purge]\n"
+            "    for purge in callbacks:\n"
+            "        await purge(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform(interaction.channel, count)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_traces_callbacks_stored_in_containers(self):
         cases = (
             "async def invoke(member):\n"
