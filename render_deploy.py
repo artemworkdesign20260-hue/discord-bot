@@ -668,6 +668,38 @@ def build_render_image_service_payload(
 
 
 
+def render_environment_fingerprints_from_order(
+    payload: dict,
+    *,
+    expected_token_fingerprint: str,
+) -> dict[str, str] | None:
+    """Load persisted environment hashes for read-only Render reconciliation."""
+    if not isinstance(payload, dict):
+        return None
+    fingerprints = payload.get("render_environment_fingerprints")
+    if not isinstance(fingerprints, dict) or not fingerprints:
+        return None
+    if (
+        not isinstance(expected_token_fingerprint, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", expected_token_fingerprint)
+        or fingerprints.get("DISCORD_TOKEN") != expected_token_fingerprint
+        or "PORT" in fingerprints
+    ):
+        return None
+    if any(
+        not isinstance(key, str)
+        or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,127}", key)
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        for key, digest in fingerprints.items()
+    ):
+        return None
+    return {
+        **fingerprints,
+        "PORT": hashlib.sha256(b"10000").hexdigest(),
+    }
+
+
 def render_environment_matches_fingerprints(env_vars, expected_fingerprints) -> bool:
     """Compare Render's returned env-var values by SHA-256 without exposing secrets."""
     if not isinstance(env_vars, list) or not isinstance(expected_fingerprints, dict):
