@@ -6861,8 +6861,30 @@ def validate_generated_project(
                                 changed = True
                 return local
 
+            def _is_clear_attrgetter_purge(value):
+                if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Call):
+                    return False
+                factory = value.func
+                is_attrgetter = (
+                    isinstance(factory.func, ast.Name)
+                    and factory.func.id in attrgetter_aliases
+                ) or (
+                    isinstance(factory.func, ast.Attribute)
+                    and factory.func.attr == "attrgetter"
+                    and isinstance(factory.func.value, ast.Name)
+                    and factory.func.value.id in operator_aliases
+                )
+                return is_attrgetter and any(
+                    not isinstance(argument, ast.Constant)
+                    or (
+                        isinstance(argument.value, str)
+                        and argument.value.split(".")[-1] == "purge"
+                    )
+                    for argument in factory.args
+                )
+
             def _is_clear_purge_value(value, aliases):
-                return (
+                return _is_clear_attrgetter_purge(value) or (
                     isinstance(value, ast.Attribute)
                     and value.attr == "purge"
                 ) or (
@@ -6905,7 +6927,7 @@ def validate_generated_project(
             def _is_clear_purge_call(node, aliases):
                 if not isinstance(node, ast.Call):
                     return False
-                return (
+                return _is_clear_attrgetter_purge(node.func) or (
                     isinstance(node.func, ast.Attribute)
                     and node.func.attr == "purge"
                 ) or (
