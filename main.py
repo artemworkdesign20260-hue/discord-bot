@@ -7207,6 +7207,15 @@ def validate_generated_project(
             clear_channel_aliases = {
                 "channel", "target_channel", "text_channel", "guild_channel"
             }
+            for argument in ast.walk(main_tree):
+                if not isinstance(argument, ast.arg) or argument.annotation is None:
+                    continue
+                try:
+                    annotation_name = ast.unparse(argument.annotation).lower()
+                except Exception:
+                    annotation_name = ""
+                if "channel" in annotation_name or "thread" in annotation_name:
+                    clear_channel_aliases.add(argument.arg)
             changed_clear_channel_aliases = True
             while changed_clear_channel_aliases:
                 changed_clear_channel_aliases = False
