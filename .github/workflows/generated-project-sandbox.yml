@@ -2,11 +2,8 @@ name: Generated project isolated smoke test
 run-name: Grox sandbox ${{ inputs.project_branch || 'missing-branch' }} ${{ inputs.project_root || 'missing-root' }} ${{ inputs.project_commit_sha || 'synthetic' }}
 
 on:
-  # Feature-branch validation runs are limited to edits of this workflow file.
-  # The fallback target is a synthetic fixture, never a customer project.
-  push:
-    paths:
-      - ".github/workflows/generated-project-sandbox.yml"
+  # Publishing-capable sandbox runs are manual only. Do not execute this
+  # workflow on arbitrary branch pushes with a packages:write token.
   workflow_dispatch:
     inputs:
       project_branch:
@@ -217,7 +214,7 @@ jobs:
               seen.add(normalized)
               lines.append(f"{name}=={version} --hash=sha256:{digest}")
           Path("/tmp/grox-requirements.lock").write_text(
-              "\\n".join(sorted(lines, key=str.lower)) + "\\n",
+              "\n".join(sorted(lines, key=str.lower)) + "\n",
               encoding="utf-8",
           )
           PY
