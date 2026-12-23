@@ -99,6 +99,51 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             "stop",
         )
 
+    def test_output_snapshot_and_publish_fingerprint_must_exist_together(self):
+        self.assertEqual(
+            self.decide(
+                publish_operation_state=None,
+                output_files_persisted=False,
+            ),
+            "generate_repair",
+        )
+        self.assertEqual(
+            self.decide(
+                publish_operation_state=None,
+                output_files_persisted=True,
+            ),
+            "stop",
+        )
+        inconsistent = {**self.state, "publish_fingerprint": None}
+        self.assertEqual(
+            decide_sandbox_repair_recovery(
+                repair_state=inconsistent,
+                publish_operation_state=None,
+                publish_operation_key=None,
+                publish_operation_fingerprint=None,
+                publish_operation_result=None,
+                output_files_persisted=False,
+                project_commit_sha=self.source_sha,
+                sandbox_status="FAILED",
+                sandbox_commit_sha=self.source_sha,
+            ).action,
+            "generate_repair",
+        )
+        self.assertEqual(
+            decide_sandbox_repair_recovery(
+                repair_state=self.state,
+                publish_operation_state=None,
+                publish_operation_key=None,
+                publish_operation_fingerprint=None,
+                publish_operation_result=None,
+                output_files_persisted=True,
+                project_commit_sha=self.source_sha,
+                sandbox_status="FAILED",
+                sandbox_commit_sha=self.source_sha,
+            ).action,
+            "stop",
+        )
+
     def test_publish_must_match_exact_output_fingerprint_not_source_fingerprint(self):
         self.assertEqual(
             self.decide(
