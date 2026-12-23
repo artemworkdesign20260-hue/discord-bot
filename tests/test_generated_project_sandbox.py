@@ -17,6 +17,7 @@ SHA = "a" * 40
 BRANCH = "generated-projects/order_2001_abcdef"
 REPOSITORY = "owner/projects"
 WORKFLOW_REPOSITORY = "artemworkdesign20260-hue/discord-bot"
+PROJECT_ROOT = "generated_projects/order_2001_abcdef"
 WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml@main"
 
 
@@ -40,15 +41,24 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, responses):
+    def __init__(self, responses, post_responses=None):
         self.responses = list(responses)
+        self.post_responses = list(post_responses or [])
         self.requests = []
+        self.post_requests = []
 
     def get(self, url, **kwargs):
         self.requests.append((url, kwargs))
         if not self.responses:
             raise AssertionError("unexpected extra HTTP request")
         status, payload = self.responses.pop(0)
+        return FakeResponse(status, payload)
+
+    def post(self, url, **kwargs):
+        self.post_requests.append((url, kwargs))
+        if not self.post_responses:
+            raise AssertionError("unexpected workflow dispatch")
+        status, payload = self.post_responses.pop(0)
         return FakeResponse(status, payload)
 
 
@@ -144,14 +154,19 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
     async def test_ignores_runs_for_other_sha_or_workflow(self):
         other = run(title="Grox sandbox " + "b" * 40)
         other["path"] = ".github/workflows/other.yml"
-        session = FakeSession([(200, {"workflow_runs": [other]})])
+        session = FakeSession([(200, {"workflow_runs": [other]})], post_responses=[(204, {})])
         ticks = iter([0.0, 1.0])
         with self.assertRaises(SandboxWaitTimeout):
             await wait_for_generated_project_sandbox(
                 session, "https://api.github.com", {}, REPOSITORY, BRANCH, SHA,
+                project_root=PROJECT_ROOT,
                 timeout_seconds=0.1, poll_interval_seconds=0.1,
                 monotonic=lambda: next(ticks),
             )
+        self.assertEqual(len(session.post_requests), 1)
+        self.assertIn(f"/repos/{WORKFLOW_REPOSITORY}/actions/workflows/generated-project-sandbox.yml/dispatches", session.post_requests[0][0])
+        self.assertEqual(session.post_requests[0][1]["json"]["ref"], "main")
+        self.assertEqual(session.post_requests[0][1]["json"]["inputs"]["project_root"], PROJECT_ROOT)
 
     async def test_finds_exact_sandbox_run_after_first_page(self):
         digest = "sha256:" + "b" * 64
