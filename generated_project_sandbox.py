@@ -210,12 +210,27 @@ async def fetch_generated_project_sandbox_diagnostics(
     if not isinstance(report, dict):
         raise SandboxGateError("sandbox diagnostic report must be a JSON object")
 
+    schema_version = report.get("schema_version")
+    report_run_id = report.get("workflow_run_id")
+    report_run_attempt = report.get("run_attempt")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != 1
+        or isinstance(report_run_id, bool)
+        or not isinstance(report_run_id, int)
+        or report_run_id <= 0
+        or report_run_id != run_id
+        or isinstance(report_run_attempt, bool)
+        or not isinstance(report_run_attempt, int)
+        or report_run_attempt <= 0
+        or report_run_attempt != run_attempt
+    ):
+        raise SandboxGateError("sandbox diagnostic report run identity is invalid")
+
     expected = {
-        "schema_version": 1,
         "repository": repository,
         "source_commit_sha": commit_sha,
-        "workflow_run_id": run_id,
-        "run_attempt": run_attempt,
     }
     for key, value in expected.items():
         if report.get(key) != value:
