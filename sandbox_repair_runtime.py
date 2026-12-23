@@ -29,6 +29,7 @@ async def prepare_sandbox_repair_output(
     branch: str,
     root_dir: str,
     original_publish_operation,
+    source_commit_message: str,
     fetch_source_files: Callable[[dict[str, str], str, str], Awaitable[dict | None]],
     generate_project: Callable[[dict[str, Any]], Awaitable[dict[str, str]]],
     save_order: Callable[[], Awaitable[None]],
@@ -60,9 +61,11 @@ async def prepare_sandbox_repair_output(
 
     identity = getattr(original_publish_operation, "provider_identity", None)
     result = getattr(original_publish_operation, "result", None)
-    expected_commit_message = (
-        f"Grox: publish complete project for order #{order.order_id}"
-    )
+    if (
+        not isinstance(source_commit_message, str)
+        or not source_commit_message.strip()
+    ):
+        raise SandboxRepairPreparationError("source commit message is invalid")
     if (
         not isinstance(identity, dict)
         or identity.get("repository") != repository
@@ -87,7 +90,7 @@ async def prepare_sandbox_repair_output(
         raise SandboxRepairPreparationError("original GitHub file manifest is invalid")
 
     recovered = await fetch_source_files(
-        manifest, source_sha, expected_commit_message
+        manifest, source_sha, source_commit_message
     )
     if (
         not isinstance(recovered, dict)
