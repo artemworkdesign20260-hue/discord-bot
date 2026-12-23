@@ -163,14 +163,18 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("expected_commit_sha=expected_commit_sha", source)
         self.assertIn("expected_bot_id=bot_id", source)
 
-    def test_recovered_order_does_not_resend_unresolved_completion_notice(self):
+    def test_recovered_order_routes_unresolved_notice_through_fenced_reconciliation(self):
         node = self.functions["verify_recovered_render_orders"]
         source = ast.get_source_segment(self.source, node)
-        self.assertIn("SELECT state", source)
-        self.assertIn('"SUBMISSION_POSSIBLE"', source)
-        self.assertIn('"OUTCOME_UNKNOWN"', source)
-        self.assertIn('"REJECTED_NO_EFFECT"', source)
-        self.assertIn("no second Discord send was attempted", source)
+        self.assertIn("send_order_completion_notice(", source)
+        self.assertIn("history_limit=None", source)
+        self.assertIn("reconcile_planned=True", source)
+        self.assertNotIn("await send_discord_message_once(", source)
+        runtime_path = Path(__file__).resolve().parents[1] / "provider_operation_runtime.py"
+        runtime_source = runtime_path.read_text(encoding="utf-8")
+        self.assertIn('"SUBMISSION_POSSIBLE"', runtime_source)
+        self.assertIn('"OUTCOME_UNKNOWN"', runtime_source)
+        self.assertIn('"REJECTED_NO_EFFECT"', runtime_source)
 
     def test_completion_notice_is_confirmed_before_terminal_order_save(self):
         node = self.functions["process_order"]
