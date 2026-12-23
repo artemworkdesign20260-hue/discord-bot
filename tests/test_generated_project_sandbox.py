@@ -267,6 +267,25 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.requests), 3)
         self.assertIn(f"/repos/{WORKFLOW_REPOSITORY}/actions/runs/123/artifacts", session.requests[1][0])
 
+    async def test_rejects_malformed_diagnostic_download_authorities(self):
+        trusted_path = f"/repos/{WORKFLOW_REPOSITORY}/actions/artifacts/789/zip"
+        untrusted_urls = (
+            f"https://api.github.com:444{trusted_path}",
+            f"https://api.github.com:invalid{trusted_path}",
+            "https://[::1" + trusted_path,
+            f"https://user@api.github.com{trusted_path}",
+        )
+        for download_url in untrusted_urls:
+            artifact, _archive = diagnostic_fixture()
+            artifact["archive_download_url"] = download_url
+            session = FakeSession([(200, {"artifacts": [artifact]})])
+            with self.subTest(download_url=download_url):
+                with self.assertRaises(SandboxGateError):
+                    await fetch_generated_project_sandbox_diagnostics(
+                        session, "https://api.github.com", {}, REPOSITORY, SHA, 123, 1,
+                    )
+                self.assertEqual(len(session.requests), 1)
+
     async def test_failed_run_does_not_accept_diagnostics_for_another_attempt(self):
         artifact, archive = diagnostic_fixture(attempt=2)
         session = FakeSession([
