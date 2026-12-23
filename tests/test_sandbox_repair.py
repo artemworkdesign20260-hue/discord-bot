@@ -326,7 +326,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         first_diagnostic = {
             "artifact_id": 17, "source_commit_sha": first_sha,
             "workflow_run_id": 23, "run_attempt": 1, "exit_code": 1,
-            "truncated": False, "diagnostic_tail": "ModuleNotFoundError: discord\\n",
+            "truncated": False, "diagnostic_tail": "ModuleNotFoundError: discord\n",
         }
         prepare_sandbox_repair_order_state(
             order, repository="owner/projects", branch=order.project_branch,
@@ -336,6 +336,12 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         expected_fingerprint = sandbox_repair_diagnostic_fingerprint(first_diagnostic)
         self.assertEqual(order.sandbox_repair_diagnostic_fingerprint, expected_fingerprint)
         validate_sandbox_repair_order_state(order, repository="owner/projects")
+
+        # Missing durable fingerprints must not silently disable repeat detection.
+        legacy_order = SimpleNamespace(**vars(order))
+        legacy_order.sandbox_repair_diagnostic_fingerprint = None
+        with self.assertRaisesRegex(ValueError, "fingerprint is missing or invalid"):
+            validate_sandbox_repair_order_state(legacy_order, repository="owner/projects")
 
         # Run IDs, artifact IDs, and source SHA change after repair; the same
         # exact failure payload must still be recognized as a repeat.
@@ -354,7 +360,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertEqual(order.sandbox_repair_diagnostic_fingerprint, expected_fingerprint)
 
         # A genuinely different diagnostic is eligible for the second bounded attempt.
-        distinct = {**repeated, "diagnostic_tail": "ImportError: another dependency\\n"}
+        distinct = {**repeated, "diagnostic_tail": "ImportError: another dependency\n"}
         payload = prepare_sandbox_repair_order_state(
             order, repository="owner/projects", branch=order.project_branch,
             root_dir=order.project_repo_path, source_commit_sha=second_sha,
