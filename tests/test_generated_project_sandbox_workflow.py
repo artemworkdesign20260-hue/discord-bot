@@ -123,6 +123,14 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertNotIn('"\\\\n".join(sorted(lines, key=str.lower))', self.source)
         self.assertIn("Resolved dependency is missing a safe exact version or SHA-256.", self.source)
 
+    def test_sandbox_base_image_is_pinned_to_verified_multiarch_digest(self):
+        self.assertIn(
+            "FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
+            self.source,
+        )
+        self.assertNotIn("FROM python:3.12-slim\\n", self.source)
+        self.assertIn("docker build --pull --platform linux/amd64", self.source)
+
     def test_build_uses_wheels_only_for_untrusted_dependencies(self):
         self.assertIn(
             "RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile",
