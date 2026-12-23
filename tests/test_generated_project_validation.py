@@ -2379,5 +2379,30 @@ async def ban(interaction, member):
             for error in errors
         ), errors)
 
+
+
+    def test_moderation_validation_traces_getattr_cog_helper_methods(self):
+        cases = (
+            "    await getattr(self, 'perform_ban')(member)\\n",
+            "    helper = getattr(self, 'perform_ban')\\n"
+            "    await helper(member)\\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\\nclass ModerationCog:\\n"
+                    "    @bot.tree.command(name='ban')\\n"
+                    "    async def ban(self, interaction, member):\\n"
+                    + body
+                    + "    async def perform_ban(self, member):\\n"
+                    "        await member.ban()\\n"
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
 if __name__ == "__main__":
     unittest.main()
