@@ -34,7 +34,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             "grox_order_operation_attempts_no_update",
             "2026-12-22-order-operation-ledger.sql",
             "UNIQUE (order_id, operation_key)",
-            "tgenabled <> 'D'",
+            "tgenabled IN ('O', 'A')",
             "has_ledger_runtime_privileges",
             "has_table_privilege(current_user",
             "lacks the required provider-operation ledger permissions",
