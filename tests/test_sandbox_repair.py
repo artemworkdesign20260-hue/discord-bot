@@ -406,6 +406,62 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match the order project commit"):
             validate_sandbox_repair_order_state(order, repository="owner/projects")
 
+    def test_order_state_validation_restores_exact_repaired_output_snapshot(self):
+        from types import SimpleNamespace
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        repaired_files = {
+            "main.py": "import discord\\nprint('repaired')\\n",
+            "requirements.txt": "discord.py\\n",
+        }
+        order = SimpleNamespace(
+            sandbox_repair_attempt=plan["attempt"],
+            sandbox_repair_operation_key=plan["operation_key"],
+            sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_output_files_json=serialize_sandbox_repair_files(repaired_files),
+            sandbox_repair_source_commit_sha=plan["source_commit_sha"],
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=plan["request_fingerprint"],
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="a" * 40,
+        )
+        restored = validate_sandbox_repair_order_state(order, repository="owner/projects")
+        self.assertEqual(restored["phase"], "prepared")
+        self.assertEqual(restored["files"], self.files)
+        self.assertEqual(restored["output_files"], repaired_files)
+
+    def test_order_state_validation_rejects_malformed_repaired_output_snapshot(self):
+        from types import SimpleNamespace
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        order = SimpleNamespace(
+            sandbox_repair_attempt=plan["attempt"],
+            sandbox_repair_operation_key=plan["operation_key"],
+            sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_output_files_json='{"schema_version":1,"files":{"main.py":"unsafe"}}',
+            sandbox_repair_source_commit_sha=plan["source_commit_sha"],
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=plan["request_fingerprint"],
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="a" * 40,
+        )
+        with self.assertRaises(ValueError):
+            validate_sandbox_repair_order_state(order, repository="owner/projects")
+
     def test_order_state_validation_restores_prepared_and_published_phases(self):
         from types import SimpleNamespace
         plan = prepare_sandbox_repair_payload(
