@@ -15,6 +15,15 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             "operation_key": "github_publish:repair:1",
             "request_fingerprint": "sha256:" + "c" * 64,
             "publish_fingerprint": "sha256:" + "e" * 64,
+            "diagnostic": {
+                "artifact_id": 17,
+                "source_commit_sha": self.source_sha,
+                "workflow_run_id": 23,
+                "run_attempt": 1,
+                "exit_code": 1,
+                "truncated": False,
+                "diagnostic_tail": "ModuleNotFoundError: discord",
+            },
         }
 
     def decide(self, **overrides):
@@ -57,6 +66,23 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
 
     def test_prepared_snapshot_without_provider_write_resumes_generation(self):
         self.assertEqual(self.decide(), "generate_repair")
+
+    def test_repair_generation_requires_exact_untruncated_diagnostics(self):
+        invalid_diagnostics = (
+            None,
+            {**self.state["diagnostic"], "source_commit_sha": self.repair_sha},
+            {**self.state["diagnostic"], "truncated": True},
+            {**self.state["diagnostic"], "diagnostic_tail": ""},
+            {**self.state["diagnostic"], "exit_code": 0},
+        )
+        for diagnostic in invalid_diagnostics:
+            with self.subTest(diagnostic=diagnostic):
+                repair_state = {
+                    **self.state,
+                    "publish_fingerprint": None,
+                    "diagnostic": diagnostic,
+                }
+                self.assertEqual(self.decide(repair_state=repair_state), "stop")
 
     def test_durable_repaired_output_without_publish_intent_plans_without_regeneration(self):
         self.assertEqual(self.decide(output_files_persisted=True), "plan_publish")
