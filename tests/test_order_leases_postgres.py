@@ -1197,6 +1197,18 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(unknown.operation.state, "OUTCOME_UNKNOWN")
 
+        with self.assertRaisesRegex(ValueError, "advance operation state"):
+            await record_operation_observation(
+                self.connection,
+                order_id=self.order_id,
+                operation_key=kwargs["operation_key"],
+                expected_state="OUTCOME_UNKNOWN",
+                observation_state="OUTCOME_UNKNOWN",
+                evidence={"lookup": "still_not_found"},
+                owner_id=self.owner_a,
+                generation=generation,
+            )
+
         confirmed = await record_operation_observation(
             self.connection,
             order_id=self.order_id,
