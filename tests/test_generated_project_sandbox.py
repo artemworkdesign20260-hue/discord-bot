@@ -18,7 +18,7 @@ BRANCH = "generated-projects/order_2001_abcdef"
 REPOSITORY = "owner/projects"
 WORKFLOW_REPOSITORY = "artemworkdesign20260-hue/discord-bot"
 PROJECT_ROOT = "generated_projects/order_2001_abcdef"
-WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml@main"
+WORKFLOW_PATH = ".github/workflows/generated-project-sandbox.yml@refs/heads/main"
 
 
 class FakeResponse:
