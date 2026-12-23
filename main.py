@@ -7558,8 +7558,6 @@ def validate_generated_project(
                 # closed when the returned callable is invoked or forwarded.
                 return _is_clear_channel_receiver(value.args[0])
 
-            clear_purge_containers = set()
-
             def _is_clear_purge_value(value, aliases):
                 if (
                     _is_clear_partial_purge(value, aliases)
@@ -7573,7 +7571,7 @@ def validate_generated_project(
                 ):
                     return True
                 if isinstance(value, ast.Name):
-                    return value.id in aliases or value.id in clear_purge_containers
+                    return value.id in aliases
                 if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
                     return any(_is_clear_purge_value(item, aliases) for item in value.elts)
                 if isinstance(value, ast.Dict):
@@ -7646,7 +7644,6 @@ def validate_generated_project(
                             receiver = candidate.func.value.id
                             if receiver not in aliases:
                                 aliases.add(receiver)
-                                clear_purge_containers.add(receiver)
                                 changed = True
                 return aliases
 
