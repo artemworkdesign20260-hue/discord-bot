@@ -600,6 +600,8 @@ class Order:
     sandbox_repair_operation_key: str | None = None
     # Canonical bounded JSON of the exact Gemini repair files; never regenerate on recovery.
     sandbox_repair_files_json: str | None = None
+    # Exact Gemini output is persisted before a fenced GitHub publish intent.
+    sandbox_repair_output_files_json: str | None = None
     sandbox_repair_source_commit_sha: str | None = None
     sandbox_repair_commit_sha: str | None = None
     # Bind restart recovery to the exact persisted Gemini repair request and files.
