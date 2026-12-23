@@ -197,18 +197,22 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertEqual(len(completed_assignments), 1)
         self.assertLess(notice_calls[0].lineno, completed_assignments[0].lineno)
 
-    def test_recovered_completion_notice_uses_same_enforced_nonce_sender(self):
+    def test_recovered_completion_notice_uses_fenced_sender_and_stable_nonce(self):
         node = self.functions["verify_recovered_render_orders"]
         calls = [
             child for child in ast.walk(node)
             if isinstance(child, ast.Call)
             and isinstance(child.func, ast.Name)
-            and child.func.id == "send_discord_message_once"
+            and child.func.id == "send_order_completion_notice"
         ]
         self.assertEqual(len(calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+        self.assertEqual(ast.unparse(keywords["history_limit"]), "None")
+        self.assertEqual(ast.unparse(keywords["reconcile_planned"]), "True")
         source = ast.get_source_segment(self.source, node)
-        self.assertIn("completion_notice_nonce", source)
         self.assertIn("send_discord_message_once", source)
+        self.assertIn("OrderLeaseContext.claim", source)
+        self.assertIn("OrderLeaseWriter", source)
 
     def test_uncertain_provider_outcomes_leave_orders_interruptible_for_recovery(self):
         node = self.functions["process_order"]
