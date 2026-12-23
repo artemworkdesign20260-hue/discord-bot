@@ -190,7 +190,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("  dockerfile-frontend-check:", ci_workflow)
         self.assertIn("docker buildx build --check --file /tmp/Grox.Dockerfile", ci_workflow)
-        self.assertIn('marker = """cat > "$RUNNER_TEMP/Grox.Dockerfile" <<\'DOCKER\'', ci_workflow)
+        self.assertIn('marker = "cat > " + chr(34) + "$RUNNER_TEMP/Grox.Dockerfile" + chr(34)', ci_workflow)
         self.assertIn("dockerfile = chr(10).join(line[10:] for line in raw_lines)", ci_workflow)
         self.assertNotIn("packages: write", ci_workflow)
 
