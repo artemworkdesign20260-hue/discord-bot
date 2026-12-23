@@ -325,6 +325,29 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.requests), 3)
         self.assertIn(f"/repos/{WORKFLOW_REPOSITORY}/actions/runs/123/artifacts", session.requests[1][0])
 
+    async def test_rejects_boolean_diagnostic_run_identity_fields(self):
+        for field, value in (
+            ("schema_version", True),
+            ("workflow_run_id", True),
+            ("run_attempt", True),
+        ):
+            artifact, archive_bytes = diagnostic_fixture()
+            with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+                report = json.loads(archive.read("diagnostic.txt"))
+            report[field] = value
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("diagnostic.txt", json.dumps(report))
+            session = FakeSession([
+                (200, {"artifacts": [artifact]}),
+                (200, stream.getvalue()),
+            ])
+            with self.subTest(field=field), self.assertRaises(SandboxGateError):
+                await fetch_generated_project_sandbox_diagnostics(
+                    session, "https://api.github.com", {}, REPOSITORY, SHA, 123, 1,
+                )
+            self.assertEqual(len(session.requests), 2)
+
     async def test_rejects_malformed_diagnostic_download_authorities(self):
         trusted_path = f"/repos/{WORKFLOW_REPOSITORY}/actions/artifacts/789/zip"
         untrusted_urls = (
