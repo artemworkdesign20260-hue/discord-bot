@@ -3098,6 +3098,56 @@ async def ban(interaction, member):
                 ), errors)
 
 
+    def test_moderation_validation_traces_callbacks_stored_in_containers(self):
+        cases = (
+            "async def invoke(member):\n"
+            "    callbacks = []\n"
+            "    callbacks.append(member.ban)\n"
+            "    await callbacks.pop()()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+            "async def invoke(member):\n"
+            "    callbacks = {}\n"
+            "    callbacks.update({'ban': member.ban})\n"
+            "    await callbacks.get('ban')()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+            "async def invoke(member):\n"
+            "    callbacks = ([member.ban],)\n"
+            "    await callbacks[0][0]()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_kick_validation_traces_callbacks_stored_in_containers(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def invoke(member):\n"
+            "    callbacks = []\n"
+            "    callbacks.append(member.kick)\n"
+            "    await callbacks.pop()()\n"
+            "@bot.tree.command(name='kick')\n"
+            "async def kick(interaction, member):\n"
+            "    await invoke(member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            for error in errors
+        ), errors)
+
     def test_moderation_validation_traces_callbacks_passed_to_helpers(self):
         cases = (
             "async def invoke(callback):\n"
