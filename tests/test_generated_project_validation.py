@@ -1979,6 +1979,31 @@ async def clear(interaction, count):
                     for error in errors
                 ), errors)
 
+    def test_moderation_validation_fails_closed_on_dynamic_member_getattr(self):
+        cases = (
+            "    await getattr(member, method_name)()\n",
+            "    action = getattr(member, method_name)\n"
+            "    await action()\n",
+            "    resolve = getattr\n"
+            "    await resolve(member, method_name)()\n",
+            "    target = member\n"
+            "    await getattr(target, method_name)()\n",
+            "    await getattr(user, method_name)()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\n@bot.tree.command(name='ban')\n"
+                    "async def ban(interaction, member, user, method_name):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
     def test_moderation_validation_traces_builtins_getattr_action_aliases(self):
         cases = (
             "    action = builtins.getattr(member, 'ban')\n"
