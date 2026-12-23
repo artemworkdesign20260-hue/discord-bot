@@ -396,6 +396,8 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         )
         if expected_output_fingerprint != output_fingerprint:
             raise ValueError("Persisted sandbox repair output does not match its publish fingerprint.")
+    if fields["commit_sha"] is not None and output_files is None:
+        raise ValueError("Published sandbox repair has no exact durable output snapshot.")
     return {
         **restored,
         "commit_sha": fields["commit_sha"],
