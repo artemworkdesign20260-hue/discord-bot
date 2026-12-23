@@ -149,7 +149,7 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
                 sandbox_status="FAILED",
                 sandbox_commit_sha=self.source_sha,
             ).action,
-            "stop",
+            "plan_publish",
         )
 
     def test_publish_must_match_exact_output_fingerprint_not_source_fingerprint(self):
