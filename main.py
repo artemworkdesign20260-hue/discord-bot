@@ -6409,18 +6409,42 @@ def validate_generated_project(
                         and value.func.id in action_attrgetter_aliases
                     )
 
-                def _is_direct_action_value(value):
+                action_getattr_aliases = {"getattr"}
+                for import_node in ast.walk(main_tree):
+                    if (
+                        isinstance(import_node, ast.ImportFrom)
+                        and import_node.module == "builtins"
+                    ):
+                        for imported in import_node.names:
+                            if imported.name == "getattr":
+                                action_getattr_aliases.add(
+                                    imported.asname or imported.name
+                                )
+
+                def _is_getattr_action_call(value):
+                    if not isinstance(value, ast.Call):
+                        return False
                     return (
-                        isinstance(value, ast.Attribute)
-                        and value.attr == action_name
-                    ) or (
-                        isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Name)
-                        and value.func.id == "getattr"
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in action_getattr_aliases
                         and len(value.args) >= 2
                         and isinstance(value.args[1], ast.Constant)
                         and value.args[1].value == action_name
                     ) or (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "getattr"
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id in builtins_aliases
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == action_name
+                    )
+
+                def _is_direct_action_value(value):
+                    return (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ) or _is_getattr_action_call(value) or (
                         isinstance(value, ast.Call)
                         and (
                             (
@@ -6550,14 +6574,7 @@ def validate_generated_project(
                         return True
                     if _is_attrgetter_action_result(value):
                         return True
-                    if (
-                        isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Name)
-                        and value.func.id == "getattr"
-                        and len(value.args) >= 2
-                        and isinstance(value.args[1], ast.Constant)
-                        and value.args[1].value == action_name
-                    ):
+                    if _is_getattr_action_call(value):
                         return True
                     if (
                         isinstance(value, ast.Call)
