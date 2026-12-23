@@ -84,6 +84,24 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             """
         )
+        # The production migration grants the Render runtime role explicit
+        # privileges. Create the same role in this disposable PostgreSQL
+        # database so the real migration (including its GRANT statements) is
+        # exercised rather than silently testing a grant-free variant.
+        await self.connection.execute(
+            """
+            DO $
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_roles
+                    WHERE rolname = 'grox_runtime'
+                ) THEN
+                    CREATE ROLE grox_runtime NOLOGIN;
+                END IF;
+            END;
+            $
+            """
+        )
         await self.connection.execute(MIGRATION)
         await self.connection.execute(OPERATION_LEDGER_MIGRATION)
         await self.connection.execute(
@@ -121,6 +139,38 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.order_id,
             )
             await self.connection.close()
+
+    async def test_operation_ledger_migration_grants_least_privilege_runtime_access(self):
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operations', 'SELECT')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operations', 'INSERT')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operations', 'UPDATE')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operations', 'DELETE')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_attempts', 'INSERT')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_attempts', 'UPDATE')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_attempts', 'DELETE')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'INSERT')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'UPDATE')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'DELETE')"
+        ))
 
     async def test_live_lease_owner_can_release_pre_render_token_reservation(self):
         generation = await claim_order_lease(
