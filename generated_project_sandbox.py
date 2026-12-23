@@ -213,7 +213,16 @@ async def fetch_generated_project_sandbox_diagnostics(
                     raise SandboxGateError(
                         "sandbox diagnostic artifact has invalid content length"
                     ) from error
-            archive_bytes = await response.read()
+            chunks = []
+            total_bytes = 0
+            async for chunk in response.content.iter_chunked(65_536):
+                total_bytes += len(chunk)
+                if total_bytes > max_archive_bytes:
+                    raise SandboxGateError(
+                        "sandbox diagnostic artifact exceeds the streaming size limit"
+                    )
+                chunks.append(chunk)
+            archive_bytes = b"".join(chunks)
             break
     else:
         raise SandboxGateError("sandbox diagnostic artifact redirect limit exceeded")
