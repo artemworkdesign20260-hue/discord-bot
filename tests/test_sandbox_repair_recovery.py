@@ -30,6 +30,8 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             "sandbox_commit_sha": self.source_sha,
         }
         args.update(overrides)
+        if args["repair_state"] is self.state and not args["output_files_persisted"]:
+            args["repair_state"] = {**self.state, "publish_fingerprint": None}
         if args["publish_operation_state"] is not None:
             if args["publish_operation_key"] is None:
                 args["publish_operation_key"] = self.state["operation_key"]
@@ -72,7 +74,13 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
     def test_uncertain_publish_is_reconciled_never_resubmitted(self):
         for state in ("SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"):
             with self.subTest(state=state):
-                self.assertEqual(self.decide(publish_operation_state=state), "reconcile_publish")
+                self.assertEqual(
+                    self.decide(
+                        publish_operation_state=state,
+                        output_files_persisted=True,
+                    ),
+                    "reconcile_publish",
+                )
 
     def test_rejected_or_unknown_operation_states_fail_closed(self):
         self.assertEqual(self.decide(publish_operation_state="REJECTED_NO_EFFECT"), "stop")
