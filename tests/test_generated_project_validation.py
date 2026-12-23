@@ -2813,31 +2813,31 @@ async def ban(interaction, member):
 
     def test_unban_validation_fails_closed_on_unknown_dynamic_guild_method(self):
         cases = (
-            "@bot.tree.command(name='unban')\\n"
-            "async def unban(interaction, member, method_name):\\n"
-            "    await getattr(interaction.guild, method_name)(member)\\n",
-            "@bot.tree.command(name='unban')\\n"
-            "async def unban(interaction, member, method_name):\\n"
-            "    action = getattr(interaction.guild, method_name)\\n"
-            "    await action(member)\\n",
-            "async def perform(guild, member, method_name):\\n"
-            "    action = getattr(guild, method_name)\\n"
-            "    await action(member)\\n"
-            "@bot.tree.command(name='unban')\\n"
-            "async def unban(interaction, member, method_name):\\n"
-            "    await perform(interaction.guild, member, method_name)\\n",
-            "async def perform(guild, member, method_name):\\n"
-            "    target = guild\\n"
-            "    resolve = getattr\\n"
-            "    await resolve(target, method_name)(member)\\n"
-            "@bot.tree.command(name='unban')\\n"
-            "async def unban(interaction, member, method_name):\\n"
-            "    await perform(interaction.guild, member, method_name)\\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await getattr(interaction.guild, method_name)(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    action = getattr(interaction.guild, method_name)\n"
+            "    await action(member)\n",
+            "async def perform(guild, member, method_name):\n"
+            "    action = getattr(guild, method_name)\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await perform(interaction.guild, member, method_name)\n",
+            "async def perform(guild, member, method_name):\n"
+            "    target = guild\n"
+            "    resolve = getattr\n"
+            "    await resolve(target, method_name)(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await perform(interaction.guild, member, method_name)\n",
         )
         for source in cases:
             with self.subTest(source=source):
                 files = self.valid_files()
-                files["main.py"] += "\\n" + source
+                files["main.py"] += "\n" + source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
                     "Команда /unban має виконати interaction.guild.fetch_ban()" in error
