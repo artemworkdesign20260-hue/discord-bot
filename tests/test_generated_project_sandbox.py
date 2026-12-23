@@ -177,7 +177,7 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
             "expired": False,
             "size_in_bytes": 100,
             "archive_download_url": (
-                f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/456/zip"
+                f"https://api.github.com/repos/{WORKFLOW_REPOSITORY}/actions/artifacts/456/zip"
             ),
             "workflow_run": {"id": 123},
         }
