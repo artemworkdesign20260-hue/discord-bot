@@ -583,10 +583,23 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             source_commit_sha="a" * 40,
             files=self.files,
         )
+        repaired_files = {
+            "main.py": "print('repaired')\\n",
+            "requirements.txt": "discord.py\\n",
+        }
         order = SimpleNamespace(
             sandbox_repair_attempt=plan["attempt"],
             sandbox_repair_operation_key=plan["operation_key"],
             sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_output_files_json=serialize_sandbox_repair_files(repaired_files),
+            sandbox_repair_publish_fingerprint=sandbox_repair_publish_fingerprint(
+                repository="owner/projects",
+                branch="generated-projects/order_42_abcdef",
+                root_dir="generated_projects/order_42_abcdef",
+                attempt=plan["attempt"],
+                source_commit_sha=plan["source_commit_sha"],
+                files=repaired_files,
+            )[0],
             sandbox_repair_source_commit_sha=plan["source_commit_sha"],
             sandbox_repair_commit_sha=None,
             sandbox_repair_request_fingerprint=plan["request_fingerprint"],
