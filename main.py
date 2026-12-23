@@ -617,6 +617,8 @@ class Order:
     sandbox_repair_request_fingerprint: str | None = None
     # Bind the fenced GitHub publish operation to the exact persisted repaired output.
     sandbox_repair_publish_fingerprint: str | None = None
+    # Stable fingerprint of the latest failed sandbox diagnostic; excludes run IDs.
+    sandbox_repair_diagnostic_fingerprint: str | None = None
     container_image_ref: str | None = None
     container_image_digest: str | None = None
     render_registry_credential_id: str | None = None
