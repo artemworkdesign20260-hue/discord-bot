@@ -270,16 +270,7 @@ async def wait_for_generated_project_sandbox(
     sleep=asyncio.sleep,
     monotonic=time.monotonic,
 ) -> dict:
-    """Wait for exactly one successful trusted sandbox run for this project SHA.
-
-    The workflow endpoint scopes results to the trusted workflow file. Matching
-    by its exact run title prevents a different order or commit from satisfying
-    this gate. A final branch-ref read rejects a commit that moved after the
-    sandbox completed. All unknown, duplicate, failed, and timed-out outcomes
-    fail closed.
-    """
-    import re
-
+    """Dispatch and wait for one exact trusted sandbox run; fail closed."""
     if not isinstance(repository, str) or not re.fullmatch(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
     ):
@@ -294,6 +285,14 @@ async def wait_for_generated_project_sandbox(
         raise ValueError("branch is not a valid generated-project branch")
     if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
         raise ValueError("commit_sha must be a lowercase 40-character SHA")
+    if project_root is None:
+        project_root = "generated_projects/" + branch.split("/", 1)[1]
+    if not isinstance(project_root, str) or not re.fullmatch(
+        r"generated_projects/order_[0-9]+_[0-9a-f]{6}", project_root
+    ):
+        raise ValueError("project_root is not a valid generated-project directory")
+    if project_root.rsplit("/", 1)[-1] != branch.rsplit("/", 1)[-1]:
+        raise ValueError("project_root and branch identify different projects")
     for name, value in (
         ("timeout_seconds", timeout_seconds),
         ("poll_interval_seconds", poll_interval_seconds),
@@ -302,10 +301,9 @@ async def wait_for_generated_project_sandbox(
             raise ValueError(f"{name} must be a positive number")
 
     root = api_url.rstrip("/")
-    workflow_url = (
-        f"{root}/repos/{workflow_repository}/actions/workflows/"
-        f"{WORKFLOW_PATH.rsplit('/', 1)[-1]}/runs"
-    )
+    workflow_name = WORKFLOW_PATH.rsplit("/", 1)[-1]
+    workflow_url = f"{root}/repos/{workflow_repository}/actions/workflows/{workflow_name}/runs"
+    dispatch_url = f"{root}/repos/{workflow_repository}/actions/workflows/{workflow_name}/dispatches"
     expected_title = f"Grox sandbox {commit_sha}"
     deadline = monotonic() + timeout_seconds
     dispatch_submitted = False
@@ -317,18 +315,13 @@ async def wait_for_generated_project_sandbox(
             async with session.get(
                 workflow_url,
                 headers=headers,
-                params={
-                    "event": "workflow_dispatch",
-                    "per_page": "100",
-                    "page": str(page),
-                },
+                params={"event": "workflow_dispatch", "per_page": "100", "page": str(page)},
             ) as response:
                 if response.status != 200:
                     raise SandboxGateError(
                         f"GitHub sandbox workflow lookup returned HTTP {response.status}"
                     )
                 payload = await response.json()
-
             if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
                 raise SandboxGateError("GitHub returned an invalid sandbox workflow response")
             page_runs = payload["workflow_runs"]
@@ -344,8 +337,31 @@ async def wait_for_generated_project_sandbox(
             if isinstance(run, dict)
             and run.get("display_title") == expected_title
             and run.get("event") == "workflow_dispatch"
-            and run.get("path") == f"{WORKFLOW_PATH}@main"
-        NaN
+            and run.get("path") == f"{WORKFLOW_PATH}@{SANDBOX_WORKFLOW_REF}"
+        ]
+        if len(matches) > 1:
+            raise SandboxGateError("multiple sandbox runs match the same project SHA")
+
+        if not matches and not dispatch_submitted:
+            dispatch_payload = {
+                "ref": SANDBOX_WORKFLOW_REF,
+                "inputs": {
+                    "project_branch": branch,
+                    "project_root": project_root,
+                    "project_commit_sha": commit_sha,
+                },
+            }
+            async with session.post(
+                dispatch_url, headers=headers, json=dispatch_payload
+            ) as dispatch_response:
+                if dispatch_response.status != 204:
+                    raise SandboxGateError(
+                        f"GitHub sandbox workflow dispatch returned HTTP {dispatch_response.status}"
+                    )
+            dispatch_submitted = True
+
+        if matches:
+            run = matches[0]
             status = run.get("status")
             if status == "completed":
                 run_id = run.get("id")
@@ -363,8 +379,6 @@ async def wait_for_generated_project_sandbox(
                             workflow_repository=workflow_repository,
                         )
                     except Exception:
-                        # The failed run remains definitive; missing diagnostics
-                        # must never turn it into a deployment authorization.
                         diagnostics = None
                     raise SandboxRunFailed(
                         f"the exact sandbox run concluded with {run.get('conclusion')!r}",
@@ -373,8 +387,7 @@ async def wait_for_generated_project_sandbox(
                         run_attempt=attempt,
                     )
                 branch_url = (
-                    f"{root}/repos/{repository}/git/ref/heads/"
-                    f"{quote(branch, safe='')}"
+                    f"{root}/repos/{repository}/git/ref/heads/{quote(branch, safe='')}"
                 )
                 async with session.get(branch_url, headers=headers) as branch_response:
                     if branch_response.status != 200:
@@ -394,15 +407,8 @@ async def wait_for_generated_project_sandbox(
                     )
                 try:
                     image_evidence = await fetch_generated_project_image_evidence(
-                        session,
-                        root,
-                        headers,
-                        repository,
-                        branch,
-                        commit_sha,
-                        run_id,
-                        attempt,
-                        workflow_repository=workflow_repository,
+                        session, root, headers, repository, branch, commit_sha,
+                        run_id, attempt, workflow_repository=workflow_repository,
                     )
                 except GeneratedImageEvidenceError as error:
                     raise SandboxGateError(
@@ -416,9 +422,7 @@ async def wait_for_generated_project_sandbox(
                     **image_evidence,
                 }
             if status not in {"queued", "in_progress", "requested", "waiting", "pending"}:
-                raise SandboxGateError(
-                    f"sandbox run has an unsupported status: {status!r}"
-                )
+                raise SandboxGateError(f"sandbox run has an unsupported status: {status!r}")
 
         if monotonic() >= deadline:
             raise SandboxWaitTimeout(
