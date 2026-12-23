@@ -6861,8 +6861,8 @@ def validate_generated_project(
                                 changed = True
                 return local
 
-            def _clear_purge_aliases(scope):
-                aliases = set()
+            def _clear_purge_aliases(scope, inherited_purge_aliases=None):
+                aliases = set(inherited_purge_aliases or ())
                 nodes = sorted(
                     _clear_handler_nodes(scope),
                     key=lambda node: (
@@ -6917,20 +6917,22 @@ def validate_generated_project(
                     and node.func.id in aliases
                 )
 
-            def _reachable_clear_helper_nodes(entry_helper):
-                pending = [entry_helper]
+            def _reachable_clear_helper_nodes(entry_helper, inherited_purge_aliases=None):
+                pending = [(entry_helper, set(inherited_purge_aliases or ()))]
                 visited = set()
                 reachable_nodes = []
                 reachable_purges = []
                 while pending:
-                    current = pending.pop()
+                    current, inherited_aliases = pending.pop()
                     if id(current) in visited:
                         continue
                     visited.add(id(current))
                     current_nodes = list(_clear_handler_nodes(current))
                     reachable_nodes.extend(current_nodes)
                     local_functions = _clear_local_functions(current)
-                    purge_aliases = _clear_purge_aliases(current)
+                    purge_aliases = _clear_purge_aliases(
+                        current, inherited_aliases
+                    )
                     for node in current_nodes:
                         if not isinstance(node, ast.Call):
                             continue
@@ -6939,7 +6941,44 @@ def validate_generated_project(
                         else:
                             target = _resolve_clear_helper(node, local_functions)
                             if target is not None:
-                                pending.append(target)
+                                forwarded_aliases = set(purge_aliases)
+                                positional = [*target.args.posonlyargs, *target.args.args]
+                                for index, argument in enumerate(node.args):
+                                    if index >= len(positional):
+                                        break
+                                    if (
+                                        isinstance(argument, ast.Attribute)
+                                        and argument.attr == "purge"
+                                    ) or (
+                                        isinstance(argument, ast.Name)
+                                        and argument.id in purge_aliases
+                                    ):
+                                        forwarded_aliases.add(positional[index].arg)
+                                for keyword in node.keywords:
+                                    if keyword.arg is None:
+                                        continue
+                                    parameter = next(
+                                        (
+                                            argument for argument in [
+                                                *target.args.posonlyargs,
+                                                *target.args.args,
+                                                *target.args.kwonlyargs,
+                                            ]
+                                            if argument.arg == keyword.arg
+                                        ),
+                                        None,
+                                    )
+                                    if parameter is not None and (
+                                        (
+                                            isinstance(keyword.value, ast.Attribute)
+                                            and keyword.value.attr == "purge"
+                                        ) or (
+                                            isinstance(keyword.value, ast.Name)
+                                            and keyword.value.id in purge_aliases
+                                        )
+                                    ):
+                                        forwarded_aliases.add(parameter.arg)
+                                pending.append((target, forwarded_aliases))
                 return reachable_nodes, reachable_purges
 
             clear_nodes = list(_clear_handler_nodes(clear_handler))
