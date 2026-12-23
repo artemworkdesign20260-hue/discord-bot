@@ -2637,6 +2637,18 @@ async def ban(interaction, member):
             "        method_name = 'perform_ban'\n"
             "        get_method = self.__getattribute__\n"
             "        await get_method(method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = object.__getattribute__\n"
+            "        await resolve(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = type(self).__getattribute__\n"
+            "        await resolve(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = getattr(object, '__getattribute__')\n"
+            "        await resolve(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = getattr(self, '__getattribute__')\n"
+            "        await resolve(method_name)(member)\n",
             "        import operator\n"
             "        attribute_name = 'ban'\n"
             "        action = operator.attrgetter(attribute_name)(member)\n"
