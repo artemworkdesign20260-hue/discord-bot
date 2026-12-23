@@ -906,7 +906,7 @@ async def initialize_database():
               ON actual.tgrelid = relation.oid
              AND actual.tgname = required.trigger_name
              AND NOT actual.tgisinternal
-             AND actual.tgenabled <> 'D'
+             AND actual.tgenabled IN ('O', 'A')
             """
         )
         if int(ledger_trigger_count or 0) != len(required_ledger_triggers):
