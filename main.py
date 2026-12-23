@@ -6920,6 +6920,32 @@ def validate_generated_project(
                     and node.func.id in aliases
                 )
 
+            def _clear_forwarded_purge_aliases(call, target, inherited_aliases):
+                forwarded = set(inherited_aliases or ())
+                positional = [*target.args.posonlyargs, *target.args.args]
+                for index, argument in enumerate(call.args):
+                    if index >= len(positional):
+                        break
+                    if _is_clear_purge_value(argument, inherited_aliases or ()):
+                        forwarded.add(positional[index].arg)
+                parameters = [
+                    *target.args.posonlyargs,
+                    *target.args.args,
+                    *target.args.kwonlyargs,
+                ]
+                for keyword in call.keywords:
+                    if keyword.arg is None:
+                        continue
+                    parameter = next(
+                        (argument for argument in parameters if argument.arg == keyword.arg),
+                        None,
+                    )
+                    if parameter is not None and _is_clear_purge_value(
+                        keyword.value, inherited_aliases or ()
+                    ):
+                        forwarded.add(parameter.arg)
+                return forwarded
+
             def _reachable_clear_helper_nodes(entry_helper, inherited_purge_aliases=None):
                 pending = [(entry_helper, set(inherited_purge_aliases or ()))]
                 visited = set()
@@ -6945,31 +6971,9 @@ def validate_generated_project(
                         else:
                             target = _resolve_clear_helper(node, local_functions)
                             if target is not None:
-                                forwarded_aliases = set(purge_aliases)
-                                positional = [*target.args.posonlyargs, *target.args.args]
-                                for index, argument in enumerate(node.args):
-                                    if index >= len(positional):
-                                        break
-                                    if _is_clear_purge_value(argument, purge_aliases):
-                                        forwarded_aliases.add(positional[index].arg)
-                                for keyword in node.keywords:
-                                    if keyword.arg is None:
-                                        continue
-                                    parameter = next(
-                                        (
-                                            argument for argument in [
-                                                *target.args.posonlyargs,
-                                                *target.args.args,
-                                                *target.args.kwonlyargs,
-                                            ]
-                                            if argument.arg == keyword.arg
-                                        ),
-                                        None,
-                                    )
-                                    if parameter is not None and _is_clear_purge_value(
-                                        keyword.value, purge_aliases
-                                    ):
-                                        forwarded_aliases.add(parameter.arg)
+                                forwarded_aliases = _clear_forwarded_purge_aliases(
+                                    node, target, purge_aliases
+                                )
                                 pending.append((target, forwarded_aliases))
                 return reachable_nodes, reachable_purges
 
@@ -6988,8 +6992,11 @@ def validate_generated_project(
                     helper = _resolve_clear_helper(node, clear_local_functions)
                     if helper is None:
                         continue
+                    initial_aliases = _clear_forwarded_purge_aliases(
+                        node, helper, clear_purge_aliases
+                    )
                     helper_nodes, helper_purges = _reachable_clear_helper_nodes(
-                        helper
+                        helper, initial_aliases
                     )
                     if helper_purges:
                         # Check guards at the handler's callsite, not at the
