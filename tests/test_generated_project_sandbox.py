@@ -198,6 +198,34 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.post_requests[0][1]["json"]["ref"], "main")
         self.assertEqual(session.post_requests[0][1]["json"]["inputs"]["project_root"], PROJECT_ROOT)
 
+    async def test_ignores_same_sha_dispatch_for_another_project_identity(self):
+        other_identity = run(
+            title=(
+                "Grox sandbox generated-projects/order_9999_abcdef "
+                "generated_projects/order_9999_abcdef " + SHA
+            )
+        )
+        session = FakeSession(
+            [(200, {"workflow_runs": [other_identity]})],
+            post_responses=[(204, {})],
+        )
+        ticks = iter([0.0, 1.0])
+        with self.assertRaises(SandboxWaitTimeout):
+            await wait_for_generated_project_sandbox(
+                session,
+                "https://api.github.com",
+                {},
+                REPOSITORY,
+                BRANCH,
+                SHA,
+                project_root=PROJECT_ROOT,
+                timeout_seconds=0.1,
+                poll_interval_seconds=0.1,
+                monotonic=lambda: next(ticks),
+            )
+        self.assertEqual(len(session.post_requests), 1)
+        self.assertEqual(session.requests[0][1]["params"]["event"], "workflow_dispatch")
+
     async def test_dispatch_rejection_fails_closed(self):
         session = FakeSession(
             [(200, {"workflow_runs": []})],
