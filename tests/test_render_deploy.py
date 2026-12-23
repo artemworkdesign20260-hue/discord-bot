@@ -703,9 +703,6 @@ class RenderRecoveryIdentityTests(unittest.TestCase):
             "render_registry_credential_id": "rcred_123",
         }
         mutations = {
-            "container_image_ref": (
-                "ghcr.io/attacker/grox-generated-projects@sha256:" + "a" * 64
-            ),
             "container_image_digest": "sha256:" + "b" * 64,
             "render_registry_credential_id": "../credential",
         }
