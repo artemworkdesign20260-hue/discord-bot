@@ -79,6 +79,7 @@ def decide_sandbox_repair_recovery(
     source_sha = repair_state.get("source_commit_sha")
     operation_key = repair_state.get("operation_key")
     fingerprint = repair_state.get("request_fingerprint")
+    publish_fingerprint = repair_state.get("publish_fingerprint")
     if (
         phase not in {"prepared", "published"}
         or isinstance(attempt, bool)
@@ -90,6 +91,13 @@ def decide_sandbox_repair_recovery(
         or not operation_key
         or not isinstance(fingerprint, str)
         or not re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)
+        or (
+            publish_fingerprint is not None
+            and (
+                not isinstance(publish_fingerprint, str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", publish_fingerprint)
+            )
+        )
     ):
         return SandboxRepairRecoveryDecision("stop", "repair snapshot identity is incomplete or invalid")
 
@@ -111,11 +119,13 @@ def decide_sandbox_repair_recovery(
                 "generate_repair", "restore exact source and diagnostics before generating"
             )
         if (
-            publish_operation_key != operation_key
-            or publish_operation_fingerprint != fingerprint
+            not output_files_persisted
+            or not isinstance(publish_fingerprint, str)
+            or publish_operation_key != operation_key
+            or publish_operation_fingerprint != publish_fingerprint
         ):
             return SandboxRepairRecoveryDecision(
-                "stop", "provider operation key or request fingerprint does not match the durable repair snapshot"
+                "stop", "provider operation does not match the durable exact-output publish fingerprint"
             )
         if publish_operation_state == "PLANNED":
             if not output_files_persisted:
@@ -149,11 +159,13 @@ def decide_sandbox_repair_recovery(
             "stop", "published repair SHA does not match the durable order identity"
         )
     if (
-        publish_operation_key != operation_key
-        or publish_operation_fingerprint != fingerprint
+        not output_files_persisted
+        or not isinstance(publish_fingerprint, str)
+        or publish_operation_key != operation_key
+        or publish_operation_fingerprint != publish_fingerprint
     ):
         return SandboxRepairRecoveryDecision(
-            "stop", "provider operation key or request fingerprint does not match the published repair snapshot"
+            "stop", "provider operation does not match the published exact-output fingerprint"
         )
     if publish_operation_state in {"SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"}:
         return SandboxRepairRecoveryDecision(
