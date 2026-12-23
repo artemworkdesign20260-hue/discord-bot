@@ -2430,6 +2430,16 @@ async def ban(interaction, member):
             "        method_name = 'ban'\n"
             "        action = call_method(method_name)\n"
             "        await action(member)\n",
+            "        import operator\\n"
+            "        action = operator.attrgetter('ban')(member)\\n"
+            "        await action(reason='test')\\n",
+            "        import operator\\n"
+            "        get_action = operator.attrgetter('ban')\\n"
+            "        action = get_action(member)\\n"
+            "        await action(reason='test')\\n",
+            "        from operator import attrgetter as get_attr\\n"
+            "        get_action = get_attr('ban')\\n"
+            "        await get_action(member)(reason='test')\\n",
         )
         for body in cases:
             with self.subTest(body=body):
