@@ -1986,6 +1986,9 @@ async def clear(interaction, count):
             "    from builtins import getattr as resolve\n"
             "    action = resolve(member, 'ban')\n"
             "    await action()\n",
+            "    get = builtins.getattr\n"
+            "    action = get(member, 'ban')\n"
+            "    await action()\n",
         )
         for body in cases:
             with self.subTest(body=body):
