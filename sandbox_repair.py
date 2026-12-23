@@ -515,6 +515,10 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
             or not isinstance(diagnostic_fields["diagnostic_tail"], str)
             or not diagnostic_fields["diagnostic_tail"].strip()
             or len(diagnostic_fields["diagnostic_tail"]) > 8_000
+            or any(
+                ord(char) < 32 and char not in "\\n\\r\\t"
+                for char in diagnostic_fields["diagnostic_tail"]
+            )
         ):
             raise ValueError("Persisted sandbox repair diagnostics are incomplete or mismatched.")
         diagnostic = {
