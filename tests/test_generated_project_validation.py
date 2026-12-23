@@ -3212,7 +3212,7 @@ async def ban(interaction, member):
             "async def clear(interaction, count):\n"
             "    await perform(interaction.channel, count)\n",
             "async def perform(channel, count):\n"
-            "    callbacks = dict(purge=channel.purge)\n"
+            "    callbacks = {'purge': channel.purge}\n"
             "    for purge in callbacks.values():\n"
             "        await purge(limit=count)\n"
             "@bot.tree.command(name='clear')\n"
