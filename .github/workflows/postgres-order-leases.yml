@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, "fix/**"]
   push:
-    branches: ["fix/**", "feat/**"]
+    branches: ["fix/**"]
   workflow_dispatch:
 
 jobs:
