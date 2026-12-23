@@ -24,6 +24,7 @@ validate_generated_project = load_validator()
 
 VALID_DISCORD_MAIN = '''
 import os
+import sys
 import asyncio
 import discord
 from discord.ext import commands
@@ -82,8 +83,24 @@ async def main():
     await start_health_server()
     await bot.start(os.getenv("DISCORD_TOKEN"))
 
+def run_self_tests():
+    assert bot is not None
+    assert callable(health_handler)
+    assert callable(main)
+    if "test_lead_classification" in globals():
+        test_lead_classification()
+    if "test_deduplication" in globals():
+        test_deduplication()
+    if "test_minimum_member_filter" in globals():
+        test_minimum_member_filter()
+    if "test_moderator_authorization" in globals():
+        test_moderator_authorization()
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    if "--self-test" in sys.argv:
+        run_self_tests()
+    else:
+        asyncio.run(main())
 '''
 
 
@@ -149,14 +166,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    test_deduplication()\n"
             "    test_minimum_member_filter()\n"
             "    test_moderator_authorization()\n"
-        )
-        files["main.py"] = files["main.py"].replace(
-            'if __name__ == "__main__":\n    asyncio.run(main())',
-            'if __name__ == "__main__":\n'
-            '    if "--self-test" in sys.argv:\n'
-            '        run_self_tests()\n'
-            '    else:\n'
-            '        asyncio.run(main())',
         )
         if database_driver == "asyncpg":
             extra += (
