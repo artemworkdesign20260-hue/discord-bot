@@ -6469,6 +6469,44 @@ def validate_generated_project(
                         for element in target.elts:
                             yield from _helper_target_names(element)
 
+                def _is_operator_action_factory(value):
+                    if not isinstance(value, ast.Call) or not value.args:
+                        return False
+                    is_methodcaller = (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in methodcaller_aliases
+                    ) or (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "methodcaller"
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id in operator_aliases
+                    )
+                    is_attrgetter = (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in attrgetter_aliases
+                    ) or (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "attrgetter"
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id in operator_aliases
+                    )
+                    if is_methodcaller:
+                        method_name = value.args[0]
+                        return not (
+                            isinstance(method_name, ast.Constant)
+                            and isinstance(method_name.value, str)
+                        ) or method_name.value == action_name
+                    if is_attrgetter:
+                        return any(
+                            not isinstance(argument, ast.Constant)
+                            or (
+                                isinstance(argument.value, str)
+                                and argument.value.split(".")[-1] == action_name
+                            )
+                            for argument in value.args
+                        )
+                    return False
+
                 def _dynamic_getattr_on_receiver(value):
                     return (
                         isinstance(value, ast.Call)
@@ -6508,14 +6546,19 @@ def validate_generated_project(
                         ):
                             for target in targets:
                                 dynamic_action_aliases.update(_helper_target_names(target))
-                        elif _dynamic_getattr_on_receiver(value):
+                        elif (
+                            _dynamic_getattr_on_receiver(value)
+                            or _is_operator_action_factory(value)
+                        ):
                             for target in targets:
                                 dynamic_action_aliases.update(_helper_target_names(target))
                     elif isinstance(helper_node, ast.Call):
                         if (
                             isinstance(helper_node.func, ast.Name)
                             and helper_node.func.id in dynamic_action_aliases
-                        ) or _dynamic_getattr_on_receiver(helper_node.func):
+                        ) or _dynamic_getattr_on_receiver(helper_node.func) or (
+                            _is_operator_action_factory(helper_node.func)
+                        ):
                             reaches_action = True
                             break
 
