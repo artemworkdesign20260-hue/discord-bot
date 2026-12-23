@@ -7840,6 +7840,9 @@ def validate_generated_project(
 
             unban_getattr_aliases = {"getattr"}
             unban_builtins_aliases = {"builtins"}
+            unban_operator_aliases = {"operator"}
+            unban_attrgetter_aliases = {"attrgetter"}
+            unban_methodcaller_aliases = {"methodcaller"}
             for import_node in ast.walk(main_tree):
                 if isinstance(import_node, ast.Import):
                     for imported in import_node.names:
@@ -7847,15 +7850,27 @@ def validate_generated_project(
                             unban_builtins_aliases.add(
                                 imported.asname or imported.name
                             )
-                elif (
-                    isinstance(import_node, ast.ImportFrom)
-                    and import_node.module == "builtins"
-                ):
-                    for imported in import_node.names:
-                        if imported.name == "getattr":
-                            unban_getattr_aliases.add(
+                        elif imported.name == "operator":
+                            unban_operator_aliases.add(
                                 imported.asname or imported.name
                             )
+                elif isinstance(import_node, ast.ImportFrom):
+                    if import_node.module == "builtins":
+                        for imported in import_node.names:
+                            if imported.name == "getattr":
+                                unban_getattr_aliases.add(
+                                    imported.asname or imported.name
+                                )
+                    elif import_node.module == "operator":
+                        for imported in import_node.names:
+                            if imported.name == "attrgetter":
+                                unban_attrgetter_aliases.add(
+                                    imported.asname or imported.name
+                                )
+                            elif imported.name == "methodcaller":
+                                unban_methodcaller_aliases.add(
+                                    imported.asname or imported.name
+                                )
 
             changed_unban_getattr_aliases = True
             while changed_unban_getattr_aliases:
@@ -7979,7 +7994,51 @@ def validate_generated_project(
                             unban_guild_aliases.add(parameter.arg)
                             changed_unban_guild_aliases = True
 
+            def _is_unban_attrgetter_call(value):
+                if not (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Call)
+                ):
+                    return False
+                factory = value.func
+                is_attrgetter = (
+                    isinstance(factory.func, ast.Name)
+                    and factory.func.id in unban_attrgetter_aliases
+                ) or (
+                    isinstance(factory.func, ast.Attribute)
+                    and factory.func.attr == "attrgetter"
+                    and isinstance(factory.func.value, ast.Name)
+                    and factory.func.value.id in unban_operator_aliases
+                )
+                return is_attrgetter and any(
+                    not isinstance(argument, ast.Constant)
+                    or (
+                        isinstance(argument.value, str)
+                        and argument.value.split(".")[-1] == "unban"
+                    )
+                    for argument in factory.args
+                )
+
+            def _is_unban_methodcaller_factory(value):
+                if not isinstance(value, ast.Call) or not value.args:
+                    return False
+                is_methodcaller = (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in unban_methodcaller_aliases
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "methodcaller"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in unban_operator_aliases
+                )
+                return is_methodcaller and (
+                    not isinstance(value.args[0], ast.Constant)
+                    or value.args[0].value == "unban"
+                )
+
             def _is_unban_getattr_call(value):
+                if _is_unban_attrgetter_call(value):
+                    return True
                 is_getattr_call = (
                     isinstance(value, ast.Call)
                     and (
@@ -8110,6 +8169,7 @@ def validate_generated_project(
                         continue
                     is_action = (
                         _is_unban_getattr_call(value)
+                        or _is_unban_methodcaller_factory(value)
                         or (
                             isinstance(value, ast.Attribute)
                             and value.attr == "unban"
@@ -8383,6 +8443,7 @@ def validate_generated_project(
                         and node.func.attr == "unban"
                     )
                     or _is_unban_getattr_call(node.func)
+                    or _is_unban_methodcaller_factory(node.func)
                     or _is_unban_callback_source(node.func)
                     or _is_dynamic_unban_class_dispatch(node)
                     or (
