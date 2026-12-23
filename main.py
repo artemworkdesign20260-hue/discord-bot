@@ -9639,7 +9639,6 @@ async def resume_interrupted_deployment(
     lease_context=None,
 ):
     """Resume only the persisted build/deploy stage under a fresh order lease."""
-    lease_context = None
     order_writer = None
     try:
         if lease_context is None:
