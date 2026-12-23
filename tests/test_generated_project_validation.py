@@ -3035,6 +3035,14 @@ async def ban(interaction, member):
             "    callbacks = set()\n"
             "    callbacks.add(interaction.guild.unban)\n"
             "    await callbacks.pop()(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    await next(iter(callbacks))(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = {'unban': interaction.guild.unban}\n"
+            "    await callbacks.popitem()[1](member)\n",
         )
         for source in cases:
             with self.subTest(source=source):
