@@ -2346,6 +2346,9 @@ async def ban(interaction, member):
             "@bot.tree.command(name='clear')\n"
             "async def clear(interaction, count, method_name):\n"
             "    await getattr(interaction.channel, method_name)(limit=count)\n",
+            "async def clear(interaction, count, method_name):\n"
+            "    channel = getattr(interaction, 'channel')\n"
+            "    await getattr(channel, method_name)(limit=count)\n",
             "@bot.tree.command(name='clear')\n"
             "async def clear(interaction, count, method_name):\n"
             "    resolve = getattr\n"
