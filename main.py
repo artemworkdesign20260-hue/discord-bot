@@ -7714,6 +7714,7 @@ def validate_generated_project(
                                 changed_unban_getattr_aliases = True
 
             unban_guild_aliases = {"guild"}
+            unban_root_functions = _unban_local_functions(unban_handler)
             changed_unban_guild_aliases = True
             while changed_unban_guild_aliases:
                 changed_unban_guild_aliases = False
@@ -7723,7 +7724,7 @@ def validate_generated_project(
                     elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
                         targets, value = [candidate.target], candidate.value
                     else:
-                        continue
+                        targets, value = [], None
                     is_guild_value = (
                         isinstance(value, ast.Attribute)
                         and value.attr == "guild"
@@ -7741,6 +7742,39 @@ def validate_generated_project(
                             ):
                                 unban_guild_aliases.add(target.id)
                                 changed_unban_guild_aliases = True
+
+                    if not isinstance(candidate, ast.Call):
+                        continue
+                    helper = _resolve_unban_helper(candidate, unban_root_functions)
+                    if helper is None:
+                        continue
+                    parameters = [*helper.args.posonlyargs, *helper.args.args]
+                    offset = (
+                        1
+                        if isinstance(candidate.func, ast.Attribute)
+                        and isinstance(candidate.func.value, ast.Name)
+                        and candidate.func.value.id in {"self", "cls"}
+                        else 0
+                    )
+                    for index, argument in enumerate(candidate.args):
+                        parameter_index = index + offset
+                        if (
+                            parameter_index < len(parameters)
+                            and _is_unban_guild_receiver(argument)
+                            and parameters[parameter_index].arg not in unban_guild_aliases
+                        ):
+                            unban_guild_aliases.add(parameters[parameter_index].arg)
+                            changed_unban_guild_aliases = True
+                    for keyword in candidate.keywords:
+                        if keyword.arg is None or not _is_unban_guild_receiver(keyword.value):
+                            continue
+                        parameter = next(
+                            (item for item in parameters if item.arg == keyword.arg),
+                            None,
+                        )
+                        if parameter is not None and parameter.arg not in unban_guild_aliases:
+                            unban_guild_aliases.add(parameter.arg)
+                            changed_unban_guild_aliases = True
 
             def _is_unban_guild_receiver(value):
                 return (
@@ -7776,10 +7810,7 @@ def validate_generated_project(
                     isinstance(method_name, ast.Constant)
                     and isinstance(method_name.value, str)
                 ):
-                    return (
-                        method_name.value == "unban"
-                        and _is_unban_guild_receiver(value.args[0])
-                    )
+                    return method_name.value == "unban"
                 # A non-constant method selected from the guild may resolve to
                 # unban. Fail closed for direct calls and forwarded callbacks.
                 return _is_unban_guild_receiver(value.args[0])
