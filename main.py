@@ -4079,6 +4079,7 @@ def validate_generated_project(
         builtins_aliases = {"builtins"}
         operator_aliases = set()
         attrgetter_aliases = set()
+        methodcaller_aliases = set()
         importlib_aliases = set()
         import_module_aliases = set()
         for node in ast.walk(tree):
@@ -4096,6 +4097,8 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "attrgetter":
                         attrgetter_aliases.add(alias.asname or alias.name)
+                    elif alias.name == "methodcaller":
+                        methodcaller_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
                 for alias in node.names:
                     if alias.name == "import_module":
@@ -6292,6 +6295,25 @@ def validate_generated_project(
                         and len(value.args) >= 2
                         and isinstance(value.args[1], ast.Constant)
                         and value.args[1].value == action_name
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in methodcaller_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "methodcaller"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in operator_aliases
+                            )
+                        )
+                        and value.args
+                        and (
+                            not isinstance(value.args[0], ast.Constant)
+                            or value.args[0].value == action_name
+                        )
                     )
 
                 alias_nodes = sorted(
@@ -6350,6 +6372,27 @@ def validate_generated_project(
                         and value.args[1].value == action_name
                     ):
                         return True
+                    if (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in methodcaller_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "methodcaller"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in operator_aliases
+                            )
+                        )
+                        and value.args
+                    ):
+                        method_name = value.args[0]
+                        if not isinstance(method_name, ast.Constant):
+                            return True
+                        if method_name.value == action_name:
+                            return True
                     # functools.partial(member.ban) still creates a callable
                     # that performs the moderation action when invoked.
                     if (
