@@ -28,7 +28,7 @@ from order_operation_ledger import (
 from order_leases import (
     TERMINAL_ORDER_STATUSES,
     claim_order_lease,
-    claim_recovered_order_lease,
+    claim_resumable_order_lease,
     finalize_order_lease,
     renew_order_lease,
     release_pre_render_token_reservation,
@@ -113,7 +113,7 @@ class OrderLeaseContext:
         )
 
     @classmethod
-    async def claim_recovered(
+    async def claim_resumable(
         cls,
         pool,
         *,
@@ -123,7 +123,7 @@ class OrderLeaseContext:
         heartbeat_interval_seconds: float = 25.0,
         renew_timeout_seconds: float = 10.0,
     ) -> "OrderLeaseContext | None":
-        """Atomically move a recovered deployment to IN_PROGRESS and claim it."""
+        """Atomically move a recoverable order to IN_PROGRESS and claim it."""
         return await cls._claim(
             pool,
             order_id=order_id,
@@ -158,7 +158,7 @@ class OrderLeaseContext:
             renew_timeout_seconds=renew_timeout_seconds,
         )
         async with pool.acquire() as connection:
-            claim = claim_recovered_order_lease if recovered else claim_order_lease
+            claim = claim_resumable_order_lease if recovered else claim_order_lease
             generation = await claim(
                 connection,
                 order_id=order_id,
