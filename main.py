@@ -715,18 +715,33 @@ async def initialize_database():
         # Verify owner-run migrations before enabling lease-fenced order work.
         # The runtime role is intentionally not granted privileged ALTER permissions.
         await validate_order_id_sequence(connection)
-        lease_columns = await connection.fetchval(
+        lease_schema_valid = await connection.fetchval(
             """
-            SELECT COUNT(*)
+            SELECT
+                COUNT(*) = 3
+                AND BOOL_AND(
+                    (column_name = 'lease_owner'
+                        AND data_type = 'uuid'
+                        AND is_nullable = 'YES')
+                    OR
+                    (column_name = 'lease_generation'
+                        AND data_type = 'bigint'
+                        AND is_nullable = 'NO'
+                        AND column_default IS NOT NULL)
+                    OR
+                    (column_name = 'lease_expires_at'
+                        AND data_type = 'timestamp with time zone'
+                        AND is_nullable = 'YES')
+                )
             FROM information_schema.columns
             WHERE table_schema = 'public'
               AND table_name = 'grox_orders'
               AND column_name IN ('lease_owner', 'lease_generation', 'lease_expires_at')
             """
         )
-        if int(lease_columns or 0) != 3:
+        if not lease_schema_valid:
             raise RuntimeError(
-                "Grox database is missing active-order lease columns. "
+                "Grox database is missing or has an incomplete active-order lease schema. "
                 "Run migrations/2026-12-21-active-order-leases.sql as the database owner."
             )
         has_bot_id_column = await connection.fetchval(
