@@ -510,12 +510,12 @@ async def resume_order_command(
         )
         return
 
-    async with db_pool.acquire() as connection:
-        prepared = await prepare_order_for_resume(
-            connection,
-            order_id=order.order_id,
-        )
-    if not prepared:
+    lease_context = await OrderLeaseContext.claim_resumable(
+        db_pool,
+        order_id=order.order_id,
+        owner_id=uuid.uuid4(),
+    )
+    if lease_context is None:
         release_order_slot(
             order.discord_message_id,
             order.client_id,
@@ -530,7 +530,9 @@ async def resume_order_command(
         return
 
     order.status = "IN_PROGRESS"
-    task = asyncio.create_task(resume_interrupted_deployment(order, thread))
+    task = asyncio.create_task(
+        resume_interrupted_deployment(order, thread, lease_context=lease_context)
+    )
     order_tasks.add(task)
     task.add_done_callback(order_tasks.discard)
     await interaction.followup.send(
@@ -1576,7 +1578,7 @@ async def verify_recovered_render_orders():
                             # Move the recovery-only state back through the normal
                             # lease lifecycle. All completion notices must use the same
                             # durable provider-operation ledger as the normal order path.
-                            lease_context = await OrderLeaseContext.claim_recovered(
+                            lease_context = await OrderLeaseContext.claim_resumable(
                                 db_pool,
                                 order_id=order_id,
                                 owner_id=uuid.uuid4(),
@@ -9630,16 +9632,22 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             await asyncio.sleep(delay)
 
 
-async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
+async def resume_interrupted_deployment(
+    order: Order,
+    thread: discord.Thread,
+    *,
+    lease_context=None,
+):
     """Resume only the persisted build/deploy stage under a fresh order lease."""
     lease_context = None
     order_writer = None
     try:
-        lease_context = await OrderLeaseContext.claim(
-            db_pool,
-            order_id=order.order_id,
-            owner_id=uuid.uuid4(),
-        )
+        if lease_context is None:
+            lease_context = await OrderLeaseContext.claim_resumable(
+                db_pool,
+                order_id=order.order_id,
+                owner_id=uuid.uuid4(),
+            )
         if lease_context is None:
             print(
                 f"[ORDER RESUME] Order #{order.order_id} was claimed by another worker."
