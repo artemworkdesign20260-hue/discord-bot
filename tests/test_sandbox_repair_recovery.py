@@ -58,8 +58,8 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
     def test_prepared_snapshot_without_provider_write_resumes_generation(self):
         self.assertEqual(self.decide(), "generate_repair")
 
-    def test_repaired_output_must_not_exist_without_publish_intent(self):
-        self.assertEqual(self.decide(output_files_persisted=True), "stop")
+    def test_durable_repaired_output_without_publish_intent_plans_without_regeneration(self):
+        self.assertEqual(self.decide(output_files_persisted=True), "plan_publish")
 
     def test_planned_publish_requires_durable_repaired_files(self):
         self.assertEqual(self.decide(publish_operation_state="PLANNED"), "stop")
@@ -120,7 +120,7 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
                 publish_operation_state=None,
                 output_files_persisted=True,
             ),
-            "stop",
+            "plan_publish",
         )
         inconsistent = {**self.state, "publish_fingerprint": None}
         self.assertEqual(
