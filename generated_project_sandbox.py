@@ -379,7 +379,7 @@ async def wait_for_generated_project_sandbox(
                             workflow_repository=workflow_repository,
                         )
                     except Exception as diagnostic_error:
-                        print(f"[SANDBOX DIAGNOSTICS UNAVAILABLE] {type(diagnostic_error).__name__}")
+                        print(f"[SANDBOX DIAGNOSTICS UNAVAILABLE] {type(diagnostic_error).__name__}: {diagnostic_error}")
                         diagnostics = None
                     raise SandboxRunFailed(
                         f"the exact sandbox run concluded with {run.get('conclusion')!r}",
