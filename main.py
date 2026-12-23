@@ -21,6 +21,7 @@ from github_atomic_publish import (
     reconcile_published_project,
     build_github_file_manifest,
     fetch_published_project_files,
+    fetch_published_project_files_at_commit,
 )
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
@@ -49,6 +50,10 @@ from sandbox_repair import (
     validate_sandbox_repair_order_state,
     sanitize_sandbox_diagnostic_tail,
     prepare_sandbox_repair_order_state,
+)
+from sandbox_repair_runtime import (
+    SandboxRepairPreparationError,
+    prepare_sandbox_repair_output,
 )
 from generated_project_sandbox import (
     SandboxBranchMoved,
@@ -7917,11 +7922,66 @@ async def build_and_deploy_software_bot(
             "persisted sandbox repair state is incomplete or inconsistent"
         ) from error
     if persisted_repair_state is not None:
-        # Until the complete repair/publish/restart path is integrated, never
-        # fall through to the original GitHub snapshot and accidentally retest
-        # or deploy stale source after a partially persisted repair attempt.
+        repair_root_dir = getattr(order, "project_repo_path", None)
+        repair_branch = getattr(order, "project_branch", None)
+        if not isinstance(repair_root_dir, str) or not isinstance(repair_branch, str):
+            raise ProviderOperationRecoveryRequired(
+                "persisted repair has no exact GitHub project identity"
+            )
+        original_publish_key = (
+            f"github_publish:{repair_root_dir}:{repair_branch}"
+        )
+        original_publish_operation = await order_writer.get_provider_operation(
+            order_id=order.order_id,
+            operation_key=original_publish_key,
+        )
+
+        async def fetch_exact_repair_source(manifest, source_sha, commit_message):
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120)
+            ) as repair_source_session:
+                return await fetch_published_project_files_at_commit(
+                    repair_source_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    repair_root_dir,
+                    manifest,
+                    source_sha,
+                    commit_message,
+                )
+
+        try:
+            await prepare_sandbox_repair_output(
+                order,
+                repair_state=persisted_repair_state,
+                repository=repo,
+                branch=repair_branch,
+                root_dir=repair_root_dir,
+                original_publish_operation=original_publish_operation,
+                fetch_source_files=fetch_exact_repair_source,
+                generate_project=lambda repair_context: generate_software_project(
+                    order.task,
+                    repair_context=repair_context,
+                ),
+                save_order=lambda: order_writer.save(order),
+            )
+        except (OrderLeaseOwnershipLost, ProviderOperationRecoveryRequired):
+            raise
+        except Exception as error:
+            raise ProviderOperationRecoveryRequired(
+                "exact source restoration or bounded Gemini repair preparation failed"
+            ) from error
+
+        # The exact Gemini output is now durable. Publishing remains blocked
+        # until the dedicated fenced repair-publish and exact-SHA sandbox path
+        # is executed; never fall through to ordinary generation or deploy.
         raise ProviderOperationRecoveryRequired(
-            "persisted sandbox repair state requires the dedicated repair recovery path"
+            "durable repair output is prepared; fenced repair publication is not yet enabled"
         )
     existing_root_dir = getattr(order, "project_repo_path", None)
     existing_project_branch = getattr(order, "project_branch", None)
