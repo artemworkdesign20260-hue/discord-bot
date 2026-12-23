@@ -399,10 +399,11 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         # recording CONFIRMED. On restart, the fenced runtime must discover the
         # exact run and continue polling without another POST.
         second_session = FakeSession([
+            (200, {"workflow_runs": []}),
             (200, {"workflow_runs": [run(status="in_progress")]}),
             (200, {"workflow_runs": [run(status="in_progress")]}),
         ])
-        ticks = iter([0.0, 1.0])
+        ticks = iter([0.0, 0.0, 0.0, 1.0])
         with self.assertRaises(SandboxWaitTimeout):
             await wait_for_generated_project_sandbox(
                 second_session,
