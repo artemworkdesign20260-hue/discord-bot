@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 
 from sandbox_repair import (
     MAX_SANDBOX_REPAIR_ATTEMPTS,
@@ -12,6 +13,7 @@ from sandbox_repair import (
     deserialize_sandbox_repair_files,
     restore_sandbox_repair_payload,
     prepare_sandbox_repair_payload,
+    prepare_sandbox_repair_order_state,
     validate_sandbox_repair_order_state,
 )
 
@@ -253,6 +255,91 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
                     source_commit_sha=sha, files=self.files, diagnostic=diagnostic
                 )
 
+
+
+    def test_prepares_order_repair_snapshot_only_from_matching_failed_sandbox_evidence(self):
+        source_sha = "a" * 40
+        order = SimpleNamespace(
+            order_id=42,
+            project_commit_sha=source_sha,
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            sandbox_repair_attempt=0,
+            sandbox_repair_operation_key=None,
+            sandbox_repair_files_json=None,
+            sandbox_repair_source_commit_sha=None,
+            sandbox_repair_request_fingerprint=None,
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_output_files_json=None,
+            sandbox_repair_publish_fingerprint=None,
+        )
+        diagnostic = {
+            "artifact_id": 17,
+            "source_commit_sha": source_sha,
+            "workflow_run_id": 23,
+            "run_attempt": 1,
+            "exit_code": 1,
+            "truncated": False,
+            "diagnostic_tail": "RuntimeError: missing dependency\\n",
+        }
+
+        payload = prepare_sandbox_repair_order_state(
+            order,
+            repository="owner/projects",
+            branch=order.project_branch,
+            root_dir=order.project_repo_path,
+            source_commit_sha=source_sha,
+            files=self.files,
+            diagnostic=diagnostic,
+        )
+
+        restored = validate_sandbox_repair_order_state(
+            order, repository="owner/projects"
+        )
+        self.assertEqual(payload["attempt"], 1)
+        self.assertEqual(restored["phase"], "prepared")
+        self.assertEqual(restored["files"], self.files)
+        self.assertEqual(restored["diagnostic"]["source_commit_sha"], source_sha)
+        self.assertEqual(order.sandbox_diagnostic_workflow_run_id, 23)
+        self.assertEqual(order.sandbox_repair_operation_key, payload["operation_key"])
+
+    def test_repair_snapshot_preparation_rejects_mismatched_sha_without_mutating_order(self):
+        source_sha = "a" * 40
+        order = SimpleNamespace(
+            project_commit_sha="b" * 40,
+            sandbox_repair_attempt=0,
+            sandbox_repair_operation_key=None,
+            sandbox_repair_files_json=None,
+            sandbox_repair_source_commit_sha=None,
+            sandbox_repair_request_fingerprint=None,
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_output_files_json=None,
+            sandbox_repair_publish_fingerprint=None,
+        )
+        diagnostic = {
+            "artifact_id": 17,
+            "source_commit_sha": source_sha,
+            "workflow_run_id": 23,
+            "run_attempt": 1,
+            "exit_code": 1,
+            "truncated": False,
+            "diagnostic_tail": "failed",
+        }
+
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            prepare_sandbox_repair_order_state(
+                order,
+                repository="owner/projects",
+                branch="generated-projects/order_42_abcdef",
+                root_dir="generated_projects/order_42_abcdef",
+                source_commit_sha=source_sha,
+                files=self.files,
+                diagnostic=diagnostic,
+            )
+
+        self.assertEqual(order.sandbox_repair_attempt, 0)
+        self.assertIsNone(order.sandbox_repair_operation_key)
+        self.assertIsNone(order.sandbox_repair_files_json)
 
     def test_restart_restores_exact_repair_payload_from_durable_identity(self):
         kwargs = {
