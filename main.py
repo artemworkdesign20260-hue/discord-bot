@@ -4233,6 +4233,7 @@ def validate_generated_project(
         frame_introspection_aliases = {"_getframe", "currentframe"}
         dynamic_getattr_aliases = {"getattr"}
         getattribute_aliases = set()
+        unbound_getattribute_aliases = set()
         changed = True
         while changed:
             changed = False
@@ -4263,9 +4264,78 @@ def validate_generated_project(
                         and isinstance(value.value, ast.Name)
                         and value.value.id in operator_aliases
                     )
+                    is_unbound_getattribute_alias = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "__getattribute__"
+                        and (
+                            (
+                                isinstance(value.value, ast.Name)
+                                and value.value.id == "object"
+                            )
+                            or (
+                                isinstance(value.value, ast.Call)
+                                and isinstance(value.value.func, ast.Name)
+                                and value.value.func.id == "type"
+                                and value.value.args
+                                and isinstance(value.value.args[0], ast.Name)
+                                and value.value.args[0].id in {"self", "cls"}
+                            )
+                        )
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == "__getattribute__"
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in dynamic_getattr_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in builtins_aliases
+                            )
+                        )
+                        and (
+                            (
+                                isinstance(value.args[0], ast.Name)
+                                and value.args[0].id == "object"
+                            )
+                            or (
+                                isinstance(value.args[0], ast.Call)
+                                and isinstance(value.args[0].func, ast.Name)
+                                and value.args[0].func.id == "type"
+                                and value.args[0].args
+                                and isinstance(value.args[0].args[0], ast.Name)
+                                and value.args[0].args[0].id in {"self", "cls"}
+                            )
+                        )
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in unbound_getattribute_aliases
+                    )
                     is_getattribute_alias = (
                         isinstance(value, ast.Attribute)
                         and value.attr == "__getattribute__"
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == "__getattribute__"
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in dynamic_getattr_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in builtins_aliases
+                            )
+                        )
                     ) or (
                         isinstance(value, ast.Name)
                         and value.id in getattribute_aliases
@@ -4282,6 +4352,9 @@ def validate_generated_project(
                             changed = True
                         if is_getattribute_alias and target.id not in getattribute_aliases:
                             getattribute_aliases.add(target.id)
+                            changed = True
+                        if is_unbound_getattribute_alias and target.id not in unbound_getattribute_aliases:
+                            unbound_getattribute_aliases.add(target.id)
                             changed = True
                 if isinstance(candidate, ast.ImportFrom) and candidate.module in {"sys", "inspect"}:
                     for alias in candidate.names:
@@ -6147,17 +6220,23 @@ def validate_generated_project(
                     )
                 ) and dispatch.args:
                     uses_explicit_receiver = (
-                        isinstance(target, ast.Attribute)
-                        and (
-                            (
-                                isinstance(target.value, ast.Name)
-                                and target.value.id == "object"
+                        (
+                            isinstance(target, ast.Attribute)
+                            and (
+                                (
+                                    isinstance(target.value, ast.Name)
+                                    and target.value.id == "object"
+                                )
+                                or (
+                                    isinstance(target.value, ast.Call)
+                                    and isinstance(target.value.func, ast.Name)
+                                    and target.value.func.id == "type"
+                                )
                             )
-                            or (
-                                isinstance(target.value, ast.Call)
-                                and isinstance(target.value.func, ast.Name)
-                                and target.value.func.id == "type"
-                            )
+                        )
+                        or (
+                            isinstance(target, ast.Name)
+                            and target.id in unbound_getattribute_aliases
                         )
                     )
                     method_name = (
