@@ -129,6 +129,11 @@ def decide_sandbox_repair_recovery(
             return SandboxRepairRecoveryDecision(
                 "reconcile_publish", "GitHub may have accepted the repair; do not resubmit"
             )
+        if publish_operation_state == "CONFIRMED":
+            return SandboxRepairRecoveryDecision(
+                "reconcile_publish",
+                "publish is confirmed but the durable repair phase is stale; reconcile the exact branch and commit before advancing state",
+            )
         return SandboxRepairRecoveryDecision(
             "stop", "prepared repair has an incompatible or terminal publish operation state"
         )
