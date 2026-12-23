@@ -797,3 +797,157 @@ async def reconcile_published_project_overlay(
         "reconciled": True,
     }
 
+
+
+async def reconcile_published_project_overlay_at_commit(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    repo: str,
+    root_dir: str,
+    files: dict[str, str],
+    commit_message: str,
+    source_commit_sha: str,
+    commit_sha: str,
+) -> dict | None:
+    """Prove an immutable repair commit is an exact child overlay of its source.
+
+    Unlike branch-based reconciliation, this remains usable after the project
+    branch advances. It verifies the requested commit SHA, exact sole parent,
+    complete child/parent trees, the full changed-path set, and exact repaired
+    blobs before returning evidence suitable for fenced-operation recovery.
+    """
+    if not isinstance(repo, str) or not re.fullmatch(
+        r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/"
+        r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?",
+        repo,
+    ):
+        raise ValueError("repository must be owner/name")
+    if not isinstance(source_commit_sha, str) or not re.fullmatch(
+        r"[0-9a-f]{40}", source_commit_sha
+    ):
+        raise ValueError("source_commit_sha must be a lowercase 40-character SHA")
+    if not isinstance(commit_sha, str) or not re.fullmatch(
+        r"[0-9a-f]{40}", commit_sha
+    ):
+        raise ValueError("commit_sha must be a lowercase 40-character SHA")
+    if commit_sha == source_commit_sha:
+        raise ValueError("repair commit must differ from its source commit")
+    if not isinstance(commit_message, str) or not commit_message.strip():
+        raise ValueError("repair commit message is required")
+
+    entries = build_github_tree_entries(root_dir, files)
+    expected_paths = {entry["path"] for entry in entries}
+    expected_blobs = {
+        entry["path"]: ("blob", entry["mode"], git_blob_sha(entry["content"]))
+        for entry in entries
+    }
+    root_url = f"{api_url.rstrip('/')}/repos/{repo}/git"
+
+    async def get_json(url: str):
+        async with session.get(url, headers=headers) as response:
+            body = await response.text()
+            if response.status == 404:
+                return None
+            if response.status != 200:
+                raise RuntimeError(
+                    f"GitHub immutable repair reconciliation GET failed HTTP {response.status}."
+                )
+            try:
+                import json
+                return json.loads(body)
+            except (ValueError, TypeError) as error:
+                raise RuntimeError(
+                    "GitHub immutable repair reconciliation returned invalid JSON."
+                ) from error
+
+    child_commit = await get_json(f"{root_url}/commits/{commit_sha}")
+    if (
+        not isinstance(child_commit, dict)
+        or child_commit.get("sha") != commit_sha
+        or child_commit.get("message") != commit_message
+    ):
+        return None
+    parents = child_commit.get("parents")
+    if (
+        not isinstance(parents, list)
+        or len(parents) != 1
+        or not isinstance(parents[0], dict)
+        or parents[0].get("sha") != source_commit_sha
+    ):
+        return None
+
+    child_tree_sha = (child_commit.get("tree") or {}).get("sha")
+    if not isinstance(child_tree_sha, str) or not re.fullmatch(
+        r"[0-9a-f]{40}", child_tree_sha
+    ):
+        raise RuntimeError("GitHub immutable repair commit has no valid tree SHA.")
+
+    parent_commit = await get_json(f"{root_url}/commits/{source_commit_sha}")
+    if (
+        not isinstance(parent_commit, dict)
+        or parent_commit.get("sha") != source_commit_sha
+    ):
+        return None
+    parent_tree_sha = (parent_commit.get("tree") or {}).get("sha")
+    if not isinstance(parent_tree_sha, str) or not re.fullmatch(
+        r"[0-9a-f]{40}", parent_tree_sha
+    ):
+        raise RuntimeError("GitHub immutable repair source has no valid tree SHA.")
+
+    async def read_tree(tree_sha: str) -> dict[str, tuple[str, str, str]]:
+        payload = await get_json(f"{root_url}/trees/{tree_sha}?recursive=1")
+        if (
+            not isinstance(payload, dict)
+            or payload.get("truncated") is not False
+            or not isinstance(payload.get("tree"), list)
+        ):
+            raise RuntimeError(
+                "GitHub immutable repair tree is missing, malformed, or truncated."
+            )
+        result = {}
+        for item in payload["tree"]:
+            if not isinstance(item, dict):
+                raise RuntimeError("GitHub immutable repair tree contains a malformed entry.")
+            if item.get("type") == "tree":
+                continue
+            path = item.get("path")
+            entry_type = item.get("type")
+            mode = item.get("mode")
+            sha = item.get("sha")
+            valid_leaf = (
+                entry_type == "blob" and mode in {"100644", "100755", "120000"}
+            ) or (entry_type == "commit" and mode == "160000")
+            if (
+                not isinstance(path, str)
+                or not path
+                or path in result
+                or not valid_leaf
+                or not isinstance(sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            ):
+                raise RuntimeError("GitHub immutable repair tree contains an invalid leaf.")
+            result[path] = (entry_type, mode, sha)
+        return result
+
+    child_blobs = await read_tree(child_tree_sha)
+    parent_blobs = await read_tree(parent_tree_sha)
+    changed_paths = {
+        path
+        for path in set(child_blobs) | set(parent_blobs)
+        if child_blobs.get(path) != parent_blobs.get(path)
+    }
+    if (
+        not changed_paths.issubset(expected_paths)
+        or any(child_blobs.get(path) != value for path, value in expected_blobs.items())
+    ):
+        return None
+
+    return {
+        "commit": commit_sha,
+        "tree": child_tree_sha,
+        "parent": source_commit_sha,
+        "files": len(expected_paths),
+        "changed_files": len(changed_paths),
+        "reconciled": True,
+    }
