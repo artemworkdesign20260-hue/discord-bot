@@ -259,6 +259,31 @@ class RenderReconciliationFlowTests(unittest.TestCase):
 
         self.assertEqual(len(session.calls), 1)
 
+    def test_service_pagination_stops_at_safe_page_limit(self):
+        function = load_reconcile_function()
+        pages = []
+        for page_number in range(100):
+            page = [
+                {
+                    "service": {
+                        "id": f"srv_other_{page_number}_{index}",
+                        "name": f"other-{page_number}-{index}",
+                    },
+                    "cursor": f"cursor-{page_number}-{index}",
+                }
+                for index in range(100)
+            ]
+            page[-1]["cursor"] = f"page-cursor-{page_number + 1}"
+            pages.append((200, page))
+        session = FakeSession(pages)
+
+        with self.assertRaisesRegex(RuntimeError, "safe 100-page limit"):
+            asyncio.run(function(
+                session, "https://api.render.com/v1", {}, **self.expected()
+            ))
+
+        self.assertEqual(len(session.calls), 100)
+
     def test_paginates_service_list_before_selecting_exact_candidate(self):
         function = load_reconcile_function()
         service = self.service()
