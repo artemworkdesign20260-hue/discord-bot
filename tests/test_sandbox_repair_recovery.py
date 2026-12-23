@@ -98,6 +98,18 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             "stop",
         )
 
+    def test_confirmed_publish_with_stale_prepared_phase_requires_reconciliation(self):
+        # A crash can happen after the provider ledger confirms GitHub but
+        # before the order snapshot advances from prepared to published.
+        # Recovery must reconcile exact branch evidence, never resubmit or dead-end.
+        self.assertEqual(
+            self.decide(
+                publish_operation_state="CONFIRMED",
+                output_files_persisted=True,
+            ),
+            "reconcile_publish",
+        )
+
     def test_published_repair_requires_confirmed_exact_provider_evidence(self):
         published = {**self.state, "phase": "published", "commit_sha": self.repair_sha}
         base = {
