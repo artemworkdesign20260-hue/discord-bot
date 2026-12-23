@@ -289,7 +289,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "OrderLeaseContext": type(
                 "FakeOrderLeaseContextFactory",
                 (),
-                {"claim_recovered": staticmethod(claim_resumable_order_lease_context)},
+                {"claim_resumable": staticmethod(claim_resumable_order_lease_context)},
             ),
             "OrderLeaseWriter": FakeLeaseWriter,
             "completed_message": lambda order: f"completed {order.order_id}",
