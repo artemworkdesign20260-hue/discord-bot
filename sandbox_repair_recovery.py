@@ -36,6 +36,8 @@ def decide_sandbox_repair_recovery(
     *,
     repair_state: dict[str, Any] | None,
     publish_operation_state: str | None,
+    publish_operation_key: str | None,
+    publish_operation_fingerprint: str | None,
     publish_operation_result: dict[str, Any] | None,
     output_files_persisted: bool,
     project_commit_sha: str | None,
@@ -97,12 +99,23 @@ def decide_sandbox_repair_recovery(
                 "stop", "prepared repair no longer points at its exact source commit"
             )
         if publish_operation_state is None:
+            if publish_operation_key is not None or publish_operation_fingerprint is not None:
+                return SandboxRepairRecoveryDecision(
+                    "stop", "publish identity exists without its provider operation"
+                )
             if output_files_persisted:
                 return SandboxRepairRecoveryDecision(
                     "stop", "repair output exists without its fenced publish operation"
                 )
             return SandboxRepairRecoveryDecision(
                 "generate_repair", "restore exact source and diagnostics before generating"
+            )
+        if (
+            publish_operation_key != operation_key
+            or publish_operation_fingerprint != fingerprint
+        ):
+            return SandboxRepairRecoveryDecision(
+                "stop", "provider operation key or request fingerprint does not match the durable repair snapshot"
             )
         if publish_operation_state == "PLANNED":
             if not output_files_persisted:
@@ -129,6 +142,13 @@ def decide_sandbox_repair_recovery(
     ):
         return SandboxRepairRecoveryDecision(
             "stop", "published repair SHA does not match the durable order identity"
+        )
+    if (
+        publish_operation_key != operation_key
+        or publish_operation_fingerprint != fingerprint
+    ):
+        return SandboxRepairRecoveryDecision(
+            "stop", "provider operation key or request fingerprint does not match the published repair snapshot"
         )
     if publish_operation_state in {"SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"}:
         return SandboxRepairRecoveryDecision(
