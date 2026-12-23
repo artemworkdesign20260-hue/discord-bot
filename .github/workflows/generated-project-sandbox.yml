@@ -1,5 +1,5 @@
 name: Generated project isolated smoke test
-run-name: Grox sandbox ${{ inputs.project_commit_sha || 'synthetic' }}
+run-name: Grox sandbox ${{ inputs.project_branch || 'missing-branch' }} ${{ inputs.project_root || 'missing-root' }} ${{ inputs.project_commit_sha || 'synthetic' }}
 
 on:
   # Feature-branch validation runs are limited to edits of this workflow file.
