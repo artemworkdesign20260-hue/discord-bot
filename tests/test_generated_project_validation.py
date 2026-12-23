@@ -2734,21 +2734,21 @@ async def ban(interaction, member):
 
     def test_unban_validation_fails_closed_on_dynamic_guild_unban_dispatch(self):
         cases = (
-            "    await getattr(interaction.guild, 'unban')(member)\\n",
-            "    action = getattr(interaction.guild, 'unban')\\n"
-            "    await action(member)\\n",
-            "    import builtins\\n"
-            "    await builtins.getattr(interaction.guild, 'unban')(member)\\n",
-            "    from builtins import getattr as resolve\\n"
-            "    action = resolve(interaction.guild, 'unban')\\n"
-            "    await action(member)\\n",
+            "    await getattr(interaction.guild, 'unban')(member)\n",
+            "    action = getattr(interaction.guild, 'unban')\n"
+            "    await action(member)\n",
+            "    import builtins\n"
+            "    await builtins.getattr(interaction.guild, 'unban')(member)\n",
+            "    from builtins import getattr as resolve\n"
+            "    action = resolve(interaction.guild, 'unban')\n"
+            "    await action(member)\n",
         )
         for body in cases:
             with self.subTest(body=body):
                 files = self.valid_files()
                 files["main.py"] += (
-                    "\\n@bot.tree.command(name='unban')\\n"
-                    "async def unban(interaction, member):\\n"
+                    "\n@bot.tree.command(name='unban')\n"
+                    "async def unban(interaction, member):\n"
                     + body
                 )
                 errors = validate_generated_project(files, require_discord=True)
