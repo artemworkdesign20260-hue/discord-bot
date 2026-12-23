@@ -6283,6 +6283,33 @@ def validate_generated_project(
                 }
 
                 action_aliases = set()
+                action_attrgetter_aliases = set()
+
+                def _is_attrgetter_factory(value):
+                    if not isinstance(value, ast.Call) or not value.args:
+                        return False
+                    is_attrgetter = (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in attrgetter_aliases
+                    ) or (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "attrgetter"
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id in operator_aliases
+                    )
+                    return (
+                        is_attrgetter
+                        and isinstance(value.args[0], ast.Constant)
+                        and value.args[0].value == action_name
+                    )
+
+                def _is_attrgetter_action_result(value):
+                    if not isinstance(value, ast.Call):
+                        return False
+                    return _is_attrgetter_factory(value.func) or (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in action_attrgetter_aliases
+                    )
 
                 def _is_direct_action_value(value):
                     return (
@@ -6335,8 +6362,29 @@ def validate_generated_project(
                         alias_value = alias_node.value
                     else:
                         continue
+                    if _is_attrgetter_factory(alias_value) or (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in action_attrgetter_aliases
+                    ):
+                        action_attrgetter_aliases.update(
+                            target.id for target in alias_targets
+                            if isinstance(target, ast.Name)
+                        )
+                for alias_node in alias_nodes:
+                    if isinstance(alias_node, ast.Assign):
+                        alias_targets = alias_node.targets
+                        alias_value = alias_node.value
+                    elif isinstance(alias_node, ast.AnnAssign):
+                        alias_targets = [alias_node.target]
+                        alias_value = alias_node.value
+                    elif isinstance(alias_node, ast.NamedExpr):
+                        alias_targets = [alias_node.target]
+                        alias_value = alias_node.value
+                    else:
+                        continue
                     contains_action_alias = any(
                         _is_direct_action_value(descendant)
+                        or _is_attrgetter_action_result(descendant)
                         or (
                             isinstance(descendant, ast.Name)
                             and descendant.id in action_aliases
@@ -6362,6 +6410,8 @@ def validate_generated_project(
                         isinstance(value, ast.Attribute)
                         and value.attr == action_name
                     ):
+                        return True
+                    if _is_attrgetter_action_result(value):
                         return True
                     if (
                         isinstance(value, ast.Call)
