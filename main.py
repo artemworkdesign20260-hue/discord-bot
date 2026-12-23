@@ -5307,9 +5307,15 @@ def validate_generated_project(
                 for node in ast.walk(self_test_runner)
             )
             references_unsafe_runtime = any(
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and node.value in forbidden_self_test_calls
+                (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and node.value in forbidden_self_test_calls
+                )
+                or (
+                    isinstance(node, ast.Attribute)
+                    and node.attr in forbidden_self_test_calls
+                )
                 for node in ast.walk(self_test_runner)
             )
             if imports_unsafe_runtime or calls_unsafe_runtime or references_unsafe_runtime:
