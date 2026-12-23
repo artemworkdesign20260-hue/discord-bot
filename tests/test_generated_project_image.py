@@ -10,6 +10,7 @@ from generated_project_image import (
 
 
 REPOSITORY = "artemworkdesign20260-hue/grox-projects"
+WORKFLOW_REPOSITORY = "artemworkdesign20260-hue/discord-bot"
 BRANCH = "generated-projects/order_2001_abcdef"
 SHA = "a" * 40
 DIGEST = "sha256:" + "b" * 64
@@ -79,7 +80,7 @@ def artifact(*, download_url=None, run_id=123, expired=False, size=100):
         "expired": expired,
         "size_in_bytes": size,
         "archive_download_url": download_url or (
-            f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/456/zip"
+            f"https://api.github.com/repos/{WORKFLOW_REPOSITORY}/actions/artifacts/456/zip"
         ),
         "workflow_run": {"id": run_id},
     }
