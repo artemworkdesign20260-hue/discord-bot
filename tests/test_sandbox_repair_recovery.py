@@ -74,6 +74,8 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             {**self.state["diagnostic"], "truncated": True},
             {**self.state["diagnostic"], "diagnostic_tail": ""},
             {**self.state["diagnostic"], "exit_code": 0},
+            {**self.state["diagnostic"], "diagnostic_tail": "bad\\x00log"},
+            {**self.state["diagnostic"], "diagnostic_tail": "bad\\x01log"},
         )
         for diagnostic in invalid_diagnostics:
             with self.subTest(diagnostic=diagnostic):
