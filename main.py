@@ -6861,6 +6861,62 @@ def validate_generated_project(
                                 changed = True
                 return local
 
+            def _clear_purge_aliases(scope):
+                aliases = set()
+                nodes = sorted(
+                    _clear_handler_nodes(scope),
+                    key=lambda node: (
+                        getattr(node, "lineno", 0),
+                        getattr(node, "col_offset", 0),
+                    ),
+                )
+                for node in nodes:
+                    if isinstance(node, ast.Assign):
+                        targets, value = node.targets, node.value
+                    elif isinstance(node, ast.AnnAssign):
+                        targets, value = [node.target], node.value
+                    elif isinstance(node, ast.NamedExpr):
+                        targets, value = [node.target], node.value
+                    else:
+                        continue
+                    is_purge_callable = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "purge"
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id == "getattr"
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == "purge"
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in aliases
+                    )
+                    if is_purge_callable:
+                        for target in targets:
+                            if isinstance(target, ast.Name):
+                                aliases.add(target.id)
+                return aliases
+
+            def _is_clear_purge_call(node, aliases):
+                if not isinstance(node, ast.Call):
+                    return False
+                return (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "purge"
+                ) or (
+                    isinstance(node.func, ast.Call)
+                    and isinstance(node.func.func, ast.Name)
+                    and node.func.id == "getattr"
+                    and len(node.func.args) >= 2
+                    and isinstance(node.func.args[1], ast.Constant)
+                    and node.func.args[1].value == "purge"
+                ) or (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in aliases
+                )
+
             def _reachable_clear_helper_nodes(entry_helper):
                 pending = [entry_helper]
                 visited = set()
@@ -6874,13 +6930,11 @@ def validate_generated_project(
                     current_nodes = list(_clear_handler_nodes(current))
                     reachable_nodes.extend(current_nodes)
                     local_functions = _clear_local_functions(current)
+                    purge_aliases = _clear_purge_aliases(current)
                     for node in current_nodes:
                         if not isinstance(node, ast.Call):
                             continue
-                        if (
-                            isinstance(node.func, ast.Attribute)
-                            and node.func.attr == "purge"
-                        ):
+                        if _is_clear_purge_call(node, purge_aliases):
                             reachable_purges.append(node)
                         else:
                             target = _resolve_clear_helper(node, local_functions)
@@ -6892,13 +6946,11 @@ def validate_generated_project(
             clear_local_functions = _clear_local_functions(clear_handler)
             purge_calls = []
             purge_action_nodes = []
+            clear_purge_aliases = _clear_purge_aliases(clear_handler)
             for node in list(clear_nodes):
                 if not isinstance(node, ast.Call):
                     continue
-                if (
-                    isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "purge"
-                ):
+                if _is_clear_purge_call(node, clear_purge_aliases):
                     purge_calls.append(node)
                     purge_action_nodes.append(node)
                 else:
