@@ -181,5 +181,19 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertNotIn("GEMINI_API_KEY", self.source)
 
 
+    def test_pull_request_ci_checks_exact_embedded_dockerfile_with_buildkit(self):
+        ci_workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "generated-project-tests.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("  dockerfile-frontend-check:", ci_workflow)
+        self.assertIn("docker buildx build --check --file /tmp/Grox.Dockerfile", ci_workflow)
+        self.assertIn('marker = """cat > "$RUNNER_TEMP/Grox.Dockerfile" <<\'DOCKER\'', ci_workflow)
+        self.assertIn("dockerfile = chr(10).join(line[10:] for line in raw_lines)", ci_workflow)
+        self.assertNotIn("packages: write", ci_workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
