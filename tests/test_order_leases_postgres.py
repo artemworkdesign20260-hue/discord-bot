@@ -164,6 +164,27 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'DELETE')"
         ))
 
+    async def test_operation_ledger_rejects_submission_metadata_on_planned_insert(self):
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.connection.execute(
+                """
+                INSERT INTO public.grox_order_operations (
+                    operation_id, order_id, operation_key, provider,
+                    operation_kind, state, provider_identity,
+                    fingerprint_version, request_fingerprint,
+                    last_owner_generation, attempt_count, submission_possible_at
+                )
+                VALUES (
+                    $1, $2, $3, 'github', 'workflow_dispatch', 'PLANNED',
+                    '{}'::jsonb, 'sha256-json-v1', 'sha256:invalid-planned-state',
+                    1, 1, NOW()
+                )
+                """,
+                uuid.uuid4(),
+                self.order_id,
+                f"invalid-planned:{uuid.uuid4()}",
+            )
+
     async def test_resumable_order_status_and_lease_are_claimed_atomically(self):
         second = await asyncpg.connect(DATABASE_URL)
         try:
