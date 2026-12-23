@@ -6423,6 +6423,18 @@ def validate_generated_project(
                         source_values = [alias_node.value]
                     elif (
                         isinstance(alias_node, ast.Call)
+                        and isinstance(alias_node.func, ast.Name)
+                        and alias_node.func.id == "setattr"
+                        and len(alias_node.args) >= 3
+                    ):
+                        # setattr(container, dynamic_name, callback) can hide
+                        # a moderation callable behind a later getattr().
+                        destination_targets = [alias_node.args[0]]
+                        source_values = list(alias_node.args[1:]) + [
+                            keyword.value for keyword in alias_node.keywords
+                        ]
+                    elif (
+                        isinstance(alias_node, ast.Call)
                         and isinstance(alias_node.func, ast.Attribute)
                         and alias_node.func.attr in {
                             "append", "extend", "insert", "update", "setdefault",
