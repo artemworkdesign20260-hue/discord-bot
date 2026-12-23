@@ -844,20 +844,33 @@ async def initialize_database():
                 "before deploying this runtime."
             )
         required_ledger_triggers = (
-            "grox_order_operations_record_attempt",
-            "grox_order_operations_immutable_update",
-            "grox_order_operations_no_delete",
-            "grox_order_operation_observations_no_update",
-            "grox_order_operation_attempts_no_update",
+            ("grox_order_operations", "grox_order_operations_record_attempt"),
+            ("grox_order_operations", "grox_order_operations_immutable_update"),
+            ("grox_order_operations", "grox_order_operations_no_delete"),
+            ("grox_order_operation_observations", "grox_order_operation_observations_no_update"),
+            ("grox_order_operation_attempts", "grox_order_operation_attempts_no_update"),
         )
         ledger_trigger_count = await connection.fetchval(
             """
             SELECT COUNT(*)
-            FROM pg_catalog.pg_trigger
-            WHERE NOT tgisinternal
-              AND tgname = ANY($1::text[])
-            """,
-            list(required_ledger_triggers),
+            FROM (
+                VALUES
+                    ('grox_order_operations', 'grox_order_operations_record_attempt'),
+                    ('grox_order_operations', 'grox_order_operations_immutable_update'),
+                    ('grox_order_operations', 'grox_order_operations_no_delete'),
+                    ('grox_order_operation_observations', 'grox_order_operation_observations_no_update'),
+                    ('grox_order_operation_attempts', 'grox_order_operation_attempts_no_update')
+            ) AS required(table_name, trigger_name)
+            JOIN pg_catalog.pg_class AS relation
+              ON relation.relname = required.table_name
+            JOIN pg_catalog.pg_namespace AS namespace
+              ON namespace.oid = relation.relnamespace
+             AND namespace.nspname = 'public'
+            JOIN pg_catalog.pg_trigger AS actual
+              ON actual.tgrelid = relation.oid
+             AND actual.tgname = required.trigger_name
+             AND NOT actual.tgisinternal
+            """
         )
         if int(ledger_trigger_count or 0) != len(required_ledger_triggers):
             raise RuntimeError(
