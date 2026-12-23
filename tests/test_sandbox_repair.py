@@ -425,6 +425,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             sandbox_repair_request_fingerprint=plan["request_fingerprint"],
             project_branch="generated-projects/order_42_abcdef",
             project_repo_path="generated_projects/order_42_abcdef",
+            project_commit_sha="a" * 40,
         )
         prepared = validate_sandbox_repair_order_state(order, repository="owner/projects")
         self.assertEqual(prepared["phase"], "prepared")
