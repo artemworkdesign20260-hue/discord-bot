@@ -2857,6 +2857,12 @@ async def ban(interaction, member):
             "@bot.tree.command(name='unban')\n"
             "async def unban(interaction, member, method_name):\n"
             "    await perform(interaction.guild, member, method_name)\n",
+            "async def perform(*, server, member, method_name):\n"
+            "    action = getattr(server, method_name)\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await perform(server=interaction.guild, member=member, method_name=method_name)\n",
             "async def perform(guild, member, method_name):\n"
             "    target = guild\n"
             "    resolve = getattr\n"
