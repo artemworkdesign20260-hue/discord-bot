@@ -26,6 +26,7 @@ jobs:
       - name: Run generated-project validation tests
         run: python -m unittest discover -s tests -v
 
+
   dockerfile-frontend-check:
     name: Validate sandbox Dockerfile with BuildKit
     runs-on: ubuntu-latest
@@ -40,14 +41,15 @@ jobs:
           from pathlib import Path
 
           workflow = Path(".github/workflows/generated-project-sandbox.yml").read_text(encoding="utf-8")
-          marker = "cat > \\"$RUNNER_TEMP/Grox.Dockerfile\\" <<'DOCKER'\\n"
+          marker = """cat > "$RUNNER_TEMP/Grox.Dockerfile" <<'DOCKER'
+          """
           start = workflow.index(marker) + len(marker)
-          end = workflow.index("\\n          DOCKER", start)
+          end = workflow.index(chr(10) + "          DOCKER", start)
           raw_lines = workflow[start:end].splitlines()
           if not raw_lines or any(not line.startswith("          ") for line in raw_lines):
               raise SystemExit("Embedded Dockerfile indentation is malformed.")
-          dockerfile = "\\n".join(line[10:] for line in raw_lines) + "\\n"
-          if not dockerfile.startswith("# syntax=docker/dockerfile:1\\n"):
+          dockerfile = chr(10).join(line[10:] for line in raw_lines) + chr(10)
+          if not dockerfile.startswith("# syntax=docker/dockerfile:1" + chr(10)):
               raise SystemExit("Embedded Dockerfile is missing its BuildKit syntax declaration.")
           Path("/tmp/Grox.Dockerfile").write_text(dockerfile, encoding="utf-8")
           PY
