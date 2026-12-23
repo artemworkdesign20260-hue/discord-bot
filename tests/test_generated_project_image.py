@@ -130,6 +130,27 @@ class GeneratedProjectImageEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 session, "https://api.github.com", {}, REPOSITORY,
                 BRANCH, SHA, 123, 2,
             )
+    async def test_rejects_malformed_or_untrusted_download_authorities(self):
+        trusted_path = f"/repos/{WORKFLOW_REPOSITORY}/actions/artifacts/456/zip"
+        untrusted_urls = (
+            f"https://api.github.com:444{trusted_path}",
+            f"https://api.github.com:invalid{trusted_path}",
+            f"https://user@api.github.com{trusted_path}",
+            f"https://user:password@api.github.com{trusted_path}",
+            f"https://api.github.com{trusted_path}?redirect=evil",
+            f"https://api.github.com{trusted_path}#fragment",
+        )
+        for download_url in untrusted_urls:
+            session = FakeSession([
+                FakeResponse(200, {"artifacts": [artifact(download_url=download_url)]}),
+            ])
+            with self.subTest(download_url=download_url):
+                with self.assertRaises(GeneratedImageEvidenceError):
+                    await fetch_generated_project_image_evidence(
+                        session, "https://api.github.com", {}, REPOSITORY,
+                        BRANCH, SHA, 123, 2,
+                    )
+                self.assertEqual(len(session.requests), 1)
 
     async def test_rejects_evidence_for_different_commit_or_attempt(self):
         for payload in (
