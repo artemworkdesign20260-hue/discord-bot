@@ -2383,9 +2383,9 @@ async def ban(interaction, member):
 
     def test_moderation_validation_traces_getattr_cog_helper_methods(self):
         cases = (
-            "    await getattr(self, 'perform_ban')(member)\n",
-            "    helper = getattr(self, 'perform_ban')\n"
-            "    await helper(member)\n",
+            "        await getattr(self, 'perform_ban')(member)\n",
+            "        helper = getattr(self, 'perform_ban')\n"
+            "        await helper(member)\n",
         )
         for body in cases:
             with self.subTest(body=body):
