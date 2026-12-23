@@ -7202,12 +7202,45 @@ def validate_generated_project(
                                 clear_getattr_aliases.add(target.id)
                                 changed_clear_getattr_aliases = True
 
-            def _is_clear_getattr_purge(value):
+            clear_channel_aliases = set()
+            changed_clear_channel_aliases = True
+            while changed_clear_channel_aliases:
+                changed_clear_channel_aliases = False
+                for candidate in ast.walk(main_tree):
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_channel_value = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "channel"
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in clear_channel_aliases
+                    )
+                    if is_channel_value:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in clear_channel_aliases
+                            ):
+                                clear_channel_aliases.add(target.id)
+                                changed_clear_channel_aliases = True
+
+            def _is_clear_channel_receiver(receiver):
                 return (
+                    isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "channel"
+                ) or (
+                    isinstance(receiver, ast.Name)
+                    and receiver.id in clear_channel_aliases
+                )
+
+            def _is_clear_getattr_purge(value):
+                is_getattr_call = (
                     isinstance(value, ast.Call)
-                    and len(value.args) >= 2
-                    and isinstance(value.args[1], ast.Constant)
-                    and value.args[1].value == "purge"
                     and (
                         (
                             isinstance(value.func, ast.Name)
@@ -7221,6 +7254,20 @@ def validate_generated_project(
                         )
                     )
                 )
+                if not is_getattr_call or len(value.args) < 2:
+                    return False
+                method_name = value.args[1]
+                if (
+                    isinstance(method_name, ast.Constant)
+                    and isinstance(method_name.value, str)
+                ):
+                    return (
+                        method_name.value == "purge"
+                        and _is_clear_channel_receiver(value.args[0])
+                    )
+                # Unknown methods resolved from a channel may be purge; fail
+                # closed when the returned callable is invoked or forwarded.
+                return _is_clear_channel_receiver(value.args[0])
 
             def _is_clear_purge_value(value, aliases):
                 return _is_clear_partial_purge(value, aliases) or _is_clear_methodcaller_purge(value) or _is_clear_attrgetter_purge(value) or (
