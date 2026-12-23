@@ -6344,7 +6344,7 @@ def validate_generated_project(
                     target = _resolve_helper_call(node, local_functions)
                     if target is None:
                         continue
-                    if isinstance(node.func, (ast.Name, ast.Attribute)):
+                    if isinstance(node.func, (ast.Name, ast.Attribute, ast.Call)):
                         # Passing a moderation callable into a helper is
                         # conservatively treated as an action site. The AST
                         # cannot prove how arbitrary helper code uses it;
