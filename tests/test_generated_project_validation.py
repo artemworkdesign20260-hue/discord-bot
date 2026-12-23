@@ -2430,7 +2430,7 @@ async def ban(interaction, member):
             "        method_name = 'ban'\n"
             "        action = call_method(method_name)\n"
             "        await action(member)\n",
-            "        import operator\\n"
+            "        import operator\n"
             "        action = operator.attrgetter('ban')(member)\n"
             "        await action(reason='test')\n",
             "        import operator\n"
