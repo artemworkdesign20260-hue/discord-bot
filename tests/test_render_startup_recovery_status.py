@@ -211,13 +211,20 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         ]
         self.assertEqual(len(execute_calls), 1)
         arguments = execute_calls[0].args[1:]
-        self.assertEqual(len(arguments), 8)
+        self.assertEqual(len(arguments), 10)
         self.assertEqual(
             [ast.unparse(argument) for argument in arguments[3:6]],
             [
                 "identity['service_name']",
                 "identity['root_dir']",
                 "identity['branch']",
+            ],
+        )
+        self.assertEqual(
+            [ast.unparse(argument) for argument in arguments[8:10]],
+            [
+                "json.dumps(payload.get('render_environment_fingerprints')) if identity.get('image_ref') else None",
+                "identity.get('image_digest')",
             ],
         )
 
