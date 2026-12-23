@@ -44,7 +44,6 @@ from order_snapshot_persistence import (
     require_order_snapshot_saved,
 )
 from order_lease_context import OrderLeaseContext
-from order_leases import prepare_order_for_resume
 from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
