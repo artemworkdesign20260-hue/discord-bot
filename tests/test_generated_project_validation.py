@@ -2422,13 +2422,13 @@ async def ban(interaction, member):
             "        get_method = self.__getattribute__\n"
             "        await get_method(method_name)(member)\n",
             "        import operator\n"
-            "        import operator\n"
             "        attribute_name = 'ban'\n"
             "        action = operator.attrgetter(attribute_name)(member)\n"
             "        await action()\n",
             "        import operator\n"
             "        action = operator.attrgetter('moderation.ban')(member)\n"
             "        await action()\n",
+            "        import operator\n"
             "        await operator.methodcaller('ban')(member)\n",
             "        import operator\n"
             "        action = operator.methodcaller('ban')\n"
