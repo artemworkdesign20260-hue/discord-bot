@@ -1,5 +1,6 @@
 import io
 import json
+from pathlib import Path
 import unittest
 import zipfile
 
@@ -84,6 +85,20 @@ def artifact(*, download_url=None, run_id=123, expired=False, size=100):
         ),
         "workflow_run": {"id": run_id},
     }
+
+
+class GeneratedProjectImageWorkflowTests(unittest.TestCase):
+    def test_evidence_digest_is_captured_from_the_exact_push_response(self):
+        workflow_path = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "generated-project-sandbox.yml"
+        )
+        workflow = workflow_path.read_text(encoding="utf-8")
+        self.assertIn('push_output="$(docker push "$image_name:$PROJECT_COMMIT_SHA" 2>&1)"', workflow)
+        self.assertIn("matches = re.findall(", workflow)
+        self.assertNotIn("docker buildx imagetools inspect", workflow)
 
 
 class GeneratedProjectImageEvidenceTests(unittest.IsolatedAsyncioTestCase):
