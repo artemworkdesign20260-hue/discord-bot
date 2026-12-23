@@ -1,15 +1,9 @@
 name: Generated project isolated smoke test
-run-name: Grox sandbox ${{ inputs.project_branch || 'missing-branch' }} ${{ inputs.project_root || 'missing-root' }} ${{ inputs.project_commit_sha || 'synthetic' }}
+run-name: Grox sandbox ${{ inputs.project_branch }} ${{ inputs.project_root }} ${{ inputs.project_commit_sha }}
 
 on:
-  # Run only this trusted workflow on branch updates; the fallback target is a synthetic fixture.
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/generated-project-sandbox.yml"
-  # Publishing-capable customer-project runs are manual only. Do not execute this
-  # workflow on arbitrary branch pushes with a packages:write token.
+  # Generated projects are untrusted: run only after an explicit manual request
+  # with the exact branch, directory, and immutable source commit supplied.
   workflow_dispatch:
     inputs:
       project_branch:
@@ -30,7 +24,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}-${{ inputs.project_commit_sha || github.sha }}
+  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_commit_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -41,32 +35,26 @@ jobs:
       - name: Validate requested project location
         shell: bash
         env:
-          PROJECT_BRANCH: ${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
-          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
-          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha || '' }}
-          EVENT_NAME: ${{ github.event_name }}
+          PROJECT_BRANCH: ${{ inputs.project_branch }}
+          PROJECT_ROOT: ${{ inputs.project_root }}
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
         run: |
           set -euo pipefail
           [[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]
           [[ "$PROJECT_ROOT" != *".."* ]]
           expected_branch="generated-projects/${PROJECT_ROOT##*/}"
           [[ "$PROJECT_BRANCH" == "$expected_branch" ]]
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            [[ "$PROJECT_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]
-          else
-            [[ -z "$PROJECT_COMMIT_SHA" ]]
-          fi
+          [[ "$PROJECT_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]
 
       - name: Check out the exact generated project branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: artemworkdesign20260-hue/grox-projects
-          ref: ${{ inputs.project_commit_sha || inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
+          ref: ${{ inputs.project_commit_sha }}
           persist-credentials: false
           path: source
 
       - name: Verify the exact generated project commit
-        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           PROJECT_BRANCH: ${{ inputs.project_branch }}
@@ -87,7 +75,7 @@ jobs:
       - name: Prepare a clean build context
         shell: bash
         env:
-          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
+          PROJECT_ROOT: ${{ inputs.project_root }}
         run: |
           set -euo pipefail
           test -d "source/$PROJECT_ROOT"
@@ -267,7 +255,7 @@ jobs:
           exit "$status"
 
       - name: Publish tested image to GitHub Container Registry
-        if: success() && github.event_name == 'workflow_dispatch'
+        if: success()
         shell: bash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -328,7 +316,7 @@ jobs:
           PY
 
       - name: Upload immutable image evidence
-        if: success() && github.event_name == 'workflow_dispatch'
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: grox-image-evidence-${{ inputs.project_commit_sha }}
@@ -337,7 +325,7 @@ jobs:
           retention-days: 7
 
       - name: Create bounded failure diagnostics
-        if: failure() && github.event_name == 'workflow_dispatch'
+        if: failure()
         shell: bash
         env:
           PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
@@ -376,7 +364,7 @@ jobs:
           PY
 
       - name: Upload bounded failure diagnostics
-        if: failure() && github.event_name == 'workflow_dispatch'
+        if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: grox-sandbox-diagnostics-${{ inputs.project_commit_sha }}-${{ github.run_attempt }}
