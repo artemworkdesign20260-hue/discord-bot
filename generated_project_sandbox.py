@@ -325,64 +325,73 @@ async def wait_for_generated_project_sandbox(
         operation_key = f"sandbox_dispatch:{commit_sha}"
 
         async def reconcile_dispatch():
-            runs = []
-            page_number = 1
+            # GitHub may accept workflow_dispatch before the run appears in
+            # list_workflow_runs. Poll only within a bounded recovery window;
+            # never interpret one negative lookup as permission to resubmit.
+            reconcile_deadline = min(deadline, monotonic() + 60.0)
             while True:
-                async with session.get(
-                    workflow_url,
-                    headers=headers,
-                    params={
-                        "event": "workflow_dispatch",
-                        "per_page": "100",
-                        "page": str(page_number),
-                    },
-                ) as response:
-                    if response.status != 200:
-                        raise SandboxGateError(
-                            f"GitHub sandbox reconciliation returned HTTP {response.status}"
-                        )
-                    payload = await response.json()
-                if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
-                    raise SandboxGateError("GitHub returned an invalid sandbox reconciliation response")
-                page_runs = payload["workflow_runs"]
-                runs.extend(page_runs)
-                if len(page_runs) < 100:
-                    break
-                page_number += 1
-                if page_number > 1000:
-                    raise SandboxGateError("GitHub sandbox reconciliation exceeds the safe page limit")
+                runs = []
+                page_number = 1
+                while True:
+                    async with session.get(
+                        workflow_url,
+                        headers=headers,
+                        params={
+                            "event": "workflow_dispatch",
+                            "per_page": "100",
+                            "page": str(page_number),
+                        },
+                    ) as response:
+                        if response.status != 200:
+                            raise SandboxGateError(
+                                f"GitHub sandbox reconciliation returned HTTP {response.status}"
+                            )
+                        payload = await response.json()
+                    if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+                        raise SandboxGateError("GitHub returned an invalid sandbox reconciliation response")
+                    page_runs = payload["workflow_runs"]
+                    runs.extend(page_runs)
+                    if len(page_runs) < 100:
+                        break
+                    page_number += 1
+                    if page_number > 1000:
+                        raise SandboxGateError("GitHub sandbox reconciliation exceeds the safe page limit")
 
-            exact = [
-                run for run in runs
-                if isinstance(run, dict)
-                and run.get("display_title") == expected_title
-                and run.get("event") == "workflow_dispatch"
-                and run.get("path") in {
-                    WORKFLOW_PATH,
-                    f"{WORKFLOW_PATH}@refs/heads/{SANDBOX_WORKFLOW_REF}",
-                }
-                and isinstance(run.get("id"), int)
-                and not isinstance(run.get("id"), bool)
-                and run.get("id") > 0
-            ]
-            if len(exact) > 1:
-                raise SandboxGateError("multiple sandbox runs match the fenced dispatch identity")
-            if not exact:
-                return None
-            matched = exact[0]
-            attempt = matched.get("run_attempt")
-            if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt <= 0:
-                raise SandboxGateError("reconciled sandbox run has an invalid attempt")
-            return {
-                "run_id": matched["id"],
-                "run_attempt": attempt,
-                "commit_sha": commit_sha,
-                "branch": branch,
-                "project_root": project_root,
-                "workflow_path": WORKFLOW_PATH,
-                "workflow_ref": SANDBOX_WORKFLOW_REF,
-                "reconciled": True,
-            }
+                exact = [
+                    run for run in runs
+                    if isinstance(run, dict)
+                    and run.get("display_title") == expected_title
+                    and run.get("event") == "workflow_dispatch"
+                    and run.get("path") in {
+                        WORKFLOW_PATH,
+                        f"{WORKFLOW_PATH}@refs/heads/{SANDBOX_WORKFLOW_REF}",
+                    }
+                    and isinstance(run.get("id"), int)
+                    and not isinstance(run.get("id"), bool)
+                    and run.get("id") > 0
+                ]
+                if len(exact) > 1:
+                    raise SandboxGateError("multiple sandbox runs match the fenced dispatch identity")
+                if exact:
+                    matched = exact[0]
+                    attempt = matched.get("run_attempt")
+                    if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt <= 0:
+                        raise SandboxGateError("reconciled sandbox run has an invalid attempt")
+                    return {
+                        "run_id": matched["id"],
+                        "run_attempt": attempt,
+                        "commit_sha": commit_sha,
+                        "branch": branch,
+                        "project_root": project_root,
+                        "workflow_path": WORKFLOW_PATH,
+                        "workflow_ref": SANDBOX_WORKFLOW_REF,
+                        "reconciled": True,
+                    }
+
+                remaining = reconcile_deadline - monotonic()
+                if remaining <= 0:
+                    return None
+                await sleep(min(poll_interval_seconds, remaining))
 
         async def submit_dispatch():
             dispatch_payload = {
