@@ -472,7 +472,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("lease_owner", source)
         self.assertIn("lease_generation", source)
         self.assertIn("lease_expires_at", source)
-        self.assertIn("missing active-order lease columns", source)
+        self.assertIn("missing or has an incomplete active-order lease schema", source)
         self.assertIn("2026-12-21-active-order-leases.sql", source)
 
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
