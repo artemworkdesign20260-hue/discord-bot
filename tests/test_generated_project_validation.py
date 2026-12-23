@@ -2957,23 +2957,23 @@ async def ban(interaction, member):
 
     def test_unban_validation_fails_closed_on_dynamic_cog_helper_dispatch(self):
         cases = (
-            "        await getattr(self, method_name)(interaction.guild, member)\\n",
-            "        resolve = getattr\\n"
-            "        await resolve(self, method_name)(interaction.guild, member)\\n",
-            "        import builtins\\n"
-            "        await builtins.getattr(self, method_name)(interaction.guild, member)\\n",
-            "        await self.__getattribute__(method_name)(interaction.guild, member)\\n",
+            "        await getattr(self, method_name)(interaction.guild, member)\n",
+            "        resolve = getattr\n"
+            "        await resolve(self, method_name)(interaction.guild, member)\n",
+            "        import builtins\n"
+            "        await builtins.getattr(self, method_name)(interaction.guild, member)\n",
+            "        await self.__getattribute__(method_name)(interaction.guild, member)\n",
         )
         for body in cases:
             with self.subTest(body=body):
                 files = self.valid_files()
                 files["main.py"] += (
-                    "\\nclass ModerationCog:\\n"
-                    "    @bot.tree.command(name='unban')\\n"
-                    "    async def unban(self, interaction, member, method_name):\\n"
+                    "\nclass ModerationCog:\n"
+                    "    @bot.tree.command(name='unban')\n"
+                    "    async def unban(self, interaction, member, method_name):\n"
                     + body
-                    + "    async def perform_unban(self, guild, member):\\n"
-                    "        await guild.unban(member)\\n"
+                    + "    async def perform_unban(self, guild, member):\n"
+                    "        await guild.unban(member)\n"
                 )
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
