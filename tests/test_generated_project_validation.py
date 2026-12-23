@@ -2157,6 +2157,44 @@ async def ban(interaction, member):
             for error in errors
         ), errors)
 
+    def test_clear_validation_traces_dynamic_purge_dispatch(self):
+        cases = (
+            "    await getattr(interaction.channel, 'purge')(limit=count)\\n",
+            "    purge = getattr(interaction.channel, 'purge')\\n"
+            "    await purge(limit=count)\\n",
+            "    purge = interaction.channel.purge\\n"
+            "    await purge(limit=count)\\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\\n@bot.tree.command(name='clear')\\n"
+                    "async def clear(interaction, count):\\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_dynamic_purge_alias_inside_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\\nasync def perform_purge(channel, count):\\n"
+            "    purge = getattr(channel, 'purge')\\n"
+            "    await purge(limit=count)\\n"
+            "@bot.tree.command(name='clear')\\n"
+            "async def clear(interaction, channel, count):\\n"
+            "    await perform_purge(channel, count)\\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
     def test_clear_validation_traces_purge_through_helper_calls(self):
         files = self.valid_files()
         files["main.py"] += (
