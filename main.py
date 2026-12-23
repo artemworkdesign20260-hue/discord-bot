@@ -6060,6 +6060,39 @@ def validate_generated_project(
                     return class_functions.get(value.args[1].value)
                 return None
 
+            def _is_dynamic_class_dispatch(call):
+                # Unknown method names obtained dynamically from this Cog cannot
+                # be resolved safely by static analysis. Treat invocation as a
+                # moderation action site so required guards cannot be bypassed.
+                if not isinstance(call, ast.Call):
+                    return False
+                target = call.func
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id == "getattr"
+                    and len(call.args) >= 2
+                    and isinstance(call.args[0], ast.Name)
+                    and call.args[0].id in {"self", "cls"}
+                ):
+                    method_name = call.args[1]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                if (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "__getattribute__"
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id in {"self", "cls"}
+                    and call.args
+                ):
+                    method_name = call.args[0]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                return False
+
             def _resolve_helper_call(call, local_functions):
                 if isinstance(call.func, ast.Name):
                     return (
@@ -6207,7 +6240,7 @@ def validate_generated_project(
                     if (
                         isinstance(node.func, ast.Attribute)
                         and node.func.attr == action_name
-                    ):
+                    ) or _is_dynamic_class_dispatch(node.func):
                         reaches_action = True
                         break
                     target = _resolve_helper_call(node, local_functions)
@@ -6338,7 +6371,7 @@ def validate_generated_project(
                     if id(node) in aliased_action_calls:
                         sites.append(node)
                         continue
-                    if _is_action_callable(node.func):
+                    if _is_action_callable(node.func) or _is_dynamic_class_dispatch(node.func):
                         sites.append(node)
                         continue
                     target = _resolve_helper_call(node, local_functions)
