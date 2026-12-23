@@ -8108,7 +8108,7 @@ async def build_and_deploy_software_bot(
         repair_commit_sha = repair_publish_result["commit"]
         await notify_order_progress(
             thread,
-            f"✅ GitHub: виправлення опубліковано в коміті \`{repair_commit_sha}\`. Перевіряю саме цей коміт у Sandbox.",
+            f"✅ GitHub: виправлення опубліковано в коміті `{repair_commit_sha}`. Перевіряю саме цей коміт у Sandbox.",
         )
 
         try:
@@ -8266,7 +8266,7 @@ async def build_and_deploy_software_bot(
         await order_writer.save(order)
         await notify_order_progress(
             thread,
-            f"🧪 Sandbox успішно перевірив точний виправлений коміт \`{repair_commit_sha}\`.",
+            f"🧪 Sandbox успішно перевірив точний виправлений коміт `{repair_commit_sha}`.",
         )
         recovered_github_operation = True
         repair_sandbox_passed = True
