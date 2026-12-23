@@ -143,6 +143,21 @@ def diagnostic_fixture(*, commit_sha=SHA, attempt=1, run_id=123, repository=REPO
 
 
 class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rejects_oversized_diagnostic_stream_without_content_length(self):
+        artifact, content = diagnostic_fixture()
+        oversized = content + b"x" * 2048
+        session = FakeSession([
+            (200, {"workflow_runs": [run(conclusion="failure")]}),
+            (200, {"object": {"sha": SHA}}),
+            (200, {"artifacts": [artifact]}),
+            (200, oversized),
+        ])
+        with self.assertRaises(SandboxGateError):
+            await fetch_generated_project_sandbox_diagnostics(
+                session, "https://api.github.com", {}, REPOSITORY,
+                BRANCH, SHA, 123, 1, max_archive_bytes=1024,
+            )
+
     async def test_accepts_only_exact_success_and_rechecks_branch_sha(self):
         digest = "sha256:" + "b" * 64
         image_ref = f"ghcr.io/owner/grox-generated-projects@{digest}"
