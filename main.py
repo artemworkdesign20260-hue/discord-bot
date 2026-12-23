@@ -7681,6 +7681,48 @@ def validate_generated_project(
                     return True
                 return False
 
+            def _is_dynamic_unban_class_dispatch(call):
+                # An unresolved method selected dynamically from the Cog can
+                # reach a helper containing guild.unban; fail closed rather
+                # than assuming the unknown target is harmless.
+                if not isinstance(call, ast.Call):
+                    return False
+                target = call.func
+                if (
+                    (
+                        isinstance(target, ast.Name)
+                        and target.id in unban_getattr_aliases
+                    )
+                    or (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "getattr"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id in unban_builtins_aliases
+                    )
+                ) and len(call.args) >= 2:
+                    receiver, method_name = call.args[:2]
+                    if (
+                        isinstance(receiver, ast.Name)
+                        and receiver.id in {"self", "cls"}
+                    ):
+                        return not (
+                            isinstance(method_name, ast.Constant)
+                            and isinstance(method_name.value, str)
+                        )
+                if (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "__getattribute__"
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id in {"self", "cls"}
+                    and call.args
+                ):
+                    method_name = call.args[0]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                return False
+
             all_unban_calls = [
                 node for node in unban_nodes
                 if isinstance(node, ast.Call)
@@ -7691,6 +7733,7 @@ def validate_generated_project(
                     )
                     or _is_unban_getattr_call(node.func)
                     or _is_unban_callback_source(node.func)
+                    or _is_dynamic_unban_class_dispatch(node)
                     or (
                         isinstance(node.func, ast.Name)
                         and node.func.id in unban_action_aliases
