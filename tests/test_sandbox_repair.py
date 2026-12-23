@@ -359,9 +359,27 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
 
 
     def test_order_state_validation_rejects_repair_commit_equal_to_source(self):
-        order = self.make_order_with_repair_state(commit_sha="a" * 40, source_commit_sha="a" * 40)
+        from types import SimpleNamespace
+        plan = prepare_sandbox_repair_payload(
+            repository="owner/projects",
+            branch="generated-projects/order_42_abcdef",
+            root_dir="generated_projects/order_42_abcdef",
+            previous_attempt=0,
+            source_commit_sha="a" * 40,
+            files=self.files,
+        )
+        order = SimpleNamespace(
+            sandbox_repair_attempt=plan["attempt"],
+            sandbox_repair_operation_key=plan["operation_key"],
+            sandbox_repair_files_json=plan["files_json"],
+            sandbox_repair_source_commit_sha=plan["source_commit_sha"],
+            sandbox_repair_commit_sha="a" * 40,
+            sandbox_repair_request_fingerprint=plan["request_fingerprint"],
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+        )
         with self.assertRaisesRegex(ValueError, "must differ from its source"):
-            validate_sandbox_repair_order_state(order, repository="owner/repo")
+            validate_sandbox_repair_order_state(order, repository="owner/projects")
 
     def test_order_state_validation_restores_prepared_and_published_phases(self):
         from types import SimpleNamespace
