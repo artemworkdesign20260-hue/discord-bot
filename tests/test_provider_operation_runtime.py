@@ -249,5 +249,95 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize"])
 
 
+    async def test_lease_loss_during_reconciliation_propagates_without_submit_or_confirmation(self):
+        writer = FakeWriter(state="OUTCOME_UNKNOWN")
+        submit = AsyncMock()
+        reconcile = AsyncMock(
+            side_effect=OrderLeaseOwnershipLost("lease expired during reconciliation")
+        )
+
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="sandbox_dispatch:" + "a" * 40,
+                provider="github",
+                operation_kind="workflow_dispatch",
+                provider_identity={"commit_sha": "a" * 40},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+                reconcile=reconcile,
+            )
+
+        reconcile.assert_awaited_once()
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan"])
+
+    async def test_lease_loss_persisting_confirmation_recovers_without_resubmission(self):
+        class StatefulWriter(FakeWriter):
+            def __init__(self):
+                super().__init__()
+                self.state = "PLANNED"
+                self.fail_confirmation_once = True
+
+            async def authorize_provider_operation(self, **kwargs):
+                self.calls.append(("authorize", kwargs))
+                if self.state != "PLANNED":
+                    return None
+                self.state = "SUBMISSION_POSSIBLE"
+                return object()
+
+            async def observe_provider_operation(self, **kwargs):
+                self.calls.append(("observe", kwargs))
+                if self.fail_confirmation_once:
+                    self.fail_confirmation_once = False
+                    raise OrderLeaseOwnershipLost("lease expired before confirmation save")
+                self.state = kwargs["observation_state"]
+                self.result = kwargs["evidence"]
+
+        writer = StatefulWriter()
+        submit = AsyncMock(return_value={"run_id": 123, "commit_sha": "a" * 40})
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="sandbox_dispatch:" + "a" * 40,
+                provider="github",
+                operation_kind="workflow_dispatch",
+                provider_identity={"commit_sha": "a" * 40},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+            )
+
+        self.assertEqual(writer.state, "SUBMISSION_POSSIBLE")
+        submit.assert_awaited_once()
+
+        # A restarted worker must reconcile the exact accepted dispatch. It
+        # must not POST again, even though confirmation persistence previously
+        # failed because the lease was lost.
+        recovered = {"run_id": 123, "commit_sha": "a" * 40}
+        reconcile = AsyncMock(return_value=recovered)
+        second_submit = AsyncMock()
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="sandbox_dispatch:" + "a" * 40,
+            provider="github",
+            operation_kind="workflow_dispatch",
+            provider_identity={"commit_sha": "a" * 40},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=second_submit,
+            reconcile=reconcile,
+        )
+
+        self.assertEqual(result, recovered)
+        reconcile.assert_awaited_once()
+        second_submit.assert_not_awaited()
+        self.assertEqual(writer.state, "CONFIRMED")
+
+
 if __name__ == "__main__":
     unittest.main()
