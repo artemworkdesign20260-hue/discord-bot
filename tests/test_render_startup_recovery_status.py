@@ -129,26 +129,24 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         self.assertIn("checked_count += len(rows)", function_source)
         self.assertIn("return checked_count > 0", function_source)
 
-    def test_recovered_order_completion_remains_status_guarded(self):
+    def test_recovered_order_completion_uses_order_lease_and_operation_ledger(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
-        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
         function = next(
             node for node in tree.body
             if isinstance(node, ast.AsyncFunctionDef)
             and node.name == "verify_recovered_render_orders"
         )
-        updates = [
-            node.value
-            for node in ast.walk(function)
-            if isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and "UPDATE grox_orders" in node.value
-        ]
+        function_source = ast.get_source_segment(source, function)
 
-        self.assertEqual(len(updates), 1)
-        self.assertIn("WHERE order_id = $1", updates[0])
-        self.assertIn("AND status = 'DEPLOYMENT_RECOVERED'", updates[0])
-
+        self.assertIn("prepare_order_for_resume(", function_source)
+        self.assertIn("OrderLeaseContext.claim(", function_source)
+        self.assertIn("OrderLeaseWriter(lease_context)", function_source)
+        self.assertIn("send_order_completion_notice(", function_source)
+        self.assertNotIn("await send_discord_message_once(", function_source)
+        self.assertNotIn("UPDATE grox_orders", function_source)
+        self.assertIn("lease_writer.save(order)", function_source)
 
     def test_recovered_completion_notice_must_succeed_before_terminal_status(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -161,13 +159,15 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         )
         function_source = ast.get_source_segment(source, function)
 
-        send_at = function_source.index("await send_discord_message_once(")
-        status_update_at = function_source.index("UPDATE grox_orders")
-        self.assertLess(send_at, status_update_at)
+        send_at = function_source.index("await send_order_completion_notice(")
+        completion_at = function_source.index('order.status = "COMPLETED"', send_at)
+        finalize_at = function_source.index("await lease_writer.save(order)", completion_at)
+        self.assertLess(send_at, completion_at)
+        self.assertLess(completion_at, finalize_at)
         self.assertIn("completed_message(order)", function_source)
-        self.assertIn("completion_notice_nonce", function_source)
-        self.assertIn("thread.history(limit=None)", function_source)
-        self.assertNotIn("thread.history(limit=1000)", function_source)
+        self.assertIn("history_limit=None", function_source)
+        self.assertIn("reconcile_planned=True", function_source)
+        self.assertIn("thread.history(limit=None)", (source_path.parent / "discord_completion_runtime.py").read_text(encoding="utf-8"))
         runtime_source = (source_path.parent / "discord_completion_runtime.py").read_text(encoding="utf-8")
         self.assertIn('"enforce_nonce": True', runtime_source)
         self.assertNotIn(
