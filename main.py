@@ -7600,48 +7600,13 @@ def validate_generated_project(
                         targets, value = candidate.targets, candidate.value
                     elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
                         targets, value = [candidate.target], candidate.value
+                    elif isinstance(candidate, ast.AugAssign):
+                        targets, value = [candidate.target], candidate.value
                     else:
                         continue
-                    contains_callback = (
-                        isinstance(value, (ast.List, ast.Tuple, ast.Set))
-                        and any(
-                            (
-                                isinstance(item, ast.Attribute)
-                                and item.attr == "unban"
-                                and isinstance(item.value, ast.Attribute)
-                                and item.value.attr == "guild"
-                                and isinstance(item.value.value, ast.Name)
-                                and item.value.value.id == "interaction"
-                            )
-                            or _is_unban_getattr_call(item)
-                            or (
-                                isinstance(item, ast.Name)
-                                and item.id in unban_action_aliases
-                            )
-                            for item in value.elts
-                        )
-                    ) or (
-                        isinstance(value, ast.Dict)
-                        and any(
-                            (
-                                isinstance(item, ast.Attribute)
-                                and item.attr == "unban"
-                                and isinstance(item.value, ast.Attribute)
-                                and item.value.attr == "guild"
-                                and isinstance(item.value.value, ast.Name)
-                                and item.value.value.id == "interaction"
-                            )
-                            or _is_unban_getattr_call(item)
-                            or (
-                                isinstance(item, ast.Name)
-                                and item.id in unban_action_aliases
-                            )
-                            for item in value.values
-                        )
-                    ) or (
-                        isinstance(value, ast.Name)
-                        and value.id in unban_callback_containers
-                    )
+                    # Recurse through nested containers and recognize augmented
+                    # assignments (+= / |=), not just direct list/dict literals.
+                    contains_callback = _is_unban_callback_source(value)
                     if contains_callback:
                         for target in targets:
                             if (
@@ -7660,7 +7625,8 @@ def validate_generated_project(
                     if not (
                         isinstance(call.func, ast.Attribute)
                         and call.func.attr in {
-                            "append", "extend", "insert", "update", "setdefault"
+                            "append", "extend", "insert", "update", "setdefault",
+                            "add", "appendleft"
                         }
                         and isinstance(call.func.value, ast.Name)
                     ):
