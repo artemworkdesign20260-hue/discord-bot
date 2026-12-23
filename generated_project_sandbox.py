@@ -85,6 +85,14 @@ async def fetch_generated_project_sandbox_diagnostics(
         raise ValueError("project_root is not a valid generated-project directory")
     if project_root.rsplit("/", 1)[-1] != branch.rsplit("/", 1)[-1]:
         raise ValueError("project_root and branch identify different projects")
+    if project_root is None:
+        project_root = "generated_projects/" + branch.split("/", 1)[1]
+    if not isinstance(project_root, str) or not re.fullmatch(
+        r"generated_projects/order_[0-9]+_[0-9a-f]{6}", project_root
+    ):
+        raise ValueError("project_root is not a valid generated-project directory")
+    if project_root.rsplit("/", 1)[-1] != branch.rsplit("/", 1)[-1]:
+        raise ValueError("project_root and branch identify different projects")
     for name, value in (("run_id", run_id), ("run_attempt", run_attempt)):
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"{name} must be a positive integer")
@@ -337,9 +345,7 @@ async def wait_for_generated_project_sandbox(
             and run.get("display_title") == expected_title
             and run.get("event") == "workflow_dispatch"
             and run.get("path") == f"{WORKFLOW_PATH}@main"
-        ]
-NaN
-            run = matches[0]
+        NaN
             status = run.get("status")
             if status == "completed":
                 run_id = run.get("id")
