@@ -283,10 +283,11 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         "commit_sha": getattr(order, "sandbox_repair_commit_sha", None),
         "request_fingerprint": getattr(order, "sandbox_repair_request_fingerprint", None),
     }
+    output_files_json = getattr(order, "sandbox_repair_output_files_json", None)
     if isinstance(attempt, bool) or not isinstance(attempt, int) or not 0 <= attempt <= MAX_SANDBOX_REPAIR_ATTEMPTS:
         raise ValueError("Persisted sandbox repair attempt is invalid.")
     if attempt == 0:
-        if any(value is not None for value in fields.values()):
+        if any(value is not None for value in fields.values()) or output_files_json is not None:
             raise ValueError("Pristine sandbox repair state contains partial persisted fields.")
         return None
     if any(fields[name] is None for name in (
@@ -329,9 +330,15 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         expected_operation_key=fields["operation_key"],
         expected_fingerprint=fields["request_fingerprint"],
     )
+    output_files = (
+        deserialize_sandbox_repair_files(output_files_json)
+        if output_files_json is not None
+        else None
+    )
     return {
         **restored,
         "commit_sha": fields["commit_sha"],
+        "output_files": output_files,
         "phase": "published" if fields["commit_sha"] is not None else "prepared",
     }
 
