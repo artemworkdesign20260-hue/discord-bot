@@ -6253,12 +6253,19 @@ def validate_generated_project(
                                 aliases.add(target.id)
                 return calls
 
-            def _helper_reaches_action(helper, visiting=None, memo=None):
+            def _helper_reaches_action(
+                helper, visiting=None, memo=None, inherited_action_aliases=None
+            ):
                 if visiting is None:
                     visiting = set()
                 if memo is None:
                     memo = {}
-                helper_key = id(helper)
+                inherited_action_aliases = set(inherited_action_aliases or ())
+                # A nested helper may close over a callback or callback
+                # container created in its caller. Include that environment
+                # in the traversal key so unrelated call paths cannot share
+                # an incorrect negative result.
+                helper_key = (id(helper), tuple(sorted(inherited_action_aliases)))
                 if helper_key in memo:
                     return memo[helper_key]
                 if helper_key in visiting:
@@ -6271,6 +6278,15 @@ def validate_generated_project(
                         break
                     if not isinstance(node, ast.Call):
                         continue
+                    if any(
+                        isinstance(descendant, ast.Name)
+                        and descendant.id in inherited_action_aliases
+                        for descendant in ast.walk(node.func)
+                    ):
+                        # The call uses a captured action alias from an outer
+                        # command/helper scope; its exact dispatch is unknown.
+                        reaches_action = True
+                        break
                     if (
                         isinstance(node.func, ast.Attribute)
                         and node.func.attr == action_name
@@ -6279,7 +6295,7 @@ def validate_generated_project(
                         break
                     target = _resolve_helper_call(node, local_functions)
                     if target is not None and _helper_reaches_action(
-                        target, visiting, memo
+                        target, visiting, memo, inherited_action_aliases
                     ):
                         reaches_action = True
                         break
@@ -6568,7 +6584,9 @@ def validate_generated_project(
                             for descendant in ast.walk(keyword.value)
                         )
                         if passed_action or _helper_reaches_action(
-                            target, memo=memo
+                            target,
+                            memo=memo,
+                            inherited_action_aliases=action_aliases,
                         ):
                             sites.append(node)
                 return sites
