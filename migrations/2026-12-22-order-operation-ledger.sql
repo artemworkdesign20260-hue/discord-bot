@@ -181,4 +181,15 @@ CREATE TRIGGER grox_order_operation_attempts_no_update
 BEFORE UPDATE OR DELETE ON public.grox_order_operation_attempts
 FOR EACH ROW EXECUTE FUNCTION public.grox_reject_order_operation_delete();
 
+-- The base migration revokes default privileges for grox_runtime. Grant only
+-- the operations needed by the lease-fenced runtime: it may read/create/update
+-- operation state, but attempt and observation evidence is append-only.
+-- Change grox_runtime if the Render connection uses a different role.
+GRANT SELECT, INSERT, UPDATE
+    ON TABLE public.grox_order_operations TO grox_runtime;
+GRANT INSERT
+    ON TABLE public.grox_order_operation_attempts TO grox_runtime;
+GRANT INSERT
+    ON TABLE public.grox_order_operation_observations TO grox_runtime;
+
 COMMIT;
