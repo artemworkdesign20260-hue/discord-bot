@@ -192,6 +192,15 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn("docker buildx build --check --file /tmp/Grox.Dockerfile", ci_workflow)
         self.assertIn('marker = "cat > " + chr(34) + "$RUNNER_TEMP/Grox.Dockerfile" + chr(34)', ci_workflow)
         self.assertIn("dockerfile = chr(10).join(line[10:] if line else \"\" for line in raw_lines)", ci_workflow)
+        self.assertIn("docker build --pull --platform linux/amd64 --tag grox-sandbox-ci-smoke", ci_workflow)
+        self.assertIn("grox-sandbox-ci-smoke python main.py --self-test", ci_workflow)
+        self.assertIn("--network none", ci_workflow)
+        self.assertIn("--read-only", ci_workflow)
+        self.assertIn("--cap-drop ALL", ci_workflow)
+        self.assertIn("--security-opt no-new-privileges:true", ci_workflow)
+        self.assertIn("--pids-limit 64", ci_workflow)
+        self.assertIn("--memory 512m", ci_workflow)
+        self.assertIn("--user 65532:65532", ci_workflow)
         self.assertNotIn("packages: write", ci_workflow)
 
 
