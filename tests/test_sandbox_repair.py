@@ -14,6 +14,7 @@ from sandbox_repair import (
     restore_sandbox_repair_payload,
     prepare_sandbox_repair_payload,
     prepare_sandbox_repair_order_state,
+    sandbox_repair_diagnostic_fingerprint,
     validate_sandbox_repair_order_state,
 )
 
@@ -309,6 +310,59 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertEqual(order.sandbox_diagnostic_workflow_run_id, 23)
         self.assertEqual(order.sandbox_repair_operation_key, payload["operation_key"])
 
+    def test_identical_sandbox_failure_is_blocked_but_distinct_failure_can_retry(self):
+        first_sha = "a" * 40
+        second_sha = "b" * 40
+        order = SimpleNamespace(
+            order_id=42, project_commit_sha=first_sha,
+            project_branch="generated-projects/order_42_abcdef",
+            project_repo_path="generated_projects/order_42_abcdef",
+            sandbox_repair_attempt=0, sandbox_repair_operation_key=None,
+            sandbox_repair_files_json=None, sandbox_repair_source_commit_sha=None,
+            sandbox_repair_request_fingerprint=None, sandbox_repair_commit_sha=None,
+            sandbox_repair_output_files_json=None, sandbox_repair_publish_fingerprint=None,
+            sandbox_repair_diagnostic_fingerprint=None,
+        )
+        first_diagnostic = {
+            "artifact_id": 17, "source_commit_sha": first_sha,
+            "workflow_run_id": 23, "run_attempt": 1, "exit_code": 1,
+            "truncated": False, "diagnostic_tail": "ModuleNotFoundError: discord\\n",
+        }
+        prepare_sandbox_repair_order_state(
+            order, repository="owner/projects", branch=order.project_branch,
+            root_dir=order.project_repo_path, source_commit_sha=first_sha,
+            files=self.files, diagnostic=first_diagnostic,
+        )
+        expected_fingerprint = sandbox_repair_diagnostic_fingerprint(first_diagnostic)
+        self.assertEqual(order.sandbox_repair_diagnostic_fingerprint, expected_fingerprint)
+        validate_sandbox_repair_order_state(order, repository="owner/projects")
+
+        # Run IDs, artifact IDs, and source SHA change after repair; the same
+        # exact failure payload must still be recognized as a repeat.
+        repeated = {
+            **first_diagnostic, "artifact_id": 18, "source_commit_sha": second_sha,
+            "workflow_run_id": 24, "run_attempt": 1,
+        }
+        order.project_commit_sha = second_sha
+        with self.assertRaisesRegex(ValueError, "exact same diagnostic repeated"):
+            prepare_sandbox_repair_order_state(
+                order, repository="owner/projects", branch=order.project_branch,
+                root_dir=order.project_repo_path, source_commit_sha=second_sha,
+                files=self.files, diagnostic=repeated,
+            )
+        self.assertEqual(order.sandbox_repair_attempt, 1)
+        self.assertEqual(order.sandbox_repair_diagnostic_fingerprint, expected_fingerprint)
+
+        # A genuinely different diagnostic is eligible for the second bounded attempt.
+        distinct = {**repeated, "diagnostic_tail": "ImportError: another dependency\\n"}
+        payload = prepare_sandbox_repair_order_state(
+            order, repository="owner/projects", branch=order.project_branch,
+            root_dir=order.project_repo_path, source_commit_sha=second_sha,
+            files=self.files, diagnostic=distinct,
+        )
+        self.assertEqual(payload["attempt"], 2)
+        self.assertNotEqual(order.sandbox_repair_diagnostic_fingerprint, expected_fingerprint)
+        validate_sandbox_repair_order_state(order, repository="owner/projects")
     def test_repair_snapshot_preparation_rejects_mismatched_sha_without_mutating_order(self):
         source_sha = "a" * 40
         order = SimpleNamespace(
