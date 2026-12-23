@@ -277,6 +277,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             "github_publish_outcome_unknown",
             "github_publish_reconciliation_required",
             "generated_project_sandbox_pending",
+            "generated_project_sandbox_repair_ready",
             "generated_project_sandbox_lookup",
             "generated_project_sandbox_evidence",
             "render_readiness",
