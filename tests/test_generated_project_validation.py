@@ -2441,6 +2441,8 @@ async def ban(interaction, member):
             "        get_action = get_attr('ban')\n"
             "        await get_action(member)(reason='test')\n",
             "        await type(self).perform_ban(member)\n",
+            "        _name, action = operator.attrgetter('name', 'ban')(member)\n"
+            "        await action(reason='test')\n",
             "        await ModerationCog.perform_ban(member)\n",
         )
         for body in cases:
