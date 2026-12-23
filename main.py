@@ -8563,7 +8563,7 @@ async def build_and_deploy_software_bot(
             )
         raise
 
-    if recovered_github_operation:
+    if repair_sandbox_passed:
         publish_result = {
             "commit": order.project_commit_sha,
             "files": len(files),
