@@ -303,6 +303,18 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         and fields["commit_sha"] == fields["source_commit_sha"]
     ):
         raise ValueError("Persisted sandbox repair commit must differ from its source commit.")
+    expected_project_commit = (
+        fields["commit_sha"]
+        if fields["commit_sha"] is not None
+        else fields["source_commit_sha"]
+    )
+    if (
+        not isinstance(getattr(order, "project_commit_sha", None), str)
+        or getattr(order, "project_commit_sha", None) != expected_project_commit
+    ):
+        raise ValueError(
+            "Persisted sandbox repair phase does not match the order project commit."
+        )
     if not isinstance(repository, str):
         raise ValueError("Persisted sandbox repair repository is unavailable.")
     branch = getattr(order, "project_branch", None)
