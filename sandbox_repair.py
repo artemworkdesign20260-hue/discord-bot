@@ -298,6 +298,11 @@ def validate_sandbox_repair_order_state(order, *, repository: str) -> dict[str, 
         or not _SHA_RE.fullmatch(fields["commit_sha"])
     ):
         raise ValueError("Persisted sandbox repair commit SHA is invalid.")
+    if (
+        fields["commit_sha"] is not None
+        and fields["commit_sha"] == fields["source_commit_sha"]
+    ):
+        raise ValueError("Persisted sandbox repair commit must differ from its source commit.")
     if not isinstance(repository, str):
         raise ValueError("Persisted sandbox repair repository is unavailable.")
     branch = getattr(order, "project_branch", None)
