@@ -6198,18 +6198,69 @@ def validate_generated_project(
                 aliases = set(inherited_action_aliases or ())
                 calls = []
 
+                # Keep helper-local alias tracing consistent with the broader
+                # action resolver: builtins.getattr, imported aliases, and
+                # simple assignment aliases must not hide a moderation method.
+                getattr_names = {"getattr"}
+                for import_node in ast.walk(main_tree):
+                    if (
+                        isinstance(import_node, ast.ImportFrom)
+                        and import_node.module == "builtins"
+                    ):
+                        for imported in import_node.names:
+                            if imported.name == "getattr":
+                                getattr_names.add(imported.asname or imported.name)
+                changed_getattr_names = True
+                while changed_getattr_names:
+                    changed_getattr_names = False
+                    for alias_node in ast.walk(main_tree):
+                        if isinstance(alias_node, ast.Assign):
+                            targets, value = alias_node.targets, alias_node.value
+                        elif isinstance(alias_node, (ast.AnnAssign, ast.NamedExpr)):
+                            targets, value = [alias_node.target], alias_node.value
+                        else:
+                            continue
+                        is_getattr_alias = (
+                            isinstance(value, ast.Attribute)
+                            and value.attr == "getattr"
+                            and isinstance(value.value, ast.Name)
+                            and value.value.id in builtins_aliases
+                        ) or (
+                            isinstance(value, ast.Name)
+                            and value.id in getattr_names
+                        )
+                        if is_getattr_alias:
+                            for target in targets:
+                                if (
+                                    isinstance(target, ast.Name)
+                                    and target.id not in getattr_names
+                                ):
+                                    getattr_names.add(target.id)
+                                    changed_getattr_names = True
+
                 def _is_action_value(value):
-                    return (
-                        isinstance(value, ast.Attribute)
-                        and value.attr == action_name
-                    ) or (
+                    is_getattr_call = (
                         isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Name)
-                        and value.func.id == "getattr"
                         and len(value.args) >= 2
                         and isinstance(value.args[1], ast.Constant)
                         and value.args[1].value == action_name
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in getattr_names
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in builtins_aliases
+                            )
+                        )
                     )
+                    return (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ) or is_getattr_call
 
                 if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     positional = [*scope.args.posonlyargs, *scope.args.args]
