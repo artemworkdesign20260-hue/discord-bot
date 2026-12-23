@@ -95,7 +95,8 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         render_reconcile_result=None,
                         render_reconcile_error=None,
                         sandbox_error=None,
-                        sandbox_result=None):
+                        sandbox_result=None,
+                        generated_files=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -128,6 +129,9 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                                 order.project_branch, order.render_service_name,
                                 order.render_service_id,
                                 getattr(order, "project_commit_sha", None)))
+        state.setdefault("saved_repair_files_json", []).append(
+            getattr(order, "sandbox_repair_files_json", None)
+        )
         state.setdefault("saved_sandbox_diagnostics", []).append({
             "artifact_id": getattr(order, "sandbox_diagnostic_artifact_id", None),
             "exit_code": getattr(order, "sandbox_diagnostic_exit_code", None),
@@ -230,7 +234,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def generate(_task):
         state["events"].append(("generate",))
-        return {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
+        return generated_files or {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
 
     async def reserve(_order_id, _token, _bot_id):
         state["events"].append(("reserve_token",))
@@ -470,9 +474,20 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             run_id=123,
             run_attempt=2,
         )
-        build = load_build_function(state, sandbox_error=error)
+        build = load_build_function(
+            state,
+            sandbox_error=error,
+            generated_files={
+                "main.py": "print('bot')",
+                "requirements.txt": "discord.py\n",
+                "README.md": "# Bot\n",
+                ".gitignore": ".env\n",
+            },
+        )
         result = await build(self.make_order(), FakeThread())
         self.assertFalse(result)
+        repair_snapshot = json.loads(state["saved_repair_files_json"][-1])
+        self.assertEqual(set(repair_snapshot["files"]), {"main.py", "requirements.txt"})
         self.assertEqual(state["saved_sandbox_diagnostics"][-1], {
             "artifact_id": 789,
             "exit_code": 1,
