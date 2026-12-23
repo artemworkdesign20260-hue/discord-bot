@@ -3104,6 +3104,10 @@ async def ban(interaction, member):
 
     def test_unban_validation_traces_dynamic_getattr_inside_reachable_helper(self):
         cases = (
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    guild = getattr(interaction, 'guild')\n"
+            "    await getattr(guild, method_name)(member)\n",
             "async def perform(guild, member):\n"
             "    action = getattr(guild, 'unban')\n"
             "    await action(member)\n"
