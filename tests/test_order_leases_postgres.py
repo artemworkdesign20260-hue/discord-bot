@@ -35,7 +35,7 @@ from order_snapshot_persistence import (
 )
 from order_leases import (
     claim_order_lease,
-    claim_recovered_order_lease,
+    claim_resumable_order_lease,
     prepare_order_for_resume,
     finalize_order_lease,
     release_order_lease,
@@ -164,13 +164,13 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'DELETE')"
         ))
 
-    async def test_recovered_order_status_and_lease_are_claimed_atomically(self):
+    async def test_resumable_order_status_and_lease_are_claimed_atomically(self):
         await self.connection.execute(
             "UPDATE public.grox_orders SET status = 'DEPLOYMENT_RECOVERED' WHERE order_id = $1",
             self.order_id,
         )
 
-        generation = await claim_recovered_order_lease(
+        generation = await claim_resumable_order_lease(
             self.connection,
             order_id=self.order_id,
             owner_id=self.owner_a,
@@ -190,7 +190,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_generation"], 1)
         self.assertIsNotNone(row["lease_expires_at"])
 
-        rejected = await claim_recovered_order_lease(
+        rejected = await claim_resumable_order_lease(
             self.connection,
             order_id=self.order_id,
             owner_id=self.owner_b,
