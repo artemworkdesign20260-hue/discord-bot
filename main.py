@@ -6502,6 +6502,12 @@ def validate_generated_project(
                         if isinstance(value, ast.Name) and value.id in receiver_aliases:
                             for target in targets:
                                 receiver_aliases.update(_helper_target_names(target))
+                        elif (
+                            isinstance(value, ast.Name)
+                            and value.id in dynamic_action_aliases
+                        ):
+                            for target in targets:
+                                dynamic_action_aliases.update(_helper_target_names(target))
                         elif _dynamic_getattr_on_receiver(value):
                             for target in targets:
                                 dynamic_action_aliases.update(_helper_target_names(target))
@@ -6546,7 +6552,10 @@ def validate_generated_project(
                                 and argument.attr == action_name
                             ) or (
                                 isinstance(argument, ast.Name)
-                                and argument.id in inherited_action_aliases
+                                and (
+                                    argument.id in inherited_action_aliases
+                                    or argument.id in dynamic_action_aliases
+                                )
                             )
                             if is_action_callback:
                                 forwarded_aliases.add(positional[index].arg)
@@ -6571,7 +6580,10 @@ def validate_generated_project(
                                 )
                                 or (
                                     isinstance(keyword.value, ast.Name)
-                                    and keyword.value.id in inherited_action_aliases
+                                    and (
+                                        keyword.value.id in inherited_action_aliases
+                                        or keyword.value.id in dynamic_action_aliases
+                                    )
                                 )
                             ):
                                 forwarded_aliases.add(parameter.arg)
