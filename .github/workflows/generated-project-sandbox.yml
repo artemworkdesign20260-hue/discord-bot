@@ -66,6 +66,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
+          PROJECT_BRANCH: ${{ inputs.project_branch }}
           PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
         run: |
           set -euo pipefail
