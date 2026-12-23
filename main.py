@@ -6924,9 +6924,10 @@ def validate_generated_project(
                 reachable_purges = []
                 while pending:
                     current, inherited_aliases = pending.pop()
-                    if id(current) in visited:
+                    visit_key = (id(current), tuple(sorted(inherited_aliases)))
+                    if visit_key in visited:
                         continue
-                    visited.add(id(current))
+                    visited.add(visit_key)
                     current_nodes = list(_clear_handler_nodes(current))
                     reachable_nodes.extend(current_nodes)
                     local_functions = _clear_local_functions(current)
