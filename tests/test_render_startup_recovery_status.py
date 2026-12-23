@@ -140,8 +140,8 @@ class RenderStartupRecoveryStatusTests(unittest.TestCase):
         )
         function_source = ast.get_source_segment(source, function)
 
-        self.assertIn("prepare_order_for_resume(", function_source)
-        self.assertIn("OrderLeaseContext.claim(", function_source)
+        self.assertIn("OrderLeaseContext.claim_recovered(", function_source)
+        self.assertNotIn("prepare_order_for_resume(", function_source)
         self.assertIn("OrderLeaseWriter(lease_context)", function_source)
         self.assertIn("send_order_completion_notice(", function_source)
         self.assertIn("async def submit_completion_notice", function_source)
