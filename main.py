@@ -6361,7 +6361,14 @@ def validate_generated_project(
                                     getattr_names.add(target.id)
                                     changed_getattr_names = True
 
+                action_containers = set()
+
                 def _is_action_value(value):
+                    if (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ):
+                        return True
                     is_getattr_call = (
                         isinstance(value, ast.Call)
                         and len(value.args) >= 2
@@ -6380,10 +6387,34 @@ def validate_generated_project(
                             )
                         )
                     )
-                    return (
-                        isinstance(value, ast.Attribute)
-                        and value.attr == action_name
-                    ) or is_getattr_call
+                    if is_getattr_call:
+                        return True
+                    if isinstance(value, ast.Name):
+                        return value.id in aliases or value.id in action_containers
+                    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+                        return any(_is_action_value(item) for item in value.elts)
+                    if isinstance(value, ast.Dict):
+                        return any(
+                            item is not None and _is_action_value(item)
+                            for item in value.values
+                        )
+                    if isinstance(value, ast.Subscript):
+                        return _is_action_value(value.value)
+                    if isinstance(value, ast.Call):
+                        if (
+                            isinstance(value.func, ast.Attribute)
+                            and value.func.attr in {
+                                "pop", "popitem", "popleft", "get", "__getitem__"
+                            }
+                            and _is_action_value(value.func.value)
+                        ):
+                            return True
+                        if (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in {"iter", "next"}
+                        ):
+                            return any(_is_action_value(arg) for arg in value.args)
+                    return False
 
                 if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     positional = [*scope.args.posonlyargs, *scope.args.args]
@@ -6400,11 +6431,46 @@ def validate_generated_project(
                         if default is not None and _is_action_value(default):
                             aliases.add(argument.arg)
 
+                # Follow callbacks stored in list/dict/set containers and
+                # later recovered through indexing, pop/get, or iteration.
+                changed_container_aliases = True
+                while changed_container_aliases:
+                    changed_container_aliases = False
+                    for candidate in nodes:
+                        if isinstance(candidate, ast.Call) and (
+                            isinstance(candidate.func, ast.Attribute)
+                            and candidate.func.attr in {
+                                "append", "extend", "insert", "update", "setdefault",
+                                "add", "appendleft"
+                            }
+                            and isinstance(candidate.func.value, ast.Name)
+                            and any(
+                                _is_action_value(argument)
+                                for argument in (
+                                    list(candidate.args)
+                                    + [keyword.value for keyword in candidate.keywords]
+                                )
+                            )
+                        ):
+                            receiver = candidate.func.value.id
+                            if receiver not in action_containers:
+                                action_containers.add(receiver)
+                                changed_container_aliases = True
+                    for candidate in nodes:
+                        if isinstance(candidate, ast.Assign):
+                            targets, value = candidate.targets, candidate.value
+                        elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                            targets, value = [candidate.target], candidate.value
+                        else:
+                            continue
+                        if _is_action_value(value):
+                            for target in targets:
+                                if isinstance(target, ast.Name) and target.id not in aliases:
+                                    aliases.add(target.id)
+                                    changed_container_aliases = True
+
                 for node in nodes:
-                    if isinstance(node, ast.Call) and (
-                        isinstance(node.func, ast.Name)
-                        and node.func.id in aliases
-                    ):
+                    if isinstance(node, ast.Call) and _is_action_value(node.func):
                         calls.append(node)
                     if isinstance(node, ast.Assign):
                         targets = node.targets
