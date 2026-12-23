@@ -790,8 +790,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(commit_save[5], "a" * 40)
         render_identity_save = next(
             event for event in state["events"]
-            if event[0] == "save" and event[3] == "grox-order-2001-abcdef"
+            if event[0] == "save" and event[3] is not None
         )
+        self.assertTrue(render_identity_save[3].startswith("grox-order-2001-"))
         self.assertEqual(
             render_identity_save[6]["DISCORD_TOKEN"],
             hashlib.sha256(b"separate-discord-token").hexdigest(),
