@@ -183,7 +183,7 @@ jobs:
           USER 65532:65532
           CMD ["python", "main.py"]
           DOCKER
-          docker build --pull --tag grox-generated-smoke --file "$RUNNER_TEMP/Grox.Dockerfile" "$RUNNER_TEMP/grox-project"
+          docker build --pull --platform linux/amd64 --tag grox-generated-smoke --file "$RUNNER_TEMP/Grox.Dockerfile" "$RUNNER_TEMP/grox-project"
 
       - name: Run self-test without network or secrets
         id: self-test
