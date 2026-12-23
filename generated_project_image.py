@@ -135,21 +135,65 @@ async def fetch_generated_project_image_evidence(
     ):
         raise GeneratedImageEvidenceError("sandbox image artifact download URL is not trusted")
 
-    async with session.get(download_url, headers=headers) as response:
-        if response.status != 200:
-            raise GeneratedImageEvidenceError(
-                f"GitHub image artifact download returned HTTP {response.status}"
-            )
-        content_length = response.headers.get("Content-Length")
-        if content_length:
-            try:
-                if int(content_length) > max_archive_bytes:
-                    raise GeneratedImageEvidenceError("sandbox image artifact is too large")
-            except ValueError as error:
+    # Artifact downloads redirect from api.github.com to temporary Azure
+    # Blob Storage URLs. Validate each hop and never forward GitHub credentials
+    # to the storage host.
+    current_url = download_url
+    request_headers = headers
+    for redirect_count in range(4):
+        async with session.get(
+            current_url,
+            headers=request_headers,
+            allow_redirects=False,
+        ) as response:
+            if response.status in {301, 302, 303, 307, 308}:
+                location = response.headers.get("Location")
+                if redirect_count >= 3 or not isinstance(location, str) or not location:
+                    raise GeneratedImageEvidenceError(
+                        "sandbox image artifact redirect chain is invalid"
+                    )
+                try:
+                    redirected = urlsplit(location)
+                    redirected_port = redirected.port
+                except ValueError as error:
+                    raise GeneratedImageEvidenceError(
+                        "sandbox image artifact redirect URL is malformed"
+                    ) from error
+                hostname = (redirected.hostname or "").lower()
+                if (
+                    redirected.scheme != "https"
+                    or not hostname.endswith(".blob.core.windows.net")
+                    or redirected_port not in (None, 443)
+                    or redirected.username is not None
+                    or redirected.password is not None
+                    or not redirected.path.startswith("/")
+                    or redirected.fragment
+                ):
+                    raise GeneratedImageEvidenceError(
+                        "sandbox image artifact redirect destination is not trusted"
+                    )
+                current_url = location
+                request_headers = {}
+                continue
+            if response.status != 200:
                 raise GeneratedImageEvidenceError(
-                    "sandbox image artifact has invalid content length"
-                ) from error
-        archive_bytes = await response.read()
+                    f"GitHub image artifact download returned HTTP {response.status}"
+                )
+            content_length = response.headers.get("Content-Length")
+            if content_length:
+                try:
+                    if int(content_length) > max_archive_bytes:
+                        raise GeneratedImageEvidenceError("sandbox image artifact is too large")
+                except ValueError as error:
+                    raise GeneratedImageEvidenceError(
+                        "sandbox image artifact has invalid content length"
+                    ) from error
+            archive_bytes = await response.read()
+            break
+    else:
+        raise GeneratedImageEvidenceError(
+            "sandbox image artifact redirect limit exceeded"
+        )
 
     if not isinstance(archive_bytes, bytes) or not archive_bytes:
         raise GeneratedImageEvidenceError("sandbox image artifact is empty")
