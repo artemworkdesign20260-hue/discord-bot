@@ -104,7 +104,7 @@ class SandboxRepairRecoveryTests(unittest.TestCase):
             self.decide(
                 publish_operation_state="PLANNED",
                 output_files_persisted=True,
-                publish_operation_fingerprint=self.state["request_fingerprint"],
+                publish_operation_fingerprint=self.state["publish_fingerprint"],
             ),
             "stop",
         )
