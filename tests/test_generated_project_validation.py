@@ -229,6 +229,33 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("мережеві запити" in error for error in errors))
 
+    def test_bot1_rejects_self_test_runner_nested_inside_another_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():",
+            "def wrapper():\n    def run_self_tests():",
+        ).replace(
+            "    assert bot is not None",
+            "        assert bot is not None",
+        ).replace(
+            "    assert callable(health_handler)",
+            "        assert callable(health_handler)",
+        ).replace(
+            "    assert callable(main)",
+            "        assert callable(main)",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("run_self_tests()" in error for error in errors))
+
+    def test_bot1_rejects_self_test_cli_without_sys_argv(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '"--self-test" in sys.argv',
+            '"--self-test" in os.environ',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("sys.argv" in error for error in errors))
+
     def test_bot1_rejects_missing_self_test_cli_branch(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace("--self-test", "--offline-check")
