@@ -2874,47 +2874,47 @@ async def ban(interaction, member):
     def test_moderation_validation_traces_builtins_getattr_aliases_inside_helpers(self):
         cases = (
             (
-                "import builtins\\n"
-                "async def perform(member):\\n"
-                "    action = builtins.getattr(member, 'ban')\\n"
-                "    await action()\\n"
-                "@bot.tree.command(name='ban')\\n"
-                "async def ban(interaction, member):\\n"
-                "    await perform(member)\\n"
+                "import builtins\n"
+                "async def perform(member):\n"
+                "    action = builtins.getattr(member, 'ban')\n"
+                "    await action()\n"
+                "@bot.tree.command(name='ban')\n"
+                "async def ban(interaction, member):\n"
+                "    await perform(member)\n"
             ),
             (
-                "from builtins import getattr as resolve\\n"
-                "async def perform(member):\\n"
-                "    action = resolve(member, 'ban')\\n"
-                "    await action()\\n"
-                "@bot.tree.command(name='ban')\\n"
-                "async def ban(interaction, member):\\n"
-                "    await perform(member)\\n"
+                "from builtins import getattr as resolve\n"
+                "async def perform(member):\n"
+                "    action = resolve(member, 'ban')\n"
+                "    await action()\n"
+                "@bot.tree.command(name='ban')\n"
+                "async def ban(interaction, member):\n"
+                "    await perform(member)\n"
             ),
             (
-                "import builtins\\n"
-                "get = builtins.getattr\\n"
-                "async def perform(member):\\n"
-                "    action = get(member, 'ban')\\n"
-                "    await action()\\n"
-                "@bot.tree.command(name='ban')\\n"
-                "async def ban(interaction, member):\\n"
-                "    await perform(member)\\n"
+                "import builtins\n"
+                "get = builtins.getattr\n"
+                "async def perform(member):\n"
+                "    action = get(member, 'ban')\n"
+                "    await action()\n"
+                "@bot.tree.command(name='ban')\n"
+                "async def ban(interaction, member):\n"
+                "    await perform(member)\n"
             ),
             (
-                "import builtins\\n"
-                "@bot.tree.command(name='ban')\\n"
-                "async def ban(interaction, member):\\n"
-                "    async def perform():\\n"
-                "        action = builtins.getattr(member, 'ban')\\n"
-                "        await action()\\n"
-                "    await perform()\\n"
+                "import builtins\n"
+                "@bot.tree.command(name='ban')\n"
+                "async def ban(interaction, member):\n"
+                "    async def perform():\n"
+                "        action = builtins.getattr(member, 'ban')\n"
+                "        await action()\n"
+                "    await perform()\n"
             ),
         )
         for source in cases:
             with self.subTest(source=source):
                 files = self.valid_files()
-                files["main.py"] += "\\n" + source
+                files["main.py"] += "\n" + source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
                     "Команда /ban не має повного захисту" in error
