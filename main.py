@@ -6463,6 +6463,27 @@ def validate_generated_project(
                 node.name: node for node in main_tree.body
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
+            clear_owner = parent_nodes.get(clear_handler)
+            while clear_owner is not None and not isinstance(clear_owner, ast.ClassDef):
+                clear_owner = parent_nodes.get(clear_owner)
+            clear_class_functions = {
+                node.name: node for node in clear_owner.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            } if clear_owner is not None else {}
+
+            def _resolve_clear_helper(call, local_functions):
+                if isinstance(call.func, ast.Name):
+                    return (
+                        local_functions.get(call.func.id)
+                        or clear_module_functions.get(call.func.id)
+                    )
+                if (
+                    isinstance(call.func, ast.Attribute)
+                    and isinstance(call.func.value, ast.Name)
+                    and call.func.value.id in {"self", "cls"}
+                ):
+                    return clear_class_functions.get(call.func.attr)
+                return None
 
             def _clear_local_functions(scope):
                 local = {}
@@ -6498,11 +6519,8 @@ def validate_generated_project(
                             and node.func.attr == "purge"
                         ):
                             reachable_purges.append(node)
-                        elif isinstance(node.func, ast.Name):
-                            target = (
-                                local_functions.get(node.func.id)
-                                or clear_module_functions.get(node.func.id)
-                            )
+                        else:
+                            target = _resolve_clear_helper(node, local_functions)
                             if target is not None:
                                 pending.append(target)
                 return reachable_nodes, reachable_purges
@@ -6520,11 +6538,8 @@ def validate_generated_project(
                 ):
                     purge_calls.append(node)
                     purge_action_nodes.append(node)
-                elif isinstance(node.func, ast.Name):
-                    helper = (
-                        clear_local_functions.get(node.func.id)
-                        or clear_module_functions.get(node.func.id)
-                    )
+                else:
+                    helper = _resolve_clear_helper(node, clear_local_functions)
                     if helper is None:
                         continue
                     helper_nodes, helper_purges = _reachable_clear_helper_nodes(
@@ -6697,6 +6712,28 @@ def validate_generated_project(
                 node.name: node for node in main_tree.body
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             }
+            unban_owner = parent_nodes.get(unban_handler)
+            while unban_owner is not None and not isinstance(unban_owner, ast.ClassDef):
+                unban_owner = parent_nodes.get(unban_owner)
+            unban_class_functions = {
+                node.name: node for node in unban_owner.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            } if unban_owner is not None else {}
+
+            def _resolve_unban_helper(call, local_functions):
+                if isinstance(call.func, ast.Name):
+                    return (
+                        local_functions.get(call.func.id)
+                        or unban_module_functions.get(call.func.id)
+                    )
+                if (
+                    isinstance(call.func, ast.Attribute)
+                    and isinstance(call.func.value, ast.Name)
+                    and call.func.value.id in {"self", "cls"}
+                ):
+                    return unban_class_functions.get(call.func.attr)
+                return None
+
             def _unban_local_functions(scope):
                 local = {}
                 pending = list(scope.body)
@@ -6714,11 +6751,8 @@ def validate_generated_project(
             pending_helpers = []
             local_functions = _unban_local_functions(unban_handler)
             for node in unban_nodes:
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                    helper = (
-                        local_functions.get(node.func.id)
-                        or unban_module_functions.get(node.func.id)
-                    )
+                if isinstance(node, ast.Call):
+                    helper = _resolve_unban_helper(node, local_functions)
                     if helper is not None:
                         pending_helpers.append(helper)
             visited_helpers = set()
@@ -6731,11 +6765,8 @@ def validate_generated_project(
                 unban_nodes.extend(helper_nodes)
                 local_functions = _unban_local_functions(helper)
                 for node in helper_nodes:
-                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                        target = (
-                            local_functions.get(node.func.id)
-                            or unban_module_functions.get(node.func.id)
-                        )
+                    if isinstance(node, ast.Call):
+                        target = _resolve_unban_helper(node, local_functions)
                         if target is not None:
                             pending_helpers.append(target)
 
