@@ -6861,6 +6861,41 @@ def validate_generated_project(
                                 changed = True
                 return local
 
+            clear_functools_aliases = {"functools"}
+            clear_partial_aliases = set()
+            for import_node in ast.walk(main_tree):
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        if imported.name == "functools":
+                            clear_functools_aliases.add(
+                                imported.asname or imported.name
+                            )
+                elif (
+                    isinstance(import_node, ast.ImportFrom)
+                    and import_node.module == "functools"
+                ):
+                    for imported in import_node.names:
+                        if imported.name == "partial":
+                            clear_partial_aliases.add(
+                                imported.asname or imported.name
+                            )
+
+            def _is_clear_partial_purge(value, aliases):
+                if not isinstance(value, ast.Call) or not value.args:
+                    return False
+                is_partial = (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in clear_partial_aliases
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "partial"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in clear_functools_aliases
+                )
+                return is_partial and _is_clear_purge_value(
+                    value.args[0], aliases
+                )
+
             def _is_clear_methodcaller_purge(value):
                 if not isinstance(value, ast.Call) or not value.args:
                     return False
@@ -6901,7 +6936,7 @@ def validate_generated_project(
                 )
 
             def _is_clear_purge_value(value, aliases):
-                return _is_clear_methodcaller_purge(value) or _is_clear_attrgetter_purge(value) or (
+                return _is_clear_partial_purge(value, aliases) or _is_clear_methodcaller_purge(value) or _is_clear_attrgetter_purge(value) or (
                     isinstance(value, ast.Attribute)
                     and value.attr == "purge"
                 ) or (
@@ -6944,7 +6979,7 @@ def validate_generated_project(
             def _is_clear_purge_call(node, aliases):
                 if not isinstance(node, ast.Call):
                     return False
-                return _is_clear_methodcaller_purge(node.func) or _is_clear_attrgetter_purge(node.func) or (
+                return _is_clear_partial_purge(node.func, aliases) or _is_clear_methodcaller_purge(node.func) or _is_clear_attrgetter_purge(node.func) or (
                     isinstance(node.func, ast.Attribute)
                     and node.func.attr == "purge"
                 ) or (
