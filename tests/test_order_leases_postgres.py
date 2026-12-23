@@ -88,20 +88,11 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # privileges. Create the same role in this disposable PostgreSQL
         # database so the real migration (including its GRANT statements) is
         # exercised rather than silently testing a grant-free variant.
-        await self.connection.execute(
-            """
-            DO $
-            BEGIN
-                IF NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_roles
-                    WHERE rolname = 'grox_runtime'
-                ) THEN
-                    CREATE ROLE grox_runtime NOLOGIN;
-                END IF;
-            END;
-            $
-            """
+        runtime_role_exists = await self.connection.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'grox_runtime')"
         )
+        if not runtime_role_exists:
+            await self.connection.execute("CREATE ROLE grox_runtime NOLOGIN")
         await self.connection.execute(MIGRATION)
         await self.connection.execute(OPERATION_LEDGER_MIGRATION)
         await self.connection.execute(
