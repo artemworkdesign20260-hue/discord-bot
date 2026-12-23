@@ -35,6 +35,9 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             "2026-12-22-order-operation-ledger.sql",
             "UNIQUE (order_id, operation_key)",
             "tgenabled <> 'D'",
+            "has_ledger_runtime_privileges",
+            "has_table_privilege(current_user",
+            "lacks the required provider-operation ledger permissions",
             "before deploying this runtime",
         ):
             with self.subTest(required=required):
