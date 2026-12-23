@@ -8423,11 +8423,23 @@ def validate_generated_project(
                     )
                 ):
                     return True
+                if isinstance(value, ast.Call) and (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in {"list", "tuple", "set", "dict"}
+                    and (
+                        any(_is_unban_callback_source(argument) for argument in value.args)
+                        or any(
+                            _is_unban_callback_source(keyword.value)
+                            for keyword in value.keywords
+                        )
+                    )
+                ):
+                    return True
                 if (
                     isinstance(value, ast.Call)
                     and isinstance(value.func, ast.Attribute)
                     and value.func.attr in {
-                        "pop", "popitem", "popleft", "get", "__getitem__"
+                        "pop", "popitem", "popleft", "get", "values", "items", "__getitem__"
                     }
                     and isinstance(value.func.value, ast.Name)
                     and value.func.value.id in unban_callback_containers
@@ -8473,10 +8485,24 @@ def validate_generated_project(
                 return False
 
             unban_callback_containers = set()
+
+            def _unban_target_names(target):
+                if isinstance(target, ast.Name):
+                    yield target.id
+                elif isinstance(target, (ast.Tuple, ast.List)):
+                    for element in target.elts:
+                        yield from _unban_target_names(element)
+
             changed_unban_containers = True
             while changed_unban_containers:
                 changed_unban_containers = False
                 for candidate in unban_nodes:
+                    if isinstance(candidate, (ast.For, ast.AsyncFor, ast.comprehension)):
+                        if _is_unban_callback_source(candidate.iter):
+                            for name in _unban_target_names(candidate.target):
+                                if name not in unban_action_aliases:
+                                    unban_action_aliases.add(name)
+                                    changed_unban_containers = True
                     if isinstance(candidate, ast.Assign):
                         targets, value = candidate.targets, candidate.value
                     elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
