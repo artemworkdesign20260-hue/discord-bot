@@ -1392,83 +1392,91 @@ async def verify_recovered_render_orders():
                                 )
                                 continue
 
-                            # Recover the crash window where Discord accepted the
-                            # notice but Grox stopped before persisting COMPLETED.
-                            # Search recent thread history before attempting another send.
-                            expected_notice = completed_message(order)
-                            operation_key = f"discord_completion_notice:{thread.id}"
-                            notification_state = await connection.fetchval(
-                                """
-                                SELECT state
-                                FROM public.grox_order_operations
-                                WHERE order_id = $1 AND operation_key = $2
-                                """,
-                                order_id,
-                                operation_key,
+                            # Move the recovery-only state back through the normal
+                            # lease lifecycle. All completion notices must use the same
+                            # durable provider-operation ledger as the normal order path.
+                            prepared = await prepare_order_for_resume(
+                                connection,
+                                order_id=order_id,
                             )
-                            already_notified = notification_state == "CONFIRMED"
-                            if not already_notified:
-                                async for message in thread.history(limit=None):
-                                    if (
-                                        message.author.id == bot.user.id
-                                        and message.content == expected_notice
-                                    ):
-                                        already_notified = True
-                                        break
-
-                            if (
-                                not already_notified
-                                and notification_state in {
-                                    "SUBMISSION_POSSIBLE",
-                                    "OUTCOME_UNKNOWN",
-                                    "REJECTED_NO_EFFECT",
-                                }
-                            ):
+                            if not prepared:
                                 print(
-                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} has "
-                                    "an unresolved completion-notice operation; "
-                                    "no second Discord send was attempted."
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                    "could not be safely claimed for completion; left incomplete."
                                 )
                                 continue
 
-                            if not already_notified:
-                                # Use the same deterministic nonce as the normal
-                                # completion path. Discord's enforce_nonce protects
-                                # rapid retries; history is the durable recovery check.
-                                nonce = completion_notice_nonce(
-                                    order_id=order_id,
-                                    channel_id=thread.id,
-                                )
-                                await send_discord_message_once(
-                                    thread,
-                                    expected_notice,
-                                    nonce,
-                                )
-                            result = await connection.execute(
-                                """
-                                UPDATE grox_orders
-                                SET status = 'COMPLETED',
-                                    payload = jsonb_set(
-                                        payload, '{status}', to_jsonb('COMPLETED'::text), true
-                                    ),
-                                    updated_at = NOW()
-                                WHERE order_id = $1
-                                  AND status = 'DEPLOYMENT_RECOVERED'
-                                """,
-                                order_id,
+                            lease_context = await OrderLeaseContext.claim(
+                                db_pool,
+                                order_id=order_id,
+                                owner_id=uuid.uuid4(),
                             )
+                            if lease_context is None:
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                    "was claimed by another worker; left incomplete."
+                                )
+                                continue
 
-                            if result.endswith(" 1"):
+                            worker_task = asyncio.current_task()
+                            if worker_task is None:
+                                raise RuntimeError("recovery worker task is unavailable")
+                            lease_context.start_heartbeat(worker_task)
+                            lease_writer = OrderLeaseWriter(lease_context)
+                            try:
+                                order.status = "IN_PROGRESS"
+                                await lease_writer.save(order)
+
+                                async def submit_completion_notice(content: str, nonce: str):
+                                    return await send_discord_message_once(
+                                        thread,
+                                        content,
+                                        nonce,
+                                    )
+
+                                await send_order_completion_notice(
+                                    lease_writer,
+                                    order_id=order.order_id,
+                                    channel=thread,
+                                    bot_user_id=bot.user.id,
+                                    content=completed_message(order),
+                                    send_once=submit_completion_notice,
+                                    definitive_no_effect=discord_notification_definitive_no_effect,
+                                    history_limit=None,
+                                    reconcile_planned=True,
+                                )
+
                                 order.status = "COMPLETED"
+                                await lease_writer.save(order)
                                 print(
                                     f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
-                                    "after Render and Discord identity verification."
+                                    "after fenced Discord notice confirmation and Render verification."
                                 )
-                            else:
-                                print(
-                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
-                                    "during finalization; completion update skipped."
-                                )
+                            except Exception as error:
+                                if lease_writer.terminal_status is None:
+                                    order.status = "INTERRUPTED"
+                                    order.error_type = order.error_type or type(error).__name__
+                                    order.error_stage = order.error_stage or "discord_completion_notice"
+                                    try:
+                                        await lease_writer.save(order)
+                                    except Exception as persist_error:
+                                        print(
+                                            f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                            "could not persist its interrupted state "
+                                            f"({type(persist_error).__name__})."
+                                        )
+                                raise
+                            finally:
+                                if lease_writer.terminal_status is None:
+                                    try:
+                                        await lease_context.stop_heartbeat()
+                                    except Exception as heartbeat_error:
+                                        print(
+                                            f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                            "heartbeat shutdown failed "
+                                            f"({type(heartbeat_error).__name__})."
+                                        )
+
                         finally:
                             await connection.execute(
                                 """
