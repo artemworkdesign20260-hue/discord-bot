@@ -53,6 +53,7 @@ from generated_project_sandbox import (
     SandboxBranchMoved,
     SandboxGateError,
     SandboxRunFailed,
+    SANDBOX_WORKFLOW_REPOSITORY,
     wait_for_generated_project_sandbox,
 )
 from provider_operation_runtime import (
@@ -8427,6 +8428,8 @@ async def build_and_deploy_software_bot(
                     repo,
                     project_branch,
                     published_commit_sha,
+                    project_root=root_dir,
+                    workflow_repository=SANDBOX_WORKFLOW_REPOSITORY,
                 )
         except OrderLeaseOwnershipLost:
             raise
