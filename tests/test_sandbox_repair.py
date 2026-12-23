@@ -253,7 +253,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             {**base, "run_attempt": True},
             {**base, "exit_code": True},
             {**base, "diagnostic_tail": "   "},
-            {**base, "diagnostic_tail": "bad\\x00log"},
+            {**base, "diagnostic_tail": "bad\x00log"},
         )
         for diagnostic in invalid:
             with self.subTest(diagnostic=diagnostic), self.assertRaises(ValueError):
