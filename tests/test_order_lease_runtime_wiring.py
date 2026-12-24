@@ -104,7 +104,9 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         ]
         self.assertEqual(len(callback_calls), 1)
         self.assertEqual(len(callback_calls[0].args), 2)
-        self.assertIn("from discord_thread_recovery import create_or_recover_order_thread", self.source)
+        self.assertIn("from discord_thread_recovery import (", self.source)
+        self.assertIn("    create_or_recover_order_thread,", self.source)
+        self.assertIn("    fetch_existing_order_thread,", self.source)
 
     def test_worker_helpers_receive_writer_and_do_not_bypass_it(self):
         for name in ("discover_requirements", "build_and_deploy_software_bot"):
