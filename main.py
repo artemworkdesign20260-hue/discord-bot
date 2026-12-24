@@ -13419,6 +13419,25 @@ async def process_order(
                 create_thread=lambda: create_order_thread_with_retry(message, order),
             )
 
+        except OrderLeaseOwnershipLost:
+            # Never send a fallback notice or mutate the order after losing
+            # the database fence. The outer worker handler owns this outcome.
+            raise
+
+        except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
+            # Discord may have accepted thread creation even when Grox did not
+            # receive the response. Preserve the durable operation for exact
+            # /resume-order reconciliation instead of making the order terminal.
+            print(
+                f"[THREAD RECOVERY REQUIRED] order_id={order.order_id}; "
+                f"{type(error).__name__}; exact thread reconciliation is required."
+            )
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
+            await order_writer.save(order)
+            return
+
         except discord.Forbidden as error:
             await retry_discord_request(message.channel.send,
                 f"{message.author.mention}, "
