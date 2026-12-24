@@ -3128,7 +3128,7 @@ async def discover_requirements(
             raise DiscordIntakeRecoveryUnresolved("question_send_has_no_exact_message_id")
         return int(message_id)
 
-    for _ in range(MAX_REQUIREMENT_ROUNDS):
+    while True:
         if state["phase"] == "READY":
             return state["final_task"]
 
@@ -3151,7 +3151,7 @@ async def discover_requirements(
                 expected_thread_id=thread.id,
                 expected_parent_channel_id=order.source_channel_id,
                 client_id=order.client_id,
-                after_message_id=state["last_message_id"],
+                after_message_id=state["pending_question_message_id"],
                 timeout=CLIENT_TIMEOUT,
             )
             if lookup.status == "unresolved":
@@ -3213,6 +3213,9 @@ async def discover_requirements(
             await order_writer.save(order)
             return compacted
 
+        if state["round"] >= MAX_REQUIREMENT_ROUNDS:
+            break
+
         question = analysis["question"] or (
             "Що саме має робити цей проєкт і який результат ви хочете отримати?"
         )
@@ -3220,7 +3223,7 @@ async def discover_requirements(
         order.intake_state = state
         await order_writer.save(order)
 
-    final_analysis = await analyze_requirements(conversation)
+    final_analysis = analysis
     if final_analysis["ready"] and final_analysis["final_tz"]:
         compacted = await compact_final_requirements(
             conversation,
