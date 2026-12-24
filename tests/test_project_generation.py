@@ -743,6 +743,8 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                     "Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==\n"
                     "Authorization: Token authschemesecret\n"
                     "postgresql://dbuser:dbpassword@db.example:5432/grox\n"
+                    "PRIVATE_KEY=inline-private-material\n"
+                    "AWS_SECRET_ACCESS_KEY=inline-aws-secret\n"
                     "-----BEGIN OPENSSH PRIVATE KEY-----\n"
                     "super-secret-private-key-material\n"
                     "-----END OPENSSH PRIVATE KEY-----"
@@ -753,6 +755,8 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("dXNlcjpzdXBlcnNlY3JldA==", safe_tail)
         self.assertNotIn("authschemesecret", safe_tail)
         self.assertNotIn("dbuser:dbpassword", safe_tail)
+        self.assertNotIn("inline-private-material", safe_tail)
+        self.assertNotIn("inline-aws-secret", safe_tail)
         self.assertNotIn("super-secret-private-key-material", safe_tail)
         self.assertIn("Authorization: Basic [REDACTED]", safe_tail)
         self.assertIn("[REDACTED_PRIVATE_KEY]", safe_tail)
