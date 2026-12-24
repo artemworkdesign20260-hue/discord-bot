@@ -328,8 +328,8 @@ def _readme(requirements, *, bot2=False, source=""):
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
         "## Self-test\n\n"
         "Перед розгортанням виконай python main.py --self-test. "
-        "Ця команда запускає автономні перевірки бізнес-логіки без підключення "
-        "до Discord Gateway або зовнішніх сервісів.\n\n"
+        "Команда працює офлайн без DISCORD_TOKEN, Discord Gateway, HTTP-сервера, "
+        "бази даних, мережевих запитів або зовнішніх процесів.\n\n"
         "## Залежності\n\n" + deps
         + "\n"
         + bot2_section
@@ -491,6 +491,7 @@ if __name__ == "__main__":
 У main() мають бути саме await start_health_server() та
 await bot.start(token, reconnect=True), де token прочитаний через
 os.getenv("DISCORD_TOKEN").
+Кожен Discord-бот ОБОВ’ЯЗКОВО має містити import sys на рівні модуля, синхронну run_self_tests() з assert-перевірками та CLI --self-test через sys.argv. Self-test не читає DISCORD_TOKEN і не запускає Gateway, HTTP-сервер, БД, мережу або subprocess. У entrypoint запускай run_self_tests() для --self-test, інакше asyncio.run(main()).
 Реалізуй функції ТЗ, не вигадуй інтеграцій. Без TODO, placeholder, тестових
 даних, секретів, subprocess, eval або exec. HTTP лише для health.
 ОБОВ'ЯЗКОВО додай автономний self-test контракт для звичайного Discord-бота:
