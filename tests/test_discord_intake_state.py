@@ -292,12 +292,23 @@ class DurableIntakeStateTests(unittest.TestCase):
         self.assertTrue(is_intake_resume_candidate("INTERRUPTED", not_yet_handed_off))
 
     def test_ready_task_handoff_is_eligible_for_deployment_recovery_without_prior_provider_ops(self):
-        from discord_intake_state import is_ready_deployment_handoff
+        from discord_intake_state import (
+            is_ready_deployment_handoff,
+            mark_intake_ready,
+        )
 
+        working, _ = record_client_message(
+            self.state,
+            message_id=FIRST_ID,
+            content="Build a Discord bot",
+            max_length=100,
+        )
+        final_task = "Build a Discord bot with moderation"
+        ready = mark_intake_ready(working, final_task=final_task)
         handed_off = {
-            "intake_state": {"phase": "READY"},
+            "intake_state": ready,
             "project_type": "IT-проєкт",
-            "task": "Build a Discord bot with moderation",
+            "task": final_task,
         }
         self.assertTrue(is_ready_deployment_handoff("IN_PROGRESS", handed_off))
         self.assertTrue(is_ready_deployment_handoff("INTERRUPTED", handed_off))
