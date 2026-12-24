@@ -3142,42 +3142,51 @@ async def discover_requirements(
             transcript_without_command = without_last_client_answer(
                 conversation, last_answer
             )
-            if transcript_without_command is None:
-                raise DiscordIntakeRecoveryUnresolved(
-                    "saved_control_command_not_at_conversation_tail"
-                )
-            if pending_action == "cancel":
-                order.task = transcript_without_command
-                order.status = "CANCELLED"
-                await order_writer.save(order)
-                await retry_discord_request(
-                    thread.send,
-                    "🛑 **Уточнення зупинено.** Замовлення скасовано.",
-                )
-                return None
-            if pending_action == "skip":
-                compacted = await compact_final_requirements(
-                    transcript_without_command,
-                    transcript_without_command,
-                    bot2=is_bot2_project(transcript_without_command),
-                )
-                order.intake_state = mark_intake_ready(
-                    state,
-                    final_task=compacted,
-                )
-                await order_writer.save(order)
-                return compacted
-            # Unknown owner commands are acknowledged but never sent to the
-            # requirements model as project requirements.
-            conversation = transcript_without_command
-            order.task = conversation
-            await order_writer.save(order)
-            await retry_discord_request(
-                thread.send,
-                "⚙️ Це схоже на команду, а не на відповідь. "
-                "Доступні команди: !cancel — зупинити замовлення; "
-                "!skip — продовжити без наступних уточнень.",
-            )
+            if pending_action == "unknown":
+                if transcript_without_command is not None:
+                    # Idempotently finish a previous recovery that persisted
+                    # the filtered transcript but stopped before its notice.
+                    conversation = transcript_without_command
+                    order.task = conversation
+                    await order_writer.save(order)
+                    await retry_discord_request(
+                        thread.send,
+                        "⚙️ Це схоже на команду, а не на відповідь. "
+                        "Доступні команди: !cancel — зупинити замовлення; "
+                        "!skip — продовжити без наступних уточнень.",
+                    )
+                elif last_answer in conversation:
+                    raise DiscordIntakeRecoveryUnresolved(
+                        "saved_control_command_not_at_conversation_tail"
+                    )
+                # If the suffix is already absent, the filtering save
+                # succeeded before a prior process stopped; do not repeat it.
+            else:
+                if transcript_without_command is None:
+                    raise DiscordIntakeRecoveryUnresolved(
+                        "saved_control_command_not_at_conversation_tail"
+                    )
+                if pending_action == "cancel":
+                    order.task = transcript_without_command
+                    order.status = "CANCELLED"
+                    await order_writer.save(order)
+                    await retry_discord_request(
+                        thread.send,
+                        "🛑 **Уточнення зупинено.** Замовлення скасовано.",
+                    )
+                    return None
+                if pending_action == "skip":
+                    compacted = await compact_final_requirements(
+                        transcript_without_command,
+                        transcript_without_command,
+                        bot2=is_bot2_project(transcript_without_command),
+                    )
+                    order.intake_state = mark_intake_ready(
+                        state,
+                        final_task=compacted,
+                    )
+                    await order_writer.save(order)
+                    return compacted
 
     async def persist_answer(message):
         nonlocal state, conversation
