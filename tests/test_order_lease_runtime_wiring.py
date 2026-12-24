@@ -17,6 +17,22 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
+    def test_order_model_has_optional_legacy_compatible_intake_snapshot(self):
+        order_class = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "Order"
+        )
+        field = next(
+            node for node in order_class.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "intake_state"
+        )
+        self.assertIsInstance(field.value, ast.Constant)
+        self.assertIsNone(field.value.value)
+        self.assertIsInstance(field.annotation, ast.BinOp)
+        self.assertIsInstance(field.annotation.op, ast.BitOr)
+
     def test_startup_validates_exact_order_lease_column_schema(self):
         node = self.functions["initialize_database"]
         source = ast.get_source_segment(self.source, node)
