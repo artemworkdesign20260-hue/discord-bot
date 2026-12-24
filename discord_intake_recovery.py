@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 
 
@@ -103,6 +104,7 @@ async def wait_for_next_client_message(
     if (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
         or timeout <= 0
     ):
         return IntakeMessageLookup(None, "unresolved", "invalid_timeout")
