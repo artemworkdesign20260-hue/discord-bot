@@ -34,6 +34,24 @@ async def execute_fenced_provider_operation(
     definitive_no_effect: Callable[[Exception], bool] | None = None,
     reconcile_planned: bool = False,
 ) -> dict[str, Any]:
+    guard = getattr(writer, "provider_operation_guard", None)
+    if callable(guard) and getattr(writer, "_provider_operation_owner", None) is not __import__("asyncio").current_task():
+        async with guard():
+            return await execute_fenced_provider_operation(
+                writer,
+                order_id=order_id,
+                operation_key=operation_key,
+                provider=provider,
+                operation_kind=operation_kind,
+                provider_identity=provider_identity,
+                fingerprint_version=fingerprint_version,
+                request_fingerprint=request_fingerprint,
+                submit=submit,
+                reconcile=reconcile,
+                definitive_no_effect=definitive_no_effect,
+                reconcile_planned=reconcile_planned,
+            )
+
     """Authorize once, persist outcome, and never resubmit an unresolved attempt.
 
     A confirmed ledger result is reusable after a worker restart. PLANNED may
