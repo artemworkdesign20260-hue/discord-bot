@@ -83,6 +83,7 @@ from discord.http import Route
 from discord import app_commands
 from discord.ext import commands
 from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
+from discord_thread_recovery import create_or_recover_order_thread
 
 from playwright.async_api import async_playwright
 
@@ -12915,7 +12916,13 @@ async def process_order(
 
         current_stage = "create_thread"
         try:
-            thread = await create_order_thread_with_retry(message, order)
+            thread = await create_or_recover_order_thread(
+                bot,
+                message,
+                order,
+                order_writer=order_writer,
+                create_thread=lambda: create_order_thread_with_retry(message, order),
+            )
 
         except discord.Forbidden as error:
             await retry_discord_request(message.channel.send,
