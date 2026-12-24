@@ -1445,6 +1445,22 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_swallowed_guild_sync_failure(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    for guild in bot.guilds:\\n"
+            "        await sync_guild_commands(guild)\\n",
+            "    for guild in bot.guilds:\\n"
+            "        try:\\n"
+            "            await sync_guild_commands(guild)\\n"
+            "        except RuntimeError:\\n"
+            "            pass\\n",
+        )
+        self.assertTrue(any(
+            "не має придушувати помилки sync_guild_commands" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_missing_guild_join_sync(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
