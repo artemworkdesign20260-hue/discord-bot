@@ -13453,8 +13453,23 @@ async def process_order(
             "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED",
             "UNSUPPORTED", "INTERRUPTED",
         }:
-            order.status = "ERROR"
-        if "order" in locals() and order.status == "ERROR":
+            intake_state = getattr(order, "intake_state", None)
+            intake_phase = (
+                intake_state.get("phase")
+                if isinstance(intake_state, dict)
+                else None
+            )
+            if (
+                current_stage == "discover_requirements"
+                and intake_phase in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"}
+            ):
+                # A failed clarification pass has an exact durable cursor and
+                # pending-question identity. Preserve it for a fenced intake
+                # recovery worker instead of terminalizing it as ERROR.
+                order.status = "INTERRUPTED"
+            else:
+                order.status = "ERROR"
+        if "order" in locals() and order.status in {"ERROR", "INTERRUPTED"}:
             order.error_type = order.error_type or type(error).__name__
             order.error_stage = order.error_stage or current_stage
 
