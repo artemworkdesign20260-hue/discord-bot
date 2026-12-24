@@ -418,6 +418,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_production_logic_only_referenced_in_unreachable_branch(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def clear_messages(count):\n    return normalize_count(count)",
+            "async def clear_messages(count):\n"
+            "    if False:\n        return normalize_count(count)\n"
+            "    return count",
+        )
+        self.assertTrue(any(
+            "функцію, яка також використовується робочою логікою" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_assertion_unrelated_to_project_logic(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(

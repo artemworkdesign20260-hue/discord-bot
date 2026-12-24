@@ -9729,6 +9729,28 @@ def validate_generated_project(
                         continue
                     yield node
                     pending.extend(ast.iter_child_nodes(node))
+
+            def _reachable_function_body_nodes(function_node):
+                """Walk executable statements, pruning statically unreachable branches."""
+                pending = list(reversed(function_node.body))
+                while pending:
+                    node = pending.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    yield node
+                    if isinstance(node, ast.If):
+                        if isinstance(node.test, ast.Constant) and node.test.value is True:
+                            pending.extend(reversed(node.body))
+                        elif isinstance(node.test, ast.Constant) and node.test.value is False:
+                            pending.extend(reversed(node.orelse))
+                        else:
+                            pending.extend(reversed(node.orelse))
+                            pending.extend(reversed(node.body))
+                        continue
+                    if isinstance(node, ast.While) and isinstance(node.test, ast.Constant) and node.test.value is False:
+                        pending.extend(reversed(node.orelse))
+                        continue
+                    pending.extend(reversed(list(ast.iter_child_nodes(node))))
             test_functions = {
                 name: node for name, node in functions.items()
                 if name.startswith("test_")
@@ -9932,7 +9954,7 @@ def validate_generated_project(
                 function_node = functions.get(function_name)
                 if function_node is None:
                     continue
-                for node in _function_body_nodes(function_node):
+                for node in _reachable_function_body_nodes(function_node):
                     if (
                         isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Name)
@@ -9946,7 +9968,7 @@ def validate_generated_project(
             production_logic_calls = {
                 node.func.id
                 for function_name in reachable_functions
-                for node in _function_body_nodes(functions[function_name])
+                for node in _reachable_function_body_nodes(functions[function_name])
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
                 and node.func.id in functions
