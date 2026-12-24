@@ -1412,6 +1412,15 @@ The initial intake stage also needs its own resume path: the existing
 deployment-resume worker cannot safely replace the greeting and initial-TZ
 collection stage.
 
+The current generic exception handler around initial thread creation also marks
+the order `ERROR` after an HTTP timeout or other caught exception. Since the
+owner resume command does not accept `ERROR`, a lost create response can strand
+the order even when the process remains alive long enough to record the error.
+This reinforces the requirement to classify ambiguous create outcomes as
+`INTERRUPTED` only after a durable pre-create intent is added; simply changing
+the status today would still be unsafe because there is no thread reconciliation
+path or persisted source channel identity.
+
 No runtime change is made by this clarification. Upstream source reviewed:
 `Rapptz/discord.py` tag `v2.7.1`, `discord/message.py` and
 `discord/threads.py`.
