@@ -18,7 +18,7 @@ def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
     """Return whether an order snapshot belongs to the durable intake worker."""
     if (
         not isinstance(order_status, str)
-        or order_status not in {"INTERRUPTED", "IN_PROGRESS"}
+        or order_status not in {"INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}
         or not isinstance(payload, dict)
     ):
         return False
