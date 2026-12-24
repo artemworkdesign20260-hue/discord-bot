@@ -342,9 +342,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_self_test_return_before_assertions(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_normalize_count():\\n",
-            "def test_normalize_count():\\n"
-            "    return\\n",
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    return\n",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
