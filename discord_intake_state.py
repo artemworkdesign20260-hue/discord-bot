@@ -1,0 +1,170 @@
+"""Pure, lease-agnostic state transitions for durable Discord order intake.
+
+The caller must persist each returned snapshot with the active order lease.
+This module performs no Discord or database I/O.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from copy import deepcopy
+
+
+class IntakeStateError(ValueError):
+    """The persisted intake snapshot or requested transition is invalid."""
+
+
+def _snowflake(value: object, field: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise IntakeStateError(f"invalid_{field}")
+    return value
+
+
+def new_intake_state(source_message_id: int) -> dict:
+    source_id = _snowflake(source_message_id, "source_message_id")
+    return {
+        "version": 1,
+        "phase": "AWAITING_INITIAL",
+        "source_message_id": source_id,
+        "last_message_id": source_id,
+        "first_task_message_id": 0,
+        "conversation": [],
+        "round": 0,
+        "pending_question": None,
+        "pending_question_key": None,
+        "pending_question_message_id": 0,
+        "final_task": None,
+    }
+
+
+def validate_intake_state(state: object) -> dict:
+    if not isinstance(state, dict) or state.get("version") != 1:
+        raise IntakeStateError("unsupported_intake_state")
+    phase = state.get("phase")
+    if phase not in {"AWAITING_INITIAL", "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"}:
+        raise IntakeStateError("invalid_intake_phase")
+    source_id = _snowflake(state.get("source_message_id"), "source_message_id")
+    last_id = _snowflake(state.get("last_message_id"), "last_message_id")
+    if last_id < source_id:
+        raise IntakeStateError("intake_cursor_precedes_source")
+    round_number = state.get("round")
+    if not isinstance(round_number, int) or isinstance(round_number, bool) or round_number < 0:
+        raise IntakeStateError("invalid_intake_round")
+    conversation = state.get("conversation")
+    if not isinstance(conversation, list):
+        raise IntakeStateError("invalid_intake_conversation")
+    previous_id = source_id
+    for item in conversation:
+        if not isinstance(item, dict):
+            raise IntakeStateError("invalid_intake_message")
+        message_id = _snowflake(item.get("message_id"), "conversation_message_id")
+        if message_id <= previous_id or message_id > last_id:
+            raise IntakeStateError("non_monotonic_intake_messages")
+        if not isinstance(item.get("content"), str) or not item["content"].strip():
+            raise IntakeStateError("invalid_intake_message_content")
+        previous_id = message_id
+    if conversation and conversation[-1]["message_id"] != last_id:
+        raise IntakeStateError("intake_cursor_does_not_match_conversation")
+    if not conversation and last_id != source_id:
+        raise IntakeStateError("intake_cursor_missing_conversation")
+    if phase in {"QUESTION_PENDING", "AWAITING_ANSWER"}:
+        if not isinstance(state.get("pending_question"), str) or not state["pending_question"].strip():
+            raise IntakeStateError("missing_pending_question")
+        key = state.get("pending_question_key")
+        if not isinstance(key, str) or len(key) != 64:
+            raise IntakeStateError("missing_pending_question_key")
+        question_message_id = state.get("pending_question_message_id")
+        if phase == "QUESTION_PENDING" and question_message_id != 0:
+            raise IntakeStateError("unconfirmed_question_has_message_id")
+        if phase == "AWAITING_ANSWER":
+            _snowflake(question_message_id, "pending_question_message_id")
+    return deepcopy(state)
+
+
+def record_client_message(
+    state: object,
+    *,
+    message_id: int,
+    content: str,
+    max_length: int,
+) -> tuple[dict, str]:
+    current = validate_intake_state(state)
+    incoming_id = _snowflake(message_id, "message_id")
+    if not isinstance(content, str) or not content.strip():
+        raise IntakeStateError("empty_client_message")
+    if not isinstance(max_length, int) or isinstance(max_length, bool) or max_length <= 0:
+        raise IntakeStateError("invalid_max_length")
+    normalized = content.strip()
+    if len(normalized) > max_length:
+        raise IntakeStateError("client_message_too_long")
+    if incoming_id <= current["last_message_id"]:
+        return current, "duplicate"
+    if current["phase"] not in {"AWAITING_INITIAL", "AWAITING_ANSWER"}:
+        raise IntakeStateError("intake_not_waiting_for_client")
+    current["last_message_id"] = incoming_id
+    current["conversation"].append({"message_id": incoming_id, "content": normalized})
+    if current["phase"] == "AWAITING_INITIAL":
+        current["first_task_message_id"] = incoming_id
+    current["phase"] = "PROCESSING"
+    current["pending_question"] = None
+    current["pending_question_key"] = None
+    current["pending_question_message_id"] = 0
+    return validate_intake_state(current), "accepted"
+
+
+def prepare_question(state: object, question: str) -> tuple[dict, str]:
+    current = validate_intake_state(state)
+    if current["phase"] == "QUESTION_PENDING":
+        if question != current["pending_question"]:
+            raise IntakeStateError("different_question_while_send_unresolved")
+        return current, current["pending_question_key"]
+    if current["phase"] != "PROCESSING":
+        raise IntakeStateError("intake_not_processing")
+    if not isinstance(question, str) or not question.strip():
+        raise IntakeStateError("empty_intake_question")
+    normalized = question.strip()
+    next_round = current["round"] + 1
+    identity = json.dumps(
+        [current["source_message_id"], next_round, normalized],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    current["round"] = next_round
+    current["pending_question"] = normalized
+    current["pending_question_key"] = key
+    current["pending_question_message_id"] = 0
+    current["phase"] = "QUESTION_PENDING"
+    return validate_intake_state(current), key
+
+
+def confirm_question_sent(state: object, *, question_key: str, message_id: int) -> dict:
+    current = validate_intake_state(state)
+    sent_id = _snowflake(message_id, "question_message_id")
+    if question_key != current.get("pending_question_key"):
+        raise IntakeStateError("question_identity_mismatch")
+    if current["phase"] == "AWAITING_ANSWER":
+        if current["pending_question_message_id"] != sent_id:
+            raise IntakeStateError("conflicting_question_message_identity")
+        return current
+    if current["phase"] != "QUESTION_PENDING":
+        raise IntakeStateError("question_not_pending")
+    if sent_id <= current["last_message_id"]:
+        raise IntakeStateError("question_message_not_after_client_cursor")
+    current["pending_question_message_id"] = sent_id
+    current["phase"] = "AWAITING_ANSWER"
+    return validate_intake_state(current)
+
+
+def mark_intake_ready(state: object, *, final_task: str) -> dict:
+    current = validate_intake_state(state)
+    if current["phase"] != "PROCESSING":
+        raise IntakeStateError("intake_not_processing")
+    if not isinstance(final_task, str) or not final_task.strip():
+        raise IntakeStateError("empty_final_task")
+    current["final_task"] = final_task.strip()
+    current["phase"] = "READY"
+    current["pending_question"] = None
+    current["pending_question_key"] = None
+    current["pending_question_message_id"] = 0
+    return validate_intake_state(current)
