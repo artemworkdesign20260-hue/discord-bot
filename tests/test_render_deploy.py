@@ -387,10 +387,10 @@ class RenderPayloadTests(unittest.TestCase):
 class RenderResponseTests(unittest.TestCase):
     def test_normalizes_service_details_url(self):
         result = normalize_render_service_response(
-            {"service": {"id": "srv_123", "name": "fallback-name", "serviceDetails": {"url": "https://example.onrender.com/"}}},
+            {"service": {"id": "srv_123", "name": "fallback-name", "serviceDetails": {"url": "https://fallback-name.onrender.com/"}}},
             "fallback-name",
         )
-        self.assertEqual(result, {"id": "srv_123", "url": "https://example.onrender.com", "name": "fallback-name"})
+        self.assertEqual(result, {"id": "srv_123", "url": "https://fallback-name.onrender.com", "name": "fallback-name"})
 
     def test_rejects_mismatched_service_name(self):
         with self.assertRaises(RuntimeError):
@@ -401,19 +401,27 @@ class RenderResponseTests(unittest.TestCase):
 
     def test_accepts_top_level_url(self):
         result = normalize_render_service_response(
-            {"id": "srv_123", "url": "https://example.onrender.com"},
+            {"id": "srv_123", "url": "https://fallback-name.onrender.com"},
             "fallback-name",
         )
-        self.assertEqual(result["url"], "https://example.onrender.com")
+        self.assertEqual(result["url"], "https://fallback-name.onrender.com")
 
     def test_rejects_missing_service_id(self):
         with self.assertRaises(RuntimeError):
-            normalize_render_service_response({"url": "https://example.onrender.com"}, "name")
+            normalize_render_service_response({"url": "https://fallback-name.onrender.com"}, "name")
 
     def test_rejects_invalid_service_url(self):
         with self.assertRaises(RuntimeError):
             normalize_render_service_response(
-                {"id": "srv_123", "url": "http://example.com"}, "name"
+                {"id": "srv_123", "url": "http://fallback-name.onrender.com"},
+                "fallback-name",
+            )
+
+    def test_rejects_service_url_for_another_hostname(self):
+        with self.assertRaises(RuntimeError):
+            normalize_render_service_response(
+                {"id": "srv_123", "url": "https://attacker.example"},
+                "fallback-name",
             )
 
 
@@ -603,7 +611,7 @@ class RenderRecoveryOperationTests(unittest.TestCase):
             },
             "fingerprint_version": "sha256-json-v1",
             "request_fingerprint": "sha256:" + "b" * 64,
-            "result": {"id": "srv_123", "url": "https://example.onrender.com"},
+            "result": {"id": "srv_123", "url": "https://fallback-name.onrender.com"},
         }
 
     def test_accepts_confirmed_render_operation_with_service_evidence(self):
@@ -612,7 +620,7 @@ class RenderRecoveryOperationTests(unittest.TestCase):
         self.assertTrue(render_recovery_operation_matches(
             operation, expected_identity=operation["provider_identity"]
         ))
-        operation["result"] = {"url": "https://example.onrender.com"}
+        operation["result"] = {"url": "https://fallback-name.onrender.com"}
         self.assertFalse(render_recovery_operation_matches(
             operation, expected_identity=operation["provider_identity"]
         ))
