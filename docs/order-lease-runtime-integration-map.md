@@ -1315,3 +1315,59 @@ Discord completion-notice operation remains unresolved. It reclaims the order
 under a fresh lease and repeats only read-only provider reconciliation; if
 Discord history still cannot prove delivery, the operation remains blocked
 rather than issuing a duplicate message.
+
+## Initial Discord thread creation recovery gap — 2026-12-24
+
+A focused audit of the current `main.py` worker and recovery paths found an
+uncovered crash window before the first durable provider operation:
+
+1. `process_order()` inserts the order and claims its lease.
+2. It calls `create_order_thread_with_retry()`, which issues Discord
+   `message.create_thread()`.
+3. Only after Discord returns does the worker persist `order.thread_id`.
+
+If Discord accepts the thread creation but the process exits before step 3,
+the order remains interrupted with no persisted thread ID. The current
+owner-only `/resume-order` command reconstructs the order from its payload
+but rejects any order whose `thread_id` is not positive, then requires a
+fetched `discord.Thread`. Its eligibility check also requires a durable
+provider operation (except the narrow same-token re-entry case). The startup
+recovery query is specifically for confirmed Render service operations and
+does not discover initial Discord threads.
+
+Consequently, this initial-thread crash window has no complete automatic or
+owner-command recovery path today. This is distinct from the already
+ledger-protected final completion notice and must not be described as covered
+by that protocol.
+
+### Safe remediation requirements (not implemented here)
+
+- Persist an explicit pre-thread stage/intent under the active order lease
+  before calling Discord.
+- On recovery, retrieve the original source message using its persisted
+  channel/message identity and reconcile the thread using Discord's
+  authoritative thread identity; verify the exact parent channel and starter
+  message before attaching it to the order.
+- If reconciliation proves an existing thread, persist its ID under the
+  current lease before resuming.
+- If the provider lookup is unavailable or identity is ambiguous, leave the
+  order interrupted. Do not create another thread based only on a negative,
+  incomplete, or failed lookup.
+- If no thread exists and a create is considered, define a durable submission
+  fence and an explicit policy for ambiguous create responses before allowing
+  another POST. A PostgreSQL lease alone cannot prevent a late Discord request
+  from an old worker.
+- Extend `/resume-order` eligibility narrowly for this pre-provider stage;
+  do not weaken the existing requirement for unresolved durable operations
+  on GitHub/Render/Discord deployment work.
+
+Required regression tests include: crash after Discord accepts thread but
+before the order snapshot save; exact existing-thread recovery; wrong-parent
+and wrong-starter rejection; unavailable lookup fail-closed; create timeout
+with later exact reconciliation; two-worker takeover/late-sender barrier; and
+proof that no second thread-create request is issued when the outcome is
+ambiguous.
+
+This is a source-inspection finding, not a live Discord API test. No runtime
+code, production Discord state, Neon schema, Render service, or deployment was
+changed by this audit.
