@@ -207,14 +207,23 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         r"\1[REDACTED]",
         safe_tail,
     )
+    # Redact complete PEM/PGP private-key blocks and unfinished blocks at
+    # the end of a diagnostic tail; a missing END marker must not leak key data.
     safe_tail = re.sub(
-        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\\Z)",
         "[REDACTED_PRIVATE_KEY]",
         safe_tail,
         flags=re.IGNORECASE,
     )
+    # Standalone JWTs are common in auth diagnostics and may not have a
+    # recognizable provider prefix or an assignment such as access_token=.
     safe_tail = re.sub(
-        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
+        r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])",
+        "[REDACTED_JWT]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\\b",
         "[REDACTED]",
         safe_tail,
     )
