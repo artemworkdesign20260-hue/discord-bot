@@ -440,6 +440,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
+    def test_tracks_multiple_callbacks_passed_to_same_reachable_helper(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def clear_messages(count):\n    return normalize_count(count)",
+            "def normalize_alternate(value):\n    return value\n"
+            "def on_callback(callback, value):\n    return callback(value)\n"
+            "async def clear_messages(count):\n"
+            "    on_callback(normalize_count, count)\n"
+            "    return on_callback(normalize_alternate, count)",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
     def test_accepts_production_logic_reached_through_local_function_alias(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
