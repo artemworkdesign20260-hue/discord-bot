@@ -172,6 +172,10 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(discovery_calls, [])
         self.assertEqual(order.status, "EXPIRED")
+        self.assertEqual(
+            [snapshot["status"] for snapshot in worker.writer_instances[0].snapshots],
+            ["IN_PROGRESS", "EXPIRED"],
+        )
         self.assertEqual(lease.stopped, 1)
 
     async def test_lease_ownership_loss_does_not_attempt_recovery_writes(self):
@@ -179,6 +183,7 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
         order = self.make_order(new_intake_state(source_id))
         thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
         discovery_calls = []
+
         async def lookup(*args, **kwargs):
             raise worker.__globals__["OrderLeaseOwnershipLost"]("lease lost")
 
@@ -191,7 +196,6 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
         worker.__globals__["OrderLeaseOwnershipLost"] = type(
             "OrderLeaseOwnershipLost", (RuntimeError,), {}
         )
-        ownership_lost = worker.__globals__["OrderLeaseOwnershipLost"]("lease lost")
 
         await worker(order, thread, lease_context=lease)
 
