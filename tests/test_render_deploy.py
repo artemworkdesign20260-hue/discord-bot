@@ -659,6 +659,59 @@ class RenderRecoveryIdentityTests(unittest.TestCase):
             "project_branch": "generated-projects/order_1001_ab12cd",
         }))
 
+    def test_image_recovery_requires_all_three_persisted_image_fields(self):
+        from render_deploy import render_recovery_identity_from_order
+
+        base = {
+            "render_service_name": "grox-order-1001-ab12cd",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+        }
+        image = {
+            "container_image_ref": (
+                "ghcr.io/artemworkdesign20260-hue/grox-generated-projects@sha256:"
+                + "a" * 64
+            ),
+            "container_image_digest": "sha256:" + "a" * 64,
+            "render_registry_credential_id": "rcred_123",
+        }
+        recovered = render_recovery_identity_from_order({**base, **image})
+        self.assertEqual(recovered["image_ref"], image["container_image_ref"])
+        self.assertEqual(recovered["image_digest"], image["container_image_digest"])
+        self.assertEqual(recovered["registry_credential_id"], "rcred_123")
+
+        for omitted in image:
+            partial = dict(image)
+            partial.pop(omitted)
+            with self.subTest(omitted=omitted):
+                self.assertIsNone(render_recovery_identity_from_order({
+                    **base, **partial
+                }))
+
+    def test_image_recovery_rejects_mismatched_digest_and_credential(self):
+        from render_deploy import render_recovery_identity_from_order
+
+        base = {
+            "render_service_name": "grox-order-1001-ab12cd",
+            "project_repo_path": "generated_projects/order_1001_ab12cd",
+            "project_branch": "generated-projects/order_1001_ab12cd",
+            "container_image_ref": (
+                "ghcr.io/artemworkdesign20260-hue/grox-generated-projects@sha256:"
+                + "a" * 64
+            ),
+            "container_image_digest": "sha256:" + "a" * 64,
+            "render_registry_credential_id": "rcred_123",
+        }
+        mutations = {
+            "container_image_digest": "sha256:" + "b" * 64,
+            "render_registry_credential_id": "../credential",
+        }
+        for field, value in mutations.items():
+            with self.subTest(field=field):
+                self.assertIsNone(render_recovery_identity_from_order({
+                    **base, field: value
+                }))
+
 
 if __name__ == "__main__":
     unittest.main()

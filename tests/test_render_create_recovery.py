@@ -102,7 +102,15 @@ def load_deploy_function(state, reconciliation_result=None, reconciliation_error
         "RENDER_API_KEY": "test-render-key",
         "validate_github_repo": lambda value: value,
         "render_owner_id_from_response": lambda data: data[0]["id"],
-        "build_render_service_payload": lambda **kwargs: kwargs,
+        "build_render_service_payload": lambda **kwargs: {
+            **kwargs,
+            "autoDeployTrigger": "off",
+            "serviceDetails": {
+                "plan": "free",
+                "region": "frankfurt",
+                "healthCheckPath": "/",
+            },
+        },
         "render_creation_outcome_uncertain": lambda status: status in (408, 409, 429, 500, 502, 503),
         "RenderServiceCreationError": FakeCreationError,
         "reconcile_render_service": reconcile,

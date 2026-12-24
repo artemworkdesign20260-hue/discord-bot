@@ -96,6 +96,57 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 submit.assert_not_awaited()
                 self.assertEqual([call[0] for call in writer.calls], ["plan"])
 
+    async def test_planned_operation_adopts_exact_legacy_resource_before_authorizing_submit(self):
+        writer = FakeWriter(state="PLANNED")
+        evidence = {"message_id": "987654321"}
+        reconcile = AsyncMock(return_value=evidence)
+        submit = AsyncMock()
+
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="discord_completion_notice:123",
+            provider="discord",
+            operation_kind="send_completion_notice",
+            provider_identity={"channel_id": "123"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=submit,
+            reconcile=reconcile,
+            reconcile_planned=True,
+        )
+
+        self.assertEqual(result, evidence)
+        reconcile.assert_awaited_once()
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+        self.assertEqual(writer.calls[-1][1]["expected_state"], "SUBMISSION_POSSIBLE")
+        self.assertEqual(writer.calls[-1][1]["observation_state"], "CONFIRMED")
+
+    async def test_planned_preflight_negative_lookup_authorizes_only_one_fresh_submit(self):
+        writer = FakeWriter(state="PLANNED")
+        reconcile = AsyncMock(return_value=None)
+        submit = AsyncMock(return_value={"message_id": "987654321"})
+
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="discord_completion_notice:123",
+            provider="discord",
+            operation_kind="send_completion_notice",
+            provider_identity={"channel_id": "123"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=submit,
+            reconcile=reconcile,
+            reconcile_planned=True,
+        )
+
+        self.assertEqual(result, {"message_id": "987654321"})
+        reconcile.assert_awaited_once()
+        submit.assert_awaited_once()
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+
     async def test_unknown_operation_reconciles_exact_resource_before_resume(self):
         evidence = {"commit": "recovered-sha", "files": 2}
         writer = FakeWriter(state="OUTCOME_UNKNOWN")
@@ -247,6 +298,96 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize"])
+
+
+    async def test_lease_loss_during_reconciliation_propagates_without_submit_or_confirmation(self):
+        writer = FakeWriter(state="OUTCOME_UNKNOWN")
+        submit = AsyncMock()
+        reconcile = AsyncMock(
+            side_effect=OrderLeaseOwnershipLost("lease expired during reconciliation")
+        )
+
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="sandbox_dispatch:" + "a" * 40,
+                provider="github",
+                operation_kind="workflow_dispatch",
+                provider_identity={"commit_sha": "a" * 40},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+                reconcile=reconcile,
+            )
+
+        reconcile.assert_awaited_once()
+        submit.assert_not_awaited()
+        self.assertEqual([call[0] for call in writer.calls], ["plan"])
+
+    async def test_lease_loss_persisting_confirmation_recovers_without_resubmission(self):
+        class StatefulWriter(FakeWriter):
+            def __init__(self):
+                super().__init__()
+                self.state = "PLANNED"
+                self.fail_confirmation_once = True
+
+            async def authorize_provider_operation(self, **kwargs):
+                self.calls.append(("authorize", kwargs))
+                if self.state != "PLANNED":
+                    return None
+                self.state = "SUBMISSION_POSSIBLE"
+                return object()
+
+            async def observe_provider_operation(self, **kwargs):
+                self.calls.append(("observe", kwargs))
+                if self.fail_confirmation_once:
+                    self.fail_confirmation_once = False
+                    raise OrderLeaseOwnershipLost("lease expired before confirmation save")
+                self.state = kwargs["observation_state"]
+                self.result = kwargs["evidence"]
+
+        writer = StatefulWriter()
+        submit = AsyncMock(return_value={"run_id": 123, "commit_sha": "a" * 40})
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="sandbox_dispatch:" + "a" * 40,
+                provider="github",
+                operation_kind="workflow_dispatch",
+                provider_identity={"commit_sha": "a" * 40},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+            )
+
+        self.assertEqual(writer.state, "SUBMISSION_POSSIBLE")
+        submit.assert_awaited_once()
+
+        # A restarted worker must reconcile the exact accepted dispatch. It
+        # must not POST again, even though confirmation persistence previously
+        # failed because the lease was lost.
+        recovered = {"run_id": 123, "commit_sha": "a" * 40}
+        reconcile = AsyncMock(return_value=recovered)
+        second_submit = AsyncMock()
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="sandbox_dispatch:" + "a" * 40,
+            provider="github",
+            operation_kind="workflow_dispatch",
+            provider_identity={"commit_sha": "a" * 40},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=second_submit,
+            reconcile=reconcile,
+        )
+
+        self.assertEqual(result, recovered)
+        reconcile.assert_awaited_once()
+        second_submit.assert_not_awaited()
+        self.assertEqual(writer.state, "CONFIRMED")
 
 
 if __name__ == "__main__":

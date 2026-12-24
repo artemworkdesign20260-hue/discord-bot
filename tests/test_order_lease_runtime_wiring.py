@@ -17,6 +17,52 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
+    def test_startup_validates_exact_order_lease_column_schema(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "lease_schema_valid",
+            "data_type = 'uuid'",
+            "data_type = 'bigint'",
+            "data_type = 'timestamp with time zone'",
+            "is_nullable = 'NO'",
+            "column_default IS NOT NULL",
+            "2026-12-21-active-order-leases.sql",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+
+    def test_startup_requires_complete_provider_operation_ledger_schema(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "has_order_reservation_unique_index",
+            "2026-12-21-token-reservation-order-uniqueness.sql",
+            "required_ledger_columns",
+            "grox_order_operations",
+            "grox_order_operation_attempts",
+            "grox_order_operation_observations",
+            "grox_order_operations_record_attempt",
+            "grox_order_operations_immutable_update",
+            "grox_order_operations_no_delete",
+            "grox_order_operation_observations_no_update",
+            "grox_order_operation_attempts_no_update",
+            "2026-12-22-order-operation-ledger.sql",
+            "UNIQUE (order_id, operation_key)",
+            "grox_order_operations_state_attempt_consistency",
+            "attempt_count = 0",
+            "submission_possible_at IS NULL",
+            "PLANNED-state",
+            "tgenabled IN ('O', 'A')",
+            "has_ledger_runtime_privileges",
+            "has_table_privilege(current_user",
+            "lacks the required provider-operation ledger ",
+            "permissions. Re-run",
+            "before deploying this runtime",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+
     def test_process_order_claims_and_supervises_a_database_lease(self):
         node = self.functions["process_order"]
         calls = [
@@ -71,6 +117,17 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for keyword in call.keywords
             ))
 
+    def test_terminal_completion_stops_heartbeat_before_post_delivery_conversation(self):
+        node = self.functions["process_order"]
+        source = ast.get_source_segment(self.source, node)
+        completed = source.index('order.status = "COMPLETED"')
+        terminal_save = source.index("await order_writer.save(order)", completed)
+        heartbeat_stop = source.index("await lease_context.stop_heartbeat()", terminal_save)
+        follow_up = source.index("await post_delivery_conversation(", terminal_save)
+        self.assertLess(completed, terminal_save)
+        self.assertLess(terminal_save, heartbeat_stop)
+        self.assertLess(heartbeat_stop, follow_up)
+
     def test_ownership_loss_skips_notifications_and_finally_writes(self):
         node = self.functions["process_order"]
         handlers = [
@@ -101,7 +158,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.type, ast.Name)
             and child.type.id == "OrderLeaseOwnershipLost"
         ]
-        self.assertEqual(len(handlers), 11)
+        self.assertEqual(len(handlers), 16)
         for handler in handlers:
             source = ast.get_source_segment(self.source, handler)
             self.assertIn("raise", source)
@@ -163,14 +220,31 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("expected_commit_sha=expected_commit_sha", source)
         self.assertIn("expected_bot_id=bot_id", source)
 
-    def test_recovered_order_does_not_resend_unresolved_completion_notice(self):
+    def test_recovered_order_routes_unresolved_notice_through_fenced_reconciliation(self):
         node = self.functions["verify_recovered_render_orders"]
         source = ast.get_source_segment(self.source, node)
-        self.assertIn("SELECT state", source)
-        self.assertIn('"SUBMISSION_POSSIBLE"', source)
-        self.assertIn('"OUTCOME_UNKNOWN"', source)
-        self.assertIn('"REJECTED_NO_EFFECT"', source)
-        self.assertIn("no second Discord send was attempted", source)
+        self.assertIn("send_order_completion_notice(", source)
+        self.assertIn("history_limit=None", source)
+        self.assertIn("reconcile_planned=True", source)
+        self.assertIn("async def submit_completion_notice", source)
+        runtime_path = Path(__file__).resolve().parents[1] / "provider_operation_runtime.py"
+        runtime_source = runtime_path.read_text(encoding="utf-8")
+        self.assertIn('"SUBMISSION_POSSIBLE"', runtime_source)
+        self.assertIn('"OUTCOME_UNKNOWN"', runtime_source)
+        self.assertIn('"REJECTED_NO_EFFECT"', runtime_source)
+
+    def test_owner_resume_uses_exhaustive_completion_notice_reconciliation(self):
+        node = self.functions["resume_interrupted_deployment"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "send_order_completion_notice"
+        ]
+        self.assertEqual(len(calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+        self.assertEqual(ast.unparse(keywords["history_limit"]), "None")
+        self.assertEqual(ast.unparse(keywords["reconcile_planned"]), "True")
 
     def test_completion_notice_is_confirmed_before_terminal_order_save(self):
         node = self.functions["process_order"]
@@ -197,18 +271,22 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertEqual(len(completed_assignments), 1)
         self.assertLess(notice_calls[0].lineno, completed_assignments[0].lineno)
 
-    def test_recovered_completion_notice_uses_same_enforced_nonce_sender(self):
+    def test_recovered_completion_notice_uses_fenced_sender_and_stable_nonce(self):
         node = self.functions["verify_recovered_render_orders"]
         calls = [
             child for child in ast.walk(node)
             if isinstance(child, ast.Call)
             and isinstance(child.func, ast.Name)
-            and child.func.id == "send_discord_message_once"
+            and child.func.id == "send_order_completion_notice"
         ]
         self.assertEqual(len(calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+        self.assertEqual(ast.unparse(keywords["history_limit"]), "None")
+        self.assertEqual(ast.unparse(keywords["reconcile_planned"]), "True")
         source = ast.get_source_segment(self.source, node)
-        self.assertIn("completion_notice_nonce", source)
         self.assertIn("send_discord_message_once", source)
+        self.assertIn("OrderLeaseContext.claim", source)
+        self.assertIn("OrderLeaseWriter", source)
 
     def test_uncertain_provider_outcomes_leave_orders_interruptible_for_recovery(self):
         node = self.functions["process_order"]
@@ -238,7 +316,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsInstance(assignment.value.func, ast.Name)
         self.assertEqual(assignment.value.func.id, "parse_int_setting")
 
-    def test_owner_resume_command_requires_unresolved_operation_and_prepares_order(self):
+    def test_owner_resume_command_requires_unresolved_operation_and_atomic_lease(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
         self.assertIn("interaction.user.id != GROX_OWNER_ID", source)
@@ -246,13 +324,14 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("'CONFIRMED'", source)
         self.assertIn("'OUTCOME_UNKNOWN'", source)
         self.assertIn('"DEPLOYMENT_RECOVERED"', source)
-        self.assertIn("prepare_order_for_resume", source)
+        self.assertIn("OrderLeaseContext.claim_resumable(", source)
         self.assertIn("resume_interrupted_deployment", source)
 
     def test_resume_worker_claims_lease_before_replaying_build_and_completion(self):
         node = self.functions["resume_interrupted_deployment"]
         source = ast.get_source_segment(self.source, node)
-        self.assertIn("OrderLeaseContext.claim", source)
+        self.assertIn("OrderLeaseContext.claim_resumable", source)
+        self.assertNotIn("lease_context = None", source)
         self.assertIn("build_and_deploy_software_bot", source)
         self.assertIn("send_order_completion_notice", source)
         self.assertIn('order.status = "COMPLETED"', source)
@@ -276,11 +355,18 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             "discord_token_input",
             "github_publish_outcome_unknown",
             "github_publish_reconciliation_required",
+            "generated_project_sandbox_pending",
+            "generated_project_sandbox_repair_ready",
+            "generated_project_sandbox_lookup",
+            "generated_project_sandbox_evidence",
             "render_readiness",
         ):
             with self.subTest(stage=stage):
-                self.assertIn(f'"{stage}"', source)
-        self.assertIn("if order.error_stage in recoverable_stages", source)
+                self.assertIn(f'"{stage}"', self.source)
+        self.assertIn(
+            "if order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES",
+            source,
+        )
         self.assertIn('order.status = "INTERRUPTED"', source)
         self.assertIn('order.status = "ERROR"', source)
 
@@ -324,10 +410,13 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.func, ast.Name)
             and child.func.id == "generate_software_project"
         ]
-        self.assertEqual(len(operation_reads), 2)
-        self.assertEqual(len(generation_calls), 1)
+        operation_reads.sort(key=lambda call: call.lineno)
+        generation_calls.sort(key=lambda call: call.lineno)
+        self.assertEqual(len(operation_reads), 3)
+        self.assertEqual(len(generation_calls), 2)
         self.assertLess(operation_reads[0].lineno, generation_calls[0].lineno)
-        self.assertGreater(operation_reads[1].lineno, generation_calls[0].lineno)
+        self.assertLess(operation_reads[1].lineno, generation_calls[1].lineno)
+        self.assertGreater(operation_reads[2].lineno, generation_calls[1].lineno)
         source = ast.get_source_segment(self.source, node)
         self.assertIn('f"github_publish:', source)
         self.assertIn('f"render_create:', source)
@@ -378,7 +467,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(child.func, ast.Name)
             and child.func.id == "release_generated_discord_token"
         ]
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 6)
         for call in calls:
             with self.subTest(line=call.lineno):
                 self.assertEqual(len(call.args), 3)
@@ -399,7 +488,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("lease_owner", source)
         self.assertIn("lease_generation", source)
         self.assertIn("lease_expires_at", source)
-        self.assertIn("missing active-order lease columns", source)
+        self.assertIn("missing or has an incomplete active-order lease schema", source)
         self.assertIn("2026-12-21-active-order-leases.sql", source)
 
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
@@ -414,8 +503,9 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         sql = sql_literals[0].lower()
         self.assertIn("lease_owner = null", sql)
         self.assertIn("lease_expires_at = null", sql)
-        self.assertIn("lease_owner is null", sql)
-        self.assertIn("lease_expires_at <= now()", sql)
+        self.assertIn("(lease_owner is null and lease_expires_at is null)", sql)
+        self.assertIn("(lease_owner is not null and lease_expires_at <= now())", sql)
+        self.assertNotIn("or lease_expires_at is null", sql)
         self.assertIn("status in ('waiting_tz', 'in_progress')", sql)
 
 

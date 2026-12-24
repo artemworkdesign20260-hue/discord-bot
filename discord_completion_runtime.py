@@ -63,6 +63,8 @@ async def send_order_completion_notice(
     content: str,
     send_once: Callable[[str, str], Awaitable[dict[str, Any]]],
     definitive_no_effect: Callable[[Exception], bool],
+    history_limit: int | None = 100,
+    reconcile_planned: bool = False,
 ) -> dict[str, Any]:
     """Send once under the operation ledger; recover only by exact history match.
 
@@ -125,8 +127,15 @@ async def send_order_completion_notice(
             "reconciled": False,
         }
 
+    if history_limit is not None and (
+        isinstance(history_limit, bool)
+        or not isinstance(history_limit, int)
+        or history_limit <= 0
+    ):
+        raise ValueError("history_limit must be None or a positive integer")
+
     async def reconcile():
-        async for message in channel.history(limit=100):
+        async for message in channel.history(limit=history_limit):
             author = getattr(message, "author", None)
             if (
                 getattr(author, "id", None) == bot_user_id
@@ -155,4 +164,5 @@ async def send_order_completion_notice(
         submit=submit,
         reconcile=reconcile,
         definitive_no_effect=definitive_no_effect,
+        reconcile_planned=reconcile_planned,
     )

@@ -93,7 +93,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
                         render_operation_identity=None,
                         render_operation_request_fingerprint=None,
                         render_reconcile_result=None,
-                        render_reconcile_error=None):
+                        render_reconcile_error=None,
+                        sandbox_error=None,
+                        sandbox_result=None,
+                        generated_files=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -125,7 +128,22 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("save", order.project_repo_path,
                                 order.project_branch, order.render_service_name,
                                 order.render_service_id,
-                                getattr(order, "project_commit_sha", None)))
+                                getattr(order, "project_commit_sha", None),
+                                getattr(order, "render_environment_fingerprints", None)))
+        state.setdefault("saved_repair_files_json", []).append(
+            getattr(order, "sandbox_repair_files_json", None)
+        )
+        state.setdefault("saved_sandbox_diagnostics", []).append({
+            "artifact_id": getattr(order, "sandbox_diagnostic_artifact_id", None),
+            "exit_code": getattr(order, "sandbox_diagnostic_exit_code", None),
+            "tail": getattr(order, "sandbox_diagnostic_tail", None),
+            "truncated": getattr(order, "sandbox_diagnostic_truncated", False),
+            "failed_run_id": getattr(order, "sandbox_run_id", None),
+            "failed_run_attempt": getattr(order, "sandbox_run_attempt", None),
+            "source_commit_sha": getattr(order, "sandbox_diagnostic_source_commit_sha", None),
+            "diagnostic_run_id": getattr(order, "sandbox_diagnostic_workflow_run_id", None),
+            "diagnostic_run_attempt": getattr(order, "sandbox_diagnostic_run_attempt", None),
+        })
         if state["save_calls"] == persist_error_on_call:
             raise RuntimeError("Neon persistence unavailable")
         if persist_result is LegacySnapshotWriteResult.TERMINAL_GUARD_REJECTED:
@@ -217,7 +235,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def generate(_task):
         state["events"].append(("generate",))
-        return {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
+        return generated_files or {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
 
     async def reserve(_order_id, _token, _bot_id):
         state["events"].append(("reserve_token",))
@@ -279,12 +297,32 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("readiness", kwargs))
         return readiness
 
+    async def get_render_credential():
+        state["events"].append(("render_credential",))
+        return "credential-123"
+
+    async def wait_sandbox(*args, **kwargs):
+        state["sandbox_calls"] = state.get("sandbox_calls", 0) + 1
+        state["events"].append(("sandbox",))
+        if sandbox_error:
+            raise sandbox_error
+        return sandbox_result or {
+            "run_id": 123,
+            "run_attempt": 1,
+            "commit_sha": "a" * 40,
+            "conclusion": "success",
+            "image_ref": "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64,
+            "image_digest": "sha256:" + "b" * 64,
+        }
+
     namespace = {
         "uuid": __import__("uuid"),
         "os": __import__("os"),
         "re": __import__("re"),
         "hashlib": __import__("hashlib"),
         "json": __import__("json"),
+        "asdict": lambda order: vars(order),
+        "render_environment_fingerprints_from_order": __import__("render_deploy").render_environment_fingerprints_from_order,
         "ProviderOperationOutcomeUnknown": __import__("provider_operation_runtime").ProviderOperationOutcomeUnknown,
         "ProviderOperationRecoveryRequired": __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
         "ProviderOperationRejectedNoEffect": __import__("provider_operation_runtime").ProviderOperationRejectedNoEffect,
@@ -294,6 +332,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "build_github_file_manifest": __import__("github_atomic_publish").build_github_file_manifest,
         "reconcile_render_service": reconcile_render,
         "render_owner_id_from_response": lambda _data: "owner-id",
+        "get_render_ghcr_credential_id": get_render_credential,
         "aiohttp": FakeAiohttp(),
         "GITHUB_TOKEN": "test-github-token",
         "GITHUB_REPO": "owner/projects",
@@ -320,6 +359,11 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "publish_files_atomically": publish,
         "deploy_project_to_render": deploy,
         "wait_for_generated_service_ready": wait_ready,
+        "wait_for_generated_project_sandbox": wait_sandbox,
+        "SANDBOX_WORKFLOW_REPOSITORY": "artemworkdesign20260-hue/discord-bot",
+        "SandboxRunFailed": __import__("generated_project_sandbox").SandboxRunFailed,
+        "SandboxBranchMoved": __import__("generated_project_sandbox").SandboxBranchMoved,
+        "SandboxGateError": __import__("generated_project_sandbox").SandboxGateError,
         "requires_groq_api_key": lambda _files: False,
         "validate_github_repo": lambda _repo: "owner/projects",
         "generated_project_branch": lambda root, prefix: f"{prefix}/{root.rsplit('/', 1)[-1]}",
@@ -327,6 +371,9 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "detect_bot_platform": lambda _task: "Discord",
         "validate_bot2_storage": lambda *_args: None,
         "infer_invite_permissions": lambda _files: 68608,
+        "validate_sandbox_repair_order_state": __import__("sandbox_repair").validate_sandbox_repair_order_state,
+        "sanitize_sandbox_diagnostic_tail": __import__("sandbox_repair").sanitize_sandbox_diagnostic_tail,
+        "prepare_sandbox_repair_order_state": __import__("sandbox_repair").prepare_sandbox_repair_order_state,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
 
@@ -348,6 +395,23 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             project_branch=None,
             render_service_name=None,
             render_service_id=None,
+            container_image_ref=None,
+            container_image_digest=None,
+            render_registry_credential_id=None,
+            sandbox_status=None,
+            sandbox_run_id=None,
+            sandbox_run_attempt=None,
+            sandbox_commit_sha=None,
+            sandbox_diagnostic_artifact_id=None,
+            sandbox_diagnostic_exit_code=None,
+            sandbox_diagnostic_tail=None,
+            sandbox_diagnostic_truncated=False,
+            sandbox_repair_attempt=0,
+            sandbox_repair_operation_key=None,
+            sandbox_repair_files_json=None,
+            sandbox_repair_source_commit_sha=None,
+            sandbox_repair_commit_sha=None,
+            sandbox_repair_request_fingerprint=None,
             deployment_url=None,
             error_type=None,
             error_stage=None,
@@ -358,6 +422,244 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         function = load_build_function(state, **kwargs)
         result = await function(self.make_order(), FakeThread())
         return result, state
+
+    async def test_partial_or_unintegrated_repair_state_fails_closed_before_generation(self):
+        for repair_fields in (
+            {"sandbox_repair_attempt": 1},
+            {"sandbox_repair_attempt": 0, "sandbox_repair_files_json": '{"schema_version":1}'},
+            {"sandbox_repair_attempt": 1, "sandbox_repair_operation_key": "wrong-key"},
+            {"sandbox_repair_attempt": 3},
+            {"sandbox_repair_attempt": True},
+        ):
+            with self.subTest(repair_fields=repair_fields):
+                state = {"events": [], "notifications": []}
+                build = load_build_function(state)
+                order = self.make_order()
+                for name, value in repair_fields.items():
+                    setattr(order, name, value)
+                with self.assertRaises(ProviderOperationRecoveryRequired):
+                    await build(order, FakeThread())
+                event_names = [event[0] for event in state["events"]]
+                self.assertNotIn("generate", event_names)
+                self.assertNotIn("publish", event_names)
+                self.assertNotIn("sandbox", event_names)
+                self.assertNotIn("deploy", event_names)
+
+    async def test_failed_sandbox_stops_before_render_and_releases_token(self):
+        state = {"events": [], "notifications": []}
+        build = load_build_function(
+            state,
+            sandbox_error=__import__("generated_project_sandbox").SandboxRunFailed(
+                "sandbox concluded failure"
+            ),
+        )
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        event_names = [event[0] for event in state["events"]]
+        self.assertIn("sandbox", event_names)
+        self.assertNotIn("deploy", event_names)
+        self.assertIn("release_token", event_names)
+
+    async def test_failed_sandbox_persists_exact_bounded_diagnostic_metadata(self):
+        state = {"events": [], "notifications": []}
+        diagnostics = {
+            "artifact_id": 789,
+            "exit_code": 1,
+            "diagnostic_tail": "ModuleNotFoundError: example",
+            "truncated": False,
+            "source_commit_sha": "a" * 40,
+            "workflow_run_id": 123,
+            "run_attempt": 2,
+        }
+        error = __import__("generated_project_sandbox").SandboxRunFailed(
+            "sandbox concluded failure",
+            diagnostics=diagnostics,
+            run_id=123,
+            run_attempt=2,
+        )
+        build = load_build_function(
+            state,
+            sandbox_error=error,
+            generated_files={
+                "main.py": "print('bot')",
+                "requirements.txt": "discord.py\n",
+                "README.md": "# Bot\n",
+                ".gitignore": ".env\n",
+            },
+        )
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        repair_snapshot = json.loads(state["saved_repair_files_json"][-1])
+        self.assertEqual(set(repair_snapshot["files"]), {"main.py", "requirements.txt"})
+        self.assertEqual(state["saved_sandbox_diagnostics"][-1], {
+            "artifact_id": 789,
+            "exit_code": 1,
+            "tail": "ModuleNotFoundError: example",
+            "truncated": False,
+            "failed_run_id": 123,
+            "failed_run_attempt": 2,
+            "source_commit_sha": "a" * 40,
+            "diagnostic_run_id": 123,
+            "diagnostic_run_attempt": 2,
+        })
+        event_names = [event[0] for event in state["events"]]
+        last_save_index = max(
+            index for index, name in enumerate(event_names) if name == "save"
+        )
+        self.assertLess(last_save_index, event_names.index("release_token"))
+        self.assertNotIn("deploy", event_names)
+
+    async def test_failed_sandbox_redacts_credentials_before_order_snapshot_is_saved(self):
+        state = {"events": [], "notifications": []}
+        discord_token = "A" * 24 + "." + "B" * 6 + "." + "C" * 27
+        mfa_token = "mfa." + "D" * 84
+        slack_token = "xoxb-" + "E" * 30
+        groq_key = "gsk_" + "G" * 40
+        gemini_key = "AIza" + "H" * 35
+        render_key = "rnd_" + "I" * 35
+        aws_key = "AKIA" + "F" * 16
+        raw_tail = " ".join((
+            "Authorization: Bearer bearersecret",
+            "token=plainsecret",
+            "https://user:pass@example.com",
+            discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
+        ))
+        error = __import__("generated_project_sandbox").SandboxRunFailed(
+            "sandbox concluded failure",
+            diagnostics={
+                "artifact_id": 789,
+                "exit_code": 1,
+                "diagnostic_tail": raw_tail,
+                "truncated": False,
+                "source_commit_sha": "a" * 40,
+                "workflow_run_id": 123,
+                "run_attempt": 2,
+            },
+            run_id=123,
+            run_attempt=2,
+        )
+        build = load_build_function(state, sandbox_error=error)
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        saved_tail = state["saved_sandbox_diagnostics"][-1]["tail"]
+        for secret in (
+            "bearersecret", "plainsecret", "user:pass",
+            discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
+        ):
+            self.assertNotIn(secret, saved_tail)
+        self.assertIn("[REDACTED_DISCORD_TOKEN]", saved_tail)
+        self.assertIn("[REDACTED_AWS_KEY]", saved_tail)
+        self.assertNotIn("deploy", [event[0] for event in state["events"]])
+
+    async def test_failed_sandbox_rejects_diagnostics_for_another_commit(self):
+        state = {"events": [], "notifications": []}
+        diagnostics = {
+            "artifact_id": 789,
+            "exit_code": 1,
+            "diagnostic_tail": "ModuleNotFoundError: example",
+            "truncated": False,
+            "source_commit_sha": "b" * 40,
+            "workflow_run_id": 123,
+            "run_attempt": 2,
+        }
+        error = __import__("generated_project_sandbox").SandboxRunFailed(
+            "sandbox concluded failure",
+            diagnostics=diagnostics,
+            run_id=123,
+            run_attempt=2,
+        )
+        build = load_build_function(state, sandbox_error=error)
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        saved = state["saved_sandbox_diagnostics"][-1]
+        self.assertIsNone(saved["artifact_id"])
+        self.assertIsNone(saved["source_commit_sha"])
+        self.assertEqual(saved["failed_run_id"], 123)
+        self.assertNotIn("deploy", [event[0] for event in state["events"]])
+
+    async def test_failed_sandbox_rejects_diagnostics_for_another_run_identity(self):
+        for diagnostic_run_id, diagnostic_attempt in ((124, 2), (123, 3)):
+            with self.subTest(
+                diagnostic_run_id=diagnostic_run_id,
+                diagnostic_attempt=diagnostic_attempt,
+            ):
+                state = {"events": [], "notifications": []}
+                diagnostics = {
+                    "artifact_id": 789,
+                    "exit_code": 1,
+                    "diagnostic_tail": "ModuleNotFoundError: example",
+                    "truncated": False,
+                    "source_commit_sha": "a" * 40,
+                    "workflow_run_id": diagnostic_run_id,
+                    "run_attempt": diagnostic_attempt,
+                }
+                error = __import__("generated_project_sandbox").SandboxRunFailed(
+                    "sandbox concluded failure",
+                    diagnostics=diagnostics,
+                    run_id=123,
+                    run_attempt=2,
+                )
+                build = load_build_function(state, sandbox_error=error)
+                result = await build(self.make_order(), FakeThread())
+                self.assertFalse(result)
+                saved = state["saved_sandbox_diagnostics"][-1]
+                self.assertIsNone(saved["artifact_id"])
+                self.assertIsNone(saved["diagnostic_run_id"])
+                self.assertEqual(saved["failed_run_id"], 123)
+                self.assertEqual(saved["failed_run_attempt"], 2)
+
+    async def test_sandbox_pass_is_persisted_before_render_create(self):
+        state = {"events": [], "notifications": []}
+        build = load_build_function(state)
+        result = await build(self.make_order(), FakeThread())
+        self.assertTrue(result)
+        event_names = [event[0] for event in state["events"]]
+        self.assertLess(event_names.index("sandbox"), event_names.index("deploy"))
+        self.assertEqual(state["sandbox_calls"], 1)
+
+    async def test_invalid_immutable_image_evidence_blocks_render_before_credential_lookup(self):
+        valid_image = "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64
+        invalid_results = (
+            {"image_ref": "ghcr.io/owner/grox-generated-projects:latest", "image_digest": "sha256:" + "b" * 64},
+            {"image_ref": "ghcr.io/attacker/grox-generated-projects@sha256:" + "b" * 64, "image_digest": "sha256:" + "b" * 64},
+            {"image_ref": valid_image, "image_digest": "sha256:" + "c" * 64},
+            {"image_ref": valid_image, "image_digest": None},
+        )
+        for invalid_evidence in invalid_results:
+            state = {"events": [], "notifications": []}
+            sandbox_result = {
+                "run_id": 123,
+                "run_attempt": 1,
+                "commit_sha": "a" * 40,
+                "conclusion": "success",
+                "image_ref": valid_image,
+                "image_digest": "sha256:" + "b" * 64,
+                **invalid_evidence,
+            }
+            build = load_build_function(state, sandbox_result=sandbox_result)
+            with self.subTest(evidence=invalid_evidence):
+                result = await build(self.make_order(), FakeThread())
+                self.assertFalse(result)
+                event_names = [event[0] for event in state["events"]]
+                self.assertIn("sandbox", event_names)
+                self.assertNotIn("render_credential", event_names)
+                self.assertNotIn("deploy", event_names)
+                self.assertNotIn("readiness", event_names)
+
+    async def test_unavailable_sandbox_keeps_order_pending_and_blocks_render(self):
+        state = {"events": [], "notifications": []}
+        build = load_build_function(
+            state,
+            sandbox_error=__import__("generated_project_sandbox").SandboxGateError(
+                "workflow is not available"
+            ),
+        )
+        result = await build(self.make_order(), FakeThread())
+        self.assertFalse(result)
+        event_names = [event[0] for event in state["events"]]
+        self.assertIn("sandbox", event_names)
+        self.assertNotIn("deploy", event_names)
+        self.assertNotIn("release_token", event_names)
 
     async def test_rejected_required_snapshot_stops_before_github_publish(self):
         state = {"events": [], "notifications": []}
@@ -474,10 +776,12 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         self.assertTrue(result)
         names = [event[0] for event in state["events"]]
-        self.assertEqual(
-            names,
-            ["generate", "request_token", "reserve_token", "save", "plan_provider_operation", "authorize_provider_operation", "publish", "observe_provider_operation", "save", "save", "plan_provider_operation", "authorize_provider_operation", "deploy", "observe_provider_operation", "save", "readiness"],
-        )
+        self.assertLess(names.index("generate"), names.index("publish"))
+        self.assertLess(names.index("publish"), names.index("sandbox"))
+        self.assertLess(names.index("sandbox"), names.index("render_credential"))
+        self.assertLess(names.index("render_credential"), names.index("deploy"))
+        self.assertLess(names.index("deploy"), names.index("readiness"))
+        self.assertEqual(names[-1], "readiness")
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
         first_save = next(event for event in state["events"] if event[0] == "save")
@@ -486,8 +790,15 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIsNone(first_save[3])
         commit_save = [event for event in state["events"] if event[0] == "save"][1]
         self.assertEqual(commit_save[5], "a" * 40)
-        render_identity_save = [event for event in state["events"] if event[0] == "save"][2]
+        render_identity_save = next(
+            event for event in state["events"]
+            if event[0] == "save" and event[3] is not None
+        )
         self.assertTrue(render_identity_save[3].startswith("grox-order-2001-"))
+        self.assertEqual(
+            render_identity_save[6]["DISCORD_TOKEN"],
+            hashlib.sha256(b"separate-discord-token").hexdigest(),
+        )
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))
@@ -674,6 +985,145 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
         self.assertEqual(readiness["expected_bot_id"], "123456789012345678")
 
+    async def test_confirmed_image_render_operation_reconciles_live_service_before_readiness(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        digest = "sha256:" + "b" * 64
+        image_ref = "ghcr.io/owner/grox-generated-projects@" + digest
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        order.container_image_ref = image_ref
+        order.container_image_digest = digest
+        order.render_registry_credential_id = "credential-123"
+        order.render_environment_fingerprints = {"DISCORD_TOKEN": "f" * 64}
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "image",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+            "image_ref": image_ref,
+            "image_digest": digest,
+            "registry_credential_id": "credential-123",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="CONFIRMED",
+            render_operation_result={
+                "id": "srv-confirmed",
+                "url": "https://confirmed.example",
+            },
+            render_operation_identity=render_identity,
+            render_operation_request_fingerprint="sha256:" + "0" * 64,
+            render_reconcile_result={
+                "id": "srv-confirmed",
+                "url": "https://confirmed.example",
+                "name": "grox-order-2001-abcdef",
+            },
+        )
+
+        result = await function(order, FakeThread())
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_render", names)
+        self.assertNotIn("deploy", names)
+        self.assertIn("readiness", names)
+        readiness = next(event[1] for event in state["events"] if event[0] == "readiness")
+        self.assertEqual(readiness["service_id"], "srv-confirmed")
+
+    async def test_confirmed_image_render_operation_rejects_replaced_service_id(self):
+        state = {"events": [], "notifications": []}
+        order = self.make_order()
+        root = "generated_projects/order_2001_abcdef"
+        branch = "generated-projects/order_2001_abcdef"
+        digest = "sha256:" + "b" * 64
+        image_ref = "ghcr.io/owner/grox-generated-projects@" + digest
+        order.project_repo_path = root
+        order.project_branch = branch
+        order.render_service_name = "grox-order-2001-abcdef"
+        order.container_image_ref = image_ref
+        order.container_image_digest = digest
+        order.render_registry_credential_id = "credential-123"
+        order.render_environment_fingerprints = {"DISCORD_TOKEN": "f" * 64}
+        recovered_files = {"main.py": "print('recovered')"}
+        manifest = __import__("github_atomic_publish").build_github_file_manifest(
+            root, recovered_files
+        )
+        render_identity = {
+            "service_name": "grox-order-2001-abcdef",
+            "repository": "owner/projects",
+            "branch": branch,
+            "root_dir": root,
+            "project_commit_sha": "a" * 40,
+            "service_type": "web_service",
+            "runtime": "image",
+            "plan": "free",
+            "region": "frankfurt",
+            "health_check_path": "/",
+            "image_ref": image_ref,
+            "image_digest": digest,
+            "registry_credential_id": "credential-123",
+        }
+        function = load_build_function(
+            state,
+            github_operation_state="CONFIRMED",
+            github_operation_result={
+                "commit": "a" * 40,
+                "tree": "b" * 40,
+                "files": 1,
+                "branch": branch,
+                "branch_created": False,
+            },
+            github_operation_identity={"file_manifest": manifest},
+            recovered_project_files=recovered_files,
+            render_operation_state="CONFIRMED",
+            render_operation_result={
+                "id": "srv-confirmed",
+                "url": "https://confirmed.example",
+            },
+            render_operation_identity=render_identity,
+            render_operation_request_fingerprint="sha256:" + "0" * 64,
+            render_reconcile_result={
+                "id": "srv-replaced",
+                "url": "https://replaced.example",
+                "name": "grox-order-2001-abcdef",
+            },
+        )
+
+        with self.assertRaisesRegex(
+            __import__("provider_operation_runtime").ProviderOperationRecoveryRequired,
+            "service ID differs",
+        ):
+            await function(order, FakeThread())
+
+        names = [event[0] for event in state["events"]]
+        self.assertIn("reconcile_render", names)
+        self.assertNotIn("deploy", names)
+        self.assertNotIn("readiness", names)
+
     async def test_unknown_render_operation_reconciles_without_token_reentry(self):
         state = {"events": [], "notifications": []}
         order = self.make_order()
@@ -807,7 +1257,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
     async def test_neon_failure_after_render_preserves_token_and_skips_readiness(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state, persist_error_on_call=4)
+        function = load_build_function(state, persist_error_on_call=7)
 
         with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
             await function(self.make_order(), FakeThread())
@@ -816,9 +1266,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("readiness", names)
         self.assertNotIn("release_token", names)
-        self.assertEqual(names.count("save"), 4)
+        self.assertEqual(names.count("save"), 7)
 
-    async def test_neon_failure_before_render_name_persist_skips_render_and_releases_token(self):
+    async def test_neon_failure_persisting_sandbox_pending_keeps_token_and_skips_render(self):
         state = {"events": [], "notifications": []}
         function = load_build_function(state, persist_error_on_call=3)
 
@@ -827,8 +1277,9 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         names = [event[0] for event in state["events"]]
         self.assertEqual(names.count("save"), 3)
+        self.assertNotIn("sandbox", names)
         self.assertNotIn("deploy", names)
-        self.assertIn("release_token", names)
+        self.assertNotIn("release_token", names)
         self.assertNotIn("readiness", names)
 
     async def test_ambiguous_render_create_failure_retains_token_reservation(self):
@@ -913,7 +1364,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
         from provider_operation_runtime import ProviderOperationRejectedNoEffect
         with self.assertRaises(ProviderOperationRejectedNoEffect):
-            await function(self.make_order(), object())
+            await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
         self.assertIn("release_token", names)

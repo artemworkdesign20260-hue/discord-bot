@@ -21,12 +21,15 @@ from github_atomic_publish import (
     reconcile_published_project,
     build_github_file_manifest,
     fetch_published_project_files,
+    fetch_published_project_files_at_commit,
+    reconcile_published_project_overlay,
+    reconcile_published_project_overlay_at_commit,
 )
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
+from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
@@ -41,10 +44,26 @@ from order_snapshot_persistence import (
     require_order_snapshot_saved,
 )
 from order_lease_context import OrderLeaseContext
-from order_leases import prepare_order_for_resume
 from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
+from sandbox_repair import (
+    validate_sandbox_repair_order_state,
+    sanitize_sandbox_diagnostic_tail,
+    prepare_sandbox_repair_order_state,
+)
+from sandbox_repair_runtime import (
+    SandboxRepairPreparationError,
+    prepare_sandbox_repair_output,
+    publish_sandbox_repair_overlay,
+)
+from generated_project_sandbox import (
+    SandboxBranchMoved,
+    SandboxGateError,
+    SandboxRunFailed,
+    SANDBOX_WORKFLOW_REPOSITORY,
+    wait_for_generated_project_sandbox,
+)
 from provider_operation_runtime import (
     ProviderOperationOutcomeUnknown,
     ProviderOperationRecoveryRequired,
@@ -80,6 +99,7 @@ VERCEL_TOKEN = os.getenv("VERCEL_TOKEN")
 # Optional GitHub/Render integration for generated Discord bots.
 # Grox can still start in owner-only diagnostic mode before these are configured.
 RENDER_API_KEY = os.getenv("RENDER_API_KEY")
+RENDER_GHCR_CREDENTIAL_NAME = os.getenv("RENDER_GHCR_CREDENTIAL_NAME", "Grox GHCR").strip() or "Grox GHCR"
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip() or "main"
@@ -489,12 +509,12 @@ async def resume_order_command(
         )
         return
 
-    async with db_pool.acquire() as connection:
-        prepared = await prepare_order_for_resume(
-            connection,
-            order_id=order.order_id,
-        )
-    if not prepared:
+    lease_context = await OrderLeaseContext.claim_resumable(
+        db_pool,
+        order_id=order.order_id,
+        owner_id=uuid.uuid4(),
+    )
+    if lease_context is None:
         release_order_slot(
             order.discord_message_id,
             order.client_id,
@@ -509,7 +529,9 @@ async def resume_order_command(
         return
 
     order.status = "IN_PROGRESS"
-    task = asyncio.create_task(resume_interrupted_deployment(order, thread))
+    task = asyncio.create_task(
+        resume_interrupted_deployment(order, thread, lease_context=lease_context)
+    )
     order_tasks.add(task)
     task.add_done_callback(order_tasks.discard)
     await interaction.followup.send(
@@ -571,19 +593,62 @@ class Order:
     project_repo_path: str | None = None
     project_branch: str | None = None
     project_commit_sha: str | None = None
+    sandbox_status: str | None = None
+    sandbox_run_id: int | None = None
+    sandbox_run_attempt: int | None = None
+    sandbox_commit_sha: str | None = None
+    # Bounded and sanitized sandbox output; treat it as untrusted diagnostic data.
+    sandbox_diagnostic_artifact_id: int | None = None
+    sandbox_diagnostic_source_commit_sha: str | None = None
+    sandbox_diagnostic_workflow_run_id: int | None = None
+    sandbox_diagnostic_run_attempt: int | None = None
+    sandbox_diagnostic_exit_code: int | None = None
+    sandbox_diagnostic_tail: str | None = None
+    sandbox_diagnostic_truncated: bool = False
+    # Durable bounded-repair state; defaults preserve compatibility with old JSONB payloads.
+    sandbox_repair_attempt: int = 0
+    sandbox_repair_operation_key: str | None = None
+    # Canonical bounded JSON of the exact Gemini repair files; never regenerate on recovery.
+    sandbox_repair_files_json: str | None = None
+    # Exact Gemini output is persisted before a fenced GitHub publish intent.
+    sandbox_repair_output_files_json: str | None = None
+    sandbox_repair_source_commit_sha: str | None = None
+    sandbox_repair_commit_sha: str | None = None
+    # Bind restart recovery to the exact persisted Gemini repair request and source files.
+    sandbox_repair_request_fingerprint: str | None = None
+    # Bind the fenced GitHub publish operation to the exact persisted repaired output.
+    sandbox_repair_publish_fingerprint: str | None = None
+    # Stable fingerprint of the latest failed sandbox diagnostic; excludes run IDs.
+    sandbox_repair_diagnostic_fingerprint: str | None = None
+    container_image_ref: str | None = None
+    container_image_digest: str | None = None
+    render_registry_credential_id: str | None = None
+    render_environment_fingerprints: dict[str, str] | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
 
     status: str = "WAITING_TZ"
 
-    # Safe diagnostic metadata for future failed orders (no raw exception text).
+    # Persist only safe error classifications, never provider exception messages.
     error_type: str | None = None
     error_stage: str | None = None
 
     # Used to prevent stale/duplicate approval handling.
     approval_message_id: int = 0
 
+
+RECOVERABLE_DEPLOYMENT_ERROR_STAGES = frozenset({
+    "discord_token_input",
+    "github_publish_outcome_unknown",
+    "github_publish_reconciliation_required",
+    "generated_project_sandbox_pending",
+    "generated_project_sandbox_repair_ready",
+    "generated_project_sandbox_lookup",
+    "generated_project_sandbox_evidence",
+    "render_ghcr_credential",
+    "render_readiness",
+})
 
 active_orders: set[int] = set()
 order_tasks: set[asyncio.Task] = set()
@@ -651,18 +716,33 @@ async def initialize_database():
         # Verify owner-run migrations before enabling lease-fenced order work.
         # The runtime role is intentionally not granted privileged ALTER permissions.
         await validate_order_id_sequence(connection)
-        lease_columns = await connection.fetchval(
+        lease_schema_valid = await connection.fetchval(
             """
-            SELECT COUNT(*)
+            SELECT
+                COUNT(*) = 3
+                AND BOOL_AND(
+                    (column_name = 'lease_owner'
+                        AND data_type = 'uuid'
+                        AND is_nullable = 'YES')
+                    OR
+                    (column_name = 'lease_generation'
+                        AND data_type = 'bigint'
+                        AND is_nullable = 'NO'
+                        AND column_default IS NOT NULL)
+                    OR
+                    (column_name = 'lease_expires_at'
+                        AND data_type = 'timestamp with time zone'
+                        AND is_nullable = 'YES')
+                )
             FROM information_schema.columns
             WHERE table_schema = 'public'
               AND table_name = 'grox_orders'
               AND column_name IN ('lease_owner', 'lease_generation', 'lease_expires_at')
             """
         )
-        if int(lease_columns or 0) != 3:
+        if not lease_schema_valid:
             raise RuntimeError(
-                "Grox database is missing active-order lease columns. "
+                "Grox database is missing or has an incomplete active-order lease schema. "
                 "Run migrations/2026-12-21-active-order-leases.sql as the database owner."
             )
         has_bot_id_column = await connection.fetchval(
@@ -701,6 +781,193 @@ async def initialize_database():
                 "Run migrations/2026-12-17-discord-application-identity.sql "
                 "as the database owner."
             )
+        has_order_reservation_unique_index = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_indexes
+                WHERE schemaname = 'public'
+                  AND tablename = 'grox_discord_token_reservations'
+                  AND indexname = 'grox_discord_token_reservations_order_id_key'
+                  AND indexdef ILIKE '%UNIQUE%'
+                  AND indexdef ILIKE '%(order_id)%'
+            )
+            """
+        )
+        if not has_order_reservation_unique_index:
+            raise RuntimeError(
+                "Grox database is missing the unique token-reservation-per-order index. "
+                "Run migrations/2026-12-21-token-reservation-order-uniqueness.sql "
+                "as the database owner before deploying this runtime."
+            )
+        # The provider-operation ledger is a required runtime dependency,
+        # not an optional feature. Fail during startup with an actionable
+        # migration error instead of letting the first provider operation
+        # fail halfway through an order.
+        required_ledger_columns = (
+            ("grox_order_operations", "operation_id"),
+            ("grox_order_operations", "order_id"),
+            ("grox_order_operations", "operation_key"),
+            ("grox_order_operations", "provider"),
+            ("grox_order_operations", "operation_kind"),
+            ("grox_order_operations", "state"),
+            ("grox_order_operations", "provider_identity"),
+            ("grox_order_operations", "fingerprint_version"),
+            ("grox_order_operations", "request_fingerprint"),
+            ("grox_order_operations", "result"),
+            ("grox_order_operations", "last_owner_generation"),
+            ("grox_order_operations", "attempt_count"),
+            ("grox_order_operations", "intent_at"),
+            ("grox_order_operations", "submission_possible_at"),
+            ("grox_order_operations", "confirmed_at"),
+            ("grox_order_operations", "updated_at"),
+            ("grox_order_operation_attempts", "operation_id"),
+            ("grox_order_operation_attempts", "attempt_number"),
+            ("grox_order_operation_attempts", "owner_generation"),
+            ("grox_order_operation_attempts", "authorized_at"),
+            ("grox_order_operation_observations", "observation_id"),
+            ("grox_order_operation_observations", "operation_id"),
+            ("grox_order_operation_observations", "from_state"),
+            ("grox_order_operation_observations", "to_state"),
+            ("grox_order_operation_observations", "evidence"),
+            ("grox_order_operation_observations", "owner_generation"),
+            ("grox_order_operation_observations", "observed_at"),
+        )
+        ledger_column_count = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM information_schema.columns AS actual
+            JOIN (
+                VALUES
+                    ('grox_order_operations', 'operation_id'),
+                    ('grox_order_operations', 'order_id'),
+                    ('grox_order_operations', 'operation_key'),
+                    ('grox_order_operations', 'provider'),
+                    ('grox_order_operations', 'operation_kind'),
+                    ('grox_order_operations', 'state'),
+                    ('grox_order_operations', 'provider_identity'),
+                    ('grox_order_operations', 'fingerprint_version'),
+                    ('grox_order_operations', 'request_fingerprint'),
+                    ('grox_order_operations', 'result'),
+                    ('grox_order_operations', 'last_owner_generation'),
+                    ('grox_order_operations', 'attempt_count'),
+                    ('grox_order_operations', 'intent_at'),
+                    ('grox_order_operations', 'submission_possible_at'),
+                    ('grox_order_operations', 'confirmed_at'),
+                    ('grox_order_operations', 'updated_at'),
+                    ('grox_order_operation_attempts', 'operation_id'),
+                    ('grox_order_operation_attempts', 'attempt_number'),
+                    ('grox_order_operation_attempts', 'owner_generation'),
+                    ('grox_order_operation_attempts', 'authorized_at'),
+                    ('grox_order_operation_observations', 'observation_id'),
+                    ('grox_order_operation_observations', 'operation_id'),
+                    ('grox_order_operation_observations', 'from_state'),
+                    ('grox_order_operation_observations', 'to_state'),
+                    ('grox_order_operation_observations', 'evidence'),
+                    ('grox_order_operation_observations', 'owner_generation'),
+                    ('grox_order_operation_observations', 'observed_at')
+            ) AS required(table_name, column_name)
+              ON actual.table_name = required.table_name
+             AND actual.column_name = required.column_name
+            WHERE actual.table_schema = 'public'
+            """
+        )
+        if int(ledger_column_count or 0) != len(required_ledger_columns):
+            raise RuntimeError(
+                "Grox database is missing or has an incomplete provider operation ledger. "
+                "Run migrations/2026-12-22-order-operation-ledger.sql as the database owner "
+                "before deploying this runtime."
+            )
+        has_ledger_operation_key_constraint = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_constraint
+                WHERE conrelid = 'public.grox_order_operations'::regclass
+                  AND contype = 'u'
+                  AND pg_get_constraintdef(oid) = 'UNIQUE (order_id, operation_key)'
+            )
+            """
+        )
+        if not has_ledger_operation_key_constraint:
+            raise RuntimeError(
+                "Grox database provider operation ledger is missing its unique "
+                "(order_id, operation_key) constraint. Re-run "
+                "migrations/2026-12-22-order-operation-ledger.sql as the database owner."
+            )
+
+        has_ledger_state_attempt_constraint = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_constraint
+                WHERE conrelid = 'public.grox_order_operations'::regclass
+                  AND conname = 'grox_order_operations_state_attempt_consistency'
+                  AND contype = 'c'
+                  AND pg_get_constraintdef(oid) ILIKE '%state = ''PLANNED''%'
+                  AND pg_get_constraintdef(oid) ILIKE '%attempt_count = 0%'
+                  AND pg_get_constraintdef(oid) ILIKE '%submission_possible_at IS NULL%'
+            )
+            """
+        )
+        if not has_ledger_state_attempt_constraint:
+            raise RuntimeError(
+                "Grox database provider operation ledger is missing the PLANNED-state "
+                "attempt/timestamp consistency constraint. Re-run "
+                "migrations/2026-12-22-order-operation-ledger.sql as the database owner."
+            )
+        required_ledger_triggers = (
+            ("grox_order_operations", "grox_order_operations_record_attempt"),
+            ("grox_order_operations", "grox_order_operations_immutable_update"),
+            ("grox_order_operations", "grox_order_operations_no_delete"),
+            ("grox_order_operation_observations", "grox_order_operation_observations_no_update"),
+            ("grox_order_operation_attempts", "grox_order_operation_attempts_no_update"),
+        )
+        ledger_trigger_count = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM (
+                VALUES
+                    ('grox_order_operations', 'grox_order_operations_record_attempt'),
+                    ('grox_order_operations', 'grox_order_operations_immutable_update'),
+                    ('grox_order_operations', 'grox_order_operations_no_delete'),
+                    ('grox_order_operation_observations', 'grox_order_operation_observations_no_update'),
+                    ('grox_order_operation_attempts', 'grox_order_operation_attempts_no_update')
+            ) AS required(table_name, trigger_name)
+            JOIN pg_catalog.pg_class AS relation
+              ON relation.relname = required.table_name
+            JOIN pg_catalog.pg_namespace AS namespace
+              ON namespace.oid = relation.relnamespace
+             AND namespace.nspname = 'public'
+            JOIN pg_catalog.pg_trigger AS actual
+              ON actual.tgrelid = relation.oid
+             AND actual.tgname = required.trigger_name
+             AND NOT actual.tgisinternal
+             AND actual.tgenabled IN ('O', 'A')
+            """
+        )
+        if int(ledger_trigger_count or 0) != len(required_ledger_triggers):
+            raise RuntimeError(
+                "Grox database provider operation ledger protections are incomplete. "
+                "Re-run migrations/2026-12-22-order-operation-ledger.sql as the database owner."
+            )
+
+        has_ledger_runtime_privileges = await connection.fetchval(
+            """
+            SELECT
+                has_table_privilege(current_user, 'public.grox_order_operations', 'SELECT')
+                AND has_table_privilege(current_user, 'public.grox_order_operations', 'INSERT')
+                AND has_table_privilege(current_user, 'public.grox_order_operations', 'UPDATE')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_attempts', 'INSERT')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_observations', 'INSERT')
+            """
+        )
+        if not has_ledger_runtime_privileges:
+            raise RuntimeError(
+                "Grox database runtime role lacks the required provider-operation ledger "
+                "permissions. Re-run migrations/2026-12-22-order-operation-ledger.sql "
+                "with the correct runtime role name before deploying this runtime."
+            )
         restored = await connection.fetchval(
             "SELECT COUNT(*) FROM grox_orders"
         )
@@ -714,9 +981,8 @@ async def initialize_database():
                 updated_at = NOW()
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
               AND (
-                  lease_owner IS NULL
-                  OR lease_expires_at IS NULL
-                  OR lease_expires_at <= NOW()
+                  (lease_owner IS NULL AND lease_expires_at IS NULL)
+                  OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
               )
             """
         )
@@ -887,6 +1153,24 @@ LIMIT 100
                 identity = render_recovery_identity_from_order(payload)
                 if identity is None:
                     continue
+                if identity.get("image_ref"):
+                    expected_image_prefix = (
+                        f"ghcr.io/{repo.split('/', 1)[0].lower()}/grox-generated-projects@"
+                    )
+                    if not identity["image_ref"].startswith(expected_image_prefix):
+                        continue
+                expected_env_fingerprints = None
+                if identity.get("image_ref"):
+                    expected_env_fingerprints = render_environment_fingerprints_from_order(
+                        payload,
+                        expected_token_fingerprint=row["token_fingerprint"],
+                    )
+                    if expected_env_fingerprints is None:
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has no exact "
+                            "persisted environment fingerprint; left interrupted."
+                        )
+                        continue
 
                 root_match = re.fullmatch(
                     rf"generated_projects/order_{row['order_id']}_([0-9a-f]{{6}})",
@@ -923,13 +1207,19 @@ LIMIT 100
                     "root_dir": identity["root_dir"],
                     "project_commit_sha": expected_commit_sha,
                     "service_type": "web_service",
-                    "runtime": "python",
+                    "runtime": "image" if identity.get("image_ref") else "python",
                     "plan": "free",
                     "region": "frankfurt",
                     "health_check_path": (
                         "/health" if is_bot2_project(payload.get("task", "")) else "/"
                     ),
                 }
+                if identity.get("image_ref"):
+                    expected_operation_identity.update({
+                        "image_ref": identity["image_ref"],
+                        "image_digest": identity["image_digest"],
+                        "registry_credential_id": identity["registry_credential_id"],
+                    })
                 operation_identity = row["provider_identity"]
                 if isinstance(operation_identity, str):
                     try:
@@ -951,6 +1241,36 @@ LIMIT 100
                     "request_fingerprint": row["request_fingerprint"],
                     "result": operation_result,
                 }
+                if identity.get("image_ref"):
+                    expected_fingerprint_payload = {
+                        "identity": expected_operation_identity,
+                        "environment_sha256": {
+                            key: value
+                            for key, value in expected_env_fingerprints.items()
+                            if key != "PORT"
+                        },
+                        "build_command": None,
+                        "start_command": "image-entrypoint: python main.py",
+                    }
+                    expected_request_fingerprint = "sha256:" + hashlib.sha256(
+                        json.dumps(
+                            expected_fingerprint_payload,
+                            ensure_ascii=False,
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            allow_nan=False,
+                        ).encode("utf-8")
+                    ).hexdigest()
+                    if (
+                        row["fingerprint_version"] != "sha256-json-v1"
+                        or row["request_fingerprint"] != expected_request_fingerprint
+                    ):
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} environment "
+                            "evidence does not match the durable create fingerprint; "
+                            "left interrupted."
+                        )
+                        continue
                 if not render_recovery_operation_matches(
                     operation_record,
                     expected_identity=expected_operation_identity,
@@ -971,6 +1291,13 @@ LIMIT 100
                         repo=repo,
                         branch=identity["branch"],
                         root_dir=identity["root_dir"],
+                        image_ref=identity.get("image_ref"),
+                        registry_credential_id=identity.get("registry_credential_id"),
+                        expected_env_fingerprints=expected_env_fingerprints,
+                        plan=identity.get("plan", "free"),
+                        region=identity.get("region", "frankfurt"),
+                        health_check_path=identity.get("health_check_path", "/"),
+                        auto_deploy_trigger="off",
                     )
                     if recovered is None:
                         continue
@@ -1011,6 +1338,10 @@ LIMIT 100
                               AND COALESCE(payload->>'render_service_name', '') = $4
                               AND COALESCE(payload->>'project_repo_path', '') = $5
                               AND COALESCE(payload->>'project_branch', '') = $6
+                              AND ($7::text IS NULL OR COALESCE(payload->>'container_image_ref', '') = $7)
+                              AND ($8::text IS NULL OR COALESCE(payload->>'render_registry_credential_id', '') = $8)
+                              AND ($9::jsonb IS NULL OR payload->'render_environment_fingerprints' = $9::jsonb)
+                              AND ($10::text IS NULL OR COALESCE(payload->>'container_image_digest', '') = $10)
                             """,
                             row["order_id"],
                             json.dumps(render_recovery_payload_updates(
@@ -1020,6 +1351,13 @@ LIMIT 100
                             identity["service_name"],
                             identity["root_dir"],
                             identity["branch"],
+                            identity.get("image_ref"),
+                            identity.get("registry_credential_id"),
+                            (
+                                json.dumps(payload.get("render_environment_fingerprints"))
+                                if identity.get("image_ref") else None
+                            ),
+                            identity.get("image_digest"),
                         )
                     if result.endswith(" 1"):
                         recovered_count += 1
@@ -1256,83 +1594,80 @@ async def verify_recovered_render_orders():
                                 )
                                 continue
 
-                            # Recover the crash window where Discord accepted the
-                            # notice but Grox stopped before persisting COMPLETED.
-                            # Search recent thread history before attempting another send.
-                            expected_notice = completed_message(order)
-                            operation_key = f"discord_completion_notice:{thread.id}"
-                            notification_state = await connection.fetchval(
-                                """
-                                SELECT state
-                                FROM public.grox_order_operations
-                                WHERE order_id = $1 AND operation_key = $2
-                                """,
-                                order_id,
-                                operation_key,
+                            # Move the recovery-only state back through the normal
+                            # lease lifecycle. All completion notices must use the same
+                            # durable provider-operation ledger as the normal order path.
+                            lease_context = await OrderLeaseContext.claim_resumable(
+                                db_pool,
+                                order_id=order_id,
+                                owner_id=uuid.uuid4(),
                             )
-                            already_notified = notification_state == "CONFIRMED"
-                            if not already_notified:
-                                async for message in thread.history(limit=1000):
-                                    if (
-                                        message.author.id == bot.user.id
-                                        and message.content == expected_notice
-                                    ):
-                                        already_notified = True
-                                        break
-
-                            if (
-                                not already_notified
-                                and notification_state in {
-                                    "SUBMISSION_POSSIBLE",
-                                    "OUTCOME_UNKNOWN",
-                                    "REJECTED_NO_EFFECT",
-                                }
-                            ):
+                            if lease_context is None:
                                 print(
-                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} has "
-                                    "an unresolved completion-notice operation; "
-                                    "no second Discord send was attempted."
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                    "was claimed by another worker; left incomplete."
                                 )
                                 continue
 
-                            if not already_notified:
-                                # Use the same deterministic nonce as the normal
-                                # completion path. Discord's enforce_nonce protects
-                                # rapid retries; history is the durable recovery check.
-                                nonce = completion_notice_nonce(
-                                    order_id=order_id,
-                                    channel_id=thread.id,
-                                )
-                                await send_discord_message_once(
-                                    thread,
-                                    expected_notice,
-                                    nonce,
-                                )
-                            result = await connection.execute(
-                                """
-                                UPDATE grox_orders
-                                SET status = 'COMPLETED',
-                                    payload = jsonb_set(
-                                        payload, '{status}', to_jsonb('COMPLETED'::text), true
-                                    ),
-                                    updated_at = NOW()
-                                WHERE order_id = $1
-                                  AND status = 'DEPLOYMENT_RECOVERED'
-                                """,
-                                order_id,
-                            )
+                            worker_task = asyncio.current_task()
+                            if worker_task is None:
+                                raise RuntimeError("recovery worker task is unavailable")
+                            lease_context.start_heartbeat(worker_task)
+                            lease_writer = OrderLeaseWriter(lease_context)
+                            try:
+                                order.status = "IN_PROGRESS"
+                                await lease_writer.save(order)
 
-                            if result.endswith(" 1"):
+                                async def submit_completion_notice(content: str, nonce: str):
+                                    return await send_discord_message_once(
+                                        thread,
+                                        content,
+                                        nonce,
+                                    )
+
+                                await send_order_completion_notice(
+                                    lease_writer,
+                                    order_id=order.order_id,
+                                    channel=thread,
+                                    bot_user_id=bot.user.id,
+                                    content=completed_message(order),
+                                    send_once=submit_completion_notice,
+                                    definitive_no_effect=discord_notification_definitive_no_effect,
+                                    history_limit=None,
+                                    reconcile_planned=True,
+                                )
+
                                 order.status = "COMPLETED"
+                                await lease_writer.save(order)
                                 print(
                                     f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
-                                    "after Render and Discord identity verification."
+                                    "after fenced Discord notice confirmation and Render verification."
                                 )
-                            else:
-                                print(
-                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
-                                    "during finalization; completion update skipped."
-                                )
+                            except Exception as error:
+                                if lease_writer.terminal_status is None:
+                                    order.status = "INTERRUPTED"
+                                    order.error_type = order.error_type or type(error).__name__
+                                    order.error_stage = order.error_stage or "discord_completion_notice"
+                                    try:
+                                        await lease_writer.save(order)
+                                    except Exception as persist_error:
+                                        print(
+                                            f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                            "could not persist its interrupted state "
+                                            f"({type(persist_error).__name__})."
+                                        )
+                                raise
+                            finally:
+                                if lease_writer.terminal_status is None:
+                                    try:
+                                        await lease_context.stop_heartbeat()
+                                    except Exception as heartbeat_error:
+                                        print(
+                                            f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                            "heartbeat shutdown failed "
+                                            f"({type(heartbeat_error).__name__})."
+                                        )
+
                         finally:
                             await connection.execute(
                                 """
@@ -6181,6 +6516,57 @@ def validate_generated_project(
     if require_discord and main_code:
         main_tree = python_trees.get("main.py")
         if main_tree is not None:
+            # Module-level statements execute before the --self-test dispatch.
+            # A generated bot must not require its Discord token at import time.
+            def _module_execution_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        # Decorators, defaults and annotations are evaluated when
+                        # the function is defined, even though its body is deferred.
+                        pending.extend(node.decorator_list)
+                        pending.extend(node.args.defaults)
+                        pending.extend(value for value in node.args.kw_defaults if value is not None)
+                        annotated_args = (
+                            list(node.args.posonlyargs)
+                            + list(node.args.args)
+                            + list(node.args.kwonlyargs)
+                        )
+                        if node.args.vararg is not None:
+                            annotated_args.append(node.args.vararg)
+                        if node.args.kwarg is not None:
+                            annotated_args.append(node.args.kwarg)
+                        pending.extend(arg.annotation for arg in annotated_args if arg.annotation is not None)
+                        if node.returns is not None:
+                            pending.append(node.returns)
+                        continue
+                    if isinstance(node, ast.Lambda):
+                        # Lambda defaults execute at definition time; its body does not.
+                        pending.extend(node.args.defaults)
+                        pending.extend(value for value in node.args.kw_defaults if value is not None)
+                        continue
+                    yield node
+                    pending.extend(ast.iter_child_nodes(node))
+
+            top_level_token_access = any(
+                (
+                    isinstance(node, ast.Constant)
+                    and node.value == "DISCORD_TOKEN"
+                )
+                or (
+                    isinstance(node, ast.Name)
+                    and node.id == "DISCORD_TOKEN"
+                )
+                for statement in main_tree.body
+                for node in _module_execution_nodes(ast.Module(body=[statement], type_ignores=[]))
+            )
+            if top_level_token_access:
+                errors.append(
+                    "Discord-проєкт не повинен вимагати DISCORD_TOKEN під час імпорту: "
+                    "перенеси читання токена всередину main(), щоб --self-test працював без секретів."
+                )
+
             # Only module-level functions are executable self-test entrypoints.
             # Nested definitions are not visible to the module-level runner.
             functions = {
@@ -6395,11 +6781,11 @@ def validate_generated_project(
                     and isinstance(guard.test, ast.Compare)
                     and isinstance(guard.test.left, ast.Name)
                     and guard.test.left.id == "__name__"
-                    and any(
-                        isinstance(comparator, ast.Constant)
-                        and comparator.value == "__main__"
-                        for comparator in guard.test.comparators
-                    )
+                    and len(guard.test.ops) == 1
+                    and isinstance(guard.test.ops[0], ast.Eq)
+                    and len(guard.test.comparators) == 1
+                    and isinstance(guard.test.comparators[0], ast.Constant)
+                    and guard.test.comparators[0].value == "__main__"
                 )
                 if not is_main_guard:
                     continue
@@ -6429,6 +6815,57 @@ def validate_generated_project(
                         for statement in candidate.body
                     )
                     if has_self_test_flag and calls_runner:
+                        # Keep test execution and normal startup mutually exclusive.
+                        normal_startup = candidate.orelse[0] if len(candidate.orelse) == 1 else None
+                        normal_startup_call = (
+                            normal_startup.value if isinstance(normal_startup, ast.Expr) else None
+                        )
+                        is_exact_normal_startup = (
+                            isinstance(normal_startup_call, ast.Call)
+                            and isinstance(normal_startup_call.func, ast.Attribute)
+                            and normal_startup_call.func.attr == "run"
+                            and isinstance(normal_startup_call.func.value, ast.Name)
+                            and normal_startup_call.func.value.id == "asyncio"
+                            and len(normal_startup_call.args) == 1
+                            and not normal_startup_call.keywords
+                            and isinstance(normal_startup_call.args[0], ast.Call)
+                            and isinstance(normal_startup_call.args[0].func, ast.Name)
+                            and normal_startup_call.args[0].func.id == "main"
+                            and not normal_startup_call.args[0].args
+                            and not normal_startup_call.args[0].keywords
+                        )
+                        main_start_calls = [
+                            node for node in ast.walk(main_tree)
+                            if (
+                                isinstance(node, ast.Call)
+                                and isinstance(node.func, ast.Attribute)
+                                and node.func.attr == "run"
+                                and isinstance(node.func.value, ast.Name)
+                                and node.func.value.id == "asyncio"
+                                and node.args
+                                and isinstance(node.args[0], ast.Call)
+                                and isinstance(node.args[0].func, ast.Name)
+                                and node.args[0].func.id == "main"
+                            )
+                        ]
+                        exclusive_dispatch = (
+                            bool(guard.body)
+                            and guard.body[-1] is candidate
+                            and all(
+                                isinstance(statement, (ast.Import, ast.ImportFrom))
+                                for statement in guard.body[:-1]
+                            )
+                            and is_exact_normal_startup
+                            and len(main_start_calls) == 1
+                            and main_start_calls[0] is normal_startup_call
+                        )
+                        if not exclusive_dispatch:
+                            errors.append(
+                                "Гілка --self-test і звичайний запуск мають бути "
+                                "взаємовиключними: додай єдиний asyncio.run(main()) "
+                                "безпосередньо в else та не запускай main() поза ним."
+                            )
+
                         forbidden_self_test_calls = []
                         for statement in candidate.body:
                             for call in (
@@ -6459,7 +6896,7 @@ def validate_generated_project(
                                 + ", ".join(sorted(set(forbidden_self_test_calls))[:8]) + "."
                             )
                         else:
-                            self_test_cli_ready = True
+                            self_test_cli_ready = exclusive_dispatch
                         break
                 if self_test_cli_ready:
                     break
@@ -6764,7 +7201,7 @@ def validate_generated_project(
     return errors
 
 
-async def generate_software_project(client_task: str):
+async def generate_software_project(client_task: str, *, repair_context=None):
     bot2 = is_bot2_project(client_task)
     if is_website_project(client_task):
         raise RuntimeError("Grox створює лише Discord-ботів; запит на сайт або вебзастосунок відхилено.")
@@ -6799,6 +7236,7 @@ async def generate_software_project(client_task: str):
         bot2=bot2,
         special_requirements=special_requirements,
         max_task_length=MAX_TASK_LENGTH,
+        repair_context=repair_context,
     )
 
 async def wait_for_generated_service_ready(
@@ -7248,6 +7686,74 @@ async def github_upsert_file(
 # RENDER DEPLOY
 # ============================================================
 
+async def get_render_ghcr_credential_id() -> str:
+    """Resolve the one preconfigured Render credential allowed to pull Grox's private GHCR image."""
+    if not RENDER_API_KEY:
+        raise RenderServiceCreationError(
+            "RENDER_API_KEY не налаштований.", creation_uncertain=False
+        )
+    if not GITHUB_REPO:
+        raise RenderServiceCreationError(
+            "GITHUB_REPO не налаштований.", creation_uncertain=False
+        )
+
+    repo = validate_github_repo(GITHUB_REPO)
+    expected_username = repo.split("/", 1)[0].lower()
+    headers = {
+        "Authorization": f"Bearer {RENDER_API_KEY}",
+        "Accept": "application/json",
+    }
+    api_url = "https://api.render.com/v1"
+    async with aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=30)
+    ) as session:
+        async with session.get(f"{api_url}/owners", headers=headers) as response:
+            if response.status != 200:
+                raise RenderServiceCreationError(
+                    f"Render owners lookup failed HTTP {response.status}.",
+                    creation_uncertain=False,
+                )
+            owners_data = await response.json()
+        owner_id = render_owner_id_from_response(owners_data)
+        if owner_id is None:
+            raise RenderServiceCreationError(
+                "Render API не повернув коректний workspace ID.",
+                creation_uncertain=False,
+            )
+
+        async with session.get(
+            f"{api_url}/registrycredentials",
+            headers=headers,
+            params={
+                "ownerId": owner_id,
+                "name": RENDER_GHCR_CREDENTIAL_NAME,
+                "type": "GITHUB",
+                "limit": 100,
+            },
+        ) as response:
+            if response.status != 200:
+                raise RenderServiceCreationError(
+                    f"Render registry credential lookup failed HTTP {response.status}.",
+                    creation_uncertain=False,
+                )
+            credentials = await response.json()
+
+    try:
+        return select_render_ghcr_credential_id(
+            credentials,
+            credential_name=RENDER_GHCR_CREDENTIAL_NAME,
+            expected_username=expected_username,
+        )
+    except ValueError as error:
+        raise RenderServiceCreationError(
+            "Не знайдено єдиний Render GHCR credential "
+            f"'{RENDER_GHCR_CREDENTIAL_NAME}'. Додай у Render Workspace Settings "
+            "credential для GitHub Container Registry з GitHub username та PAT "
+            "із дозволом read:packages; після цього продовжимо.",
+            creation_uncertain=False,
+        ) from error
+
+
 async def reconcile_render_service(
     session: aiohttp.ClientSession,
     api_url: str,
@@ -7258,19 +7764,56 @@ async def reconcile_render_service(
     repo: str,
     branch: str,
     root_dir: str,
+    image_ref: str | None = None,
+    registry_credential_id: str | None = None,
+    expected_env_fingerprints: dict[str, str] | None = None,
+    plan: str = "free",
+    region: str = "frankfurt",
+    health_check_path: str = "/",
+    auto_deploy_trigger: str = "off",
 ) -> dict | None:
     """Find one exact Render service after an ambiguous create response; never create."""
-    async with session.get(
-        f"{api_url}/services",
-        headers=headers,
-        params={"name": service_name, "ownerId": owner_id, "limit": 100},
-    ) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
-        listed = await response.json()
+    async def _fetch_render_pages(endpoint: str, *, params: dict, label: str):
+        collected = []
+        cursor = None
+        seen_cursors = set()
+        page_count = 0
+        while True:
+            page_count += 1
+            if page_count > 100:
+                raise RuntimeError(f"{label} exceeded the safe 100-page limit.")
+            page_params = dict(params)
+            if cursor is not None:
+                page_params["cursor"] = cursor
+            async with session.get(
+                f"{api_url}{endpoint}",
+                headers=headers,
+                params=page_params,
+            ) as response:
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"{label} returned HTTP {response.status}."
+                    )
+                page = await response.json()
+            if not isinstance(page, list):
+                raise RuntimeError(f"{label} returned an unexpected payload.")
+            collected.extend(page)
+            if len(page) < 100:
+                return collected
+            last = page[-1]
+            next_cursor = last.get("cursor") if isinstance(last, dict) else None
+            if not isinstance(next_cursor, str) or not next_cursor:
+                raise RuntimeError(f"{label} omitted the next-page cursor.")
+            if next_cursor in seen_cursors:
+                raise RuntimeError(f"{label} repeated a pagination cursor.")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
 
-    if not isinstance(listed, list):
-        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+    listed = await _fetch_render_pages(
+        "/services",
+        params={"name": service_name, "ownerId": owner_id, "limit": 100},
+        label="Render reconciliation list",
+    )
 
     candidate = select_render_service_candidate(listed, service_name)
     if candidate is None:
@@ -7288,7 +7831,20 @@ async def reconcile_render_service(
             raise RuntimeError(f"Render reconciliation detail returned HTTP {response.status}.")
         service = await response.json()
 
-    if not render_service_matches_request(
+    if image_ref is not None:
+        if not registry_credential_id or not render_image_service_matches_request(
+            service,
+            service_name=service_name,
+            owner_id=owner_id,
+            image_ref=image_ref,
+            registry_credential_id=registry_credential_id,
+            plan=plan,
+            region=region,
+            health_check_path=health_check_path,
+            auto_deploy_trigger=auto_deploy_trigger,
+        ):
+            raise RuntimeError("Render reconciliation candidate did not match the immutable image identity.")
+    elif not render_service_matches_request(
         service,
         service_name=service_name,
         owner_id=owner_id,
@@ -7297,6 +7853,19 @@ async def reconcile_render_service(
         root_dir=root_dir,
     ):
         raise RuntimeError("Render reconciliation candidate did not match the complete deployment identity.")
+
+    if image_ref is not None:
+        if not isinstance(expected_env_fingerprints, dict) or not expected_env_fingerprints:
+            raise RuntimeError("Render reconciliation has no expected environment fingerprint.")
+        env_vars = await _fetch_render_pages(
+            f"/services/{quote(service_id, safe='')}/env-vars",
+            params={"limit": 100},
+            label="Render environment reconciliation",
+        )
+        if not render_environment_matches_fingerprints(
+            env_vars, expected_env_fingerprints
+        ):
+            raise RuntimeError("Render reconciliation candidate did not match the exact environment fingerprint.")
 
     return normalize_render_service_response(service, service_name)
 
@@ -7307,6 +7876,8 @@ async def deploy_project_to_render(
     extra_env: dict[str, str] | None = None,
     is_bot2_service: bool = False,
     project_branch: str | None = None,
+    image_ref: str | None = None,
+    registry_credential_id: str | None = None,
 ):
     if not RENDER_API_KEY:
         raise RenderServiceCreationError(
@@ -7367,20 +7938,40 @@ async def deploy_project_to_render(
             )
 
         try:
-            payload = build_render_service_payload(
-                service_name=service_name,
-                owner_id=owner_id,
-                repo=repo,
-                branch=project_branch or GITHUB_BRANCH,
-                root_dir=root_dir,
-                extra_env=extra_env,
-                is_bot2_service=is_bot2_service,
-            )
+            if image_ref is not None:
+                if not registry_credential_id:
+                    raise ValueError("Render GHCR credential ID is required for immutable image deployment.")
+                payload = build_render_image_service_payload(
+                    service_name=service_name,
+                    owner_id=owner_id,
+                    repository=repo,
+                    image_ref=image_ref,
+                    registry_credential_id=registry_credential_id,
+                    extra_env=extra_env,
+                    is_bot2_service=is_bot2_service,
+                )
+            else:
+                payload = build_render_service_payload(
+                    service_name=service_name,
+                    owner_id=owner_id,
+                    repo=repo,
+                    branch=project_branch or GITHUB_BRANCH,
+                    root_dir=root_dir,
+                    extra_env=extra_env,
+                    is_bot2_service=is_bot2_service,
+                )
         except (TypeError, ValueError) as error:
             raise RenderServiceCreationError(
                 f"Render payload validation failed: {error}",
                 creation_uncertain=False,
             ) from error
+
+        expected_env_fingerprints = None
+        if image_ref is not None:
+            expected_env_fingerprints = {
+                item["key"]: hashlib.sha256(item["value"].encode("utf-8")).hexdigest()
+                for item in payload["envVars"]
+            }
 
         try:
             async with session.post(
@@ -7415,6 +8006,13 @@ async def deploy_project_to_render(
                         repo=repo,
                         branch=project_branch or GITHUB_BRANCH,
                         root_dir=root_dir,
+                        image_ref=image_ref,
+                        registry_credential_id=registry_credential_id,
+                        expected_env_fingerprints=expected_env_fingerprints,
+                        plan=payload["serviceDetails"].get("plan", "free"),
+                        region=payload["serviceDetails"].get("region", "frankfurt"),
+                        health_check_path=payload["serviceDetails"].get("healthCheckPath", "/"),
+                        auto_deploy_trigger=payload.get("autoDeployTrigger", "off"),
                     )
                     if recovered is not None:
                         print(
@@ -7443,6 +8041,13 @@ async def deploy_project_to_render(
                     repo=repo,
                     branch=project_branch or GITHUB_BRANCH,
                     root_dir=root_dir,
+                    image_ref=image_ref,
+                    registry_credential_id=registry_credential_id,
+                    expected_env_fingerprints=expected_env_fingerprints,
+                plan=payload["serviceDetails"].get("plan", "free"),
+                region=payload["serviceDetails"].get("region", "frankfurt"),
+                health_check_path=payload["serviceDetails"].get("healthCheckPath", "/"),
+                auto_deploy_trigger=payload.get("autoDeployTrigger", "off"),
                 )
                 if recovered is not None:
                     print(
@@ -7478,6 +8083,13 @@ async def deploy_project_to_render(
                     repo=repo,
                     branch=project_branch or GITHUB_BRANCH,
                     root_dir=root_dir,
+                    image_ref=image_ref,
+                    registry_credential_id=registry_credential_id,
+                    expected_env_fingerprints=expected_env_fingerprints,
+                plan=payload["serviceDetails"].get("plan", "free"),
+                region=payload["serviceDetails"].get("region", "frankfurt"),
+                health_check_path=payload["serviceDetails"].get("healthCheckPath", "/"),
+                auto_deploy_trigger=payload.get("autoDeployTrigger", "off"),
                 )
                 if recovered is not None:
                     print(
@@ -7559,7 +8171,359 @@ async def build_and_deploy_software_bot(
     # identity and then lost its process before Render was reached. Read that
     # identity under the current lease before asking Gemini to regenerate code.
     recovered_github_operation = False
+    repair_sandbox_passed = False
     files = None
+    try:
+        persisted_repair_state = validate_sandbox_repair_order_state(
+            order,
+            repository=repo,
+        )
+    except ValueError as error:
+        raise ProviderOperationRecoveryRequired(
+            "persisted sandbox repair state is incomplete or inconsistent"
+        ) from error
+    if persisted_repair_state is not None:
+        repair_root_dir = getattr(order, "project_repo_path", None)
+        repair_branch = getattr(order, "project_branch", None)
+        if not isinstance(repair_root_dir, str) or not isinstance(repair_branch, str):
+            raise ProviderOperationRecoveryRequired(
+                "persisted repair has no exact GitHub project identity"
+            )
+
+        source_attempt = persisted_repair_state["attempt"] - 1
+        if source_attempt == 0:
+            source_publish_key = f"github_publish:{repair_root_dir}:{repair_branch}"
+            source_commit_message = (
+                f"Grox: publish complete project for order #{order.order_id}"
+            )
+        else:
+            source_publish_key = (
+                f"github_publish:{repair_root_dir}:{repair_branch}:repair:{source_attempt}"
+            )
+            source_commit_message = (
+                f"Grox: repair project for order #{order.order_id} attempt {source_attempt}"
+            )
+        source_publish_operation = await order_writer.get_provider_operation(
+            order_id=order.order_id,
+            operation_key=source_publish_key,
+        )
+
+        source_recovery = {}
+
+        async def fetch_exact_repair_source(manifest, source_sha, commit_message):
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120)
+            ) as repair_source_session:
+                recovered = await fetch_published_project_files_at_commit(
+                    repair_source_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    repair_root_dir,
+                    manifest,
+                    source_sha,
+                    commit_message,
+                )
+            source_recovery["value"] = recovered
+            return recovered
+
+        try:
+            await prepare_sandbox_repair_output(
+                order,
+                repair_state=persisted_repair_state,
+                repository=repo,
+                branch=repair_branch,
+                root_dir=repair_root_dir,
+                original_publish_operation=source_publish_operation,
+                source_commit_message=source_commit_message,
+                fetch_source_files=fetch_exact_repair_source,
+                generate_project=lambda repair_context: generate_software_project(
+                    order.task,
+                    repair_context=repair_context,
+                ),
+                save_order=lambda: order_writer.save(order),
+            )
+            persisted_repair_state = validate_sandbox_repair_order_state(
+                order,
+                repository=repo,
+            )
+            if not isinstance(persisted_repair_state, dict):
+                raise ProviderOperationRecoveryRequired(
+                    "repair output was not durably restored after generation"
+                )
+            recovered_source = source_recovery.get("value")
+            if (
+                not isinstance(recovered_source, dict)
+                or recovered_source.get("commit") != persisted_repair_state["source_commit_sha"]
+                or not isinstance(recovered_source.get("files"), dict)
+            ):
+                raise ProviderOperationRecoveryRequired(
+                    "complete immutable repair source is unavailable"
+                )
+            files = dict(recovered_source["files"])
+            repair_overlay = persisted_repair_state.get("output_files")
+            if not isinstance(repair_overlay, dict):
+                raise ProviderOperationRecoveryRequired(
+                    "durable Gemini repair output is unavailable"
+                )
+            files.update(repair_overlay)
+
+            async def submit_repair_publish(commit_message, source_sha):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=120)
+                ) as repair_publish_session:
+                    return await publish_files_atomically(
+                        repair_publish_session,
+                        GITHUB_API_URL,
+                        {
+                            "Authorization": f"Bearer {GITHUB_TOKEN}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                        repo,
+                        repair_branch,
+                        repair_root_dir,
+                        repair_overlay,
+                        commit_message,
+                        expected_base_commit_sha=source_sha,
+                    )
+
+            async def reconcile_repair_branch(commit_message):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=120)
+                ) as repair_reconcile_session:
+                    return await reconcile_published_project_overlay(
+                        repair_reconcile_session,
+                        GITHUB_API_URL,
+                        {
+                            "Authorization": f"Bearer {GITHUB_TOKEN}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                        repo,
+                        repair_branch,
+                        repair_root_dir,
+                        repair_overlay,
+                        commit_message,
+                        persisted_repair_state["source_commit_sha"],
+                    )
+
+            async def verify_repair_commit(commit_message, commit_sha):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=120)
+                ) as repair_verify_session:
+                    return await reconcile_published_project_overlay_at_commit(
+                        repair_verify_session,
+                        GITHUB_API_URL,
+                        {
+                            "Authorization": f"Bearer {GITHUB_TOKEN}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                        repo,
+                        repair_root_dir,
+                        repair_overlay,
+                        commit_message,
+                        persisted_repair_state["source_commit_sha"],
+                        commit_sha,
+                    )
+
+            await notify_order_progress(
+                thread,
+                f"🛠️ **Публікую перевірене виправлення (спроба {persisted_repair_state['attempt']}/2)...**",
+            )
+            async with GITHUB_WRITE_LOCK:
+                repair_publish_result = await publish_sandbox_repair_overlay(
+                    order,
+                    repair_state={
+                        **persisted_repair_state,
+                        "repository": repo,
+                        "branch": repair_branch,
+                        "root_dir": repair_root_dir,
+                    },
+                    complete_project_files=files,
+                    writer=order_writer,
+                    submit_publish=submit_repair_publish,
+                    reconcile_branch=reconcile_repair_branch,
+                    verify_commit=verify_repair_commit,
+                    save_order=lambda: order_writer.save(order),
+                )
+        except (OrderLeaseOwnershipLost, ProviderOperationRecoveryRequired):
+            raise
+        except Exception as error:
+            raise ProviderOperationRecoveryRequired(
+                "exact source recovery or fenced repair publication could not be completed safely"
+            ) from error
+
+        repair_commit_sha = repair_publish_result["commit"]
+        await notify_order_progress(
+            thread,
+            f"✅ GitHub: виправлення опубліковано в коміті `{repair_commit_sha}`. Перевіряю саме цей коміт у Sandbox.",
+        )
+
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=30)
+            ) as repair_sandbox_session:
+                sandbox_result = await wait_for_generated_project_sandbox(
+                    repair_sandbox_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    repair_branch,
+                    repair_commit_sha,
+                    project_root=repair_root_dir,
+                    workflow_repository=SANDBOX_WORKFLOW_REPOSITORY,
+                    provider_operation_writer=order_writer,
+                    order_id=order.order_id,
+                )
+        except OrderLeaseOwnershipLost:
+            raise
+        except SandboxRunFailed as error:
+            order.sandbox_status = "FAILED"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox"
+            diagnostics = getattr(error, "diagnostics", None)
+            prepared_next_attempt = False
+            if isinstance(diagnostics, dict):
+                try:
+                    safe_tail = sanitize_sandbox_diagnostic_tail(
+                        diagnostics.get("diagnostic_tail")
+                    )
+                except (TypeError, ValueError):
+                    safe_tail = None
+                if (
+                    diagnostics.get("source_commit_sha") == repair_commit_sha
+                    and diagnostics.get("truncated") is False
+                    and isinstance(safe_tail, str)
+                    and bool(safe_tail.strip())
+                    and diagnostics.get("workflow_run_id") == getattr(error, "run_id", None)
+                    and diagnostics.get("run_attempt") == getattr(error, "run_attempt", None)
+                ):
+                    try:
+                        prepare_sandbox_repair_order_state(
+                            order,
+                            repository=repo,
+                            branch=repair_branch,
+                            root_dir=repair_root_dir,
+                            source_commit_sha=repair_commit_sha,
+                            files={
+                                name: files[name]
+                                for name in ("main.py", "requirements.txt")
+                            },
+                            diagnostic={
+                                **diagnostics,
+                                "diagnostic_tail": safe_tail,
+                            },
+                        )
+                        prepared_next_attempt = True
+                    except ValueError as preparation_error:
+                        print(
+                            "[SANDBOX REPAIR RETRY BLOCKED] "
+                            f"{type(preparation_error).__name__}; "
+                            "bounded repair budget or diagnostic validation prevented another attempt."
+                        )
+            if prepared_next_attempt:
+                order.error_stage = "generated_project_sandbox_repair_ready"
+            await order_writer.save(order)
+            if prepared_next_attempt:
+                await retry_discord_request(
+                    thread.send,
+                    "❌ **Виправлений код не пройшов Sandbox.**\n\n"
+                    "Діагностику збережено. Grox підготує наступну обмежену спробу виправлення перед будь-яким Render-деплоєм.",
+                )
+            else:
+                await retry_discord_request(
+                    thread.send,
+                    "❌ **Виправлений код не пройшов Sandbox.**\n\n"
+                    "Повторне автоматичне виправлення зупинено: діагностика неповна або ліміт спроб вичерпано. Render не запускався.",
+                )
+            return False
+        except SandboxBranchMoved as error:
+            order.sandbox_status = "FAILED"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_branch_moved"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Гілка GitHub змінилася після публікації виправлення.**\n\n"
+                "Sandbox не підтвердив точний коміт, тому Render не запускався.",
+            )
+            return False
+        except SandboxGateError as error:
+            order.sandbox_status = "PENDING"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_pending"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "⏳ **Очікую на точний результат Sandbox для виправленого коміту.**\n\n"
+                "Render не запускався; замовлення збережено для безпечного продовження.",
+            )
+            return False
+        except Exception as error:
+            order.sandbox_status = "PENDING"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_lookup"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Не вдалося підтвердити Sandbox для виправленого коміту.**\n\n"
+                "Render не запускався.",
+            )
+            return False
+
+        if (
+            not isinstance(sandbox_result, dict)
+            or sandbox_result.get("conclusion") != "success"
+            or sandbox_result.get("commit_sha") != repair_commit_sha
+            or isinstance(sandbox_result.get("run_id"), bool)
+            or not isinstance(sandbox_result.get("run_id"), int)
+            or sandbox_result["run_id"] <= 0
+            or isinstance(sandbox_result.get("run_attempt"), bool)
+            or not isinstance(sandbox_result.get("run_attempt"), int)
+            or sandbox_result["run_attempt"] <= 0
+            or not isinstance(sandbox_result.get("image_ref"), str)
+            or not re.fullmatch(
+                rf"ghcr.io/{re.escape(repo.split('/', 1)[0].lower())}/grox-generated-projects@sha256:[0-9a-f]{{64}}",
+                sandbox_result["image_ref"],
+            )
+            or sandbox_result.get("image_digest") != sandbox_result["image_ref"].rsplit("@", 1)[-1]
+        ):
+            order.sandbox_status = "PENDING"
+            order.error_type = "InvalidSandboxEvidence"
+            order.error_stage = "generated_project_sandbox_evidence"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Sandbox не надав повного підтвердження виправленого коміту.**\n\n"
+                "Render не запускався.",
+            )
+            return False
+
+        order.sandbox_status = "PASSED"
+        order.sandbox_run_id = sandbox_result["run_id"]
+        order.sandbox_run_attempt = sandbox_result["run_attempt"]
+        order.sandbox_commit_sha = repair_commit_sha
+        order.container_image_ref = sandbox_result["image_ref"]
+        order.container_image_digest = sandbox_result["image_digest"]
+        order.error_type = None
+        order.error_stage = None
+        await order_writer.save(order)
+        await notify_order_progress(
+            thread,
+            f"🧪 Sandbox успішно перевірив точний виправлений коміт `{repair_commit_sha}`.",
+        )
+        recovered_github_operation = True
+        repair_sandbox_passed = True
     existing_root_dir = getattr(order, "project_repo_path", None)
     existing_project_branch = getattr(order, "project_branch", None)
     existing_render_name = getattr(order, "render_service_name", None)
@@ -7582,77 +8546,78 @@ async def build_and_deploy_software_bot(
             raise ProviderOperationRecoveryRequired(
                 "persisted GitHub identity does not match the order's deterministic branch"
             )
-        existing_operation_key = (
-            f"github_publish:{existing_root_dir}:{existing_project_branch}"
-        )
-        existing_operation = await order_writer.get_provider_operation(
-            order_id=order.order_id,
-            operation_key=existing_operation_key,
-        )
-        if existing_operation is not None and existing_operation.state in {
-            "SUBMISSION_POSSIBLE",
-            "OUTCOME_UNKNOWN",
-            "CONFIRMED",
-        }:
-            manifest = (existing_operation.provider_identity or {}).get("file_manifest")
-            if not isinstance(manifest, dict) or not manifest:
-                raise ProviderOperationRecoveryRequired(
-                    "interrupted GitHub operation has no recoverable file manifest"
-                )
-            expected_commit = None
-            if existing_operation.state == "CONFIRMED":
-                stored_result = existing_operation.result
-                expected_commit = (
-                    stored_result.get("commit")
-                    if isinstance(stored_result, dict) else None
-                )
-                if not isinstance(expected_commit, str):
-                    raise ProviderOperationRecoveryRequired(
-                        "confirmed GitHub operation has no stored commit SHA"
-                    )
-            commit_message = (
-                f"Grox: publish complete project for order #{order.order_id}"
+        if not recovered_github_operation:
+            existing_operation_key = (
+                f"github_publish:{existing_root_dir}:{existing_project_branch}"
             )
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=120)
-            ) as recovery_session:
-                recovered_project = await fetch_published_project_files(
-                    recovery_session,
-                    GITHUB_API_URL,
-                    {
-                        "Authorization": f"Bearer {GITHUB_TOKEN}",
-                        "Accept": "application/vnd.github+json",
-                        "X-GitHub-Api-Version": "2022-11-28",
-                    },
-                    repo,
-                    existing_project_branch,
-                    existing_root_dir,
-                    manifest,
-                    commit_message,
-                    expected_commit_sha=expected_commit,
+            existing_operation = await order_writer.get_provider_operation(
+                order_id=order.order_id,
+                operation_key=existing_operation_key,
+            )
+            if existing_operation is not None and existing_operation.state in {
+                "SUBMISSION_POSSIBLE",
+                "OUTCOME_UNKNOWN",
+                "CONFIRMED",
+            }:
+                manifest = (existing_operation.provider_identity or {}).get("file_manifest")
+                if not isinstance(manifest, dict) or not manifest:
+                    raise ProviderOperationRecoveryRequired(
+                        "interrupted GitHub operation has no recoverable file manifest"
+                    )
+                expected_commit = None
+                if existing_operation.state == "CONFIRMED":
+                    stored_result = existing_operation.result
+                    expected_commit = (
+                        stored_result.get("commit")
+                        if isinstance(stored_result, dict) else None
+                    )
+                    if not isinstance(expected_commit, str):
+                        raise ProviderOperationRecoveryRequired(
+                            "confirmed GitHub operation has no stored commit SHA"
+                        )
+                commit_message = (
+                    f"Grox: publish complete project for order #{order.order_id}"
                 )
-            if recovered_project is None:
-                raise ProviderOperationRecoveryRequired(
-                    "the persisted GitHub branch does not yet prove the exact project contents"
-                )
-            files = recovered_project["files"]
-            order.project_commit_sha = recovered_project["commit"]
-            if existing_operation.state != "CONFIRMED":
-                await order_writer.observe_provider_operation(
-                    order_id=order.order_id,
-                    operation_key=existing_operation_key,
-                    expected_state=existing_operation.state,
-                    observation_state="CONFIRMED",
-                    evidence={
-                        "commit": recovered_project["commit"],
-                        "tree": recovered_project["tree"],
-                        "files": len(files),
-                        "branch": existing_project_branch,
-                        "branch_created": False,
-                        "reconciled": True,
-                    },
-                )
-            recovered_github_operation = True
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=120)
+                ) as recovery_session:
+                    recovered_project = await fetch_published_project_files(
+                        recovery_session,
+                        GITHUB_API_URL,
+                        {
+                            "Authorization": f"Bearer {GITHUB_TOKEN}",
+                            "Accept": "application/vnd.github+json",
+                            "X-GitHub-Api-Version": "2022-11-28",
+                        },
+                        repo,
+                        existing_project_branch,
+                        existing_root_dir,
+                        manifest,
+                        commit_message,
+                        expected_commit_sha=expected_commit,
+                    )
+                if recovered_project is None:
+                    raise ProviderOperationRecoveryRequired(
+                        "the persisted GitHub branch does not yet prove the exact project contents"
+                    )
+                files = recovered_project["files"]
+                order.project_commit_sha = recovered_project["commit"]
+                if existing_operation.state != "CONFIRMED":
+                    await order_writer.observe_provider_operation(
+                        order_id=order.order_id,
+                        operation_key=existing_operation_key,
+                        expected_state=existing_operation.state,
+                        observation_state="CONFIRMED",
+                        evidence={
+                            "commit": recovered_project["commit"],
+                            "tree": recovered_project["tree"],
+                            "files": len(files),
+                            "branch": existing_project_branch,
+                            "branch_created": False,
+                            "reconciled": True,
+                        },
+                    )
+                recovered_github_operation = True
 
     # Fresh projects are generated and validated by Gemini. An interrupted
     # publication with a durable file manifest is restored from GitHub above,
@@ -7857,144 +8822,153 @@ async def build_and_deploy_software_bot(
             )
         raise
 
-    await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
+    if repair_sandbox_passed:
+        publish_result = {
+            "commit": order.project_commit_sha,
+            "files": len(files),
+            "tree": repair_publish_result.get("tree"),
+            "branch": project_branch,
+            "reconciled": True,
+        }
+    else:
+        await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
-    github_commit_message = (
-        f"Grox: publish complete project for order #{order.order_id}"
-    )
-    github_file_manifest = {
-        filename: hashlib.sha256(content.encode("utf-8")).hexdigest()
-        for filename, content in sorted(files.items())
-    }
-    github_blob_manifest = build_github_file_manifest(root_dir, files)
-    github_fingerprint_payload = {
-        "repository": repo,
-        "branch": project_branch,
-        "root_dir": root_dir,
-        "base_branch": GITHUB_BRANCH,
-        "commit_message": github_commit_message,
-        "files": github_file_manifest,
-        "git_blob_manifest": github_blob_manifest,
-    }
-    github_request_fingerprint = "sha256:" + hashlib.sha256(
-        json.dumps(
-            github_fingerprint_payload,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
-    github_operation_key = f"github_publish:{root_dir}:{project_branch}"
-    github_operation_identity = {
-        "repository": repo,
-        "branch": project_branch,
-        "root_dir": root_dir,
-        "base_branch": GITHUB_BRANCH,
-        "file_manifest": github_blob_manifest,
-    }
+        github_commit_message = (
+            f"Grox: publish complete project for order #{order.order_id}"
+        )
+        github_file_manifest = {
+            filename: hashlib.sha256(content.encode("utf-8")).hexdigest()
+            for filename, content in sorted(files.items())
+        }
+        github_blob_manifest = build_github_file_manifest(root_dir, files)
+        github_fingerprint_payload = {
+            "repository": repo,
+            "branch": project_branch,
+            "root_dir": root_dir,
+            "base_branch": GITHUB_BRANCH,
+            "commit_message": github_commit_message,
+            "files": github_file_manifest,
+            "git_blob_manifest": github_blob_manifest,
+        }
+        github_request_fingerprint = "sha256:" + hashlib.sha256(
+            json.dumps(
+                github_fingerprint_payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        github_operation_key = f"github_publish:{root_dir}:{project_branch}"
+        github_operation_identity = {
+            "repository": repo,
+            "branch": project_branch,
+            "root_dir": root_dir,
+            "base_branch": GITHUB_BRANCH,
+            "file_manifest": github_blob_manifest,
+        }
 
-    async def submit_github_publish():
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=120)
-        ) as github_session:
-            return await publish_files_atomically(
-                github_session,
-                GITHUB_API_URL,
-                {
-                    "Authorization": f"Bearer {GITHUB_TOKEN}",
-                    "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
-                repo,
-                project_branch,
-                root_dir,
-                files,
-                github_commit_message,
-                create_branch_if_missing=True,
-                base_branch=GITHUB_BRANCH,
+        async def submit_github_publish():
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120)
+            ) as github_session:
+                return await publish_files_atomically(
+                    github_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    project_branch,
+                    root_dir,
+                    files,
+                    github_commit_message,
+                    create_branch_if_missing=True,
+                    base_branch=GITHUB_BRANCH,
+                )
+
+        async def reconcile_github_publish():
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=120)
+            ) as github_session:
+                return await reconcile_published_project(
+                    github_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    project_branch,
+                    root_dir,
+                    files,
+                    github_commit_message,
+                )
+
+        try:
+            # Acquire the process-local publisher lock BEFORE committing
+            # SUBMISSION_POSSIBLE, so lock contention cannot leave an already
+            # authorized operation waiting to send its first provider request.
+            async with GITHUB_WRITE_LOCK:
+                publish_result = await execute_fenced_provider_operation(
+                    order_writer,
+                    order_id=order.order_id,
+                    operation_key=github_operation_key,
+                    provider="github",
+                    operation_kind="publish_repository",
+                    provider_identity=github_operation_identity,
+                    fingerprint_version="sha256-json-v1",
+                    request_fingerprint=github_request_fingerprint,
+                    submit=submit_github_publish,
+                    reconcile=reconcile_github_publish,
+                )
+        except OrderLeaseOwnershipLost:
+            raise
+        except ProviderOperationOutcomeUnknown as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "github_publish_outcome_unknown"
+            print(
+                "[GITHUB PUBLISH OUTCOME UNKNOWN] Durable intent retained; "
+                "token reservation retained and Render was not contacted."
             )
-
-    async def reconcile_github_publish():
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=120)
-        ) as github_session:
-            return await reconcile_published_project(
-                github_session,
-                GITHUB_API_URL,
-                {
-                    "Authorization": f"Bearer {GITHUB_TOKEN}",
-                    "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
-                repo,
-                project_branch,
-                root_dir,
-                files,
-                github_commit_message,
+            await retry_discord_request(
+                thread.send,
+                "⚠️ **GitHub не підтвердив результат публікації.**\n\n"
+                "Я зберіг ідентичність проєкту та резервування Discord-токена. "
+                "Render не запускався, а повторну публікацію автоматично заблоковано "
+                "до перевірки точної гілки GitHub."
             )
-
-    try:
-        # Acquire the process-local publisher lock BEFORE committing
-        # SUBMISSION_POSSIBLE, so lock contention cannot leave an already
-        # authorized operation waiting to send its first provider request.
-        async with GITHUB_WRITE_LOCK:
-            publish_result = await execute_fenced_provider_operation(
-                order_writer,
-                order_id=order.order_id,
-                operation_key=github_operation_key,
-                provider="github",
-                operation_kind="publish_repository",
-                provider_identity=github_operation_identity,
-                fingerprint_version="sha256-json-v1",
-                request_fingerprint=github_request_fingerprint,
-                submit=submit_github_publish,
-                reconcile=reconcile_github_publish,
+            return False
+        except ProviderOperationRecoveryRequired as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "github_publish_reconciliation_required"
+            print(
+                "[GITHUB PUBLISH RECOVERY REQUIRED] Existing durable operation "
+                "blocks a second publication attempt."
             )
-    except OrderLeaseOwnershipLost:
-        raise
-    except ProviderOperationOutcomeUnknown as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "github_publish_outcome_unknown"
-        print(
-            "[GITHUB PUBLISH OUTCOME UNKNOWN] Durable intent retained; "
-            "token reservation retained and Render was not contacted."
-        )
-        await retry_discord_request(
-            thread.send,
-            "⚠️ **GitHub не підтвердив результат публікації.**\n\n"
-            "Я зберіг ідентичність проєкту та резервування Discord-токена. "
-            "Render не запускався, а повторну публікацію автоматично заблоковано "
-            "до перевірки точної гілки GitHub."
-        )
-        return False
-    except ProviderOperationRecoveryRequired as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "github_publish_reconciliation_required"
-        print(
-            "[GITHUB PUBLISH RECOVERY REQUIRED] Existing durable operation "
-            "blocks a second publication attempt."
-        )
-        await retry_discord_request(
-            thread.send,
-            "🔒 **Для цього проєкту вже є незавершена операція GitHub.**\n\n"
-            "Я не надсилатиму повторний запит і не створюватиму Render-сервіс, "
-            "поки не буде перевірено точну гілку та коміт."
-        )
-        return False
-    except Exception as error:
-        order.error_type = type(error).__name__
-        order.error_stage = "github_publish_intent"
-        print(
-            f"[GITHUB PUBLISH BLOCKED] {type(error).__name__}; "
-            "no new GitHub submission was authorized and the token reservation is retained."
-        )
-        await retry_discord_request(
-            thread.send,
-            "🔒 **Не вдалося безпечно підтвердити дозвіл на публікацію GitHub.**\n\n"
-            "Я зупинив розгортання, зберіг резервування токена та не запускав Render."
-        )
-        return False
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Для цього проєкту вже є незавершена операція GitHub.**\n\n"
+                "Я не надсилатиму повторний запит і не створюватиму Render-сервіс, "
+                "поки не буде перевірено точну гілку та коміт."
+            )
+            return False
+        except Exception as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "github_publish_intent"
+            print(
+                f"[GITHUB PUBLISH BLOCKED] {type(error).__name__}; "
+                "no new GitHub submission was authorized and the token reservation is retained."
+            )
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Не вдалося безпечно підтвердити дозвіл на публікацію GitHub.**\n\n"
+                "Я зупинив розгортання, зберіг резервування токена та не запускав Render."
+            )
+            return False
 
     published_commit_sha = publish_result.get("commit")
     if (
@@ -8040,14 +9014,326 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
-    # Persist the deterministic Render identity immediately before the
-    # create request. From this point onward, recovery must conservatively
-    # assume Render may have accepted the request even if the process stops.
+    # The sandbox is a mandatory precondition for a NEW Render create.
+    # Existing SUBMISSION_POSSIBLE/CONFIRMED operations bypass this gate only
+    # to reconcile an already-authorized provider request; they never resubmit.
+    if not render_operation_recovery and not repair_sandbox_passed:
+        order.sandbox_status = "PENDING"
+        order.sandbox_run_id = None
+        order.sandbox_run_attempt = None
+        order.sandbox_commit_sha = published_commit_sha
+        order.container_image_ref = None
+        order.container_image_digest = None
+        try:
+            await order_writer.save(order)
+        except OrderLeaseOwnershipLost:
+            raise
+
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=30)
+            ) as sandbox_session:
+                sandbox_result = await wait_for_generated_project_sandbox(
+                    sandbox_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    project_branch,
+                    published_commit_sha,
+                    project_root=root_dir,
+                    workflow_repository=SANDBOX_WORKFLOW_REPOSITORY,
+                    provider_operation_writer=order_writer,
+                    order_id=order.order_id,
+                )
+        except OrderLeaseOwnershipLost:
+            raise
+        except (SandboxRunFailed, SandboxBranchMoved) as error:
+            order.sandbox_status = "FAILED"
+            if isinstance(error, SandboxRunFailed):
+                failed_run_id = getattr(error, "run_id", None)
+                failed_run_attempt = getattr(error, "run_attempt", None)
+                if (
+                    isinstance(failed_run_id, int) and not isinstance(failed_run_id, bool)
+                    and failed_run_id > 0
+                    and isinstance(failed_run_attempt, int)
+                    and not isinstance(failed_run_attempt, bool)
+                    and failed_run_attempt > 0
+                ):
+                    order.sandbox_run_id = failed_run_id
+                    order.sandbox_run_attempt = failed_run_attempt
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox"
+            diagnostics = getattr(error, "diagnostics", None)
+            if isinstance(diagnostics, dict):
+                artifact_id = diagnostics.get("artifact_id")
+                exit_code = diagnostics.get("exit_code")
+                diagnostic_tail = diagnostics.get("diagnostic_tail")
+                safe_diagnostic_tail = None
+                if isinstance(diagnostic_tail, str):
+                    try:
+                        safe_diagnostic_tail = sanitize_sandbox_diagnostic_tail(
+                            diagnostic_tail
+                        )
+                    except ValueError:
+                        # Invalid or oversized output is not persisted as repair evidence.
+                        safe_diagnostic_tail = None
+                truncated = diagnostics.get("truncated")
+                diagnostic_source_sha = diagnostics.get("source_commit_sha")
+                diagnostic_run_id = diagnostics.get("workflow_run_id")
+                diagnostic_run_attempt = diagnostics.get("run_attempt")
+                if (
+                    isinstance(artifact_id, int) and not isinstance(artifact_id, bool)
+                    and artifact_id > 0
+                    and isinstance(exit_code, int) and not isinstance(exit_code, bool)
+                    and exit_code != 0
+                    and isinstance(safe_diagnostic_tail, str)
+                    and bool(safe_diagnostic_tail.strip())
+                    and isinstance(truncated, bool)
+                    and isinstance(published_commit_sha, str)
+                    and diagnostic_source_sha == published_commit_sha
+                    and isinstance(diagnostic_run_id, int)
+                    and not isinstance(diagnostic_run_id, bool)
+                    and diagnostic_run_id > 0
+                    and diagnostic_run_id == getattr(error, "run_id", None)
+                    and isinstance(diagnostic_run_attempt, int)
+                    and not isinstance(diagnostic_run_attempt, bool)
+                    and diagnostic_run_attempt > 0
+                    and diagnostic_run_attempt == getattr(error, "run_attempt", None)
+                ):
+                    repair_snapshot_prepared = False
+                    if truncated is False:
+                        try:
+                            # Repair only the runtime inputs. README.md and
+                            # .gitignore remain inherited from the immutable source
+                            # commit and must not be dropped from the repair overlay.
+                            repair_source_files = {
+                                name: files[name]
+                                for name in ("main.py", "requirements.txt")
+                                if name in files
+                            }
+                            prepare_sandbox_repair_order_state(
+                                order,
+                                repository=repo,
+                                branch=project_branch,
+                                root_dir=root_dir,
+                                source_commit_sha=published_commit_sha,
+                                files=repair_source_files,
+                                diagnostic=diagnostics,
+                            )
+                            repair_snapshot_prepared = True
+                        except ValueError as preparation_error:
+                            # Keep the verified failure evidence, but do not
+                            # authorize repair generation from an unsupported
+                            # source shape, exhausted attempt budget, or
+                            # mismatched source identity.
+                            print(
+                                "[SANDBOX REPAIR PREPARATION BLOCKED] "
+                                f"{type(preparation_error).__name__}; "
+                                "no repair provider call will be authorized."
+                            )
+                    if not repair_snapshot_prepared:
+                        order.sandbox_diagnostic_artifact_id = artifact_id
+                        order.sandbox_diagnostic_source_commit_sha = diagnostic_source_sha
+                        order.sandbox_diagnostic_workflow_run_id = diagnostic_run_id
+                        order.sandbox_diagnostic_run_attempt = diagnostic_run_attempt
+                        order.sandbox_diagnostic_exit_code = exit_code
+                        order.sandbox_diagnostic_tail = safe_diagnostic_tail
+                        order.sandbox_diagnostic_truncated = truncated
+                    else:
+                        order.error_stage = "generated_project_sandbox_repair_ready"
+            await order_writer.save(order)
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token, order_writer
+            )
+            await retry_discord_request(
+                thread.send,
+                "❌ **Ізольована перевірка проєкту не пройдена.**\n\n"
+                "Render не запускався. Потрібно виправити проєкт і пройти перевірку повторно."
+            )
+            return False
+        except SandboxGateError as error:
+            # Missing, ambiguous, unavailable, or still-running sandbox evidence
+            # is not permission to deploy. Keep the token reservation for resume.
+            order.sandbox_status = "PENDING"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_pending"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "⏳ **Очікую на підтвердження ізольованої перевірки.**\n\n"
+                "Render не запускався. Замовлення збережено для безпечного продовження."
+            )
+            return False
+        except Exception as error:
+            order.sandbox_status = "PENDING"
+            order.error_type = type(error).__name__
+            order.error_stage = "generated_project_sandbox_lookup"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Не вдалося підтвердити результат sandbox.**\n\n"
+                "Я зупинив розгортання та зберіг замовлення для повторної перевірки."
+            )
+            return False
+
+        if (
+            not isinstance(sandbox_result, dict)
+            or sandbox_result.get("conclusion") != "success"
+            or sandbox_result.get("commit_sha") != published_commit_sha
+            or isinstance(sandbox_result.get("run_id"), bool)
+            or not isinstance(sandbox_result.get("run_id"), int)
+            or sandbox_result["run_id"] <= 0
+            or isinstance(sandbox_result.get("run_attempt"), bool)
+            or not isinstance(sandbox_result.get("run_attempt"), int)
+            or sandbox_result["run_attempt"] <= 0
+            or not isinstance(sandbox_result.get("image_ref"), str)
+            or not re.fullmatch(
+                rf"ghcr.io/{re.escape(repo.split('/', 1)[0].lower())}/grox-generated-projects@sha256:[0-9a-f]{{64}}",
+                sandbox_result["image_ref"],
+            )
+            or sandbox_result.get("image_digest") != sandbox_result["image_ref"].rsplit("@", 1)[-1]
+        ):
+            order.sandbox_status = "PENDING"
+            order.error_type = "InvalidSandboxEvidence"
+            order.error_stage = "generated_project_sandbox_evidence"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "🔒 **Отримано неповне підтвердження sandbox.**\n\n"
+                "Render не запускався."
+            )
+            return False
+
+        order.sandbox_status = "PASSED"
+        order.sandbox_run_id = sandbox_result["run_id"]
+        order.sandbox_run_attempt = sandbox_result["run_attempt"]
+        order.sandbox_commit_sha = published_commit_sha
+        order.container_image_ref = sandbox_result["image_ref"]
+        order.container_image_digest = sandbox_result["image_digest"]
+        try:
+            await order_writer.save(order)
+        except OrderLeaseOwnershipLost:
+            raise
+        await notify_order_progress(
+            thread,
+            f"🧪 Sandbox: перевірка успішна для коміту {published_commit_sha}."
+        )
+
+    render_env: dict[str, str] = {}
+
+    if generated_groq_key:
+        render_env["GROQ_API_KEY"] = generated_groq_key
+
+    if generated_platform == "Discord" and generated_discord_token is not None:
+        render_env["DISCORD_TOKEN"] = generated_discord_token
+    if bot2:
+        render_env.update({
+            "BOT2_MODE": "1",
+            "BOT2_MIN_GUILD_MEMBERS": str(BOT2_MIN_GUILD_MEMBERS),
+        })
+        if BOT2_DATABASE_URL:
+            render_env["DATABASE_URL"] = BOT2_DATABASE_URL
+
+    image_ref = getattr(order, "container_image_ref", None)
+    image_digest = getattr(order, "container_image_digest", None)
+    legacy_render_recovery = (
+        render_operation_recovery
+        and image_ref in (None, "")
+        and isinstance(recovered_render_operation.provider_identity, dict)
+        and recovered_render_operation.provider_identity.get("runtime") == "python"
+    )
+    if legacy_render_recovery:
+        # Keep read-only reconciliation for older Git-backed orders created
+        # before immutable image artifacts were introduced.
+        registry_credential_id = None
+    elif render_operation_recovery:
+        registry_credential_id = getattr(order, "render_registry_credential_id", None)
+        if (
+            not isinstance(registry_credential_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", registry_credential_id)
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render GHCR credential identity is missing or malformed"
+            )
+    else:
+        try:
+            registry_credential_id = await get_render_ghcr_credential_id()
+        except OrderLeaseOwnershipLost:
+            raise
+        except Exception as error:
+            order.error_type = type(error).__name__
+            order.error_stage = "render_ghcr_credential"
+            await order_writer.save(order)
+            raise
+        order.render_registry_credential_id = registry_credential_id
+        await order_writer.save(order)
+
+    if not legacy_render_recovery:
+        if (
+            not isinstance(image_ref, str)
+            or not re.fullmatch(
+                rf"ghcr.io/{re.escape(repo.split('/', 1)[0].lower())}/grox-generated-projects@sha256:[0-9a-f]{{64}}",
+                image_ref,
+            )
+            or image_digest != image_ref.rsplit("@", 1)[-1]
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "persisted immutable generated image reference is missing or malformed"
+            )
+
+    render_operation_identity = {
+        "service_name": service_name,
+        "repository": repo,
+        "branch": project_branch,
+        "root_dir": root_dir,
+        "project_commit_sha": published_commit_sha,
+        "service_type": "web_service",
+        "runtime": "python" if legacy_render_recovery else "image",
+        "plan": "free",
+        "region": "frankfurt",
+        "health_check_path": "/health" if bot2 else "/",
+    }
+    if not legacy_render_recovery:
+        render_operation_identity.update({
+            "image_ref": image_ref,
+            "image_digest": image_digest,
+            "registry_credential_id": registry_credential_id,
+        })
+    # Never store raw Render environment values in the operation ledger.
+    # Hash each value so token/key changes alter the immutable request identity.
+    render_env_fingerprint = {
+        key: hashlib.sha256(value.encode("utf-8")).hexdigest()
+        for key, value in sorted(render_env.items())
+    }
+    if render_operation_recovery and not legacy_render_recovery:
+        # Reuse exact durable hashes; do not rebuild them from incomplete env values.
+        recovered_fingerprints = render_environment_fingerprints_from_order(
+            asdict(order),
+            expected_token_fingerprint=recovered_token_fingerprint,
+        )
+        if recovered_fingerprints is None:
+            raise ProviderOperationRecoveryRequired(
+                "persisted Render environment fingerprints are missing or invalid"
+            )
+        render_env_fingerprint = {
+            key: value for key, value in recovered_fingerprints.items()
+            if key != "PORT"
+        }
+    elif render_operation_recovery:
+        render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint
+    else:
+        order.render_environment_fingerprints = dict(render_env_fingerprint)
+
+    # Persist the exact image, credential, service and environment identity
+    # together immediately before the create operation can be submitted.
     order.render_service_name = service_name
     try:
         await order_writer.save(order)
     except OrderLeaseOwnershipLost:
-        # Do not release shared credentials after lease ownership is lost.
         raise
     except Exception as error:
         order.error_type = type(error).__name__
@@ -8067,48 +9353,16 @@ async def build_and_deploy_software_bot(
 
     await notify_order_progress(thread, "☁️ **Створюю окремий Render-сервіс...**")
 
-    render_env: dict[str, str] = {}
-
-    if generated_groq_key:
-        render_env["GROQ_API_KEY"] = generated_groq_key
-
-    if generated_platform == "Discord" and generated_discord_token is not None:
-        render_env["DISCORD_TOKEN"] = generated_discord_token
-    if bot2:
-        render_env.update({
-            "BOT2_MODE": "1",
-            "BOT2_MIN_GUILD_MEMBERS": str(BOT2_MIN_GUILD_MEMBERS),
-        })
-        if BOT2_DATABASE_URL:
-            render_env["DATABASE_URL"] = BOT2_DATABASE_URL
-
-    render_operation_identity = {
-        "service_name": service_name,
-        "repository": repo,
-        "branch": project_branch,
-        "root_dir": root_dir,
-        "project_commit_sha": published_commit_sha,
-        "service_type": "web_service",
-        "runtime": "python",
-        "plan": "free",
-        "region": "frankfurt",
-        "health_check_path": "/health" if bot2 else "/",
-    }
-    # Never store raw Render environment values in the operation ledger.
-    # Hash each value so token/key changes alter the immutable request identity.
-    render_env_fingerprint = {
-        key: hashlib.sha256(value.encode("utf-8")).hexdigest()
-        for key, value in sorted(render_env.items())
-    }
-    if render_operation_recovery:
-        # The raw Discord token is intentionally unavailable during recovery;
-        # its previously stored SHA-256 fingerprint is the immutable evidence.
-        render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint
     render_fingerprint_payload = {
         "identity": render_operation_identity,
         "environment_sha256": render_env_fingerprint,
-        "build_command": "pip install -r requirements.txt",
-        "start_command": "python main.py",
+        "build_command": (
+            "pip install -r requirements.txt" if legacy_render_recovery else None
+        ),
+        "start_command": (
+            "python main.py" if legacy_render_recovery
+            else "image-entrypoint: python main.py"
+        ),
     }
     render_request_fingerprint = "sha256:" + hashlib.sha256(
         json.dumps(
@@ -8147,6 +9401,8 @@ async def build_and_deploy_software_bot(
             extra_env=render_env,
             is_bot2_service=bot2,
             project_branch=project_branch,
+            image_ref=image_ref,
+            registry_credential_id=registry_credential_id,
         )
 
     async def reconcile_render_create():
@@ -8180,20 +9436,19 @@ async def build_and_deploy_software_bot(
                 repo=repo,
                 branch=project_branch,
                 root_dir=root_dir,
+                image_ref=image_ref,
+                registry_credential_id=registry_credential_id,
+                expected_env_fingerprints={
+                    **render_env_fingerprint,
+                    "PORT": hashlib.sha256(b"10000").hexdigest(),
+                } if not legacy_render_recovery else None,
+                plan=render_operation_identity["plan"],
+                region=render_operation_identity["region"],
+                health_check_path=render_operation_identity["health_check_path"],
+                auto_deploy_trigger="off",
             )
 
-    expected_render_identity = {
-        "service_name": service_name,
-        "repository": repo,
-        "branch": project_branch,
-        "root_dir": root_dir,
-        "project_commit_sha": published_commit_sha,
-        "service_type": "web_service",
-        "runtime": "python",
-        "plan": "free",
-        "region": "frankfurt",
-        "health_check_path": "/health" if bot2 else "/",
-    }
+    expected_render_identity = render_operation_identity
     if render_operation_recovery:
         # Match the durable provider identity before any reconciliation call.
         # This is read-only recovery, never a new Render submission.
@@ -8201,9 +9456,20 @@ async def build_and_deploy_software_bot(
             raise ProviderOperationRecoveryRequired(
                 "persisted Render operation identity does not match the recovered project"
             )
-        if recovered_render_info is None:
+
+        # A CONFIRMED ledger result proves the original POST was accepted, but
+        # it does not prove that the live image service still has the same
+        # immutable image, registry credential, and exact environment. For
+        # image deployments always re-read Render before readiness; legacy
+        # Git-backed orders retain their historical confirmed-result path.
+        confirmed_render_info = recovered_render_info
+        must_reconcile_confirmed_image = (
+            recovered_render_operation.state == "CONFIRMED"
+            and not legacy_render_recovery
+        )
+        if recovered_render_info is None or must_reconcile_confirmed_image:
             try:
-                recovered_render_info = await reconcile_render_create()
+                reconciled_render_info = await reconcile_render_create()
             except OrderLeaseOwnershipLost:
                 raise
             except Exception as error:
@@ -8211,22 +9477,34 @@ async def build_and_deploy_software_bot(
                     "persisted Render operation could not be reconciled by exact service identity"
                 ) from error
             if (
-                not isinstance(recovered_render_info, dict)
-                or not isinstance(recovered_render_info.get("id"), str)
-                or not recovered_render_info.get("id")
-                or not isinstance(recovered_render_info.get("url"), str)
-                or not recovered_render_info["url"].startswith("https://")
+                not isinstance(reconciled_render_info, dict)
+                or not isinstance(reconciled_render_info.get("id"), str)
+                or not reconciled_render_info.get("id")
+                or not isinstance(reconciled_render_info.get("url"), str)
+                or not reconciled_render_info["url"].startswith("https://")
             ):
                 raise ProviderOperationRecoveryRequired(
                     "persisted Render operation remains unresolved; exact service was not found"
                 )
-            await order_writer.observe_provider_operation(
-                order_id=order.order_id,
-                operation_key=render_operation_key,
-                expected_state=recovered_render_operation.state,
-                observation_state="CONFIRMED",
-                evidence=recovered_render_info,
-            )
+            if (
+                must_reconcile_confirmed_image
+                and (
+                    not isinstance(confirmed_render_info, dict)
+                    or confirmed_render_info.get("id") != reconciled_render_info["id"]
+                )
+            ):
+                raise ProviderOperationRecoveryRequired(
+                    "confirmed Render service ID differs from the exact live service identity"
+                )
+            recovered_render_info = reconciled_render_info
+            if recovered_render_operation.state != "CONFIRMED":
+                await order_writer.observe_provider_operation(
+                    order_id=order.order_id,
+                    operation_key=render_operation_key,
+                    expected_state=recovered_render_operation.state,
+                    observation_state="CONFIRMED",
+                    evidence=recovered_render_info,
+                )
         render_info = recovered_render_info
     else:
         try:
@@ -8377,16 +9655,21 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             await asyncio.sleep(delay)
 
 
-async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
+async def resume_interrupted_deployment(
+    order: Order,
+    thread: discord.Thread,
+    *,
+    lease_context=None,
+):
     """Resume only the persisted build/deploy stage under a fresh order lease."""
-    lease_context = None
     order_writer = None
     try:
-        lease_context = await OrderLeaseContext.claim(
-            db_pool,
-            order_id=order.order_id,
-            owner_id=uuid.uuid4(),
-        )
+        if lease_context is None:
+            lease_context = await OrderLeaseContext.claim_resumable(
+                db_pool,
+                order_id=order.order_id,
+                owner_id=uuid.uuid4(),
+            )
         if lease_context is None:
             print(
                 f"[ORDER RESUME] Order #{order.order_id} was claimed by another worker."
@@ -8410,13 +9693,7 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
             order_writer=order_writer,
         )
         if not success:
-            recoverable_stages = {
-                "discord_token_input",
-                "github_publish_outcome_unknown",
-                "github_publish_reconciliation_required",
-                "render_readiness",
-            }
-            if order.error_stage in recoverable_stages:
+            if order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES:
                 # Preserve the owner-resume path while an external operation
                 # is unresolved or a confirmed service still needs readiness.
                 order.status = "INTERRUPTED"
@@ -8446,6 +9723,8 @@ async def resume_interrupted_deployment(order: Order, thread: discord.Thread):
             content=completed_message(order),
             send_once=submit_completion_notice,
             definitive_no_effect=discord_notification_definitive_no_effect,
+            history_limit=None,
+            reconcile_planned=True,
         )
 
         order.status = "COMPLETED"
@@ -8827,6 +10106,11 @@ async def process_order(
                 # Keep the order history accurate instead of inflating ERROR counts.
                 if detect_bot_platform(order.task) != "Discord":
                     order.status = "UNSUPPORTED"
+                elif order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES:
+                    # Missing or unfinished sandbox evidence is resumable;
+                    # never terminalize an order while its exact SHA is pending.
+                    order.status = "INTERRUPTED"
+                    order.error_type = order.error_type or "DeploymentEvidencePending"
                 else:
                     order.status = "ERROR"
                     order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
@@ -8885,6 +10169,11 @@ async def process_order(
 
         order.status = "COMPLETED"
         await order_writer.save(order)
+
+        # Terminal CAS clears the lease; stop renewal before the optional
+        # post-delivery conversation, which may remain open for many hours.
+        if lease_context is not None:
+            await lease_context.stop_heartbeat()
 
         if order.site_url:
             await retry_discord_request(thread.send,

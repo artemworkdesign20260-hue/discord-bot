@@ -32,6 +32,7 @@ async def execute_fenced_provider_operation(
     submit: Callable[[], Awaitable[dict[str, Any]]],
     reconcile: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
     definitive_no_effect: Callable[[Exception], bool] | None = None,
+    reconcile_planned: bool = False,
 ) -> dict[str, Any]:
     """Authorize once, persist outcome, and never resubmit an unresolved attempt.
 
@@ -95,6 +96,41 @@ async def execute_fenced_provider_operation(
         raise ProviderOperationRecoveryRequired(
             f"provider operation is {operation.state}; reconcile its exact identity before retry"
         )
+
+    # A planned operation has not been authorized for submission yet. A
+    # provider-specific preflight lookup can therefore safely adopt an exact
+    # legacy resource before granting the one submission authorization.
+    if reconcile is not None and reconcile_planned:
+        try:
+            recovered = await reconcile()
+        except OrderLeaseOwnershipLost:
+            raise
+        except Exception as error:
+            raise ProviderOperationRecoveryRequired(
+                "provider preflight reconciliation failed while operation remained PLANNED"
+            ) from error
+        if isinstance(recovered, dict) and recovered:
+            # The ledger only permits observations after a durable submission
+            # authorization. Consume that authorization, then immediately
+            # confirm the exact pre-existing resource found by the read-only
+            # lookup. If confirmation persistence fails, the next worker sees
+            # SUBMISSION_POSSIBLE and repeats reconciliation without resending.
+            authorization = await writer.authorize_provider_operation(
+                order_id=order_id,
+                operation_key=operation_key,
+            )
+            if authorization is None:
+                raise ProviderOperationRecoveryRequired(
+                    "planned operation was concurrently authorized; reconciliation is required"
+                )
+            await writer.observe_provider_operation(
+                order_id=order_id,
+                operation_key=operation_key,
+                expected_state="SUBMISSION_POSSIBLE",
+                observation_state="CONFIRMED",
+                evidence=recovered,
+            )
+            return recovered
 
     authorization = await writer.authorize_provider_operation(
         order_id=order_id,

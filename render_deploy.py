@@ -1,4 +1,5 @@
 """Pure helpers for constructing and validating Render service requests."""
+import hashlib
 import re
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
@@ -302,13 +303,37 @@ def render_recovery_identity_from_order(payload: dict) -> dict | None:
     service_name = payload.get("render_service_name")
     root_dir = payload.get("project_repo_path")
     branch = payload.get("project_branch")
-    if not all(isinstance(value, str) and value.strip() for value in (service_name, root_dir, branch)):
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (service_name, root_dir, branch)
+    ):
         return None
-    return {
+    identity = {
         "service_name": service_name,
         "root_dir": root_dir,
         "branch": branch,
     }
+    image_ref = payload.get("container_image_ref")
+    image_digest = payload.get("container_image_digest")
+    credential_id = payload.get("render_registry_credential_id")
+    image_fields = (image_ref, image_digest, credential_id)
+    if all(value in (None, "") for value in image_fields):
+        # Preserve read-only recovery for older Git-backed Render operations.
+        return identity
+    if not all(isinstance(value, str) and value.strip() for value in image_fields):
+        return None
+    if (
+        not re.fullmatch(r"ghcr.io/[a-z0-9-]+/grox-generated-projects@sha256:[0-9a-f]{64}", image_ref)
+        or image_digest != image_ref.rsplit("@", 1)[-1]
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", credential_id)
+    ):
+        return None
+    identity.update({
+        "image_ref": image_ref,
+        "image_digest": image_digest,
+        "registry_credential_id": credential_id,
+    })
+    return identity
 
 
 def render_service_matches_request(
@@ -541,3 +566,246 @@ def requires_groq_api_key(files: dict[str, str]) -> bool:
                 if is_os_environ and is_groq_key_expression(key):
                     return True
     return False
+
+
+def build_render_image_service_payload(
+    *,
+    service_name: str,
+    owner_id: str,
+    repository: str,
+    image_ref: str,
+    registry_credential_id: str,
+    extra_env: dict[str, str] | None = None,
+    is_bot2_service: bool = False,
+) -> dict:
+    """Build a Render image-backed service request pinned to one immutable digest."""
+    if not isinstance(service_name, str) or not re.fullmatch(
+        r"[a-z0-9][a-z0-9-]{2,62}", service_name
+    ):
+        raise ValueError("Некоректна назва Render-сервісу.")
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("Render ownerId відсутній.")
+    if not isinstance(repository, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
+    ):
+        raise ValueError("Некоректний GitHub repository.")
+    if not isinstance(registry_credential_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,128}", registry_credential_id
+    ):
+        raise ValueError("Render GHCR credential ID відсутній або некоректний.")
+
+    repo_owner = repository.split("/", 1)[0].lower()
+    expected_prefix = f"ghcr.io/{repo_owner}/grox-generated-projects@"
+    if (
+        not isinstance(image_ref, str)
+        or not image_ref.startswith(expected_prefix)
+        or not re.fullmatch(
+            re.escape(expected_prefix) + r"sha256:[0-9a-f]{64}", image_ref
+        )
+    ):
+        raise ValueError("Render image must be the trusted GHCR image pinned by SHA-256 digest.")
+
+    supplied = extra_env or {}
+    if not isinstance(supplied, dict):
+        raise ValueError("Render env має бути словником.")
+    unknown = set(supplied) - _ALLOWED_GENERATED_ENV
+    if unknown:
+        raise ValueError("Заборонені змінні середовища: " + ", ".join(sorted(unknown)))
+    if any(not isinstance(value, str) for value in supplied.values()):
+        raise ValueError("Усі значення Render env мають бути рядками.")
+
+    bot2_env_keys = {"BOT2_MODE", "BOT2_MIN_GUILD_MEMBERS", "DATABASE_URL"}
+    supplied_bot2_keys = set(supplied) & bot2_env_keys
+    if not is_bot2_service and supplied_bot2_keys:
+        raise ValueError("Змінні середовища Bot 2 заборонені для звичайних Discord-ботів.")
+    if is_bot2_service:
+        if supplied.get("BOT2_MODE") != "1":
+            raise ValueError("Для Bot 2 потрібно явно встановити BOT2_MODE=1.")
+        min_members = supplied.get("BOT2_MIN_GUILD_MEMBERS")
+        if (
+            not isinstance(min_members, str)
+            or not re.fullmatch(r"\d{1,7}", min_members)
+            or int(min_members) > 1_000_000
+        ):
+            raise ValueError("BOT2_MIN_GUILD_MEMBERS має бути цілим числом від 0 до 1000000.")
+        validate_bot2_storage(True, supplied.get("DATABASE_URL"))
+
+    if "DISCORD_TOKEN" not in supplied:
+        raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
+    supplied = dict(supplied)
+    token = normalize_discord_token(supplied["DISCORD_TOKEN"])
+    if not token:
+        raise ValueError("Для Discord-бота потрібен окремий DISCORD_TOKEN.")
+    supplied["DISCORD_TOKEN"] = token
+    if is_bot2_service:
+        supplied["DATABASE_URL"] = supplied["DATABASE_URL"].strip()
+
+    env_vars = [{"key": "PORT", "value": "10000"}]
+    env_vars.extend(
+        {"key": key, "value": value}
+        for key, value in sorted(supplied.items())
+        if value
+    )
+    return {
+        "type": "web_service",
+        "name": service_name,
+        "ownerId": owner_id,
+        "autoDeployTrigger": "off",
+        "image": {
+            "imagePath": image_ref,
+            "ownerId": owner_id,
+            "registryCredentialId": registry_credential_id,
+        },
+        "envVars": env_vars,
+        "serviceDetails": {
+            "runtime": "image",
+            "plan": "free",
+            "region": "frankfurt",
+            "healthCheckPath": "/health" if is_bot2_service else "/",
+        },
+    }
+
+
+
+
+def render_environment_fingerprints_from_order(
+    payload: dict,
+    *,
+    expected_token_fingerprint: str,
+) -> dict[str, str] | None:
+    """Load persisted environment hashes for read-only Render reconciliation."""
+    if not isinstance(payload, dict):
+        return None
+    fingerprints = payload.get("render_environment_fingerprints")
+    if not isinstance(fingerprints, dict) or not fingerprints:
+        return None
+    if (
+        not isinstance(expected_token_fingerprint, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", expected_token_fingerprint)
+        or fingerprints.get("DISCORD_TOKEN") != expected_token_fingerprint
+        or "PORT" in fingerprints
+    ):
+        return None
+    if any(
+        not isinstance(key, str)
+        or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,127}", key)
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        for key, digest in fingerprints.items()
+    ):
+        return None
+    return {
+        **fingerprints,
+        "PORT": hashlib.sha256(b"10000").hexdigest(),
+    }
+
+
+def render_environment_matches_fingerprints(env_vars, expected_fingerprints) -> bool:
+    """Compare Render's returned env-var values by SHA-256 without exposing secrets."""
+    if not isinstance(env_vars, list) or not isinstance(expected_fingerprints, dict):
+        return False
+    if not expected_fingerprints:
+        return False
+    if any(
+        not isinstance(key, str)
+        or not key
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        for key, digest in expected_fingerprints.items()
+    ):
+        return False
+
+    observed = {}
+    for item in env_vars:
+        if not isinstance(item, dict):
+            return False
+        variable = item.get("envVar")
+        if not isinstance(variable, dict):
+            return False
+        key = variable.get("key")
+        value = variable.get("value")
+        if (
+            not isinstance(key, str)
+            or not key
+            or not isinstance(value, str)
+            or key in observed
+        ):
+            return False
+        observed[key] = hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    return observed == expected_fingerprints
+
+
+def render_image_service_matches_request(
+    service: dict,
+    *,
+    service_name: str,
+    owner_id: str,
+    image_ref: str,
+    registry_credential_id: str,
+    plan: str = "free",
+    region: str = "frankfurt",
+    health_check_path: str = "/",
+    auto_deploy_trigger: str = "off",
+) -> bool:
+    """Accept recovery only when the exact immutable image and registry credential match."""
+    if not isinstance(service, dict):
+        return False
+    details = service.get("serviceDetails")
+    credential = service.get("registryCredential")
+    if not isinstance(details, dict) or not isinstance(credential, dict):
+        return False
+    return (
+        isinstance(service.get("id"), str)
+        and bool(service["id"].strip())
+        and service.get("name") == service_name
+        and service.get("ownerId") == owner_id
+        and service.get("type") == "web_service"
+        and service.get("imagePath") == image_ref
+        and credential.get("id") == registry_credential_id
+        and details.get("runtime") == "image"
+        and details.get("plan") == plan
+        and details.get("region") == region
+        and details.get("healthCheckPath") == health_check_path
+        and service.get("autoDeployTrigger") == auto_deploy_trigger
+    )
+
+
+def select_render_ghcr_credential_id(
+    credentials,
+    *,
+    credential_name: str = "Grox GHCR",
+    expected_username: str | None = None,
+) -> str:
+    """Select exactly one preconfigured GitHub Container Registry credential."""
+    if isinstance(credentials, dict):
+        credentials = credentials.get("items", credentials.get("credentials"))
+    if not isinstance(credentials, list):
+        raise ValueError("Render registry credential list is malformed.")
+    if not isinstance(credential_name, str) or not credential_name.strip():
+        raise ValueError("Render GHCR credential name is missing.")
+    if expected_username is not None and (
+        not isinstance(expected_username, str) or not expected_username.strip()
+    ):
+        raise ValueError("Expected GitHub registry username is invalid.")
+
+    matches = [
+        item for item in credentials
+        if isinstance(item, dict)
+        and item.get("name") == credential_name
+        and item.get("registry") == "GITHUB"
+        and (
+            expected_username is None
+            or (
+                isinstance(item.get("username"), str)
+                and item["username"].casefold() == expected_username.casefold()
+            )
+        )
+        and isinstance(item.get("id"), str)
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item["id"])
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            "Render must contain exactly one matching GitHub Container Registry credential."
+        )
+    return matches[0]["id"]

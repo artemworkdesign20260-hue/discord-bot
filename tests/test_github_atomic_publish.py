@@ -216,6 +216,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([
             FakeResponse(200, {"object": {"sha": "a" * 40}}),
             FakeResponse(200, {
+                "sha": "a" * 40,
                 "message": "Grox: publish complete project for order #41",
                 "tree": {"sha": "b" * 40},
             }),
@@ -238,6 +239,115 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered["files"], files)
         self.assertEqual(recovered["commit"], "a" * 40)
         self.assertEqual(recovered["tree"], "b" * 40)
+
+    async def test_immutable_commit_recovery_survives_branch_advancement(self):
+        import base64
+        from github_atomic_publish import (
+            build_github_file_manifest,
+            fetch_published_project_files_at_commit,
+        )
+
+        files = {"src/main.py": "print('original')\\n", "requirements.txt": "discord.py\\n"}
+        root = "generated_projects/order_41_ab12cd"
+        manifest = build_github_file_manifest(root, files)
+        blob_responses = [
+            FakeResponse(200, {
+                "encoding": "base64",
+                "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+            })
+            for _, content in sorted(files.items())
+        ]
+        tree = [
+            {"path": f"{root}/src", "type": "tree", "mode": "040000", "sha": "c" * 40},
+            *[
+                {"path": path, "type": "blob", "mode": "100644", "sha": sha}
+                for path, sha in manifest.items()
+            ],
+        ]
+        session = FakeSession([
+            FakeResponse(200, {
+                "sha": "a" * 40,
+                "message": "Grox: publish complete project for order #41",
+                "tree": {"sha": "b" * 40},
+            }),
+            FakeResponse(200, {"truncated": False, "tree": tree}),
+            *blob_responses,
+        ])
+        recovered = await fetch_published_project_files_at_commit(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            root,
+            manifest,
+            "a" * 40,
+            "Grox: publish complete project for order #41",
+        )
+        self.assertEqual(recovered["files"], files)
+        self.assertEqual(recovered["commit"], "a" * 40)
+        self.assertEqual(len(session.calls), 4)
+
+    async def test_immutable_commit_recovery_rejects_unexpected_leaf_modes_and_types(self):
+        from github_atomic_publish import (
+            build_github_file_manifest,
+            fetch_published_project_files_at_commit,
+        )
+
+        files = {"main.py": "print('original')\\n"}
+        root = "generated_projects/order_41_ab12cd"
+        manifest = build_github_file_manifest(root, files)
+        cases = (
+            [{"path": f"{root}/main.py", "type": "blob", "mode": "100755", "sha": next(iter(manifest.values()))}],
+            [
+                {"path": f"{root}/main.py", "type": "blob", "mode": "100644", "sha": next(iter(manifest.values()))},
+                {"path": f"{root}/vendor", "type": "commit", "mode": "160000", "sha": "c" * 40},
+            ],
+        )
+        for tree in cases:
+            session = FakeSession([
+                FakeResponse(200, {
+                    "sha": "a" * 40,
+                    "message": "Grox: publish complete project for order #41",
+                    "tree": {"sha": "b" * 40},
+                }),
+                FakeResponse(200, {"truncated": False, "tree": tree}),
+            ])
+            with self.subTest(tree=tree):
+                recovered = await fetch_published_project_files_at_commit(
+                    session,
+                    "https://api.github.com",
+                    {"Authorization": "Bearer test"},
+                    "owner/repo",
+                    root,
+                    manifest,
+                    "a" * 40,
+                    "Grox: publish complete project for order #41",
+                )
+                self.assertIsNone(recovered)
+                self.assertEqual(len(session.calls), 2)
+
+    async def test_immutable_commit_recovery_rejects_unsafe_manifest_paths_before_io(self):
+        from github_atomic_publish import fetch_published_project_files_at_commit
+
+        root = "generated_projects/order_41_ab12cd"
+        invalid_manifests = (
+            {f"{root}/sub\\\\main.py": "a" * 40},
+            {f"{root}/../outside.py": "a" * 40},
+        )
+        for manifest in invalid_manifests:
+            session = FakeSession([])
+            with self.subTest(manifest=manifest), self.assertRaises(ValueError):
+                await fetch_published_project_files_at_commit(
+                    session,
+                    "https://api.github.com",
+                    {"Authorization": "Bearer test"},
+                    "owner/repo",
+                    root,
+                    manifest,
+                    "a" * 40,
+                    "Grox: publish complete project for order #41",
+                )
+            self.assertEqual(session.calls, [])
 
     async def test_manifest_recovery_rejects_a_different_commit_sha(self):
         from github_atomic_publish import fetch_published_project_files
@@ -380,6 +490,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
         ])
         result = await publish_files_atomically(
             session, "https://api.github.com", {"Authorization": "Bearer test"},
@@ -392,7 +503,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "POST", "POST", "PATCH"],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
         )
         tree_payload = session.calls[2][2]["json"]
         self.assertEqual(len(tree_payload["tree"]), 2)
@@ -412,6 +523,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(201, {"ref": "refs/heads/generated-projects/order_1_ab12cd"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
         ])
         result = await publish_files_atomically(
             session,
@@ -430,14 +542,37 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["branch"], "generated-projects/order_1_ab12cd")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "GET", "POST", "POST", "POST"],
+            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
         self.assertEqual(
-            session.calls[-1][2]["json"],
+            session.calls[-2][2]["json"],
             {
                 "ref": "refs/heads/generated-projects/order_1_ab12cd",
                 "sha": "commit-new",
             },
+        )
+
+    async def test_rejects_branch_advanced_after_successful_update(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "unexpected-descendant"}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "branch head moved"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_race",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
         )
 
     async def test_recovers_when_existing_branch_update_succeeded_but_response_failed(self):
@@ -633,6 +768,329 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "POST"])
+
+
+    async def test_reconciles_exact_repair_overlay_and_preserves_every_other_path(self):
+        import hashlib
+        from github_atomic_publish import reconcile_published_project_overlay
+
+        root = "generated_projects/order_41_ab12cd"
+        files = {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"}
+        source_sha = "a" * 40
+        child_sha = "b" * 40
+        source_tree_sha = "c" * 40
+        child_tree_sha = "d" * 40
+
+        def blob(path, content):
+            raw = content.encode("utf-8")
+            return {
+                "path": path,
+                "type": "blob",
+                "mode": "100644",
+                "sha": hashlib.sha1(
+                    b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+                ).hexdigest(),
+            }
+
+        old_files = {
+            f"{root}/main.py": "print('old')\n",
+            f"{root}/requirements.txt": "discord.py\n",
+            f"{root}/README.md": "# generated\n",
+        }
+        new_files = {**old_files, f"{root}/main.py": files["main.py"]}
+        parent_tree_entries = [blob(path, content) for path, content in old_files.items()]
+        child_tree_entries = [blob(path, content) for path, content in new_files.items()]
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": child_sha}}),
+            FakeResponse(200, {
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": child_tree_sha},
+            }),
+            FakeResponse(200, {"tree": {"sha": source_tree_sha}}),
+            FakeResponse(200, {"truncated": False, "tree": child_tree_entries}),
+            FakeResponse(200, {"truncated": False, "tree": parent_tree_entries}),
+        ])
+
+        result = await reconcile_published_project_overlay(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_41_ab12cd", root, files,
+            "Grox: repair project for order #41 attempt 1", source_sha,
+        )
+
+        self.assertEqual(result["commit"], child_sha)
+        self.assertEqual(result["parent"], source_sha)
+        self.assertEqual(result["changed_files"], 1)
+        self.assertTrue(result["reconciled"])
+        self.assertEqual([call[0] for call in session.calls], ["GET"] * 5)
+
+    async def test_repair_overlay_rejects_changes_outside_the_allowed_file_pair(self):
+        import hashlib
+        from github_atomic_publish import reconcile_published_project_overlay
+
+        root = "generated_projects/order_41_ab12cd"
+        files = {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"}
+        source_sha = "a" * 40
+
+        def blob(path, content):
+            raw = content.encode("utf-8")
+            return {
+                "path": path, "type": "blob", "mode": "100644",
+                "sha": hashlib.sha1(
+                    b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+                ).hexdigest(),
+            }
+
+        parent_tree = [
+            blob(f"{root}/main.py", "print('old')\n"),
+            blob(f"{root}/requirements.txt", "discord.py\n"),
+            blob(f"{root}/README.md", "# old\n"),
+        ]
+        child_tree = [
+            blob(f"{root}/main.py", files["main.py"]),
+            blob(f"{root}/requirements.txt", files["requirements.txt"]),
+            blob(f"{root}/README.md", "# tampered\n"),
+        ]
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "b" * 40}}),
+            FakeResponse(200, {
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": "d" * 40},
+            }),
+            FakeResponse(200, {"tree": {"sha": "c" * 40}}),
+            FakeResponse(200, {"truncated": False, "tree": child_tree}),
+            FakeResponse(200, {"truncated": False, "tree": parent_tree}),
+        ])
+
+        result = await reconcile_published_project_overlay(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_41_ab12cd", root, files,
+            "Grox: repair project for order #41 attempt 1", source_sha,
+        )
+        self.assertIsNone(result)
+
+    async def test_repair_overlay_rejects_mode_or_submodule_changes_outside_allowed_pair(self):
+        from github_atomic_publish import git_blob_sha, reconcile_published_project_overlay
+        root = "generated_projects/order_41_ab12cd"
+        source_sha = "a" * 40
+        child_sha = "b" * 40
+        files = {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"}
+        expected_main = git_blob_sha(files["main.py"])
+        expected_requirements = git_blob_sha(files["requirements.txt"])
+        unchanged_readme = git_blob_sha("# readme\n")
+        cases = (
+            (
+                {"path": f"{root}/README.md", "type": "blob", "mode": "100644", "sha": unchanged_readme},
+                {"path": f"{root}/README.md", "type": "blob", "mode": "100755", "sha": unchanged_readme},
+            ),
+            (
+                {"path": f"{root}/vendor", "type": "blob", "mode": "100644", "sha": "c" * 40},
+                {"path": f"{root}/vendor", "type": "commit", "mode": "160000", "sha": "d" * 40},
+            ),
+        )
+        for parent_leaf, child_leaf in cases:
+            with self.subTest(parent=parent_leaf, child=child_leaf):
+                parent_entries = [
+                    {"path": f"{root}/main.py", "type": "blob", "mode": "100644", "sha": "e" * 40},
+                    {"path": f"{root}/requirements.txt", "type": "blob", "mode": "100644", "sha": expected_requirements},
+                    parent_leaf,
+                ]
+                child_entries = [
+                    {"path": f"{root}/main.py", "type": "blob", "mode": "100644", "sha": expected_main},
+                    {"path": f"{root}/requirements.txt", "type": "blob", "mode": "100644", "sha": expected_requirements},
+                    child_leaf,
+                ]
+                session = FakeSession([
+                    FakeResponse(200, {"object": {"sha": child_sha}}),
+                    FakeResponse(200, {
+                        "message": "Grox: repair project for order #41 attempt 1",
+                        "parents": [{"sha": source_sha}],
+                        "tree": {"sha": "f" * 40},
+                    }),
+                    FakeResponse(200, {"tree": {"sha": "1" * 40}}),
+                    FakeResponse(200, {"truncated": False, "tree": child_entries}),
+                    FakeResponse(200, {"truncated": False, "tree": parent_entries}),
+                ])
+                result = await reconcile_published_project_overlay(
+                    session, "https://api.github.com", {"Authorization": "Bearer test"},
+                    "owner/repo", "generated-projects/order_41_ab12cd", root, files,
+                    "Grox: repair project for order #41 attempt 1", source_sha,
+                )
+                self.assertIsNone(result)
+
+    async def test_repair_overlay_rejects_wrong_parent_without_fetching_trees(self):
+        from github_atomic_publish import reconcile_published_project_overlay
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "b" * 40}}),
+            FakeResponse(200, {
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": "e" * 40}],
+                "tree": {"sha": "d" * 40},
+            }),
+        ])
+        result = await reconcile_published_project_overlay(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_41_ab12cd",
+            "generated_projects/order_41_ab12cd",
+            {"main.py": "print('fixed')\n", "requirements.txt": "discord.py\n"},
+            "Grox: repair project for order #41 attempt 1", "a" * 40,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(len(session.calls), 2)
+
+    async def test_publish_repair_requires_branch_to_remain_at_verified_source(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "b" * 40}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "moved"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "generated-projects/order_41_ab12cd",
+                "generated_projects/order_41_ab12cd",
+                {"main.py": "print('fixed')", "requirements.txt": "discord.py"},
+                "Grox: repair project for order #41 attempt 1",
+                expected_base_commit_sha="a" * 40,
+            )
+        self.assertEqual(len(session.calls), 1)
+
+
+    async def test_immutable_repair_commit_reconciles_after_branch_advancement(self):
+        from github_atomic_publish import (
+            git_blob_sha,
+            reconcile_published_project_overlay_at_commit,
+        )
+
+        source_sha = "a" * 40
+        repair_sha = "b" * 40
+        main_source = "print('broken')\\n"
+        main_fixed = "print('fixed')\\n"
+        requirements = "discord.py\\n"
+        readme = "# Existing project\\n"
+        source_main_sha = git_blob_sha(main_source)
+        fixed_main_sha = git_blob_sha(main_fixed)
+        requirements_sha = git_blob_sha(requirements)
+        readme_sha = git_blob_sha(readme)
+        root = "generated_projects/order_41_ab12cd"
+        session = FakeSession([
+            FakeResponse(200, {
+                "sha": repair_sha,
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": "c" * 40},
+            }),
+            FakeResponse(200, {
+                "sha": source_sha,
+                "tree": {"sha": "d" * 40},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": fixed_main_sha},
+                    {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": requirements_sha},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": readme_sha},
+                ],
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": source_main_sha},
+                    {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": requirements_sha},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": readme_sha},
+                ],
+            }),
+        ])
+
+        result = await reconcile_published_project_overlay_at_commit(
+            session,
+            "https://api.github.com",
+            {"Authorization": "Bearer test"},
+            "owner/repo",
+            root,
+            {"main.py": main_fixed, "requirements.txt": requirements},
+            "Grox: repair project for order #41 attempt 1",
+            source_sha,
+            repair_sha,
+        )
+        self.assertEqual(result, {
+            "commit": repair_sha,
+            "tree": "c" * 40,
+            "parent": source_sha,
+            "files": 2,
+            "changed_files": 1,
+            "reconciled": True,
+        })
+        self.assertEqual(len(session.calls), 4)
+
+    async def test_immutable_repair_reconciliation_rejects_unexpected_changed_file(self):
+        from github_atomic_publish import (
+            git_blob_sha,
+            reconcile_published_project_overlay_at_commit,
+        )
+
+        source_sha = "a" * 40
+        repair_sha = "b" * 40
+        root = "generated_projects/order_41_ab12cd"
+        fixed_main = "print('fixed')"
+        requirements = "discord.py"
+        readme_sha = git_blob_sha("# Original")
+        changed_readme_sha = git_blob_sha("# Tampered")
+        session = FakeSession([
+            FakeResponse(200, {
+                "sha": repair_sha,
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": "c" * 40},
+            }),
+            FakeResponse(200, {"sha": source_sha, "tree": {"sha": "d" * 40}}),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": git_blob_sha(fixed_main)},
+                    {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": git_blob_sha(requirements)},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": changed_readme_sha},
+                ],
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": git_blob_sha("print('broken')")},
+                    {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": git_blob_sha(requirements)},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": readme_sha},
+                ],
+            }),
+        ])
+
+        result = await reconcile_published_project_overlay_at_commit(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", root,
+            {"main.py": fixed_main, "requirements.txt": requirements},
+            "Grox: repair project for order #41 attempt 1", source_sha, repair_sha,
+        )
+        self.assertIsNone(result)
+
+    async def test_immutable_repair_reconciliation_rejects_wrong_parent_before_tree_reads(self):
+        from github_atomic_publish import reconcile_published_project_overlay_at_commit
+
+        session = FakeSession([
+            FakeResponse(200, {
+                "sha": "b" * 40,
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": "e" * 40}],
+                "tree": {"sha": "c" * 40},
+            }),
+        ])
+        result = await reconcile_published_project_overlay_at_commit(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated_projects/order_41_ab12cd",
+            {"main.py": "print('fixed')", "requirements.txt": "discord.py"},
+            "Grox: repair project for order #41 attempt 1", "a" * 40, "b" * 40,
+        )
+        self.assertIsNone(result)
+        self.assertEqual(len(session.calls), 1)
 
 
 if __name__ == "__main__":

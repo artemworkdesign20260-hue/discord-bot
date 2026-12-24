@@ -32,10 +32,13 @@ CREATE TABLE IF NOT EXISTS public.grox_order_operations (
         (state = 'CONFIRMED' AND confirmed_at IS NOT NULL AND result IS NOT NULL)
         OR (state <> 'CONFIRMED' AND confirmed_at IS NULL)
     ),
-    CHECK (
-        (state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN', 'CONFIRMED', 'REJECTED_NO_EFFECT')
-            AND attempt_count > 0 AND submission_possible_at IS NOT NULL)
-        OR state = 'PLANNED'
+    CONSTRAINT grox_order_operations_state_attempt_consistency CHECK (
+        (state = 'PLANNED' AND attempt_count = 0 AND submission_possible_at IS NULL)
+        OR (
+            state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN', 'CONFIRMED', 'REJECTED_NO_EFFECT')
+            AND attempt_count > 0
+            AND submission_possible_at IS NOT NULL
+        )
     )
 );
 
@@ -180,5 +183,16 @@ DROP TRIGGER IF EXISTS grox_order_operation_attempts_no_update
 CREATE TRIGGER grox_order_operation_attempts_no_update
 BEFORE UPDATE OR DELETE ON public.grox_order_operation_attempts
 FOR EACH ROW EXECUTE FUNCTION public.grox_reject_order_operation_delete();
+
+-- The base migration revokes default privileges for grox_runtime. Grant only
+-- the operations needed by the lease-fenced runtime: it may read/create/update
+-- operation state, but attempt and observation evidence is append-only.
+-- Change grox_runtime if the Render connection uses a different role.
+GRANT SELECT, INSERT, UPDATE
+    ON TABLE public.grox_order_operations TO grox_runtime;
+GRANT INSERT
+    ON TABLE public.grox_order_operation_attempts TO grox_runtime;
+GRANT INSERT
+    ON TABLE public.grox_order_operation_observations TO grox_runtime;
 
 COMMIT;

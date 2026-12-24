@@ -329,6 +329,8 @@ async def record_operation_observation(
         raise ValueError("expected_state is not observable")
     if observation_state not in _OBSERVATIONS:
         raise ValueError("unsupported observation state")
+    if observation_state == expected_state:
+        raise ValueError("observation must advance operation state")
     evidence_json = _identity_json(evidence)
 
     async with connection.transaction():

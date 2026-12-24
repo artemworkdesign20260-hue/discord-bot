@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import unittest
+import uuid
 
 
 @dataclass
@@ -18,6 +19,8 @@ class FakeOrder:
     project_commit_sha: str | None = None
     task: str = "Create a Discord bot"
     status: str = "DEPLOYMENT_RECOVERED"
+    error_type: str | None = None
+    error_stage: str | None = None
 
 
 class FakeMessage:
@@ -37,7 +40,8 @@ class FakeThread:
     async def history(self, limit=100):
         if self.history_error:
             raise self.history_error
-        for message in self.history_messages[:limit]:
+        messages = self.history_messages if limit is None else self.history_messages[:limit]
+        for message in messages:
             yield message
 
     async def send(self, message, **kwargs):
@@ -117,6 +121,36 @@ class FakePool:
 
     def acquire(self):
         return self.connection
+
+
+class FakeLeaseContext:
+    def __init__(self, connection):
+        self.connection = connection
+        self.heartbeat_started = False
+        self.heartbeat_stopped = False
+
+    def start_heartbeat(self, _worker_task):
+        self.heartbeat_started = True
+
+    async def stop_heartbeat(self):
+        self.heartbeat_stopped = True
+
+
+class FakeLeaseWriter:
+    def __init__(self, lease_context):
+        self.lease_context = lease_context
+        self.terminal_status = None
+
+    async def save(self, order):
+        if order.status == "IN_PROGRESS":
+            return
+        if order.status in {"COMPLETED", "INTERRUPTED"}:
+            if order.status == "COMPLETED" and self.lease_context.connection.execute_result == "UPDATE 0":
+                raise RuntimeError("lease finalization compare-and-set rejected")
+            self.terminal_status = order.status
+            self.lease_context.connection.executed.append(
+                (f"LEASE FINALIZE status = '{order.status}'", order.order_id)
+            )
 
 
 class FakeBot:
@@ -201,8 +235,43 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             return {"message_id": "987654321", "channel_id": str(thread.id)}
 
 
+        async def claim_resumable_order_lease_context(pool, *, order_id, owner_id):
+            return FakeLeaseContext(pool.connection)
+
+        async def fenced_completion_notice(
+            writer, *, order_id, channel, bot_user_id, content,
+            send_once, definitive_no_effect, history_limit=100,
+            reconcile_planned=False,
+        ):
+            state = pool.connection.notification_state
+
+            async def find_exact_notice():
+                async for message in channel.history(limit=history_limit):
+                    if message.author.id == bot_user_id and message.content == content:
+                        return {
+                            "message_id": "987654321",
+                            "channel_id": str(channel.id),
+                            "reconciled": True,
+                        }
+                return None
+
+            if state == "CONFIRMED":
+                return {"message_id": "987654321", "channel_id": str(channel.id)}
+            if state in {"SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN", "REJECTED_NO_EFFECT"}:
+                recovered = await find_exact_notice()
+                if recovered is not None:
+                    return recovered
+                raise RuntimeError("completion notice remains unresolved")
+            if reconcile_planned:
+                recovered = await find_exact_notice()
+                if recovered is not None:
+                    return recovered
+            nonce = f"nonce-{order_id}-{channel.id}"
+            return await send_once(content, nonce)
+
         namespace = {
             "asyncio": asyncio,
+            "uuid": uuid,
             "json": json,
             "re": __import__("re"),
             "Order": FakeOrder,
@@ -215,7 +284,14 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "wait_for_generated_service_ready": wait_ready,
             "retry_discord_request": retry_discord_request,
             "send_discord_message_once": send_discord_message_once,
-            "completion_notice_nonce": lambda order_id, channel_id: f"nonce-{order_id}-{channel_id}",
+            "send_order_completion_notice": fenced_completion_notice,
+            "discord_notification_definitive_no_effect": lambda _error: False,
+            "OrderLeaseContext": type(
+                "FakeOrderLeaseContextFactory",
+                (),
+                {"claim_resumable": staticmethod(claim_resumable_order_lease_context)},
+            ),
+            "OrderLeaseWriter": FakeLeaseWriter,
             "completed_message": lambda order: f"completed {order.order_id}",
         }
         function = load_verification_function(namespace)
@@ -292,12 +368,11 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
         self.assertEqual(calls[0][1]["expected_commit_sha"], "a" * 40)
         self.assertEqual(len(pool.connection.executed), 1)
-        self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
+        self.assertEqual(pool.connection.executed[0], ("LEASE FINALIZE status = 'COMPLETED'", 3001))
         self.assertIn("pg_try_advisory_lock", pool.connection.fetchval_calls[0][0])
         self.assertEqual(len(pool.connection.unlock_calls), 1)
         self.assertEqual(pool.connection.unlock_calls[0][1], 3001)
         self.assertEqual(pool.connection.fetchval_calls[1][1], (3001,))
-        self.assertEqual(pool.connection.executed[0][1], 3001)
         self.assertEqual(notifications, [("completed 3001", {"nonce": "nonce-3001-6001", "enforce_nonce": True})])
         self.assertEqual(len(pool.connection.fetch_calls), 2)
         self.assertEqual(pool.connection.fetch_calls[1][1], (3001,))
@@ -313,8 +388,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(thread.sent, [])
         self.assertEqual(notifications, [])
-        self.assertEqual(len(pool.connection.executed), 1)
-        self.assertEqual(pool.connection.executed[0][1], 3001)
+        self.assertEqual(pool.connection.executed, [("LEASE FINALIZE status = 'COMPLETED'", 3001)])
 
     async def test_history_lookup_failure_does_not_send_or_complete(self):
         thread = FakeThread(history_error=RuntimeError("History unavailable"))
@@ -326,7 +400,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(thread.sent, [])
         self.assertEqual(notifications, [])
-        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(pool.connection.executed[0][0], "LEASE FINALIZE status = 'INTERRUPTED'")
         self.assertEqual(len(pool.connection.unlock_calls), 1)
 
     async def test_similar_notice_from_another_author_does_not_suppress_send(self):
@@ -340,7 +414,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(thread.sent), 1)
         self.assertEqual(notifications, [("completed 3001", {"nonce": "nonce-3001-6001", "enforce_nonce": True})])
-        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertEqual(pool.connection.executed, [("LEASE FINALIZE status = 'COMPLETED'", 3001)])
 
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
@@ -349,7 +423,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         await function()
 
-        self.assertEqual(pool.connection.executed[0][1], 3001)
+        self.assertEqual(pool.connection.executed, [("LEASE FINALIZE status = 'INTERRUPTED'", 3001)])
         self.assertEqual(notifications, [("completed 3001", {"nonce": "nonce-3001-6001", "enforce_nonce": True})])
 
 
@@ -361,7 +435,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         await function()
 
         self.assertEqual(notifications, [])
-        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(pool.connection.executed, [("LEASE FINALIZE status = 'INTERRUPTED'", 3001)])
         self.assertEqual(len(pool.connection.unlock_calls), 1)
 
     async def test_confirmed_completion_operation_does_not_send_again(self):
@@ -372,7 +446,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         await function()
 
         self.assertEqual(notifications, [])
-        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertEqual(pool.connection.executed, [("LEASE FINALIZE status = 'COMPLETED'", 3001)])
 
     async def test_completion_notice_failure_keeps_order_recoverable(self):
         failing_thread = FakeThread(send_error=RuntimeError("Discord unavailable"))
@@ -384,7 +458,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(len(calls), 1)
-        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(pool.connection.executed, [("LEASE FINALIZE status = 'INTERRUPTED'", 3001)])
         self.assertEqual(len(pool.connection.unlock_calls), 1)
         self.assertEqual(notifications, [])
 

@@ -35,6 +35,7 @@ from order_snapshot_persistence import (
 )
 from order_leases import (
     claim_order_lease,
+    claim_resumable_order_lease,
     prepare_order_for_resume,
     finalize_order_lease,
     release_order_lease,
@@ -84,6 +85,15 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             """
         )
+        # The production migration grants the Render runtime role explicit
+        # privileges. Create the same role in this disposable PostgreSQL
+        # database so the real migration (including its GRANT statements) is
+        # exercised rather than silently testing a grant-free variant.
+        runtime_role_exists = await self.connection.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'grox_runtime')"
+        )
+        if not runtime_role_exists:
+            await self.connection.execute("CREATE ROLE grox_runtime NOLOGIN")
         await self.connection.execute(MIGRATION)
         await self.connection.execute(OPERATION_LEDGER_MIGRATION)
         await self.connection.execute(
@@ -121,6 +131,117 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.order_id,
             )
             await self.connection.close()
+
+    async def test_operation_ledger_migration_grants_least_privilege_runtime_access(self):
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operations', 'SELECT')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operations', 'INSERT')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operations', 'UPDATE')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operations', 'DELETE')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_attempts', 'INSERT')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_attempts', 'UPDATE')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_attempts', 'DELETE')"
+        ))
+        self.assertTrue(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'INSERT')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'UPDATE')"
+        ))
+        self.assertFalse(await self.connection.fetchval(
+            "SELECT has_table_privilege('grox_runtime', 'public.grox_order_operation_observations', 'DELETE')"
+        ))
+
+    async def test_operation_ledger_rejects_submission_metadata_on_planned_insert(self):
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.connection.execute(
+                """
+                INSERT INTO public.grox_order_operations (
+                    operation_id, order_id, operation_key, provider,
+                    operation_kind, state, provider_identity,
+                    fingerprint_version, request_fingerprint,
+                    last_owner_generation, attempt_count, submission_possible_at
+                )
+                VALUES (
+                    $1, $2, $3, 'github', 'workflow_dispatch', 'PLANNED',
+                    '{}'::jsonb, 'sha256-json-v1', 'sha256:invalid-planned-state',
+                    1, 1, NOW()
+                )
+                """,
+                uuid.uuid4(),
+                self.order_id,
+                f"invalid-planned:{uuid.uuid4()}",
+            )
+
+    async def test_operation_ledger_installs_startup_required_planned_state_constraint(self):
+        valid = await self.connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_constraint
+                WHERE conrelid = 'public.grox_order_operations'::regclass
+                  AND conname = 'grox_order_operations_state_attempt_consistency'
+                  AND contype = 'c'
+                  AND pg_get_constraintdef(oid) ILIKE '%state = ''PLANNED''%'
+                  AND pg_get_constraintdef(oid) ILIKE '%attempt_count = 0%'
+                  AND pg_get_constraintdef(oid) ILIKE '%submission_possible_at IS NULL%'
+            )
+            """
+        )
+        self.assertTrue(valid)
+
+    async def test_resumable_order_status_and_lease_are_claimed_atomically(self):
+        second = await asyncpg.connect(DATABASE_URL)
+        try:
+            await self.connection.execute(
+                "UPDATE public.grox_orders SET status = 'DEPLOYMENT_RECOVERED' WHERE order_id = $1",
+                self.order_id,
+            )
+
+            results = await asyncio.gather(
+                claim_resumable_order_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    owner_id=self.owner_a,
+                ),
+                claim_resumable_order_lease(
+                    second,
+                    order_id=self.order_id,
+                    owner_id=self.owner_b,
+                ),
+            )
+            winners = [index for index, generation in enumerate(results) if generation is not None]
+            self.assertEqual(len(winners), 1)
+            self.assertEqual(results[winners[0]], 1)
+
+            row = await self.connection.fetchrow(
+                """
+                SELECT status, lease_owner, lease_generation, lease_expires_at
+                FROM public.grox_orders
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            expected_owner = (self.owner_a, self.owner_b)[winners[0]]
+            self.assertEqual(row["status"], "IN_PROGRESS")
+            self.assertEqual(row["lease_owner"], expected_owner)
+            self.assertEqual(row["lease_generation"], 1)
+            self.assertIsNotNone(row["lease_expires_at"])
+        finally:
+            await second.close()
+
 
     async def test_live_lease_owner_can_release_pre_render_token_reservation(self):
         generation = await claim_order_lease(
@@ -1156,6 +1277,18 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(unknown.operation.state, "OUTCOME_UNKNOWN")
 
+        with self.assertRaisesRegex(ValueError, "advance operation state"):
+            await record_operation_observation(
+                self.connection,
+                order_id=self.order_id,
+                operation_key=kwargs["operation_key"],
+                expected_state="OUTCOME_UNKNOWN",
+                observation_state="OUTCOME_UNKNOWN",
+                evidence={"lookup": "still_not_found"},
+                owner_id=self.owner_a,
+                generation=generation,
+            )
+
         confirmed = await record_operation_observation(
             self.connection,
             order_id=self.order_id,
@@ -1669,8 +1802,25 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
             first_lookup = await provider.lookup(identity["service_name"])
             self.assertIsNone(first_lookup)
-            # A negative lookup is not permission to issue another create:
-            # the durable state is still SUBMISSION_POSSIBLE.
+            # Persist ambiguity under B's live fence. A negative lookup does
+            # not prove that the paused predecessor cannot send later.
+            marked_unknown = await record_operation_observation(
+                worker_b,
+                order_id=self.order_id,
+                operation_key=key,
+                expected_state="SUBMISSION_POSSIBLE",
+                observation_state="OUTCOME_UNKNOWN",
+                evidence={
+                    "lookup": "not_found",
+                    "predecessor_sender_quiesced": False,
+                },
+                owner_id=self.owner_b,
+                generation=generation_b,
+            )
+            self.assertEqual(marked_unknown.operation.state, "OUTCOME_UNKNOWN")
+
+            # A negative lookup cannot authorize another create while the
+            # predecessor may still send its already-authorized request.
             retry_authorization = await authorize_operation_submission(
                 worker_b,
                 order_id=self.order_id,
@@ -1688,6 +1838,20 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             created = await asyncio.wait_for(create_task, timeout=2)
             self.assertEqual(provider.create_calls, 1)
             self.assertEqual(created["service_id"], "srv_late_sender")
+
+            # A late provider response does not restore A's database authority.
+            with self.assertRaises(OperationLeaseLost):
+                await record_operation_observation(
+                    worker_a,
+                    order_id=self.order_id,
+                    operation_key=key,
+                    expected_state="OUTCOME_UNKNOWN",
+                    observation_state="CONFIRMED",
+                    evidence=created,
+                    owner_id=self.owner_a,
+                    generation=generation_a,
+                )
+
             reconciled = await provider.lookup(identity["service_name"])
             self.assertEqual(reconciled, created)
 
@@ -1695,7 +1859,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 worker_b,
                 order_id=self.order_id,
                 operation_key=key,
-                expected_state="SUBMISSION_POSSIBLE",
+                expected_state="OUTCOME_UNKNOWN",
                 observation_state="CONFIRMED",
                 evidence=reconciled,
                 owner_id=self.owner_b,

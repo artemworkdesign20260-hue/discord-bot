@@ -104,6 +104,42 @@ async def claim_order_lease(
     return int(generation) if generation is not None else None
 
 
+async def claim_resumable_order_lease(
+    connection,
+    *,
+    order_id: int,
+    owner_id: uuid.UUID,
+    lease_seconds: int = 90,
+) -> int | None:
+    """Atomically resume a recoverable order and claim its lease.
+
+    The status transition and fencing lease are one PostgreSQL statement, so
+    a crash cannot strand a recoverable order as IN_PROGRESS without an owner.
+    """
+    _validate_lease_arguments(order_id, owner_id, lease_seconds)
+    generation = await connection.fetchval(
+        """
+        UPDATE public.grox_orders
+        SET status = 'IN_PROGRESS',
+            lease_owner = $2,
+            lease_generation = lease_generation + 1,
+            lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
+        WHERE order_id = $1
+          AND status IN ('INTERRUPTED', 'IN_PROGRESS', 'DEPLOYMENT_RECOVERED')
+          AND lease_generation >= 0
+          AND (
+              (lease_owner IS NULL AND lease_expires_at IS NULL)
+              OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
+          )
+        RETURNING lease_generation
+        """,
+        order_id,
+        owner_id,
+        lease_seconds,
+    )
+    return int(generation) if generation is not None else None
+
+
 async def renew_order_lease(
     connection,
     *,
