@@ -238,8 +238,8 @@ maintenance/drain procedure.
 
 The current feature branch now requires an `OrderLeaseWriter` for every new
 Discord token reservation. The raw token is hashed with SHA-256 before the
-database boundary; only its fingerprint, order ID, and Discord application ID
-are stored. The writer rejects a mismatched order or a finalized worker. The
+database boundary; the token-related reservation fields are its fingerprint,
+order ID, and Discord application ID (the row also has a reservation timestamp). The writer rejects a mismatched order or a finalized worker. The
 lease context additionally requires an active heartbeat and serializes the
 operation with its write lock. PostgreSQL then locks the exact order row and
 checks the active status, owner UUID, lease generation, and unexpired lease
