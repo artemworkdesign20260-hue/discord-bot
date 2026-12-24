@@ -234,6 +234,7 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         r"\1[REDACTED]@",
         safe_tail,
     )
+    return safe_tail
 
 
 def build_sandbox_repair_context(
