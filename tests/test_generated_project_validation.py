@@ -3939,5 +3939,33 @@ class GeneratedOrder1049FixtureTests(unittest.TestCase):
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
 
+    def test_bot1_rejects_network_callable_alias_inside_self_test_runner(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\\n",
+            "def run_self_tests():\\n"
+            "    from urllib.request import urlopen as fetch_url\\n"
+            "    fetch_url('https://example.invalid')\\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("run_self_tests() не повинен" in error for error in errors), errors)
+
+    def test_bot1_rejects_globals_reflection_inside_self_tests(self):
+        cases = (
+            ("def run_self_tests():\\n", "    globals()\\n"),
+            ("def test_normalize_count():\\n", "    globals()\\n"),
+        )
+        for anchor, injected in cases:
+            with self.subTest(anchor=anchor):
+                files = self.valid_files()
+                files["main.py"] = files["main.py"].replace(anchor, anchor + injected, 1)
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "globals" in error and ("run_self_tests" in error or "test_normalize_count" in error)
+                    for error in errors
+                ), errors)
+
+
+
 if __name__ == "__main__":
     unittest.main()
