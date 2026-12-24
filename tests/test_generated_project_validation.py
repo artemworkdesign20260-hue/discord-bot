@@ -3899,6 +3899,35 @@ async def ban(interaction, member):
         self.assertTrue(any("--self-test" in error for error in errors))
 
 
+    def test_bot1_rejects_requests_session_factory_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\\n",
+            "def test_normalize_count():\\n"
+            "    import requests as http_client\\n"
+            "    http_client.session().get('https://example.invalid')\\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "session" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_urllib3_pool_manager_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\\n",
+            "def test_normalize_count():\\n"
+            "    import urllib3 as http_pool\\n"
+            "    http_pool.PoolManager().request('GET', 'https://example.invalid')\\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "PoolManager" in error
+            for error in errors
+        ), errors)
+
+
 class GeneratedOrder1049FixtureTests(unittest.TestCase):
     def test_existing_order_1049_project_satisfies_current_generator_contract(self):
         fixture_root = Path(__file__).parent / "fixtures" / "order_1049"
