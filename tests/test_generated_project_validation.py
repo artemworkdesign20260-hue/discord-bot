@@ -3964,8 +3964,8 @@ async def ban(interaction, member):
 
     def test_bot1_rejects_subscripted_builtin_import_inside_self_tests(self):
         cases = (
-            ("def run_self_tests():\\n", '    __builtins__["__import__"]("socket")\\n'),
-            ("def test_normalize_count():\\n", '    __builtins__["__import__"]("socket")\\n'),
+            ("def run_self_tests():\n", '    __builtins__["__import__"]("socket")\n'),
+            ("def test_normalize_count():\n", '    __builtins__["__import__"]("socket")\n'),
         )
         for anchor, injected in cases:
             with self.subTest(anchor=anchor):
