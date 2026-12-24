@@ -335,6 +335,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("'OUTCOME_UNKNOWN'", source)
         self.assertIn('"DEPLOYMENT_RECOVERED"', source)
         self.assertIn("OrderLeaseContext.claim_resumable(", source)
+        self.assertIn('expected_status=row["status"]', source)
         self.assertIn("resume_interrupted_deployment", source)
 
     def test_resume_allows_token_reentry_only_before_any_provider_operation(self):
