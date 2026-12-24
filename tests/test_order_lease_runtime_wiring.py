@@ -338,8 +338,11 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
     def test_owner_resume_routes_durable_intake_to_fenced_intake_worker(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
+        self.assertIn('row["status"] in {"INTERRUPTED", "IN_PROGRESS"}', source)
         self.assertIn('intake_phase in {', source)
         self.assertIn('"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"', source)
+        self.assertIn('payload.get("project_type") != "IT-проєкт"', source)
+        self.assertIn('not payload["task"].strip()', source)
         self.assertIn("validate_intake_state(order.intake_state)", source)
         self.assertIn("OrderLeaseContext.claim_resumable(", source)
         self.assertIn("resume_interrupted_intake(order, thread, lease_context=lease_context)", source)
