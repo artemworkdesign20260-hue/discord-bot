@@ -239,6 +239,8 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             r"mfa\.",
             "AKIA",
             r"api[_-]?key",
+            r"private[_-]?key",
+            r"access[_-]?key",
             "A-Za-z0-9+.-]*://",
             "[REDACTED]",
         ):
