@@ -328,11 +328,56 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         source = ast.get_source_segment(self.source, node)
         self.assertIn("interaction.user.id != GROX_OWNER_ID", source)
         self.assertIn("unresolved_count", source)
+        self.assertIn("operation_count", source)
+        self.assertIn("resume_order_can_reenter_discord_token", source)
         self.assertIn("'CONFIRMED'", source)
         self.assertIn("'OUTCOME_UNKNOWN'", source)
         self.assertIn('"DEPLOYMENT_RECOVERED"', source)
         self.assertIn("OrderLeaseContext.claim_resumable(", source)
         self.assertIn("resume_interrupted_deployment", source)
+
+    def test_resume_allows_token_reentry_only_before_any_provider_operation(self):
+        node = self.functions["resume_order_can_reenter_discord_token"]
+        module = ast.Module(body=[node], type_ignores=[])
+        namespace = {}
+        exec(compile(module, str(SOURCE), "exec"), namespace)
+        can_resume = namespace["resume_order_can_reenter_discord_token"]
+
+        self.assertTrue(
+            can_resume(
+                "INTERRUPTED",
+                {"error_stage": "discord_token_input"},
+                0,
+            )
+        )
+        self.assertFalse(
+            can_resume(
+                "IN_PROGRESS",
+                {"error_stage": "discord_token_input"},
+                0,
+            )
+        )
+        self.assertFalse(
+            can_resume(
+                "INTERRUPTED",
+                {"error_stage": "render_readiness"},
+                0,
+            )
+        )
+        self.assertFalse(
+            can_resume(
+                "INTERRUPTED",
+                {"error_stage": "discord_token_input"},
+                1,
+            )
+        )
+        self.assertFalse(
+            can_resume(
+                "INTERRUPTED",
+                {"error_stage": "discord_token_input"},
+                True,
+            )
+        )
 
     def test_resume_worker_claims_lease_before_replaying_build_and_completion(self):
         node = self.functions["resume_interrupted_deployment"]
