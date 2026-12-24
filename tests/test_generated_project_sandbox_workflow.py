@@ -214,6 +214,12 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertNotIn("GEMINI_API_KEY", self.source)
 
 
+    def test_failure_diagnostics_redact_standalone_jwt_and_incomplete_private_keys(self):
+        self.assertIn("PRIVATE KEY(?: BLOCK)?", self.source)
+        self.assertIn("REDACTED_PRIVATE_KEY", self.source)
+        self.assertIn("REDACTED_JWT", self.source)
+        self.assertIn("Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.", self.source)
+
     def test_self_test_output_is_not_streamed_to_public_workflow_logs(self):
         self.assertIn(
             'grox-generated-smoke python main.py --self-test > "$RUNNER_TEMP/grox-self-test.log" 2>&1',
