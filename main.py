@@ -3126,6 +3126,59 @@ async def discover_requirements(
         order.task = conversation
         await order_writer.save(order)
 
+    def without_last_client_answer(value: str, answer: str) -> str | None:
+        suffix = f"\n\nКлієнт: {answer}"
+        if not value.endswith(suffix):
+            return None
+        return value[:-len(suffix)].rstrip()
+
+    # A process can stop after the accepted answer snapshot is saved but
+    # before its owner control command is applied. Reconcile that exact last
+    # answer before asking the model to interpret the transcript again.
+    if state["phase"] == "PROCESSING" and len(state["conversation"]) > 1:
+        last_answer = state["conversation"][-1]["content"]
+        pending_action = requirement_control_action(last_answer)
+        if pending_action is not None:
+            transcript_without_command = without_last_client_answer(
+                conversation, last_answer
+            )
+            if transcript_without_command is None:
+                raise DiscordIntakeRecoveryUnresolved(
+                    "saved_control_command_not_at_conversation_tail"
+                )
+            if pending_action == "cancel":
+                order.task = transcript_without_command
+                order.status = "CANCELLED"
+                await order_writer.save(order)
+                await retry_discord_request(
+                    thread.send,
+                    "🛑 **Уточнення зупинено.** Замовлення скасовано.",
+                )
+                return None
+            if pending_action == "skip":
+                compacted = await compact_final_requirements(
+                    transcript_without_command,
+                    transcript_without_command,
+                    bot2=is_bot2_project(transcript_without_command),
+                )
+                order.intake_state = mark_intake_ready(
+                    state,
+                    final_task=compacted,
+                )
+                await order_writer.save(order)
+                return compacted
+            # Unknown owner commands are acknowledged but never sent to the
+            # requirements model as project requirements.
+            conversation = transcript_without_command
+            order.task = conversation
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "⚙️ Це схоже на команду, а не на відповідь. "
+                "Доступні команди: !cancel — зупинити замовлення; "
+                "!skip — продовжити без наступних уточнень.",
+            )
+
     async def persist_answer(message):
         nonlocal state, conversation
         answer = message.content.strip()
@@ -3306,6 +3359,16 @@ async def discover_requirements(
                 await order_writer.save(order)
                 return compacted
             if control_action == "unknown":
+                transcript_without_command = without_last_client_answer(
+                    conversation, answer
+                )
+                if transcript_without_command is None:
+                    raise DiscordIntakeRecoveryUnresolved(
+                        "control_command_not_at_conversation_tail"
+                    )
+                conversation = transcript_without_command
+                order.task = conversation
+                await order_writer.save(order)
                 await retry_discord_request(
                     thread.send,
                     "⚙️ Це схоже на команду, а не на відповідь. "
