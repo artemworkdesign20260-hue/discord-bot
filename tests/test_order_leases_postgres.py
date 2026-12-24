@@ -391,7 +391,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(stale_saved)
         self.assertEqual(row_after_stale_write["status"], "IN_PROGRESS")
-        self.assertEqual(row_after_stale_write["payload"], {"writer": "owner-a-initial"})
+        self.assertEqual(json.loads(row_after_stale_write["payload"]), {"writer": "owner-a-initial"})
         self.assertEqual(row_after_stale_write["lease_owner"], self.owner_b)
         self.assertEqual(row_after_stale_write["lease_generation"], generation_b)
 
@@ -410,7 +410,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.order_id,
         )
         self.assertTrue(successor_saved)
-        self.assertEqual(final_payload, {"writer": "owner-b"})
+        self.assertEqual(json.loads(final_payload), {"writer": "owner-b"})
 
     async def test_live_lease_owner_can_reserve_and_reuse_exact_token_identity(self):
         generation = await claim_order_lease(
