@@ -23,6 +23,20 @@ class OrderLeaseWriter:
         return self._terminal_status
 
 
+    async def reserve_pre_render_token_reservation(
+        self, *, order_id: int, token_fingerprint: str, bot_id: str
+    ) -> bool:
+        """Reserve a Discord identity through this worker's exact lease."""
+        if order_id != getattr(self._lease_context, "order_id", None):
+            raise ValueError("order does not match this lease writer")
+        if self._terminal_status is not None or self._finalization_attempted:
+            raise RuntimeError("cannot reserve a token after finalization")
+        return await self._lease_context.reserve_pre_render_token_reservation(
+            token_fingerprint,
+            bot_id,
+        )
+
+
     async def release_pre_render_token_reservation(
         self, *, order_id: int, token_fingerprint: str
     ) -> bool:
