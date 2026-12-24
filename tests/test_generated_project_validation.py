@@ -457,7 +457,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             'if __name__ == "__main__":\n'
-            '    import sys\n'
             '    if "--self-test" in sys.argv:\n'
             '        run_self_tests()\n'
             '    else:\n'
@@ -878,7 +877,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             'if __name__ == "__main__":' + chr(10)
-            + '    import sys' + chr(10)
             + '    if "--self-test" in sys.argv:' + chr(10)
             + '        run_self_tests()' + chr(10)
             + '    else:' + chr(10)
@@ -892,7 +890,6 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             'if __name__ == "__main__":' + chr(10)
-            + '    import sys' + chr(10)
             + '    if "--self-test" in sys.argv:' + chr(10)
             + '        run_self_tests()' + chr(10)
             + '    else:' + chr(10)
