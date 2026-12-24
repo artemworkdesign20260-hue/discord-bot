@@ -13053,15 +13053,6 @@ async def process_order(
         # INITIAL CLIENT MESSAGE
         # ====================================================
 
-        def check_initial_task(
-            msg: discord.Message
-        ):
-            return (
-                msg.author.id == order.client_id
-                and msg.channel.id == thread.id
-                and not msg.author.bot
-            )
-
         current_stage = "wait_initial_task"
         try:
             intake_lookup = await wait_for_next_client_message(
