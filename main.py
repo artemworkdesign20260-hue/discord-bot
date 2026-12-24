@@ -3178,17 +3178,17 @@ async def discover_requirements(
                 )
                 return None
             if control_action == "skip":
-                ready = mark_intake_ready(
-                    state,
-                    final_task=conversation,
-                )
-                order.intake_state = ready
-                await order_writer.save(order)
-                return await compact_final_requirements(
+                compacted = await compact_final_requirements(
                     conversation,
                     conversation,
                     bot2=is_bot2_project(conversation),
                 )
+                order.intake_state = mark_intake_ready(
+                    state,
+                    final_task=compacted,
+                )
+                await order_writer.save(order)
+                return compacted
             if control_action == "unknown":
                 await retry_discord_request(
                     thread.send,
@@ -3201,17 +3201,17 @@ async def discover_requirements(
 
         analysis = await analyze_requirements(conversation)
         if analysis["ready"] and analysis["final_tz"]:
-            ready = mark_intake_ready(
-                state,
-                final_task=analysis["final_tz"],
-            )
-            order.intake_state = ready
-            await order_writer.save(order)
-            return await compact_final_requirements(
+            compacted = await compact_final_requirements(
                 conversation,
                 analysis["final_tz"],
                 bot2=is_bot2_project(conversation),
             )
+            order.intake_state = mark_intake_ready(
+                state,
+                final_task=compacted,
+            )
+            await order_writer.save(order)
+            return compacted
 
         question = analysis["question"] or (
             "Що саме має робити цей проєкт і який результат ви хочете отримати?"
@@ -3222,17 +3222,17 @@ async def discover_requirements(
 
     final_analysis = await analyze_requirements(conversation)
     if final_analysis["ready"] and final_analysis["final_tz"]:
-        ready = mark_intake_ready(
-            state,
-            final_task=final_analysis["final_tz"],
-        )
-        order.intake_state = ready
-        await order_writer.save(order)
-        return await compact_final_requirements(
+        compacted = await compact_final_requirements(
             conversation,
             final_analysis["final_tz"],
             bot2=is_bot2_project(conversation),
         )
+        order.intake_state = mark_intake_ready(
+            state,
+            final_task=compacted,
+        )
+        await order_writer.save(order)
+        return compacted
 
     await retry_discord_request(
         thread.send,
