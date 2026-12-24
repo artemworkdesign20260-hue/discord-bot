@@ -30,16 +30,12 @@ def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
         "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
     }:
         return False
-    task = payload.get("task")
-    handoff_complete = (
-        phase == "READY"
-        and payload.get("project_type") == "IT-проєкт"
-        and isinstance(task, str)
-        and bool(task.strip())
-    )
-    # Once the compacted task is persisted with its project type, recovery
-    # belongs to the deployment worker, not the intake worker.
-    return not handoff_complete
+    if phase == "READY":
+        # The validated snapshot's final_task is authoritative. Route a
+        # mismatched or malformed handoff back through intake validation;
+        # never let unrelated nonempty payload.task bypass that check.
+        return not is_ready_deployment_handoff(order_status, payload)
+    return True
 
 
 def is_ready_deployment_handoff(order_status: object, payload: object) -> bool:
