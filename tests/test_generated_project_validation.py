@@ -3718,6 +3718,36 @@ async def ban(interaction, member):
             for error in errors
         ), errors)
 
+    def test_bot1_rejects_reassigned_network_callable_inside_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import requests as http_client\n"
+            "    fetch = http_client.get\n"
+            "    fetch('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "fetch" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_reassigned_network_module_inside_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import requests as http_client\n"
+            "    renamed_client = http_client\n"
+            "    renamed_client.get('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "renamed_client.get" in error
+            for error in errors
+        ), errors)
+
     def test_bot1_rejects_process_creation_inside_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
