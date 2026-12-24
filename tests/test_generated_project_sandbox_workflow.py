@@ -90,7 +90,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn('find "source/$PROJECT_ROOT" -type l', self.source)
         self.assertIn(r'find "source/$PROJECT_ROOT" -type f \(', self.source)
         self.assertNotIn(r'\\(', self.source)
-        self.assertIn("-name '.env'", self.source)
+        self.assertIn("-iname '.env'", self.source)
         self.assertIn("-iname '*.pem'", self.source)
         self.assertIn("-iname '*.key'", self.source)
         for credential_pattern in (
