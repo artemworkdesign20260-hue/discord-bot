@@ -49,6 +49,7 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
     def make_worker(self, lookup, discovery):
         namespace = {
             "asyncio": asyncio,
+            "bot": SimpleNamespace(user=SimpleNamespace(id=987654321098765432)),
             "OrderLeaseWriter": FakeOrderWriter,
             "validate_intake_state": __import__(
                 "discord_intake_state"
@@ -87,7 +88,7 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
             task="",
         )
 
-    async def test_first_message_is_fenced_and_saved_before_discovery(self):
+    async def test_first_message_is_saved_before_discovery(self):
         source_id = 345678901234567890
         message_id = source_id + 10
         order = self.make_order(new_intake_state(source_id))
