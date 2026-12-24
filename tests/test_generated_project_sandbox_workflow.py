@@ -210,6 +210,9 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         for marker in (
             "import re",
             r"authorization\s*[:=]\s*bearer",
+            r"authorization\s*[:=]\s*basic",
+            r"BEGIN [A-Z0-9 ]*PRIVATE KEY",
+            "REDACTED_PRIVATE_KEY",
             "gsk_",
             "AIza",
             "rnd_",
