@@ -1520,3 +1520,38 @@ intake phase, pending question, round number, last accepted message ID, and
 stable greeting/question message evidence. Every bot message must have a
 durable idempotency key and exact history reconciliation; a negative history
 lookup after an authorized send must not trigger a second send.
+
+### Durable intake conversation state — branch-only transition model
+
+`discord_intake_state.py` adds pure transitions for the initial task and
+follow-up questions. The snapshot contains a version, phase, exact source
+message ID, monotonic client-message cursor, first-task message ID, ordered
+client conversation, question round, deterministic pending-question key,
+confirmed Discord question-message ID, and final task.
+
+The transition rules are intentionally strict:
+- A client message is accepted only while waiting for initial input or a
+  confirmed question answer. Replayed IDs at or behind the durable cursor are
+  idempotent duplicates; new IDs must be strictly increasing.
+- A prepared question gets a deterministic SHA-256 identity from the source
+  message, round, and exact question text. Retrying the same unresolved intent
+  returns the same key; trying to replace it is rejected.
+- A question becomes answerable only after its exact Discord message ID is
+  confirmed. A client answer must follow that message in Discord snowflake
+  order.
+- The final task can be committed only from the processing phase and must be
+  non-empty. Corrupt phases, cursors, first-task identity, and conversation
+  ordering fail closed.
+
+The module is deliberately pure: it does not persist data, call Discord, or
+send/re-send questions. The caller must save each returned snapshot using the
+active lease-fenced order writer. If a send outcome is ambiguous, the pending
+question key remains unresolved; a successor must reconcile the exact
+outbound message before it may confirm the message ID. It must not issue a
+second send merely because a lookup is temporarily empty.
+
+This state model is not yet integrated into `discover_requirements()` or
+`process_order()`. The existing worker still keeps the conversation and
+pending question in local variables. Production integration remains blocked
+on durable schema rollout, owner-approved migration, outbound-message
+reconciliation, and a recovery worker that can resume the same intake phase.
