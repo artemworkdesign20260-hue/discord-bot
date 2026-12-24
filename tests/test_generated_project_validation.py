@@ -42,6 +42,8 @@ commands_synced = False
 async def sync_guild_commands(guild):
     bot.tree.copy_global_to(guild=guild)
     synced = await bot.tree.sync(guild=guild)
+    if not synced:
+        raise RuntimeError("No slash commands were synchronized")
     return len(synced)
 
 @bot.event
@@ -1415,6 +1417,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    await bot.tree.sync()" + chr(10) + "    discord_ready = True",
         )
         self.assertTrue(any("Заборонено глобальний" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_guild_sync_that_returns_no_commands(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    if not synced:\\n'
+            '        raise RuntimeError("No slash commands were synchronized")\\n',
+            '',
+        )
+        self.assertTrue(any(
+            "відхиляти порожній результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
 
     def test_rejects_missing_guild_join_sync(self):
         files = self.valid_files()
