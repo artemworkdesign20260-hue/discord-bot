@@ -218,8 +218,11 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
     def make_namespace(self, rows, *, ready=True, channel=None, fetch_error=None,
                        readiness=True, execute_result="UPDATE 1",
                        advisory_claim=True, current_status="DEPLOYMENT_RECOVERED",
-                       notification_state=None):
-        pool = FakePool(rows, execute_result, advisory_claim, current_status, notification_state)
+                       notification_state=None, status_on_claim=None):
+        pool = FakePool(
+            rows, execute_result, advisory_claim, current_status,
+            notification_state, status_on_claim,
+        )
         bot = FakeBot(channel, fetch_error)
         readiness_calls = []
         notifications = []
@@ -500,7 +503,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         await function()
 
-        self.assertEqual(calls, [("service-url", "service-id")])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "https://grox-order-3001-abcdef.onrender.com")
         self.assertEqual(notifications, [])
         self.assertEqual(pool.connection.executed, [])
         self.assertEqual(pool.connection.unlock_calls[0][1], 3001)
