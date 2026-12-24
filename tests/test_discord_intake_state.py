@@ -3,6 +3,7 @@ import unittest
 from discord_intake_state import (
     IntakeStateError,
     confirm_question_sent,
+    advance_intake_seen_cursor,
     mark_intake_ready,
     new_intake_state,
     prepare_question,
@@ -246,6 +247,46 @@ class DurableIntakeStateTests(unittest.TestCase):
         self.assertFalse(is_intake_resume_candidate(
             "INTERRUPTED", {"intake_state": {"phase": "AWAITING_INITIAL"}}
         ))
+
+    def test_ignored_message_advances_seen_cursor_without_polluting_conversation(self):
+        state, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        state, question_key = prepare_question(state, "Which features?")
+        state = confirm_question_sent(
+            state, question_key=question_key, message_id=QUESTION_ID
+        )
+        ignored_id = QUESTION_ID + 5
+        advanced = advance_intake_seen_cursor(state, message_id=ignored_id)
+        self.assertEqual(advanced["last_message_id"], FIRST_ID)
+        self.assertEqual(advanced["last_seen_message_id"], ignored_id)
+        self.assertEqual(advanced["conversation"][-1]["message_id"], FIRST_ID)
+        with self.assertRaises(IntakeStateError):
+            record_client_message(
+                advanced, message_id=ignored_id, content="ignored", max_length=100
+            )
+
+    def test_valid_answer_must_follow_seen_cursor_after_ignored_messages(self):
+        state, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        state, question_key = prepare_question(state, "Which features?")
+        state = confirm_question_sent(
+            state, question_key=question_key, message_id=QUESTION_ID
+        )
+        state = advance_intake_seen_cursor(
+            state, message_id=QUESTION_ID + 5
+        )
+        with self.assertRaises(IntakeStateError):
+            record_client_message(
+                state, message_id=QUESTION_ID + 4, content="too old", max_length=100
+            )
+        accepted, result = record_client_message(
+            state, message_id=QUESTION_ID + 6, content="Moderation", max_length=100
+        )
+        self.assertEqual(result, "accepted")
+        self.assertEqual(accepted["last_seen_message_id"], QUESTION_ID + 6)
+        self.assertEqual(accepted["last_message_id"], QUESTION_ID + 6)
 
 
 if __name__ == "__main__":
