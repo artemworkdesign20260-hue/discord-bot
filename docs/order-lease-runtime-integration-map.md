@@ -1485,3 +1485,35 @@ schema still lacks the operation ledger and lease columns, so wiring this into
 the running bot would break order processing. Do not deploy, migrate, or enable
 this path until the owner-run schema migration, runtime grants, multi-instance
 drain, initial-intake resume worker, and greeting idempotency are complete.
+
+### Initial client-message recovery — read-only branch primitive
+
+`discord_intake_recovery.py` adds `find_first_client_task()` and
+`find_next_client_message()`. Both scan the exact thread's complete history
+in chronological order and accept only messages authored by the exact client,
+not bots, in that exact thread, with a snowflake greater than the persisted
+cursor. The helper validates the thread ID and parent channel ID before
+reading history.
+
+The result is tri-state:
+- `found`: an exact client message is available after the cursor;
+- `absent`: the complete history scan succeeded and no matching message
+  exists after the cursor;
+- `unresolved`: identity is invalid, history is unavailable, or the history
+  scan failed. This must never be treated as an empty conversation.
+
+The initial cursor is the persisted source-message ID. After a client message
+is accepted, its message ID and the updated conversation must be saved in the
+same lease-fenced order snapshot. A successor can then scan after that cursor
+to recover a message received just before a process crash without appending it
+twice. The helper intentionally does not wait for live events, send a greeting,
+or mutate the order.
+
+The current `discover_requirements()` still keeps its pending question and
+conversation loop in local variables and uses `bot.wait_for()`. Therefore
+this helper is not yet a complete intake-resume worker and is not wired into
+`process_order()` or `/resume-order`. Before that integration, persist the
+intake phase, pending question, round number, last accepted message ID, and
+stable greeting/question message evidence. Every bot message must have a
+durable idempotency key and exact history reconciliation; a negative history
+lookup after an authorized send must not trigger a second send.
