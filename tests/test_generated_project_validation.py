@@ -3674,6 +3674,34 @@ async def ban(interaction, member):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("мережеві запити" in error for error in errors))
 
+    def test_bot1_rejects_network_request_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import requests as http_client\n"
+            "    http_client.get('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "http_client.get" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_imported_network_callable_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    from urllib.request import urlopen as fetch_url\n"
+            "    fetch_url('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "fetch_url" in error
+            for error in errors
+        ), errors)
+
     def test_bot1_rejects_process_creation_inside_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
