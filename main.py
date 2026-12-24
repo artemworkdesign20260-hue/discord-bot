@@ -9257,6 +9257,52 @@ def validate_generated_project(
                     for imported in import_node.names:
                         if imported.name in network_method_names:
                             network_callable_aliases.add(imported.asname or imported.name)
+
+            # Propagate aliases such as http = requests, fetch = http.get,
+            # and fetch_again = fetch so simple reassignment cannot evade the
+            # offline-call check.
+            changed_network_aliases = True
+            while changed_network_aliases:
+                changed_network_aliases = False
+                for alias_node in ast.walk(main_tree):
+                    if isinstance(alias_node, ast.Assign):
+                        alias_targets, alias_value = alias_node.targets, alias_node.value
+                    elif isinstance(alias_node, (ast.AnnAssign, ast.NamedExpr)):
+                        alias_targets, alias_value = [alias_node.target], alias_node.value
+                    else:
+                        continue
+                    is_network_module_alias = (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in network_module_aliases
+                    )
+                    is_network_callable_alias = (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in network_callable_aliases
+                    )
+                    if isinstance(alias_value, ast.Attribute):
+                        receiver = alias_value.value
+                        while isinstance(receiver, ast.Attribute):
+                            receiver = receiver.value
+                        is_network_callable_alias = (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id in network_module_aliases
+                            and alias_value.attr in network_method_names
+                        )
+                    for alias_target in alias_targets:
+                        if not isinstance(alias_target, ast.Name):
+                            continue
+                        if (
+                            is_network_module_alias
+                            and alias_target.id not in network_module_aliases
+                        ):
+                            network_module_aliases.add(alias_target.id)
+                            changed_network_aliases = True
+                        if (
+                            is_network_callable_alias
+                            and alias_target.id not in network_callable_aliases
+                        ):
+                            network_callable_aliases.add(alias_target.id)
+                            changed_network_aliases = True
             discord_entrypoints = set()
             for function_name, function_node in functions.items():
                 if function_name.startswith("on_"):
