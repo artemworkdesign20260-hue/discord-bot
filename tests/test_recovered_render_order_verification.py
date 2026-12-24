@@ -381,7 +381,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         await function()
 
         self.assertEqual(bot.fetched, [6001])
-        self.assertEqual(calls[0][0], "https://generated.example.onrender.com")
+        self.assertEqual(calls[0][0], "https://grox-order-3001-abcdef.onrender.com")
         self.assertTrue(calls[0][1]["require_discord_ready"])
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
         self.assertEqual(calls[0][1]["expected_commit_sha"], "a" * 40)
