@@ -6214,10 +6214,11 @@ def validate_generated_project(
                 # A successful HTTP sync can still return an empty command list.
                 # Treat that as not-ready so a bot with no usable slash commands
                 # cannot pass the deployment readiness gate.
-                guild_sync_returns_count = False
-                guild_sync_rejects_empty = False
+                guild_sync_contract_valid = False
                 for helper in guild_sync_helpers:
-                    sync_result_names = set()
+                    sync_result_lines = {}
+                    empty_guard_lines = {}
+                    count_return_lines = {}
                     for statement in helper.body:
                         if isinstance(statement, (ast.Assign, ast.AnnAssign)):
                             value = statement.value
@@ -6233,20 +6234,19 @@ def validate_generated_project(
                                     if isinstance(statement, ast.Assign)
                                     else [statement.target]
                                 )
-                                sync_result_names.update(
-                                    target.id for target in targets
-                                    if isinstance(target, ast.Name)
-                                )
-                    for statement in helper.body:
+                                for target in targets:
+                                    if isinstance(target, ast.Name):
+                                        sync_result_lines.setdefault(target.id, []).append(statement.lineno)
                         if (
                             isinstance(statement, ast.If)
                             and isinstance(statement.test, ast.UnaryOp)
                             and isinstance(statement.test.op, ast.Not)
                             and isinstance(statement.test.operand, ast.Name)
-                            and statement.test.operand.id in sync_result_names
                             and any(isinstance(child, ast.Raise) for child in statement.body)
                         ):
-                            guild_sync_rejects_empty = True
+                            empty_guard_lines.setdefault(
+                                statement.test.operand.id, []
+                            ).append(statement.lineno)
                         if (
                             isinstance(statement, ast.Return)
                             and isinstance(statement.value, ast.Call)
@@ -6254,10 +6254,24 @@ def validate_generated_project(
                             and statement.value.func.id == "len"
                             and statement.value.args
                             and isinstance(statement.value.args[0], ast.Name)
-                            and statement.value.args[0].id in sync_result_names
                         ):
-                            guild_sync_returns_count = True
-                if not guild_sync_rejects_empty or not guild_sync_returns_count:
+                            count_return_lines.setdefault(
+                                statement.value.args[0].id, []
+                            ).append(statement.lineno)
+                    for result_name, sync_lines in sync_result_lines.items():
+                        guards = empty_guard_lines.get(result_name, [])
+                        returns = count_return_lines.get(result_name, [])
+                        if any(
+                            sync_line < guard_line < return_line
+                            for sync_line in sync_lines
+                            for guard_line in guards
+                            for return_line in returns
+                        ):
+                            guild_sync_contract_valid = True
+                            break
+                    if guild_sync_contract_valid:
+                        break
+                if not guild_sync_contract_valid:
                     errors.append(
                         "sync_guild_commands() має відхиляти порожній результат "
                         "tree.sync(guild=guild) через raise і повертати len() "
