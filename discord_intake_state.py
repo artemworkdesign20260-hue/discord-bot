@@ -26,9 +26,12 @@ def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
     if not isinstance(snapshot, dict):
         return False
     phase = snapshot.get("phase")
-    if phase not in {
-        "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
-    }:
+    if (
+        not isinstance(phase, str)
+        or phase not in {
+            "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
+        }
+    ):
         return False
     if phase == "READY":
         # The validated snapshot's final_task is authoritative. Route a
