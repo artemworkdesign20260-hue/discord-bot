@@ -918,7 +918,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
 
     def test_sanitizes_json_and_environment_style_secret_assignments(self):
         raw = (
-            '{"api_key": "generic-api-secret", '
+            '{"api_key": "generic-api,secret", '
             '"AWS_SECRET_ACCESS_KEY": "generic-aws-secret", '
             '"GEMINI_API_KEY": "generic-gemini-secret"} '
             'GROQ_API_KEY=generic-groq-secret'

@@ -929,7 +929,7 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
     def test_normalize_repair_context_redacts_quoted_json_secret_fields(self):
         sha = "a" * 40
         tail = (
-            '{"api_key": "generic-api-secret", '
+            '{"api_key": "generic-api,secret", '
             '"AWS_SECRET_ACCESS_KEY": "generic-aws-secret", '
             '"GEMINI_API_KEY": "generic-gemini-secret"} '
             'GROQ_API_KEY=generic-groq-secret'

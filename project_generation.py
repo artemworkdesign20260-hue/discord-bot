@@ -102,9 +102,16 @@ def _normalize_repair_context(repair_context):
         "[REDACTED_AWS_KEY]",
         safe_tail,
     )
+    def _replace_secret_assignment(match):
+        if match.group(2) is not None:
+            return f'{match.group(1)}"[REDACTED]"'
+        if match.group(3) is not None:
+            return f"{match.group(1)}'[REDACTED]'"
+        return f"{match.group(1)}[REDACTED]"
+
     safe_tail = re.sub(
-        r"(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*[\"']?)([^\s,\"';}]+)",
-        r"\1[REDACTED]",
+        r"""(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\s,;}]+))""",
+        _replace_secret_assignment,
         safe_tail,
     )
     safe_tail = re.sub(

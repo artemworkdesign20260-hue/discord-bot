@@ -336,9 +336,16 @@ jobs:
               tail,
           )
           tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", tail)
+          def _replace_secret_assignment(match):
+              if match.group(2) is not None:
+                  return f'{match.group(1)}"[REDACTED]"'
+              if match.group(3) is not None:
+                  return f"{match.group(1)}'[REDACTED]'"
+              return f"{match.group(1)}[REDACTED]"
+
           tail = re.sub(
-              r"(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*[\"']?)([^\s,\"';}]+)",
-              r"\1[REDACTED]",
+              r"""(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\s,;}]+))""",
+              _replace_secret_assignment,
               tail,
           )
           tail = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", r"\1[REDACTED]@", tail)
