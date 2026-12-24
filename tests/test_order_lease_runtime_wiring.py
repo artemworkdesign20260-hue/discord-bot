@@ -795,7 +795,9 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('if state["phase"] == "QUESTION_PENDING":', source)
         self.assertIn('if state["phase"] == "AWAITING_ANSWER":', source)
         self.assertIn('if state["round"] >= MAX_REQUIREMENT_ROUNDS:', source)
-        self.assertIn('after_message_id=state["pending_question_message_id"]', source)
+        self.assertIn('after_message_id=max(', source)
+        self.assertIn('state["last_seen_message_id"]', source)
+        self.assertIn("advance_intake_seen_cursor(", source)
         self.assertNotIn("await bot.wait_for(", source)
 
 
