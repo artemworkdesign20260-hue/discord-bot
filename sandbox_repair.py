@@ -230,8 +230,8 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         safe_tail,
     )
     safe_tail = re.sub(
-        r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\\s]+@",
-        r"\\1[REDACTED]@",
+        r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@",
+        r"\1[REDACTED]@",
         safe_tail,
     )
 
