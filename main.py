@@ -9057,10 +9057,38 @@ def validate_generated_project(
                 "posix_spawn", "posix_spawnp", "startfile", "kill", "killpg", "waitpid",
                 "eval", "exec", "compile", "__import__", "Process",
                 "start_new_thread", "run_in_executor",
-                "getattr", "vars", "locals", "dir",
+                "getattr", "vars", "locals", "globals", "dir",
                 "__getattribute__", "__getattr__",
             }
-            forbidden_self_test_modules = {"subprocess", "multiprocessing", "importlib"}
+            # Resolve imported network callables under their local aliases too.
+            forbidden_network_modules = {
+                "requests", "httpx", "aiohttp", "urllib", "urllib3", "socket",
+                "websockets", "asyncpg", "psycopg", "psycopg2", "pymongo",
+                "motor", "redis", "openai", "groq", "sqlalchemy",
+            }
+            forbidden_network_call_names = {
+                "get", "post", "put", "delete", "patch", "head", "options",
+                "request", "urlopen", "open_connection", "create_connection",
+                "connect", "fetch", "execute", "executemany", "ClientSession",
+                "Session", "create_pool", "OpenAI", "AsyncOpenAI", "Groq",
+                "AsyncGroq", "Client", "AsyncClient", "MongoClient",
+                "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
+                "PoolManager", "ProxyManager", "HTTPConnectionPool",
+                "HTTPSConnectionPool", "session",
+            }
+            for import_node in ast.walk(main_tree_for_self_test):
+                if (
+                    isinstance(import_node, ast.ImportFrom)
+                    and (import_node.module or "").split(".", 1)[0]
+                    in forbidden_network_modules
+                ):
+                    for imported in import_node.names:
+                        if imported.name in forbidden_network_call_names:
+                            forbidden_self_test_calls.add(imported.asname or imported.name)
+            forbidden_self_test_modules = {
+                "subprocess", "multiprocessing", "importlib",
+                *forbidden_network_modules,
+            }
             imports_unsafe_runtime = any(
                 (
                     isinstance(node, ast.Import)
@@ -9282,7 +9310,7 @@ def validate_generated_project(
                 "execle", "execvp", "execvpe", "posix_spawn", "posix_spawnp",
                 "startfile", "kill", "killpg", "waitpid", "Process",
                 "start_new_thread", "run_in_executor", "eval", "exec",
-                "__import__", "getattr", "vars", "locals", "dir",
+                "__import__", "getattr", "vars", "locals", "globals", "dir",
                 "__getattribute__", "__getattr__",
             }
             network_module_aliases = set()
