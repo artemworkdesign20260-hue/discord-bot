@@ -9269,6 +9269,8 @@ def validate_generated_project(
                 "Session", "create_pool", "OpenAI", "AsyncOpenAI", "Groq",
                 "AsyncGroq", "Client", "AsyncClient", "MongoClient",
                 "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
+                "PoolManager", "ProxyManager", "HTTPConnectionPool",
+                "HTTPSConnectionPool", "session",
             }
             forbidden_test_runtime_calls = {
                 "main", "start_health_server", "start_database", "connect_database",
