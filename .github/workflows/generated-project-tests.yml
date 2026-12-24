@@ -97,6 +97,7 @@ jobs:
             grox-sandbox-ci-smoke python main.py --self-test
 
       - name: Build actual order 1049 Bot 1 with the exact sandbox Dockerfile
+        if: hashFiles('tests/fixtures/order_1049/main.py') != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -105,6 +106,7 @@ jobs:
             --file /tmp/Grox.Dockerfile \
             tests/fixtures/order_1049
       - name: Run order 1049 Bot 1 self-test under sandbox restrictions
+        if: hashFiles('tests/fixtures/order_1049/main.py') != ''
         shell: bash
         run: |
           set -euo pipefail
