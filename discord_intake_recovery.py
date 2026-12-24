@@ -162,6 +162,10 @@ async def wait_for_next_client_message(
             live_message = await waiter
         except asyncio.TimeoutError:
             return IntakeMessageLookup(None, "timeout", "client_message_wait_timeout")
+        except Exception as error:
+            raise DiscordIntakeRecoveryUnresolved(
+                "live_client_message_wait_failed"
+            ) from error
         if not check(live_message):
             return IntakeMessageLookup(None, "unresolved", "live_message_identity_mismatch")
         return IntakeMessageLookup(live_message, "found", "live_client_message")
