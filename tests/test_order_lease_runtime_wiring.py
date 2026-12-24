@@ -466,6 +466,23 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             for child in node.body
         ))
 
+    def test_discord_token_reservation_requires_the_active_order_writer(self):
+        reserve_function = self.functions["reserve_generated_discord_token"]
+        reserve_source = ast.get_source_segment(self.source, reserve_function)
+        self.assertIn("order_writer.reserve_pre_render_token_reservation", reserve_source)
+
+        build_function = self.functions["build_and_deploy_software_bot"]
+        calls = [
+            child for child in ast.walk(build_function)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "reserve_generated_discord_token"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls[0].args), 4)
+        self.assertIsInstance(calls[0].args[3], ast.Name)
+        self.assertEqual(calls[0].args[3].id, "order_writer")
+
     def test_pre_render_token_release_is_generation_fenced_at_every_callsite(self):
         node = self.functions["build_and_deploy_software_bot"]
         calls = [
