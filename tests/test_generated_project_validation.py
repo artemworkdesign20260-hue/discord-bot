@@ -434,9 +434,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "async def clear_messages(count):\n    return normalize_count(count)",
             "def callback(value):\n    return value\n"
-            "def apply_callback(callback, value):\n    return callback(value)\n"
+            "def on_callback(callback, value):\n    return callback(value)\n"
             "async def clear_messages(count):\n"
-            "    return apply_callback(normalize_count, count)",
+            "    return on_callback(normalize_count, count)",
         )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
