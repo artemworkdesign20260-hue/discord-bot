@@ -9065,6 +9065,7 @@ def validate_generated_project(
                 "requests", "httpx", "aiohttp", "urllib", "urllib3", "socket",
                 "websockets", "asyncpg", "psycopg", "psycopg2", "pymongo",
                 "motor", "redis", "openai", "groq", "sqlalchemy",
+                "builtins", "importlib",
             }
             forbidden_network_call_names = {
                 "get", "post", "put", "delete", "patch", "head", "options",
@@ -9074,7 +9075,7 @@ def validate_generated_project(
                 "AsyncGroq", "Client", "AsyncClient", "MongoClient",
                 "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
                 "PoolManager", "ProxyManager", "HTTPConnectionPool",
-                "HTTPSConnectionPool", "session",
+                "HTTPSConnectionPool", "session", "__import__", "import_module", "reload",
             }
             for import_node in ast.walk(main_tree_for_self_test):
                 if (
@@ -9109,11 +9110,28 @@ def validate_generated_project(
                 )
                 for node in ast.walk(self_test_runner)
             )
+            def _is_dynamic_builtin_lookup(node):
+                if not isinstance(node, ast.Subscript):
+                    return False
+                target = node.value
+                while isinstance(target, ast.Subscript):
+                    target = target.value
+                return (
+                    isinstance(target, ast.Name)
+                    and target.id in {"__builtins__", "builtins"}
+                ) or (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "__dict__"
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "builtins"
+                )
+
             calls_unsafe_runtime = any(
                 isinstance(node, ast.Call)
                 and (
                     (isinstance(node.func, ast.Name) and node.func.id in forbidden_self_test_calls)
                     or (isinstance(node.func, ast.Attribute) and node.func.attr in forbidden_self_test_calls)
+                    or _is_dynamic_builtin_lookup(node.func)
                 )
                 for node in ast.walk(self_test_runner)
             )
@@ -9289,6 +9307,7 @@ def validate_generated_project(
                 "requests", "httpx", "aiohttp", "urllib", "urllib3",
                 "socket", "websockets", "asyncpg", "psycopg", "psycopg2",
                 "pymongo", "motor", "redis", "openai", "groq", "sqlalchemy",
+                "builtins", "importlib",
             }
             network_method_names = {
                 "get", "post", "put", "delete", "patch", "head", "options",
@@ -9298,7 +9317,7 @@ def validate_generated_project(
                 "AsyncGroq", "Client", "AsyncClient", "MongoClient",
                 "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
                 "PoolManager", "ProxyManager", "HTTPConnectionPool",
-                "HTTPSConnectionPool", "session",
+                "HTTPSConnectionPool", "session", "__import__", "import_module", "reload",
             }
             forbidden_test_runtime_calls = {
                 "main", "start_health_server", "start_database", "connect_database",
@@ -9473,6 +9492,8 @@ def validate_generated_project(
                             and function.id in network_callable_aliases
                         ):
                             unsafe_test_calls.add(function.id)
+                        elif _is_dynamic_builtin_lookup(function):
+                            unsafe_test_calls.add("dynamic __builtins__ lookup")
                         elif isinstance(function, ast.Attribute):
                             if function.attr in forbidden_test_runtime_calls:
                                 unsafe_test_calls.add(function.attr)
