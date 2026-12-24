@@ -495,13 +495,18 @@ async def resume_order_command(
     )
     intake_resume_candidate = (
         row["status"] in {"INTERRUPTED", "IN_PROGRESS"}
-        and intake_phase in {
-            "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
-        }
         and (
-            payload.get("project_type") != "IT-проєкт"
-            or not isinstance(payload.get("task"), str)
-            or not payload["task"].strip()
+            intake_phase == "READY"
+            or (
+                intake_phase in {
+                    "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"
+                }
+                and (
+                    payload.get("project_type") != "IT-проєкт"
+                    or not isinstance(payload.get("task"), str)
+                    or not payload["task"].strip()
+                )
+            )
         )
     )
 
