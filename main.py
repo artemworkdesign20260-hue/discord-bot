@@ -9260,13 +9260,15 @@ def validate_generated_project(
             network_module_names = {
                 "requests", "httpx", "aiohttp", "urllib", "urllib3",
                 "socket", "websockets", "asyncpg", "psycopg", "psycopg2",
-                "pymongo", "motor", "redis", "openai", "groq",
+                "pymongo", "motor", "redis", "openai", "groq", "sqlalchemy",
             }
             network_method_names = {
                 "get", "post", "put", "delete", "patch", "head", "options",
                 "request", "urlopen", "open_connection", "create_connection",
                 "connect", "fetch", "execute", "executemany", "ClientSession",
-                "Session", "create_pool",
+                "Session", "create_pool", "OpenAI", "AsyncOpenAI", "Groq",
+                "AsyncGroq", "Client", "AsyncClient", "MongoClient",
+                "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
             }
             forbidden_test_runtime_calls = {
                 "main", "start_health_server", "start_database", "connect_database",
