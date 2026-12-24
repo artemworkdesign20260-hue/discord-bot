@@ -350,6 +350,68 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["lease_owner"], self.owner_a)
         self.assertEqual(row["lease_generation"], 3)
 
+    async def test_stale_owner_cannot_overwrite_active_snapshot_after_takeover(self):
+        generation_a = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        initial_saved = await save_active_order_snapshot(
+            self.connection,
+            order_id=self.order_id,
+            discord_message_id=self.order_id + 1,
+            client_id=self.order_id + 2,
+            status="IN_PROGRESS",
+            payload='{"writer":"owner-a-initial"}',
+            owner_id=self.owner_a,
+            generation=generation_a,
+        )
+        self.assertTrue(initial_saved)
+
+        await self.connection.execute(
+            "UPDATE public.grox_orders SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE order_id=$1",
+            self.order_id,
+        )
+        generation_b = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(generation_b, generation_a + 1)
+
+        stale_saved = await save_active_order_snapshot(
+            self.connection,
+            order_id=self.order_id,
+            discord_message_id=self.order_id + 1,
+            client_id=self.order_id + 2,
+            status="IN_PROGRESS",
+            payload='{"writer":"stale-owner-a"}',
+            owner_id=self.owner_a,
+            generation=generation_a,
+        )
+        row_after_stale_write = await self.connection.fetchrow(
+            "SELECT status, payload, lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertIsNone(stale_saved)
+        self.assertEqual(row_after_stale_write["status"], "IN_PROGRESS")
+        self.assertEqual(row_after_stale_write["payload"], {"writer": "owner-a-initial"})
+        self.assertEqual(row_after_stale_write["lease_owner"], self.owner_b)
+        self.assertEqual(row_after_stale_write["lease_generation"], generation_b)
+
+        successor_saved = await save_active_order_snapshot(
+            self.connection,
+            order_id=self.order_id,
+            discord_message_id=self.order_id + 1,
+            client_id=self.order_id + 2,
+            status="IN_PROGRESS",
+            payload='{"writer":"owner-b"}',
+            owner_id=self.owner_b,
+            generation=generation_b,
+        )
+        final_payload = await self.connection.fetchval(
+            "SELECT payload FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertTrue(successor_saved)
+        self.assertEqual(final_payload, {"writer": "owner-b"})
+
     async def test_live_lease_owner_can_reserve_and_reuse_exact_token_identity(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
