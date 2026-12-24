@@ -75,12 +75,13 @@ class FakeTransaction:
 class FakeConnection:
     def __init__(self, rows, execute_result="UPDATE 1",
                  advisory_claim=True, current_status="DEPLOYMENT_RECOVERED",
-                 notification_state=None):
+                 notification_state=None, status_on_claim=None):
         self.rows = rows
         self.execute_result = execute_result
         self.advisory_claim = advisory_claim
         self.current_status = current_status
         self.notification_state = notification_state
+        self.status_on_claim = status_on_claim
         self.executed = []
         self.fetch_calls = []
         self.fetchval_calls = []
@@ -117,9 +118,10 @@ class FakeConnection:
 class FakePool:
     def __init__(self, rows, execute_result="UPDATE 1",
                  advisory_claim=True, current_status="DEPLOYMENT_RECOVERED",
-                 notification_state=None):
+                 notification_state=None, status_on_claim=None):
         self.connection = FakeConnection(
-            rows, execute_result, advisory_claim, current_status, notification_state
+            rows, execute_result, advisory_claim, current_status, notification_state,
+            status_on_claim,
         )
 
     def acquire(self):
@@ -239,7 +241,16 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             return {"message_id": "987654321", "channel_id": str(thread.id)}
 
 
-        async def claim_resumable_order_lease_context(pool, *, order_id, owner_id):
+        async def claim_resumable_order_lease_context(
+            pool, *, order_id, owner_id, expected_status=None
+        ):
+            if pool.connection.status_on_claim is not None:
+                pool.connection.current_status = pool.connection.status_on_claim
+            if (
+                expected_status is not None
+                and pool.connection.current_status != expected_status
+            ):
+                return None
             return FakeLeaseContext(pool.connection)
 
         async def fenced_completion_notice(
@@ -480,6 +491,19 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(pool.connection.unlock_calls), 1)
         self.assertEqual(notifications, [])
 
+
+    async def test_recovery_claim_rejects_status_change_after_preflight_check(self):
+        function, pool, bot, calls, notifications = self.make_namespace(
+            [valid_row()],
+            status_on_claim="IN_PROGRESS",
+        )
+
+        await function()
+
+        self.assertEqual(calls, [("service-url", "service-id")])
+        self.assertEqual(notifications, [])
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(pool.connection.unlock_calls[0][1], 3001)
 
     async def test_second_grox_instance_skips_order_when_advisory_lock_is_held(self):
         function, pool, _bot, calls, notifications = self.make_namespace(
