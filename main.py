@@ -9353,6 +9353,7 @@ def validate_generated_project(
             network_module_aliases = set()
             network_callable_aliases = set()
             network_client_aliases = set()
+            network_client_factory_aliases = set()
             network_client_factory_names = {
                 "Session", "ClientSession", "AsyncClient", "OpenAI",
                 "AsyncOpenAI", "Groq", "AsyncGroq", "Client", "MongoClient",
@@ -9372,8 +9373,11 @@ def validate_generated_project(
                     in network_module_names
                 ):
                     for imported in import_node.names:
+                        imported_alias = imported.asname or imported.name
                         if imported.name in network_method_names:
-                            network_callable_aliases.add(imported.asname or imported.name)
+                            network_callable_aliases.add(imported_alias)
+                        if imported.name in network_client_factory_names:
+                            network_client_factory_aliases.add(imported_alias)
 
             # Propagate aliases such as http = requests, fetch = http.get,
             # and fetch_again = fetch so simple reassignment cannot evade the
@@ -9404,8 +9408,7 @@ def validate_generated_project(
                         called_factory = alias_value.func
                         if isinstance(called_factory, ast.Name):
                             is_network_client_alias = (
-                                called_factory.id in network_callable_aliases
-                                and called_factory.id in network_client_factory_names
+                                called_factory.id in network_client_factory_aliases
                             )
                         elif isinstance(called_factory, ast.Attribute):
                             factory_receiver = called_factory.value
