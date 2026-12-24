@@ -92,6 +92,10 @@ from discord_intake_state import (
     record_client_message,
     validate_intake_state,
 )
+from discord_intake_recovery import (
+    DiscordIntakeRecoveryUnresolved,
+    wait_for_next_client_message,
+)
 
 from playwright.async_api import async_playwright
 
@@ -13060,11 +13064,22 @@ async def process_order(
 
         current_stage = "wait_initial_task"
         try:
-            initial_message = await bot.wait_for(
-                "message",
-                check=check_initial_task,
-                timeout=CLIENT_TIMEOUT
+            intake_lookup = await wait_for_next_client_message(
+                bot,
+                thread,
+                expected_thread_id=thread.id,
+                expected_parent_channel_id=order.source_channel_id,
+                client_id=order.client_id,
+                after_message_id=order.intake_state["last_message_id"],
+                timeout=CLIENT_TIMEOUT,
             )
+            if intake_lookup.status == "unresolved":
+                raise DiscordIntakeRecoveryUnresolved(intake_lookup.reason)
+            if intake_lookup.status == "timeout":
+                raise asyncio.TimeoutError
+            if intake_lookup.status != "found" or intake_lookup.message is None:
+                raise DiscordIntakeRecoveryUnresolved("initial_client_message_not_found")
+            initial_message = intake_lookup.message
         except asyncio.TimeoutError:
             await retry_discord_request(thread.send,
                 "⏰ Час очікування ТЗ минув.\n\n"
