@@ -608,13 +608,27 @@ async def resume_order_command(
         )
         return
 
+    async def claim_resume_lease():
+        try:
+            return await OrderLeaseContext.claim_resumable(
+                db_pool,
+                order_id=order.order_id,
+                owner_id=uuid.uuid4(),
+                expected_status=row["status"],
+            )
+        except BaseException:
+            # The process-local slot was reserved before the database claim.
+            # Release it even if the claim is cancelled or the DB call fails.
+            release_order_slot(
+                order.discord_message_id,
+                order.client_id,
+                active_orders,
+                active_clients,
+            )
+            raise
+
     if intake_resume_candidate:
-        lease_context = await OrderLeaseContext.claim_resumable(
-            db_pool,
-            order_id=order.order_id,
-            owner_id=uuid.uuid4(),
-            expected_status=row["status"],
-        )
+        lease_context = await claim_resume_lease()
         if lease_context is None:
             release_order_slot(
                 order.discord_message_id,
@@ -660,12 +674,7 @@ async def resume_order_command(
         )
         return
 
-    lease_context = await OrderLeaseContext.claim_resumable(
-        db_pool,
-        order_id=order.order_id,
-        owner_id=uuid.uuid4(),
-        expected_status=row["status"],
-    )
+    lease_context = await claim_resume_lease()
     if lease_context is None:
         release_order_slot(
             order.discord_message_id,
