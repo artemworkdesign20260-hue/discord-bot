@@ -111,6 +111,21 @@ class DiscordIntakeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reason, "thread_identity_mismatch")
         self.assertEqual(thread.history_calls, [])
 
+    async def test_wrong_parent_channel_is_unresolved_before_history(self):
+        thread = FakeThread(parent_id=PARENT_ID + 1)
+
+        result = await find_next_client_message(
+            thread,
+            expected_thread_id=THREAD_ID,
+            expected_parent_channel_id=PARENT_ID,
+            client_id=CLIENT_ID,
+            after_message_id=CURSOR_ID,
+        )
+
+        self.assertEqual(result.status, "unresolved")
+        self.assertEqual(result.reason, "thread_identity_mismatch")
+        self.assertEqual(thread.history_calls, [])
+
     async def test_invalid_or_boolean_snowflakes_fail_closed(self):
         thread = FakeThread()
         for client_id, cursor in ((True, CURSOR_ID), (CLIENT_ID, False), (CLIENT_ID, 0), (0, CURSOR_ID)):
