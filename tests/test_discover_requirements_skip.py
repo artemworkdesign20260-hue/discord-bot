@@ -20,6 +20,10 @@ def load_discover_requirements(
     bot2=False,
     first_task="Початкове ТЗ",
     replies=None,
+    saved_state=None,
+    saved_task=None,
+    control_action=None,
+    analysis_result=None,
 ):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -31,6 +35,7 @@ def load_discover_requirements(
     module = ast.Module(body=[function], type_ignores=[])
 
     calls = []
+    analysis_calls = []
 
     async def compact_final_requirements(conversation, draft, bot2=False):
         calls.append((conversation, draft, bot2))
@@ -64,9 +69,11 @@ def load_discover_requirements(
         source_channel_id = 789
         task = ""
         intake_state = None
+        status = "IN_PROGRESS"
 
     async def analyze_requirements(conversation):
-        return {"ready": False, "question": "Уточнення?", "final_tz": ""}
+        analysis_calls.append(conversation)
+        return analysis_result or {"ready": False, "question": "Уточнення?", "final_tz": ""}
 
     async def save_order(order):
         return None
@@ -82,14 +89,19 @@ def load_discover_requirements(
             return None
 
     order = FakeOrder()
-    state = new_intake_state(100)
-    state, _ = record_client_message(
-        state, message_id=101, content=first_task, max_length=10000
-    )
-    state, question_key = prepare_question(state, "Уточнення?")
-    state = confirm_question_sent(state, question_key=question_key, message_id=102)
-    order.intake_state = state
-    order.task = ""
+    if saved_state is None:
+        state = new_intake_state(100)
+        state, _ = record_client_message(
+            state, message_id=101, content=first_task, max_length=10000
+        )
+        state, question_key = prepare_question(state, "Уточнення?")
+        state = confirm_question_sent(state, question_key=question_key, message_id=102)
+        order.intake_state = state
+        order.task = ""
+    else:
+        order.intake_state = saved_state
+        order.task = saved_task or ""
+    order.analysis_calls = analysis_calls
 
     reply_queue = list(replies) if replies is not None else [FakeReply()]
     order.wait_cursors = []
@@ -122,7 +134,7 @@ def load_discover_requirements(
         "analyze_requirements": analyze_requirements,
         "compact_final_requirements": compact_final_requirements,
         "is_bot2_project": lambda conversation: bot2,
-        "requirement_control_action": lambda text: "skip",
+        "requirement_control_action": control_action or (lambda text: "skip"),
         "save_order": save_order,
         "retry_discord_request": retry_discord_request,
         "send_chunks": send_chunks,
@@ -133,6 +145,90 @@ def load_discover_requirements(
 
 
 class SkipRequirementsTests(unittest.TestCase):
+    def test_saved_skip_is_reconciled_before_requirements_analysis(self):
+        state = new_intake_state(100)
+        state, _ = record_client_message(
+            state, message_id=101, content="Початкове ТЗ", max_length=10000
+        )
+        state, question_key = prepare_question(state, "Уточнення?")
+        state = confirm_question_sent(
+            state, question_key=question_key, message_id=102
+        )
+        state, result = record_client_message(
+            state, message_id=103, content="!skip", max_length=10000
+        )
+        self.assertEqual(result, "accepted")
+        transcript = (
+            "Клієнт: Початкове ТЗ"
+            "\\n\\nGrox: Уточнення?"
+            "\\n\\nКлієнт: !skip"
+        )
+        discover, calls, order, thread, writer = load_discover_requirements(
+            saved_state=state,
+            saved_task=transcript,
+            control_action=lambda text: "skip" if text == "!skip" else None,
+        )
+
+        result = asyncio.run(discover(order, thread, "Початкове ТЗ", writer))
+
+        self.assertEqual(result, "COMPACTED")
+        self.assertEqual(order.intake_state["phase"], "READY")
+        self.assertEqual(order.analysis_calls, [])
+        self.assertEqual(order.wait_cursors, [])
+        self.assertEqual(calls[0][0], "Клієнт: Початкове ТЗ\\n\\nGrox: Уточнення?")
+
+    def test_saved_cancel_is_reconciled_before_requirements_analysis(self):
+        state = new_intake_state(100)
+        state, _ = record_client_message(
+            state, message_id=101, content="Початкове ТЗ", max_length=10000
+        )
+        state, question_key = prepare_question(state, "Уточнення?")
+        state = confirm_question_sent(
+            state, question_key=question_key, message_id=102
+        )
+        state, _ = record_client_message(
+            state, message_id=103, content="!cancel", max_length=10000
+        )
+        transcript = (
+            "Клієнт: Початкове ТЗ"
+            "\\n\\nGrox: Уточнення?"
+            "\\n\\nКлієнт: !cancel"
+        )
+        discover, calls, order, thread, writer = load_discover_requirements(
+            saved_state=state,
+            saved_task=transcript,
+            control_action=lambda text: "cancel" if text == "!cancel" else None,
+        )
+
+        result = asyncio.run(discover(order, thread, "Початкове ТЗ", writer))
+
+        self.assertIsNone(result)
+        self.assertEqual(order.status, "CANCELLED")
+        self.assertEqual(order.analysis_calls, [])
+        self.assertEqual(order.wait_cursors, [])
+        self.assertNotIn("!cancel", order.task)
+
+    def test_unknown_control_command_is_removed_before_model_analysis(self):
+        reply = SimpleNamespace(
+            id=103,
+            author=type("Author", (), {"id": 123, "bot": False})(),
+            channel=type("Channel", (), {"id": 456})(),
+            content="!unknown",
+        )
+        discover, calls, order, thread, writer = load_discover_requirements(
+            replies=[reply],
+            control_action=lambda text: "unknown" if text.startswith("!") else None,
+            analysis_result={"ready": True, "question": "", "final_tz": "Фінальне ТЗ"},
+        )
+
+        result = asyncio.run(discover(order, thread, "Початкове ТЗ", writer))
+
+        self.assertEqual(result, "COMPACTED")
+        self.assertEqual(len(order.analysis_calls), 1)
+        self.assertNotIn("!unknown", order.analysis_calls[0])
+        self.assertNotIn("!unknown", order.task)
+        self.assertEqual(order.intake_state["phase"], "READY")
+
     def test_skip_compacts_the_full_conversation_before_generation(self):
         discover, calls, order, thread, writer = load_discover_requirements(bot2=False, first_task="Створи Discord-бота " + "x" * 5500)
         result = asyncio.run(discover(order, thread, "Створи Discord-бота " + "x" * 5500, writer))
