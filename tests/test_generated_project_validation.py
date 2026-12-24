@@ -3902,10 +3902,10 @@ async def ban(interaction, member):
     def test_bot1_rejects_requests_session_factory_inside_test_function(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_normalize_count():\\n",
-            "def test_normalize_count():\\n"
-            "    import requests as http_client\\n"
-            "    http_client.session().get('https://example.invalid')\\n",
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import requests as http_client\n"
+            "    http_client.session().get('https://example.invalid')\n",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -3916,10 +3916,10 @@ async def ban(interaction, member):
     def test_bot1_rejects_urllib3_pool_manager_inside_test_function(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_normalize_count():\\n",
-            "def test_normalize_count():\\n"
-            "    import urllib3 as http_pool\\n"
-            "    http_pool.PoolManager().request('GET', 'https://example.invalid')\\n",
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import urllib3 as http_pool\n"
+            "    http_pool.PoolManager().request('GET', 'https://example.invalid')\n",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
