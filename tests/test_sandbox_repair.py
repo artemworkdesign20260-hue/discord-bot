@@ -197,6 +197,18 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertIn("[REDACTED_PRIVATE_KEY]", safe)
         self.assertIn("Authorization: Basic [REDACTED]", safe)
 
+    def test_sanitizes_standalone_jwt_and_unterminated_private_key_block(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signaturematerial123456"
+        unfinished_key = (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\\n"
+            "private-key-material-that-must-not-leak"
+        )
+        safe = sanitize_sandbox_diagnostic_tail("token follows: " + jwt + "\\n" + unfinished_key)
+        self.assertNotIn(jwt, safe)
+        self.assertNotIn("private-key-material-that-must-not-leak", safe)
+        self.assertIn("[REDACTED_JWT]", safe)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", safe)
+
     def test_diagnostic_tail_sanitizer_rejects_oversized_or_control_data(self):
         for raw in ("x" * 65_537, "bad\x00log"):
             with self.subTest(raw_length=len(raw)), self.assertRaises(ValueError):
