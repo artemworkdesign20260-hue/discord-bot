@@ -160,6 +160,8 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             "https://user:pass@example.com",
             "postgresql://dbuser:dbpassword@db.example:5432/grox",
             "redis://cacheuser:cachepassword@cache.example:6379/0",
+            "PRIVATE_KEY=inline-private-material",
+            "AWS_SECRET_ACCESS_KEY=inline-aws-secret",
             discord_token,
             mfa_token,
             slack_token,
@@ -172,6 +174,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         for secret in (
             "bearersecret", "authschemesecret", "plainsecret", "user:pass",
             "dbuser:dbpassword", "cacheuser:cachepassword",
+            "inline-private-material", "inline-aws-secret",
             discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
         ):
             self.assertNotIn(secret, safe)
