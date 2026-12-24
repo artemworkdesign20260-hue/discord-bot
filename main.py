@@ -6305,9 +6305,10 @@ def validate_generated_project(
                     and isinstance(node.iter, ast.Attribute)
                     and node.iter.attr == "guilds"
                     and any(
-                        isinstance(child, ast.Call)
-                        and isinstance(child.func, ast.Name)
-                        and child.func.id == "sync_guild_commands"
+                        isinstance(child, ast.Await)
+                        and isinstance(child.value, ast.Call)
+                        and isinstance(child.value.func, ast.Name)
+                        and child.value.func.id == "sync_guild_commands"
                         for child in ast.walk(node)
                     )
                     for handler in ready_handlers_for_sync
@@ -6398,9 +6399,10 @@ def validate_generated_project(
                             and isinstance(node.iter, ast.Attribute)
                             and node.iter.attr == "guilds"
                             and any(
-                                isinstance(child, ast.Call)
-                                and isinstance(child.func, ast.Name)
-                                and child.func.id == "sync_guild_commands"
+                                isinstance(child, ast.Await)
+                                and isinstance(child.value, ast.Call)
+                                and isinstance(child.value.func, ast.Name)
+                                and child.value.func.id == "sync_guild_commands"
                                 for child in ast.walk(node)
                             )
                         ]
