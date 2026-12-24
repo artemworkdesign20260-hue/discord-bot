@@ -339,6 +339,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("assert-перевірки" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_self_test_return_before_assertions(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\\n",
+            "def test_normalize_count():\\n"
+            "    return\\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "до виконання assert-перевірок" in error for error in errors
+        ), errors)
+
     def test_rejects_self_test_assertion_hidden_in_unreachable_branch(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
