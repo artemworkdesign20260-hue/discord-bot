@@ -53,6 +53,7 @@ def new_intake_state(source_message_id: int) -> dict:
         "phase": "AWAITING_INITIAL",
         "source_message_id": source_id,
         "last_message_id": source_id,
+        "last_seen_message_id": source_id,
         "first_task_message_id": 0,
         "conversation": [],
         "round": 0,
@@ -77,6 +78,12 @@ def validate_intake_state(state: object) -> dict:
     last_id = _snowflake(state.get("last_message_id"), "last_message_id")
     if last_id < source_id:
         raise IntakeStateError("intake_cursor_precedes_source")
+    last_seen_id = state.get("last_seen_message_id", last_id)
+    last_seen_id = _snowflake(last_seen_id, "last_seen_message_id")
+    if last_seen_id < last_id:
+        raise IntakeStateError("seen_cursor_precedes_accepted_cursor")
+    state = deepcopy(state)
+    state["last_seen_message_id"] = last_seen_id
     round_number = state.get("round")
     if not isinstance(round_number, int) or isinstance(round_number, bool) or round_number < 0:
         raise IntakeStateError("invalid_intake_round")
@@ -114,6 +121,10 @@ def validate_intake_state(state: object) -> dict:
         raise IntakeStateError("active_intake_without_client_message")
     if round_number > len(conversation):
         raise IntakeStateError("intake_round_exceeds_answer_count")
+    if phase != "AWAITING_ANSWER" and last_seen_id != last_id:
+        raise IntakeStateError("seen_cursor_ahead_without_pending_answer")
+    if phase == "AWAITING_ANSWER" and last_seen_id >= state.get("pending_question_message_id", 0) and last_seen_id < 1:
+        raise IntakeStateError("invalid_seen_cursor")
     if phase == "READY":
         if not isinstance(state.get("final_task"), str) or not state["final_task"].strip():
             raise IntakeStateError("ready_state_missing_final_task")
@@ -190,12 +201,14 @@ def record_client_message(
         return current, "duplicate"
     if current["phase"] not in {"AWAITING_INITIAL", "AWAITING_ANSWER"}:
         raise IntakeStateError("intake_not_waiting_for_client")
-    if (
-        current["phase"] == "AWAITING_ANSWER"
-        and incoming_id <= current["pending_question_message_id"]
-    ):
-        raise IntakeStateError("client_answer_precedes_pending_question")
+    minimum_cursor = max(
+        current["last_seen_message_id"],
+        current["pending_question_message_id"],
+    )
+    if incoming_id <= minimum_cursor:
+        raise IntakeStateError("client_message_precedes_seen_cursor")
     current["last_message_id"] = incoming_id
+    current["last_seen_message_id"] = incoming_id
     current["conversation"].append({"message_id": incoming_id, "content": normalized})
     if current["phase"] == "AWAITING_INITIAL":
         current["first_task_message_id"] = incoming_id
@@ -204,6 +217,22 @@ def record_client_message(
     current["pending_question_key"] = None
     current["pending_question_message_id"] = 0
     return validate_intake_state(current), "accepted"
+
+
+def advance_intake_seen_cursor(state: object, *, message_id: int) -> dict:
+    """Persist an ignored client message so recovery can advance past it safely."""
+    current = validate_intake_state(state)
+    if current["phase"] != "AWAITING_ANSWER":
+        raise IntakeStateError("intake_not_waiting_for_client")
+    incoming_id = _snowflake(message_id, "message_id")
+    minimum_cursor = max(
+        current["last_seen_message_id"],
+        current["pending_question_message_id"],
+    )
+    if incoming_id <= minimum_cursor:
+        raise IntakeStateError("ignored_message_precedes_seen_cursor")
+    current["last_seen_message_id"] = incoming_id
+    return validate_intake_state(current)
 
 
 def prepare_question(state: object, question: str) -> tuple[dict, str]:
