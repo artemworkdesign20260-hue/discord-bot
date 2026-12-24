@@ -15,6 +15,7 @@ class ExistingOrderThreadRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.bot = MagicMock()
         self.channel = MagicMock()
+        self.channel.id = SOURCE_CHANNEL_ID
         self.channel.fetch_message = AsyncMock()
         self.bot.get_channel.return_value = self.channel
 
@@ -40,6 +41,20 @@ class ExistingOrderThreadRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result.thread, self.thread)
         self.channel.fetch_message.assert_awaited_once_with(SOURCE_MESSAGE_ID)
         self.message.fetch_thread.assert_awaited_once_with()
+
+
+    async def test_wrong_parent_channel_object_is_rejected_before_message_fetch(self):
+        self.channel.id = SOURCE_CHANNEL_ID + 1
+
+        result = await fetch_existing_order_thread(
+            self.bot,
+            source_channel_id=SOURCE_CHANNEL_ID,
+            source_message_id=SOURCE_MESSAGE_ID,
+        )
+
+        self.assertEqual(result.status, "unresolved")
+        self.assertEqual(result.reason, "source_channel_identity_mismatch")
+        self.channel.fetch_message.assert_not_awaited()
 
     async def test_fetches_uncached_parent_channel_by_exact_id(self):
         self.bot.get_channel.return_value = None
