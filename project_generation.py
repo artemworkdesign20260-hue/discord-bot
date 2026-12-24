@@ -359,6 +359,16 @@ def _readme(requirements, *, bot2=False, source=""):
     )
 
 
+def _unique_plan_json_object(pairs):
+    """Reject duplicate JSON keys that could override technical-plan fields."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Технічний план Groq містить повторний JSON-ключ.")
+        result[key] = value
+    return result
+
+
 def _parse_technical_plan(content):
     """Parse and bound Groq's structured implementation plan; fail closed."""
     if not isinstance(content, str) or not content.strip():
@@ -375,7 +385,7 @@ def _parse_technical_plan(content):
         if start < 0 or end <= start:
             raise ValueError("Технічний план Groq не є JSON.")
         candidate = candidate[start:end + 1]
-    data = json.loads(candidate)
+    data = json.loads(candidate, object_pairs_hook=_unique_plan_json_object)
     if not isinstance(data, dict):
         raise ValueError("Технічний план Groq має бути JSON-об'єктом.")
     summary = data.get("summary")

@@ -686,6 +686,16 @@ class GroqTechnicalPlanCompletenessTests(unittest.TestCase):
         parsed = _parse_technical_plan(json.dumps(plan))
         self.assertIn("Welcome new members", parsed)
 
+    def test_rejects_duplicate_plan_fields_that_override_required_criteria(self):
+        payload = (
+            '{"summary":"Discord bot","features":["Safe feature"],'
+            '"features":[],"commands":[],"data_and_state":[],"integrations":[],'
+            '"constraints":[],"implementation_steps":["Build"],'
+            '"acceptance_criteria":["Command works"]}'
+        )
+        with self.assertRaisesRegex(ValueError, "повторний JSON-ключ"):
+            _parse_technical_plan(payload)
+
 
 class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
     async def test_truncated_but_valid_json_plan_is_rejected_before_gemini(self):
