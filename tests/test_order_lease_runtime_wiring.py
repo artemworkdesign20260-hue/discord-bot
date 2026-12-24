@@ -339,6 +339,9 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
         self.assertIn("is_intake_resume_candidate(", source)
+        self.assertIn("is_ready_deployment_handoff(", source)
+        self.assertIn("ready_deployment_handoff", source)
+        self.assertIn("not ready_deployment_handoff", source)
         self.assertIn("validate_intake_state(order.intake_state)", source)
         self.assertIn("async def claim_resume_lease()", source)
         self.assertIn("except BaseException:", source)
