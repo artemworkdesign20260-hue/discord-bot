@@ -2,6 +2,16 @@ import ast
 import asyncio
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
+
+from discord_intake_state import (
+    new_intake_state,
+    record_client_message,
+    prepare_question,
+    confirm_question_sent,
+    validate_intake_state,
+    mark_intake_ready,
+)
 
 
 def load_discover_requirements(compact_result="COMPACTED", bot2=False):
@@ -22,11 +32,17 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
 
     class FakeThread:
         id = 456
+        parent_id = 789
+
+        async def history(self, *, limit, oldest_first):
+            if False:
+                yield None
 
         async def send(self, message):
             return None
 
     class FakeReply:
+        id = 104
         author = type("Author", (), {"id": 123, "bot": False})()
         channel = type("Channel", (), {"id": 456})()
         content = "!skip"
@@ -36,9 +52,12 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
             return FakeReply()
 
     class FakeOrder:
+        order_id = 999
         client_id = 123
         thread_id = 456
+        source_channel_id = 789
         task = ""
+        intake_state = None
 
     async def analyze_requirements(conversation):
         return {"ready": False, "question": "Уточнення?", "final_tz": ""}
@@ -56,6 +75,19 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
         async def save(self, order):
             return None
 
+    order = FakeOrder()
+    state = new_intake_state(100)
+    state, _ = record_client_message(
+        state, message_id=101, content="Початкове ТЗ", max_length=10000
+    )
+    state, question_key = prepare_question(state, "Уточнення?")
+    state = confirm_question_sent(state, question_key=question_key, message_id=102)
+    order.intake_state = state
+    order.task = "Початкове ТЗ"
+
+    async def wait_for_next_client_message(*args, **kwargs):
+        return SimpleNamespace(message=FakeReply(), status="found", reason="test")
+
     namespace = {
         "Order": type("Order", (), {}),
         "OrderLeaseWriter": type("OrderLeaseWriter", (), {}),
@@ -63,6 +95,13 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
         "asyncio": asyncio,
         "CLIENT_TIMEOUT": 10,
         "MAX_REQUIREMENT_ROUNDS": 3,
+        "MAX_TASK_LENGTH": 10000,
+        "validate_intake_state": validate_intake_state,
+        "record_client_message": record_client_message,
+        "prepare_question": prepare_question,
+        "confirm_question_sent": confirm_question_sent,
+        "mark_intake_ready": mark_intake_ready,
+        "wait_for_next_client_message": wait_for_next_client_message,
         "analyze_requirements": analyze_requirements,
         "compact_final_requirements": compact_final_requirements,
         "is_bot2_project": lambda conversation: bot2,
@@ -73,7 +112,7 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
         "bot": FakeBot(),
     }
     exec(compile(module, str(source_path), "exec"), namespace)
-    return namespace["discover_requirements"], calls, FakeOrder(), FakeThread(), FakeOrderWriter()
+    return namespace["discover_requirements"], calls, order, FakeThread(), FakeOrderWriter()
 
 
 class SkipRequirementsTests(unittest.TestCase):
