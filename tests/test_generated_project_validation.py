@@ -3702,6 +3702,22 @@ async def ban(interaction, member):
             for error in errors
         ), errors)
 
+    def test_bot1_rejects_network_request_in_helper_called_by_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def normalize_count(value):\n"
+            "    return max(0, min(int(value), 100))",
+            "def normalize_count(value):\n"
+            "    import requests as http_client\n"
+            "    http_client.get('https://example.invalid')\n"
+            "    return max(0, min(int(value), 100))",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "http_client.get" in error
+            for error in errors
+        ), errors)
+
     def test_bot1_rejects_process_creation_inside_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
