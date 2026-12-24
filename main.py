@@ -9227,6 +9227,33 @@ def validate_generated_project(
                 if name.startswith("test_")
             }
 
+            # Follow simple aliases of local functions as well as direct
+            # calls, so helper = unsafe_helper; helper() cannot hide a side effect.
+            local_function_aliases = dict(functions)
+            changed_local_function_aliases = True
+            while changed_local_function_aliases:
+                changed_local_function_aliases = False
+                for alias_node in ast.walk(main_tree):
+                    if isinstance(alias_node, ast.Assign):
+                        alias_targets, alias_value = alias_node.targets, alias_node.value
+                    elif isinstance(alias_node, (ast.AnnAssign, ast.NamedExpr)):
+                        alias_targets, alias_value = [alias_node.target], alias_node.value
+                    else:
+                        continue
+                    if not (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in local_function_aliases
+                    ):
+                        continue
+                    target_function = local_function_aliases[alias_value.id]
+                    for alias_target in alias_targets:
+                        if (
+                            isinstance(alias_target, ast.Name)
+                            and alias_target.id not in local_function_aliases
+                        ):
+                            local_function_aliases[alias_target.id] = target_function
+                            changed_local_function_aliases = True
+
             # Offline self-tests must not make HTTP, database, or socket calls.
             # Resolve imported module/function aliases so network calls cannot
             # hide behind renamed imports.
@@ -9393,7 +9420,7 @@ def validate_generated_project(
                             isinstance(candidate_call, ast.Call)
                             and isinstance(candidate_call.func, ast.Name)
                         ):
-                            local_target = functions.get(candidate_call.func.id)
+                            local_target = local_function_aliases.get(candidate_call.func.id)
                             if (
                                 local_target is not None
                                 and candidate_call.func.id != "run_self_tests"
