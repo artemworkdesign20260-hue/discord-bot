@@ -10,7 +10,10 @@ from discord_thread_recovery import (
     create_or_recover_order_thread,
     fetch_existing_order_thread,
 )
-from provider_operation_runtime import ProviderOperationRecoveryRequired
+from provider_operation_runtime import (
+    ProviderOperationOutcomeUnknown,
+    ProviderOperationRecoveryRequired,
+)
 
 
 SOURCE_CHANNEL_ID = 123456789012345678
@@ -356,7 +359,7 @@ class DiscordThreadOperationTests(unittest.IsolatedAsyncioTestCase):
         ledger = MemoryLedger()
         create = AsyncMock(side_effect=TimeoutError("response lost"))
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(ProviderOperationOutcomeUnknown):
             await create_or_recover_order_thread(
                 self.bot, self.message, self.order,
                 order_writer=ledger, create_thread=create,
