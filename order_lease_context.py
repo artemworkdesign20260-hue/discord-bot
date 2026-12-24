@@ -32,6 +32,7 @@ from order_leases import (
     finalize_order_lease,
     renew_order_lease,
     release_pre_render_token_reservation,
+    reserve_pre_render_token_reservation,
 )
 
 
@@ -227,6 +228,41 @@ class OrderLeaseContext:
                     owner_id=self.owner_id,
                     generation=self.generation,
                 )
+
+
+    async def reserve_pre_render_token_reservation(
+        self, token_fingerprint: str, bot_id: str
+    ) -> bool:
+        """Reserve shared Discord identity only while this exact live lease is locked."""
+        async with self._write_lock:
+            if self._finalized or self._finalization_started:
+                raise RuntimeError("cannot reserve a token after finalization")
+            if self._heartbeat is None or not self._heartbeat_active or self.lost:
+                raise OrderLeaseOwnershipLost(
+                    "cannot prove active lease ownership for token reservation"
+                )
+            try:
+                async with self._pool.acquire() as connection:
+                    reserved = await reserve_pre_render_token_reservation(
+                        connection,
+                        order_id=self.order_id,
+                        token_fingerprint=token_fingerprint,
+                        bot_id=bot_id,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                    )
+            except OrderLeaseOwnershipLost:
+                raise
+            except Exception as error:
+                raise OrderLeaseOwnershipLost(
+                    "could not verify lease ownership for token reservation"
+                ) from error
+
+            if reserved is None:
+                raise OrderLeaseOwnershipLost(
+                    "token reservation rejected by the order lease fence"
+                )
+            return reserved
 
 
     async def release_pre_render_token_reservation(self, token_fingerprint: str) -> bool:
