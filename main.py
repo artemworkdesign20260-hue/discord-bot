@@ -9031,7 +9031,9 @@ def validate_generated_project(
     # Bot 2 has additional domain-specific assertions below; Bot 1 still needs
     # an import/startup contract that can run without DISCORD_TOKEN or network access.
     main_tree_for_self_test = python_trees.get("main.py")
-    if main_tree_for_self_test is not None:
+    if main_tree_for_self_test is None:
+        errors.append("Згенерований Discord-бот має містити синхронну run_self_tests() для офлайн-перевірки.")
+    else:
         self_test_functions = {
             node.name: node
             for node in main_tree_for_self_test.body
