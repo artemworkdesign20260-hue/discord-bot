@@ -14,7 +14,7 @@ from discord_intake_state import (
 )
 
 
-def load_discover_requirements(compact_result="COMPACTED", bot2=False):
+def load_discover_requirements(compact_result="COMPACTED", bot2=False, first_task="Початкове ТЗ"):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -78,12 +78,12 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
     order = FakeOrder()
     state = new_intake_state(100)
     state, _ = record_client_message(
-        state, message_id=101, content="Початкове ТЗ", max_length=10000
+        state, message_id=101, content=first_task, max_length=10000
     )
     state, question_key = prepare_question(state, "Уточнення?")
     state = confirm_question_sent(state, question_key=question_key, message_id=102)
     order.intake_state = state
-    order.task = "Початкове ТЗ"
+    order.task = ""
 
     async def wait_for_next_client_message(*args, **kwargs):
         return SimpleNamespace(message=FakeReply(), status="found", reason="test")
@@ -117,7 +117,7 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False):
 
 class SkipRequirementsTests(unittest.TestCase):
     def test_skip_compacts_the_full_conversation_before_generation(self):
-        discover, calls, order, thread, writer = load_discover_requirements(bot2=False)
+        discover, calls, order, thread, writer = load_discover_requirements(bot2=False, first_task="Створи Discord-бота " + "x" * 5500)
         result = asyncio.run(discover(order, thread, "Створи Discord-бота " + "x" * 5500, writer))
 
         self.assertEqual(result, "COMPACTED")
@@ -128,7 +128,7 @@ class SkipRequirementsTests(unittest.TestCase):
         self.assertFalse(bot2)
 
     def test_skip_preserves_bot2_compaction_rules(self):
-        discover, calls, order, thread, writer = load_discover_requirements(bot2=True)
+        discover, calls, order, thread, writer = load_discover_requirements(bot2=True, first_task="Створи Bot 2 " + "x" * 4000)
         result = asyncio.run(discover(order, thread, "Створи Bot 2 " + "x" * 4000, writer))
 
         self.assertEqual(result, "COMPACTED")
