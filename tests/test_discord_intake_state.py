@@ -342,6 +342,16 @@ class DurableIntakeStateTests(unittest.TestCase):
             "COMPLETED", payload
         ))
 
+    def test_intake_resume_candidate_fails_closed_for_unhashable_phase(self):
+        from discord_intake_state import is_intake_resume_candidate
+
+        for phase in ([], {}, None, True):
+            with self.subTest(phase=phase):
+                self.assertFalse(is_intake_resume_candidate(
+                    "INTERRUPTED",
+                    {"intake_state": {"phase": phase}},
+                ))
+
     def test_incomplete_intake_resume_candidate_requires_intake_only_order(self):
         from discord_intake_state import is_intake_resume_candidate
 
