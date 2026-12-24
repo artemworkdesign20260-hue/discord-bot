@@ -83,7 +83,10 @@ from discord.http import Route
 from discord import app_commands
 from discord.ext import commands
 from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
-from discord_thread_recovery import create_or_recover_order_thread
+from discord_thread_recovery import (
+    create_or_recover_order_thread,
+    fetch_existing_order_thread,
+)
 
 from playwright.async_api import async_playwright
 
@@ -502,8 +505,15 @@ async def resume_order_command(
     if (
         order.order_id != order_id
         or order.client_id != interaction.user.id
+        or isinstance(order.discord_message_id, bool)
+        or not isinstance(order.discord_message_id, int)
         or order.discord_message_id <= 0
-        or order.thread_id <= 0
+        or isinstance(order.source_channel_id, bool)
+        or not isinstance(order.source_channel_id, int)
+        or order.source_channel_id <= 0
+        or isinstance(order.thread_id, bool)
+        or not isinstance(order.thread_id, int)
+        or order.thread_id < 0
     ):
         await interaction.followup.send(
             "⚠️ Збережена ідентичність замовлення не пройшла перевірку.",
@@ -511,18 +521,44 @@ async def resume_order_command(
         )
         return
 
-    thread = bot.get_channel(order.thread_id)
-    if thread is None:
-        try:
-            thread = await bot.fetch_channel(order.thread_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            thread = None
-    if not isinstance(thread, discord.Thread):
-        await interaction.followup.send(
-            "⚠️ Початковий Discord thread недоступний. Замовлення не змінено.",
-            ephemeral=True,
+    thread = None
+    if order.thread_id > 0:
+        thread = bot.get_channel(order.thread_id)
+        if thread is None:
+            try:
+                thread = await bot.fetch_channel(order.thread_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                thread = None
+        if (
+            not isinstance(thread, discord.Thread)
+            or thread.id != order.thread_id
+            or thread.id != order.discord_message_id
+            or thread.parent_id != order.source_channel_id
+        ):
+            await interaction.followup.send(
+                "⚠️ Збережена ідентичність Discord thread не пройшла перевірку. "
+                "Замовлення не змінено.",
+                ephemeral=True,
+            )
+            return
+    else:
+        # The thread operation may have been confirmed before its thread_id
+        # snapshot was saved. Recover only the thread attached to the exact
+        # persisted starter message; this path never creates a new thread.
+        lookup = await fetch_existing_order_thread(
+            bot,
+            source_channel_id=order.source_channel_id,
+            source_message_id=order.discord_message_id,
         )
-        return
+        if lookup.status != "found":
+            await interaction.followup.send(
+                "⚠️ Не вдалося однозначно відновити початковий Discord thread. "
+                "Замовлення не змінено.",
+                ephemeral=True,
+            )
+            return
+        thread = lookup.thread
+        order.thread_id = thread.id
 
     reservation = reserve_order_slot(
         order.discord_message_id,
