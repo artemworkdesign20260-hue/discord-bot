@@ -133,6 +133,15 @@ def record_client_message(
     if len(normalized) > max_length:
         raise IntakeStateError("client_message_too_long")
     if incoming_id <= current["last_message_id"]:
+        recorded = next(
+            (
+                item for item in current["conversation"]
+                if item["message_id"] == incoming_id
+            ),
+            None,
+        )
+        if recorded is not None and recorded["content"] != normalized:
+            raise IntakeStateError("client_message_identity_conflict")
         return current, "duplicate"
     if current["phase"] not in {"AWAITING_INITIAL", "AWAITING_ANSWER"}:
         raise IntakeStateError("intake_not_waiting_for_client")
