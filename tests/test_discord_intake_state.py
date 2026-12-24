@@ -305,6 +305,37 @@ class DurableIntakeStateTests(unittest.TestCase):
             {**handed_off, "intake_state": {"phase": "AWAITING_ANSWER"}},
         ))
 
+    def test_ready_deployment_handoff_requires_valid_matching_final_task(self):
+        from discord_intake_state import (
+            is_ready_deployment_handoff,
+            mark_intake_ready,
+        )
+
+        working, _ = record_client_message(
+            self.state,
+            message_id=FIRST_ID,
+            content="Build a Discord bot",
+            max_length=100,
+        )
+        final_task = "Build a Discord bot with moderation"
+        ready = mark_intake_ready(working, final_task=final_task)
+        payload = {
+            "intake_state": ready,
+            "project_type": "IT-проєкт",
+            "task": final_task,
+        }
+        self.assertTrue(is_ready_deployment_handoff("INTERRUPTED", payload))
+        self.assertFalse(is_ready_deployment_handoff(
+            "INTERRUPTED", {**payload, "task": "Different task"}
+        ))
+        malformed = {**ready, "final_task": ""}
+        self.assertFalse(is_ready_deployment_handoff(
+            "INTERRUPTED", {**payload, "intake_state": malformed}
+        ))
+        self.assertFalse(is_ready_deployment_handoff(
+            "COMPLETED", payload
+        ))
+
     def test_incomplete_intake_resume_candidate_requires_intake_only_order(self):
         from discord_intake_state import is_intake_resume_candidate
 
