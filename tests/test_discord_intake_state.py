@@ -5,6 +5,7 @@ from discord_intake_state import (
     confirm_question_sent,
     advance_intake_seen_cursor,
     mark_intake_ready,
+    is_ready_deployment_handoff,
     new_intake_state,
     prepare_question,
     record_client_message,
@@ -283,6 +284,26 @@ class DurableIntakeStateTests(unittest.TestCase):
         }
         self.assertTrue(is_intake_resume_candidate("IN_PROGRESS", not_yet_handed_off))
         self.assertTrue(is_intake_resume_candidate("INTERRUPTED", not_yet_handed_off))
+
+    def test_ready_task_handoff_is_eligible_for_deployment_recovery_without_prior_provider_ops(self):
+        from discord_intake_state import is_ready_deployment_handoff
+
+        handed_off = {
+            "intake_state": {"phase": "READY"},
+            "project_type": "IT-проєкт",
+            "task": "Build a Discord bot with moderation",
+        }
+        self.assertTrue(is_ready_deployment_handoff("IN_PROGRESS", handed_off))
+        self.assertTrue(is_ready_deployment_handoff("INTERRUPTED", handed_off))
+        self.assertFalse(is_ready_deployment_handoff("COMPLETED", handed_off))
+        self.assertFalse(is_ready_deployment_handoff(
+            "INTERRUPTED",
+            {**handed_off, "task": ""},
+        ))
+        self.assertFalse(is_ready_deployment_handoff(
+            "INTERRUPTED",
+            {**handed_off, "intake_state": {"phase": "AWAITING_ANSWER"}},
+        ))
 
     def test_incomplete_intake_resume_candidate_requires_intake_only_order(self):
         from discord_intake_state import is_intake_resume_candidate
