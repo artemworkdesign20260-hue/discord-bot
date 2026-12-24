@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 
@@ -5,6 +6,7 @@ from discord_intake_recovery import (
     DiscordIntakeRecoveryUnresolved,
     find_first_client_task,
     find_next_client_message,
+    wait_for_next_client_message,
 )
 
 
@@ -165,6 +167,102 @@ class DiscordIntakeRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.status, "unresolved")
         self.assertEqual(result.reason, "thread_history_unavailable")
+
+
+class FakeBot:
+    def __init__(self, *, message_result=None, error=None):
+        self.message_result = message_result
+        self.error = error
+        self.started = asyncio.Event()
+        self.cancelled = False
+
+    async def wait_for(self, event, *, check, timeout):
+        self.started.set()
+        try:
+            if self.error is not None:
+                raise self.error
+            if self.message_result is not None:
+                if not check(self.message_result):
+                    raise AssertionError("fake event message failed the supplied check")
+                return self.message_result
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+
+class DiscordIntakeWaitRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_message_wins_and_live_listener_is_cancelled(self):
+        existing = message(CURSOR_ID + 1, CLIENT_ID, content="persisted task")
+        thread = FakeThread([existing])
+        bot = FakeBot()
+
+        result = await wait_for_next_client_message(
+            bot,
+            thread,
+            expected_thread_id=THREAD_ID,
+            expected_parent_channel_id=PARENT_ID,
+            client_id=CLIENT_ID,
+            after_message_id=CURSOR_ID,
+            timeout=30,
+        )
+
+        self.assertEqual(result.status, "found")
+        self.assertIs(result.message, existing)
+        self.assertTrue(bot.cancelled)
+
+    async def test_live_event_covers_message_arriving_during_history_scan(self):
+        arriving = message(CURSOR_ID + 2, CLIENT_ID, content="arrived while scanning")
+        thread = FakeThread([])
+        bot = FakeBot(message_result=arriving)
+
+        result = await wait_for_next_client_message(
+            bot,
+            thread,
+            expected_thread_id=THREAD_ID,
+            expected_parent_channel_id=PARENT_ID,
+            client_id=CLIENT_ID,
+            after_message_id=CURSOR_ID,
+            timeout=30,
+        )
+
+        self.assertEqual(result.status, "found")
+        self.assertIs(result.message, arriving)
+        self.assertEqual(result.reason, "live_client_message")
+
+    async def test_timeout_is_not_reported_as_history_absence(self):
+        thread = FakeThread([])
+        bot = FakeBot(error=asyncio.TimeoutError())
+
+        result = await wait_for_next_client_message(
+            bot,
+            thread,
+            expected_thread_id=THREAD_ID,
+            expected_parent_channel_id=PARENT_ID,
+            client_id=CLIENT_ID,
+            after_message_id=CURSOR_ID,
+            timeout=0.01,
+        )
+
+        self.assertEqual(result.status, "timeout")
+        self.assertEqual(result.reason, "client_message_wait_timeout")
+
+    async def test_history_failure_cancels_registered_listener(self):
+        thread = FakeThread(error=TimeoutError("history unavailable"))
+        bot = FakeBot()
+
+        with self.assertRaises(DiscordIntakeRecoveryUnresolved):
+            await wait_for_next_client_message(
+                bot,
+                thread,
+                expected_thread_id=THREAD_ID,
+                expected_parent_channel_id=PARENT_ID,
+                client_id=CLIENT_ID,
+                after_message_id=CURSOR_ID,
+                timeout=30,
+            )
+
+        self.assertTrue(bot.cancelled)
 
 
 if __name__ == "__main__":
