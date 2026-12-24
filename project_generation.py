@@ -469,7 +469,12 @@ async def generate_discord_project(client_task, groq_request, validate_project,
 Створи async helper sync_guild_commands(guild), який:
     bot.tree.copy_global_to(guild=guild)
     synced = await bot.tree.sync(guild=guild)
-    повертає len(synced)
+    if not synced:
+        raise RuntimeError("No slash commands were synchronized")
+    повертає len(synced) лише після перевірки, що synced не порожній.
+Якщо Discord успішно відповів порожнім списком команд, це НЕ успіх:
+підніми помилку, не позначай сервер синхронізованим і не переходь до
+discord_ready=True. Не ковтай цю помилку.
 НЕ викликай глобальний await bot.tree.sync() без аргументу guild.
 Він замінює глобальний набір команд усього Discord application і може
 перезаписувати команди інших екземплярів/проєктів із тим самим Application ID.
