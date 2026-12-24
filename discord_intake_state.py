@@ -35,7 +35,15 @@ def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
         # mismatched or malformed handoff back through intake validation;
         # never let unrelated nonempty payload.task bypass that check.
         return not is_ready_deployment_handoff(order_status, payload)
-    return True
+    # A non-READY intake snapshot may still contain the original transcript
+    # in payload.task. But once project_type and a concrete task indicate the
+    # deployment handoff has happened, it must never be routed back to intake.
+    task = payload.get("task")
+    return (
+        payload.get("project_type") != "IT-проєкт"
+        or not isinstance(task, str)
+        or not task.strip()
+    )
 
 
 def is_ready_deployment_handoff(order_status: object, payload: object) -> bool:
