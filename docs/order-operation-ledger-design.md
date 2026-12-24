@@ -1,8 +1,12 @@
 # Order operation ledger: design and transition rules
 
-Status: design only. This document does not authorize a migration or runtime
-integration. The current lease prototype protects PostgreSQL order snapshots;
-provider calls remain outside the database fence.
+Status: branch-only implementation with rollout blocked. The repository
+contains the PostgreSQL ledger migration, fenced SQL helpers, and a generic
+provider-operation wrapper. The Discord initial-thread module now uses that
+wrapper and has deterministic late-sender tests. These components are not yet
+wired into `main.py` and are not live-production capabilities. The live Neon
+schema has not been migrated; this document does not authorize a migration,
+deployment, PR merge, or runtime integration.
 
 ## 1. Required invariant
 
