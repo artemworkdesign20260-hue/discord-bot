@@ -69,6 +69,51 @@ class ExistingOrderThreadRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "found")
         self.bot.fetch_channel.assert_awaited_once_with(SOURCE_CHANNEL_ID)
 
+
+    async def test_inaccessible_parent_channel_is_unresolved(self):
+        self.bot.get_channel.return_value = None
+        self.bot.fetch_channel = AsyncMock(side_effect=discord.Forbidden(
+            SimpleNamespace(status=403, reason="Forbidden"),
+            "forbidden",
+        ))
+
+        result = await fetch_existing_order_thread(
+            self.bot,
+            source_channel_id=SOURCE_CHANNEL_ID,
+            source_message_id=SOURCE_MESSAGE_ID,
+        )
+
+        self.assertEqual(result.status, "unresolved")
+        self.assertEqual(result.reason, "source_channel_unavailable")
+        self.channel.fetch_message.assert_not_awaited()
+
+    async def test_non_messageable_parent_channel_is_unresolved(self):
+        self.bot.get_channel.return_value = SimpleNamespace(id=SOURCE_CHANNEL_ID)
+
+        result = await fetch_existing_order_thread(
+            self.bot,
+            source_channel_id=SOURCE_CHANNEL_ID,
+            source_message_id=SOURCE_MESSAGE_ID,
+        )
+
+        self.assertEqual(result.status, "unresolved")
+        self.assertEqual(result.reason, "source_channel_not_messageable")
+
+    async def test_unexpected_thread_response_type_is_unresolved(self):
+        self.message.fetch_thread.return_value = SimpleNamespace(
+            id=SOURCE_MESSAGE_ID,
+            parent_id=SOURCE_CHANNEL_ID,
+        )
+
+        result = await fetch_existing_order_thread(
+            self.bot,
+            source_channel_id=SOURCE_CHANNEL_ID,
+            source_message_id=SOURCE_MESSAGE_ID,
+        )
+
+        self.assertEqual(result.status, "unresolved")
+        self.assertEqual(result.reason, "response_not_thread")
+
     async def test_thread_not_found_is_the_only_absent_result(self):
         self.message.fetch_thread.side_effect = discord.NotFound(
             SimpleNamespace(status=404, reason="Not Found"),
