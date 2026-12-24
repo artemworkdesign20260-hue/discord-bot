@@ -471,7 +471,12 @@ async def generate_discord_project(client_task, groq_request, validate_project,
     synced = await bot.tree.sync(guild=guild)
     if not synced:
         raise RuntimeError("No slash commands were synchronized")
-    повертає len(synced) лише після перевірки, що synced не порожній.
+    expected_names = {command.name for command in bot.tree.get_commands(guild=guild)}
+    synced_names = {command.name for command in synced}
+    if expected_names != synced_names:
+        raise RuntimeError("Discord slash command registration mismatch")
+    повертає len(synced) лише після перевірки непорожнього списку
+    та повної відповідності назв очікуваних і зареєстрованих команд.
 Якщо Discord успішно відповів порожнім списком команд, це НЕ успіх:
 підніми помилку, не позначай сервер синхронізованим і не переходь до
 discord_ready=True. Не ковтай цю помилку.
