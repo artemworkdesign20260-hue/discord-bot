@@ -541,6 +541,7 @@ async def resume_order_command(
         db_pool,
         order_id=order.order_id,
         owner_id=uuid.uuid4(),
+        expected_status=row["status"],
     )
     if lease_context is None:
         release_order_slot(
