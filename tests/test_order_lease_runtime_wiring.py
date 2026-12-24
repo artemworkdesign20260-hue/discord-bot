@@ -400,6 +400,25 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertLess(intake_index, deployment_guard_index)
         self.assertLess(deployment_guard_index, deployment_index)
 
+    def test_initial_intake_cursor_is_persisted_before_thread_creation(self):
+        node = self.functions["process_order"]
+        source = ast.get_source_segment(self.source, node)
+        snapshot_at = source.index("order.intake_state = new_intake_state(message.id)")
+        snapshot_save_at = source.index("await order_writer.save(order)", snapshot_at)
+        thread_create_at = source.index("create_or_recover_order_thread(")
+        self.assertLess(snapshot_at, snapshot_save_at)
+        self.assertLess(snapshot_save_at, thread_create_at)
+
+    def test_intake_resume_worker_can_recover_the_first_client_message(self):
+        node = self.functions["resume_interrupted_intake"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('if order.intake_state["phase"] == "AWAITING_INITIAL":', source)
+        self.assertIn("wait_for_next_client_message(", source)
+        self.assertIn('after_message_id=order.intake_state["last_message_id"]', source)
+        self.assertIn("record_client_message(", source)
+        self.assertIn('order.status = "EXPIRED"', source)
+        self.assertIn('order.error_type = "EmptyTask"', source)
+
     def test_intake_resume_worker_restores_exact_saved_conversation_under_lease(self):
         node = self.functions["resume_interrupted_intake"]
         source = ast.get_source_segment(self.source, node)
