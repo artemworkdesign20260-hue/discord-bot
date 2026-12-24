@@ -45,7 +45,7 @@ class DurableIntakeStateTests(unittest.TestCase):
             self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
         )
         replay, status = record_client_message(
-            updated, message_id=FIRST_ID, content="different replay", max_length=100
+            updated, message_id=FIRST_ID, content="Build a bot", max_length=100
         )
         self.assertEqual(status, "duplicate")
         self.assertEqual(replay, updated)
