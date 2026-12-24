@@ -343,6 +343,7 @@ class DurableIntakeStateTests(unittest.TestCase):
             "task": final_task,
         }
         self.assertTrue(is_ready_deployment_handoff("INTERRUPTED", payload))
+        self.assertTrue(is_ready_deployment_handoff("DEPLOYMENT_RECOVERED", payload))
         self.assertFalse(is_ready_deployment_handoff(
             "INTERRUPTED", {**payload, "task": "Different task"}
         ))
