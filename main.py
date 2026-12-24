@@ -91,6 +91,7 @@ from discord_intake_state import (
     is_intake_resume_candidate,
     new_intake_state,
     record_client_message,
+    advance_intake_seen_cursor,
     validate_intake_state,
 )
 from discord_intake_recovery import (
@@ -3220,7 +3221,10 @@ async def discover_requirements(
                 expected_thread_id=thread.id,
                 expected_parent_channel_id=order.source_channel_id,
                 client_id=order.client_id,
-                after_message_id=state["pending_question_message_id"],
+                after_message_id=max(
+                    state["last_seen_message_id"],
+                    state["pending_question_message_id"],
+                ),
                 timeout=CLIENT_TIMEOUT,
             )
             if lookup.status == "unresolved":
@@ -3236,6 +3240,24 @@ async def discover_requirements(
                 return None
             if lookup.status != "found" or lookup.message is None:
                 raise DiscordIntakeRecoveryUnresolved("client_answer_not_found")
+            raw_answer = getattr(lookup.message, "content", None)
+            if (
+                not isinstance(raw_answer, str)
+                or not raw_answer.strip()
+                or len(raw_answer.strip()) > MAX_TASK_LENGTH
+            ):
+                state = advance_intake_seen_cursor(
+                    state,
+                    message_id=lookup.message.id,
+                )
+                order.intake_state = state
+                await order_writer.save(order)
+                await retry_discord_request(
+                    thread.send,
+                    "⚠️ Повідомлення порожнє або перевищує допустимий розмір. "
+                    f"Надішліть відповідь до {MAX_TASK_LENGTH} символів.",
+                )
+                continue
             answer = await persist_answer(lookup.message)
             control_action = requirement_control_action(answer)
             if control_action == "cancel":
