@@ -56,6 +56,9 @@ async def fetch_existing_order_thread(
         except Exception:
             return ExistingThreadLookup("unresolved", reason="source_channel_unavailable")
 
+    if getattr(channel, "id", None) != source_channel_id:
+        return ExistingThreadLookup("unresolved", reason="source_channel_identity_mismatch")
+
     fetch_message = getattr(channel, "fetch_message", None)
     if not callable(fetch_message):
         return ExistingThreadLookup("unresolved", reason="source_channel_not_messageable")
