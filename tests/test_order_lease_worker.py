@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
@@ -43,6 +44,26 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "after terminal"):
             await self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
         self.context.save_active.assert_not_awaited()
+
+    async def test_active_snapshot_is_rejected_while_terminal_finalize_is_in_flight(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause_finalize(order):
+            entered.set()
+            await release.wait()
+
+        self.context.finalize.side_effect = pause_finalize
+        terminal_task = asyncio.create_task(
+            self.writer.save(type("Order", (), {"status": "COMPLETED"})())
+        )
+        await entered.wait()
+        with self.assertRaisesRegex(RuntimeError, "finalization has started"):
+            await self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
+        self.context.save_active.assert_not_awaited()
+        release.set()
+        await terminal_task
+        self.context.finalize.assert_awaited_once()
 
     async def test_failed_finalize_is_not_marked_as_success(self):
         self.context.finalize.side_effect = RuntimeError("ambiguous commit")
