@@ -431,7 +431,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "    assert callable(main)\n",
-            "    assert callable(main)\n    main()",
+            "    assert callable(main)\n    main()\n",
         )
         self.assertTrue(any(
             "run_self_tests()" in error and "Gateway" in error
@@ -449,6 +449,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_runner_that_only_calls_tests_inside_nested_function(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\n"
+            "    assert bot is not None\n"
+            "    assert callable(health_handler)\n"
+            "    assert callable(main)\n"
+            "    test_normalize_count()",
             "def run_self_tests():\n"
             "    assert bot is not None\n"
             "    assert callable(health_handler)\n"
