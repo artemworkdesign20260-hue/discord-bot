@@ -720,6 +720,9 @@ class Order:
     error_type: str | None = None
     error_stage: str | None = None
 
+    # Durable Discord intake snapshot; None keeps legacy orders readable and fail-closed.
+    intake_state: dict | None = None
+
     # Used to prevent stale/duplicate approval handling.
     approval_message_id: int = 0
 
