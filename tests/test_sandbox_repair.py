@@ -223,7 +223,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             "run_attempt": 2,
             "exit_code": 1,
             "truncated": False,
-            "diagnostic_tail": "RuntimeError: missing dependency\n",
+            "diagnostic_tail": "RuntimeError: missing dependency\\n",
         }
         context = build_sandbox_repair_context(
             source_commit_sha=sha, files=self.files, diagnostic=diagnostic
@@ -322,7 +322,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             "run_attempt": 1,
             "exit_code": 1,
             "truncated": False,
-            "diagnostic_tail": "RuntimeError: missing dependency\n",
+            "diagnostic_tail": "RuntimeError: missing dependency\\n",
         }
 
         payload = prepare_sandbox_repair_order_state(
@@ -624,7 +624,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             "source_commit_sha": "a" * 40,
         }
         first, _ = sandbox_repair_publish_fingerprint(files=self.files, **common)
-        changed = {**self.files, "main.py": "print('different output')\n"}
+        changed = {**self.files, "main.py": "print('different output')\\n"}
         second, _ = sandbox_repair_publish_fingerprint(files=changed, **common)
         changed_source, _ = sandbox_repair_publish_fingerprint(
             files=self.files, **{**common, "source_commit_sha": "b" * 40}
@@ -644,8 +644,8 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             files=self.files,
         )
         repaired = {
-            "main.py": "print('repaired')\n",
-            "requirements.txt": "discord.py\n",
+            "main.py": "print('repaired')\\n",
+            "requirements.txt": "discord.py\\n",
         }
         publish_fp, _ = sandbox_repair_publish_fingerprint(
             repository="owner/projects",
@@ -672,7 +672,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             validate_sandbox_repair_order_state(SimpleNamespace(**base), repository="owner/projects")["publish_fingerprint"],
             publish_fp,
         )
-        tampered = {**repaired, "main.py": "print('tampered')\n"}
+        tampered = {**repaired, "main.py": "print('tampered')\\n"}
         with self.assertRaisesRegex(ValueError, "publish fingerprint"):
             validate_sandbox_repair_order_state(
                 SimpleNamespace(**{**base, "sandbox_repair_output_files_json": serialize_sandbox_repair_files(tampered)}),
@@ -826,8 +826,8 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             files=self.files,
         )
         repaired_files = {
-            "main.py": "import discord\nprint('repaired')\n",
-            "requirements.txt": "discord.py\n",
+            "main.py": "import discord\\nprint('repaired')\\n",
+            "requirements.txt": "discord.py\\n",
         }
         order = SimpleNamespace(
             sandbox_repair_attempt=plan["attempt"],
@@ -890,8 +890,8 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             files=self.files,
         )
         repaired_files = {
-            "main.py": "print('repaired')\n",
-            "requirements.txt": "discord.py\n",
+            "main.py": "print('repaired')\\n",
+            "requirements.txt": "discord.py\\n",
         }
         order = SimpleNamespace(
             sandbox_repair_attempt=plan["attempt"],
