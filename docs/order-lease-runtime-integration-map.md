@@ -1555,3 +1555,77 @@ This state model is not yet integrated into `discover_requirements()` or
 pending question in local variables. Production integration remains blocked
 on durable schema rollout, owner-approved migration, outbound-message
 reconciliation, and a recovery worker that can resume the same intake phase.
+
+
+## 2026-12-24 intake runtime integration checkpoint
+
+This checkpoint supersedes any earlier statement in this document that
+`create_or_recover_order_thread()` is not called by the normal worker. The
+current `main.py` `process_order()` path now calls it with the active
+`OrderLeaseWriter` and a narrowly scoped thread-create callback. After it
+returns, the worker persists the exact `thread_id` through that writer.
+This is the initial-thread creation fence; it is distinct from intake
+conversation recovery.
+
+### Confirmed current call path
+
+1. `process_order()` inserts the order, claims and supervises the active
+   lease, and creates or recovers the exact starter thread through
+   `create_or_recover_order_thread()`.
+2. The worker persists `thread_id` under the active order writer.
+3. The greeting is still sent with `retry_discord_request(thread.send, ...)`.
+   It has no durable intake-specific idempotency key or exact outbound
+   message evidence.
+4. The first client task is still collected with a direct
+   `bot.wait_for("message", ...)`. The message's content is passed to
+   `discover_requirements()`, but its Discord message ID is not included in
+   a durable intake snapshot.
+5. `discover_requirements()` persists the growing conversation as
+   `order.task`, but keeps the current round, exact pending question,
+   pending question message ID, and local conversation state in local
+   variables. Clarification questions are sent through `send_chunks()`,
+   which does not return durable message identity to this workflow.
+6. `/resume-order` is a deployment-resume entry point. Its
+   `project_type == "IT-проєкт"` and non-empty task guard intentionally
+   rejects intake-only orders before reserving a slot or starting the
+   deployment worker. There is no separate intake-resume command/worker yet.
+
+### Intake recovery status
+
+The pure `discord_intake_state.py` transitions and read-only
+`discord_intake_recovery.py` history/listener helpers are implemented and
+have focused unit tests. They are not yet wired into the production order
+dataclass, `process_order()`, or `discover_requirements()`. Passing those
+module tests does not establish end-to-end intake recovery.
+
+The remaining integration must persist the state snapshot inside the
+lease-fenced order payload and include the exact source/client/question
+message IDs. Greeting and clarification-question sends need deterministic
+idempotency keys plus exact outbound history reconciliation. The worker must
+persist a client reply and the updated cursor/conversation in one fenced
+snapshot before continuing model analysis. A dedicated intake-resume worker
+must claim a fresh lease and resume the persisted phase; it must never call
+the deployment-resume worker for an intake-only order.
+
+### Required crash and fencing tests before enabling intake resume
+
+- Initial client message found after restart from the exact starter-thread
+  cursor and accepted once.
+- Crash after durable greeting intent but before Discord send.
+- Crash after greeting accepted by Discord but before its message ID is saved;
+  exact history reconciliation must adopt it without sending another greeting.
+- Crash after question intent but before send.
+- Crash after question accepted but before its message ID is saved; an
+  incomplete/negative history lookup must not authorize a duplicate question.
+- Crash after client reply but before the updated snapshot is saved; history
+  reconciliation must recover the reply exactly once.
+- History scan failure and unavailable thread identity remain unresolved,
+  never equivalent to absence.
+- A stale worker paused before/after a Discord send cannot persist state or
+  start another send after a successor takes the lease.
+- The intake-resume claim is status-fenced and uses a separate worker; the
+  deployment worker remains unreachable for intake phases.
+
+This is a source-verified implementation checkpoint and design record, not a
+runtime integration. No production Neon migration, Render deployment,
+Discord API action, or PR merge was performed.
