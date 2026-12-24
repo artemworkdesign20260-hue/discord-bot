@@ -274,7 +274,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('order.project_type != "IT-проєкт"', source)
         self.assertIn('not isinstance(order.task, str)', source)
         self.assertIn('not order.task.strip()', source)
-        self.assertIn("order не передаватиму до deploy worker", source)
+        self.assertIn("замовлення не передаватиму до deploy worker", source)
         guard_index = source.index('order.project_type != "IT-проєкт"')
         slot_index = source.index("reserve_order_slot(")
         worker_index = source.index("resume_interrupted_deployment(")
