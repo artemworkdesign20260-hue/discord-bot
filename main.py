@@ -10264,6 +10264,11 @@ async def wait_for_generated_service_ready(
                     else:
                         deploy = {}
                     deploy_status = deploy.get("status") if isinstance(deploy, dict) else None
+                    verified_deploy_id = deploy.get("id") if isinstance(deploy, dict) else None
+                    if not isinstance(verified_deploy_id, str) or not verified_deploy_id.strip():
+                        last_problem = "Render не повернув ідентифікатор перевіреного деплою."
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
                     if deploy_status in terminal_failures:
                         await notify_order_progress(thread,
                             "❌ **Render повідомив про невдалий деплой.**\n\n"
@@ -10370,6 +10375,61 @@ async def wait_for_generated_service_ready(
                                     invite_prompt_sent = True
                                 last_problem = "Бот ще не доданий на Discord-сервер (guild_count=0)."
                             else:
+                                # Re-read the deployment after the health request. A new
+                                # deploy may have started while the application health
+                                # endpoint was responding; readiness belongs only to the
+                                # exact deployment observed both before and after health.
+                                async with session.get(deploys_url, headers=render_headers) as confirm_response:
+                                    if confirm_response.status != 200:
+                                        last_problem = (
+                                            "Render Deploy API не підтвердив той самий деплой "
+                                            "після health check."
+                                        )
+                                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                                        continue
+                                    confirm_data = await confirm_response.json(content_type=None)
+                                    if isinstance(confirm_data, list) and confirm_data:
+                                        confirm_first = confirm_data[0]
+                                        confirmed_deploy = (
+                                            confirm_first.get("deploy", confirm_first)
+                                            if isinstance(confirm_first, dict) else {}
+                                        )
+                                    elif isinstance(confirm_data, dict):
+                                        confirmed_deploy = confirm_data.get("deploy", confirm_data)
+                                    else:
+                                        confirmed_deploy = {}
+                                    confirmed_id = (
+                                        confirmed_deploy.get("id")
+                                        if isinstance(confirmed_deploy, dict) else None
+                                    )
+                                    confirmed_status = (
+                                        confirmed_deploy.get("status")
+                                        if isinstance(confirmed_deploy, dict) else None
+                                    )
+                                    identity_matches = (
+                                        confirmed_deploy.get("commit", {}).get("id")
+                                        == expected_commit_sha
+                                        if expected_commit_sha is not None
+                                        and isinstance(confirmed_deploy, dict)
+                                        and isinstance(confirmed_deploy.get("commit"), dict)
+                                        else (
+                                            isinstance(confirmed_deploy, dict)
+                                            and isinstance(confirmed_deploy.get("image"), dict)
+                                            and confirmed_deploy["image"].get("ref") == expected_image_ref
+                                            and confirmed_deploy["image"].get("sha") == expected_image_digest
+                                        )
+                                    )
+                                    if (
+                                        confirmed_id != verified_deploy_id
+                                        or confirmed_status != "live"
+                                        or not identity_matches
+                                    ):
+                                        last_problem = (
+                                            "Render deploy змінився під час health check; "
+                                            "готовність цього запуску не підтверджена."
+                                        )
+                                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                                        continue
                                 await notify_order_progress(thread,
                                     "✅ **Render deploy live, Discord Gateway готовий, "
                                     "ідентичність бота підтверджена, бот є щонайменше на одному сервері.**"
