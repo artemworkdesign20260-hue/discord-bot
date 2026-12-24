@@ -1432,8 +1432,8 @@ No runtime change is made by this clarification. Upstream source reviewed:
 The branch now contains `discord_thread_recovery.fetch_existing_order_thread()`.
 It is intentionally a read-only primitive: it resolves the persisted parent
 channel, fetches only the exact persisted starter message, calls that message's
-`fetch_thread()`, and validates both the starter/thread ID and parent channel
-ID. It returns `found`, `absent`, or `unresolved`; only
+`fetch_thread()`, and validates the fetched parent-channel object ID, the
+starter-message ID, and the returned thread's parent channel ID. It returns `found`, `absent`, or `unresolved`; only
 `Message.fetch_thread()` returning `discord.NotFound` is classified as
 `absent`. A missing source message, inaccessible channel, Forbidden, HTTP
 failure, timeout, malformed identity, or unexpected response remains
