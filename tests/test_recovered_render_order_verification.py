@@ -326,6 +326,19 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
 
+    async def test_mismatched_render_url_fails_closed_before_health_check(self):
+        row = valid_row(payload={
+            **valid_row()["payload"],
+            "deployment_url": "https://attacker.example",
+        })
+        function, pool, bot, calls, _notifications = self.make_namespace([row])
+
+        await function()
+
+        self.assertEqual(bot.fetched, [])
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.executed, [])
+
     async def test_missing_discord_thread_does_not_complete_order(self):
         function, pool, bot, calls, _notifications = self.make_namespace(
             [valid_row()], fetch_error=FakeDiscord.NotFound()
