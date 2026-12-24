@@ -9400,6 +9400,10 @@ def validate_generated_project(
                         isinstance(alias_value, ast.Name)
                         and alias_value.id in network_callable_aliases
                     )
+                    is_network_client_factory_alias = (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in network_client_factory_aliases
+                    )
                     is_network_client_alias = (
                         isinstance(alias_value, ast.Name)
                         and alias_value.id in network_client_aliases
@@ -9445,6 +9449,12 @@ def validate_generated_project(
                             and alias_target.id not in network_callable_aliases
                         ):
                             network_callable_aliases.add(alias_target.id)
+                            changed_network_aliases = True
+                        if (
+                            is_network_client_factory_alias
+                            and alias_target.id not in network_client_factory_aliases
+                        ):
+                            network_client_factory_aliases.add(alias_target.id)
                             changed_network_aliases = True
                         if (
                             is_network_client_alias
