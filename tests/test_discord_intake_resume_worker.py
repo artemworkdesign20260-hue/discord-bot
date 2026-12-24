@@ -1,0 +1,171 @@
+"""Behavioral tests for the durable intake recovery worker."""
+import ast
+import asyncio
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+from discord_intake_recovery import DiscordIntakeRecoveryUnresolved
+from discord_intake_state import new_intake_state, record_client_message
+
+
+SOURCE = Path(__file__).resolve().parents[1] / "main.py"
+TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
+WORKER = next(
+    node for node in TREE.body
+    if isinstance(node, ast.AsyncFunctionDef)
+    and node.name == "resume_interrupted_intake"
+)
+MODULE = ast.fix_missing_locations(ast.Module(body=[WORKER], type_ignores=[]))
+
+
+class FakeLeaseContext:
+    def __init__(self):
+        self.started = []
+        self.stopped = 0
+
+    def start_heartbeat(self, task):
+        self.started.append(task)
+
+    async def stop_heartbeat(self):
+        self.stopped += 1
+
+
+class FakeOrderWriter:
+    def __init__(self, _lease_context):
+        self.snapshots = []
+        self.terminal_status = None
+
+    async def save(self, order):
+        self.snapshots.append({
+            "status": order.status,
+            "task": order.task,
+            "intake_state": deepcopy(order.intake_state),
+        })
+
+
+class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
+    def make_worker(self, lookup, discovery):
+        namespace = {
+            "asyncio": asyncio,
+            "OrderLeaseWriter": FakeOrderWriter,
+            "validate_intake_state": __import__(
+                "discord_intake_state"
+            ).validate_intake_state,
+            "wait_for_next_client_message": lookup,
+            "CLIENT_TIMEOUT": 30,
+            "DiscordIntakeRecoveryUnresolved": DiscordIntakeRecoveryUnresolved,
+            "record_client_message": record_client_message,
+            "MAX_TASK_LENGTH": 1000,
+            "notify_order_progress": self.noop,
+            "discover_requirements": discovery,
+            "OrderLeaseOwnershipLost": type("OrderLeaseOwnershipLost", (RuntimeError,), {}),
+            "ProviderOperationOutcomeUnknown": type("ProviderOperationOutcomeUnknown", (RuntimeError,), {}),
+            "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (RuntimeError,), {}),
+            "safe_exception": lambda error: type(error).__name__,
+            "release_order_slot": lambda *args: None,
+            "active_orders": set(),
+            "active_clients": {},
+        }
+        exec(compile(MODULE, str(SOURCE), "exec"), namespace)
+        return namespace["resume_interrupted_intake"]
+
+    async def noop(self, *args, **kwargs):
+        return None
+
+    def make_order(self, state):
+        return SimpleNamespace(
+            order_id=71,
+            status="INTERRUPTED",
+            error_type="old",
+            error_stage="old",
+            intake_state=state,
+            source_channel_id=123456789012345678,
+            client_id=234567890123456789,
+            discord_message_id=345678901234567890,
+            task="",
+        )
+
+    async def test_first_message_is_fenced_and_saved_before_discovery(self):
+        source_id = 345678901234567890
+        message_id = source_id + 10
+        order = self.make_order(new_intake_state(source_id))
+        thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
+        calls = []
+
+        async def lookup(*args, **kwargs):
+            return SimpleNamespace(
+                status="found",
+                message=SimpleNamespace(id=message_id, content="  Build a Discord bot  "),
+            )
+
+        async def discovery(received_order, received_thread, first_message, *, order_writer):
+            calls.append((first_message, received_order.intake_state["phase"], len(order_writer.snapshots)))
+            return None
+
+        lease = FakeLeaseContext()
+        worker = self.make_worker(lookup, discovery)
+        await worker(order, thread, lease_context=lease)
+
+        self.assertEqual(calls, [("Build a Discord bot", "PROCESSING", 2)])
+        self.assertEqual(order.intake_state["first_task_message_id"], message_id)
+        self.assertEqual(order.intake_state["conversation"][0]["content"], "Build a Discord bot")
+        self.assertEqual(lease.stopped, 1)
+
+    async def test_recovery_uses_saved_first_message_after_interruption(self):
+        source_id = 345678901234567890
+        message_id = source_id + 10
+        state = new_intake_state(source_id)
+        state, result = record_client_message(
+            state, message_id=message_id, content="Build a Discord bot",
+            max_length=1000,
+        )
+        self.assertEqual(result, "accepted")
+        order = self.make_order(state)
+        thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
+        calls = []
+
+        async def lookup(*args, **kwargs):
+            self.fail("recovery with a saved first message must not wait for another message")
+
+        async def discovery(received_order, received_thread, first_message, *, order_writer):
+            calls.append((first_message, received_order.intake_state["phase"]))
+            return None
+
+        lease = FakeLeaseContext()
+        worker = self.make_worker(lookup, discovery)
+        await worker(order, thread, lease_context=lease)
+
+        self.assertEqual(calls, [("Build a Discord bot", "PROCESSING")])
+        self.assertEqual(order.intake_state["conversation"][0]["message_id"], message_id)
+        self.assertEqual(lease.stopped, 1)
+
+    async def test_non_string_first_message_fails_closed_before_discovery(self):
+        source_id = 345678901234567890
+        order = self.make_order(new_intake_state(source_id))
+        thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
+        discovery_calls = []
+
+        async def lookup(*args, **kwargs):
+            return SimpleNamespace(
+                status="found",
+                message=SimpleNamespace(id=source_id + 1, content=None),
+            )
+
+        async def discovery(*args, **kwargs):
+            discovery_calls.append(True)
+            return "must not run"
+
+        lease = FakeLeaseContext()
+        worker = self.make_worker(lookup, discovery)
+        await worker(order, thread, lease_context=lease)
+
+        self.assertEqual(discovery_calls, [])
+        self.assertEqual(order.status, "INTERRUPTED")
+        self.assertEqual(order.intake_state["conversation"], [])
+        self.assertEqual(lease.stopped, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
