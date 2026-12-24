@@ -107,6 +107,29 @@ class DurableIntakeStateTests(unittest.TestCase):
         self.assertEqual(answered["last_message_id"], ANSWER_ID)
         self.assertEqual([x["message_id"] for x in answered["conversation"]], [FIRST_ID, ANSWER_ID])
 
+    def test_client_answer_must_follow_confirmed_question_message(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, key = prepare_question(working, "Which commands?")
+        awaiting = confirm_question_sent(pending, question_key=key, message_id=QUESTION_ID)
+        with self.assertRaises(IntakeStateError):
+            record_client_message(
+                awaiting,
+                message_id=FIRST_ID + 1,
+                content="Too early",
+                max_length=100,
+            )
+
+    def test_first_task_id_must_match_first_persisted_message(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        corrupt = dict(working)
+        corrupt["first_task_message_id"] = FIRST_ID + 1
+        with self.assertRaises(IntakeStateError):
+            validate_intake_state(corrupt)
+
     def test_ready_state_requires_processing_and_nonempty_final_task(self):
         working, _ = record_client_message(
             self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
