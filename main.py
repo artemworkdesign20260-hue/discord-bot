@@ -493,9 +493,17 @@ async def resume_order_command(
         if isinstance(intake_snapshot, dict)
         else None
     )
-    intake_resume_candidate = intake_phase in {
-        "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
-    }
+    intake_resume_candidate = (
+        row["status"] in {"INTERRUPTED", "IN_PROGRESS"}
+        and intake_phase in {
+            "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
+        }
+        and (
+            payload.get("project_type") != "IT-проєкт"
+            or not isinstance(payload.get("task"), str)
+            or not payload["task"].strip()
+        )
+    )
 
     safe_token_reentry = resume_order_can_reenter_discord_token(
         row["status"],
