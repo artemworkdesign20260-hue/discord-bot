@@ -9992,7 +9992,7 @@ def validate_generated_project(
                                     + list(target_function.args.args)
                                 )[position].arg
                                 key = (target_name, parameter)
-                                callback_target = local_function_aliases[argument.id]
+                                callback_target = local_function_aliases[argument.id].name
                                 if callable_parameter_aliases.get(key) is not callback_target:
                                     callable_parameter_aliases[key] = callback_target
                                     if target_name in reachable_functions:
@@ -10008,7 +10008,7 @@ def validate_generated_project(
                                 and keyword.value.id in local_function_aliases
                             ):
                                 key = (target_name, keyword.arg)
-                                callback_target = local_function_aliases[keyword.value.id]
+                                callback_target = local_function_aliases[keyword.value.id].name
                                 if callable_parameter_aliases.get(key) is not callback_target:
                                     callable_parameter_aliases[key] = callback_target
                                     if target_name in reachable_functions:
