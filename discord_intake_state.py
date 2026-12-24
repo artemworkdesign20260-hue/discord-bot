@@ -34,6 +34,20 @@ def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
         }
     ):
         return False
+    if phase == "AWAITING_INITIAL":
+        # This phase is used for recovery across the thread-creation crash
+        # window. Require a fully valid empty cursor, not merely a matching
+        # phase label in a malformed legacy payload.
+        try:
+            initial_snapshot = validate_intake_state(snapshot)
+        except (TypeError, ValueError):
+            return False
+        task = payload.get("task")
+        return (
+            not initial_snapshot["conversation"]
+            and (not isinstance(task, str) or not task.strip())
+            and payload.get("project_type") != "IT-проєкт"
+        )
     if phase == "READY":
         # The validated snapshot's final_task is authoritative. Route a
         # mismatched or malformed handoff back through intake validation;
