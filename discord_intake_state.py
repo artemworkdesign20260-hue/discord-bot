@@ -53,7 +53,7 @@ def is_ready_deployment_handoff(order_status: object, payload: object) -> bool:
     """Return whether READY intake has already handed a concrete task to deploy."""
     if (
         not isinstance(order_status, str)
-        or order_status not in {"INTERRUPTED", "IN_PROGRESS"}
+        or order_status not in {"INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}
         or not isinstance(payload, dict)
     ):
         return False
