@@ -573,7 +573,8 @@ async def resume_order_command(
             )
             return
         if order.intake_state["phase"] not in {
-            "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
+            "AWAITING_INITIAL", "PROCESSING", "QUESTION_PENDING",
+            "AWAITING_ANSWER", "READY"
         }:
             await interaction.followup.send(
                 "ℹ️ Стан уточнень не потребує відновлення.",
@@ -3117,11 +3118,68 @@ async def discover_requirements(
             "legacy_order_has_no_durable_intake_snapshot"
         )
     state = validate_intake_state(order.intake_state)
-    if state["phase"] not in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"}:
+    if state["phase"] not in {
+        "AWAITING_INITIAL", "PROCESSING", "QUESTION_PENDING",
+        "AWAITING_ANSWER", "READY"
+    }:
         raise DiscordIntakeRecoveryUnresolved("intake_snapshot_not_ready_for_discovery")
 
     conversation = (order.task or "").strip()
-    if not conversation:
+    if state["phase"] == "AWAITING_INITIAL":
+        lookup = await wait_for_next_client_message(
+            bot,
+            thread,
+            expected_thread_id=thread.id,
+            expected_parent_channel_id=order.source_channel_id,
+            client_id=order.client_id,
+            after_message_id=state["last_seen_message_id"],
+            timeout=CLIENT_TIMEOUT,
+        )
+        if lookup.status == "unresolved":
+            raise DiscordIntakeRecoveryUnresolved(lookup.reason)
+        if lookup.status == "timeout":
+            order.status = "EXPIRED"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "⏰ Час очікування першого ТЗ минув. "
+                "Якщо захочете продовжити — створіть нове замовлення.",
+            )
+            return None
+        if lookup.status != "found" or lookup.message is None:
+            raise DiscordIntakeRecoveryUnresolved("initial_client_message_not_found")
+        initial_content = getattr(lookup.message, "content", None)
+        if not isinstance(initial_content, str) or not initial_content.strip():
+            order.status = "ERROR"
+            order.error_type = "EmptyTask"
+            order.error_stage = "validate_initial_task"
+            await order_writer.save(order)
+            await retry_discord_request(thread.send, "❌ ТЗ не може бути порожнім.")
+            return None
+        initial_content = initial_content.strip()
+        if len(initial_content) > MAX_TASK_LENGTH:
+            order.status = "ERROR"
+            order.error_type = "InitialTaskTooLong"
+            order.error_stage = "validate_initial_task"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                f"❌ ТЗ занадто велике. Максимум: {MAX_TASK_LENGTH} символів.",
+            )
+            return None
+        state, intake_result = record_client_message(
+            state,
+            message_id=lookup.message.id,
+            content=initial_content,
+            max_length=MAX_TASK_LENGTH,
+        )
+        if intake_result != "accepted":
+            raise DiscordIntakeRecoveryUnresolved("initial_client_message_was_not_newly_accepted")
+        order.intake_state = state
+        conversation = f"Клієнт: {initial_content}"
+        order.task = conversation
+        await order_writer.save(order)
+    elif not conversation:
         conversation = f"Клієнт: {first_message.strip()}"
         order.task = conversation
         await order_writer.save(order)
@@ -13090,7 +13148,8 @@ async def resume_interrupted_intake(
         order.intake_state = validate_intake_state(order.intake_state)
         await order_writer.save(order)
 
-        first_message = order.intake_state["conversation"][0]["content"]
+        saved_conversation = order.intake_state["conversation"]
+        first_message = saved_conversation[0]["content"] if saved_conversation else ""
         final_task = await discover_requirements(
             order,
             thread,
