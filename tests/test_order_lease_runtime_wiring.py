@@ -730,6 +730,14 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertEqual(value.value.attr, "channel")
 
 
+    def test_transient_clarification_failure_preserves_durable_intake_for_recovery(self):
+        node = self.functions["process_order"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('current_stage == "discover_requirements"', source)
+        self.assertIn('intake_phase in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"}', source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertIn('order.status in {"ERROR", "INTERRUPTED"}', source)
+
     def test_discover_requirements_uses_fenced_durable_intake_transitions(self):
         node = self.functions["discover_requirements"]
         calls = [
