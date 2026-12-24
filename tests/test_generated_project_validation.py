@@ -1430,6 +1430,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_empty_sync_guard_after_count_return(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    if not synced:\\n'
+            '        raise RuntimeError("No slash commands were synchronized")\\n'
+            '    return len(synced)\\n',
+            '    return len(synced)\\n'
+            '    if not synced:\\n'
+            '        raise RuntimeError("No slash commands were synchronized")\\n',
+        )
+        self.assertTrue(any(
+            "відхиляти порожній результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_missing_guild_join_sync(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
