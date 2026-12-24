@@ -9949,13 +9949,24 @@ def validate_generated_project(
 
             reachable_functions = set()
             callable_parameter_aliases = {}
+            processed_callable_bindings = {}
             pending_functions = list(discord_entrypoints)
             while pending_functions:
                 function_name = pending_functions.pop()
-                if function_name in reachable_functions:
-                    continue
-                reachable_functions.add(function_name)
                 function_node = functions.get(function_name)
+                if function_node is None:
+                    continue
+                # A helper can be reached before another caller supplies its
+                # callback argument. Re-scan it when its callable bindings change.
+                current_callable_bindings = frozenset(
+                    (parameter, target_name)
+                    for (owner, parameter), target_name in callable_parameter_aliases.items()
+                    if owner == function_name
+                )
+                if processed_callable_bindings.get(function_name) == current_callable_bindings:
+                    continue
+                processed_callable_bindings[function_name] = current_callable_bindings
+                reachable_functions.add(function_name)
                 if function_node is None:
                     continue
                 for node in _reachable_function_body_nodes(function_node):
