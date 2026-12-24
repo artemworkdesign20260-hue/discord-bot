@@ -6,6 +6,8 @@ from pathlib import Path
 import unittest
 import uuid
 
+from render_deploy import render_service_url_matches_name
+
 
 @dataclass
 class FakeOrder:
@@ -198,7 +200,8 @@ def valid_row(**overrides):
         "client_name": "owner",
         "thread_id": 6001,
         "render_service_id": "srv_generated_1",
-        "deployment_url": "https://generated.example.onrender.com",
+        "render_service_name": "grox-order-3001-abcdef",
+        "deployment_url": "https://grox-order-3001-abcdef.onrender.com",
         "project_commit_sha": "a" * 40,
         "task": "Create a Discord bot",
         "status": "DEPLOYMENT_RECOVERED",
@@ -274,6 +277,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "uuid": uuid,
             "json": json,
             "re": __import__("re"),
+            "render_service_url_matches_name": render_service_url_matches_name,
             "Order": FakeOrder,
             "discord": FakeDiscord,
             "db_pool": pool,
