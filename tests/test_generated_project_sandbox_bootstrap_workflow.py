@@ -270,6 +270,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn("--memory 512m", ci_workflow)
         self.assertIn("--user 65532:65532", ci_workflow)
         self.assertNotIn("packages: write", ci_workflow)
+        self.assertIn("if: hashFiles('tests/fixtures/order_1049/main.py') != ''", ci_workflow)
 
 
 if __name__ == "__main__":
