@@ -129,8 +129,9 @@ def load_readiness_function(responses):
 def deploy_response(
     status="live", http_status=200, commit_sha="a" * 40,
     include_commit=True, image_ref=None, image_digest=None,
+    deploy_id="dep_expected",
 ):
-    deploy = {"id": "dep_expected", "status": status}
+    deploy = {"id": deploy_id, "status": status}
     if include_commit and commit_sha is not None:
         deploy["commit"] = {"id": commit_sha}
     if image_ref is not None or image_digest is not None:
@@ -304,7 +305,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
                 "bot_id": 123456789012345678,
                 "guild_count": 1,
             }),
-            deploy_response("live", commit_sha="a" * 40),
+            deploy_response("live", commit_sha="a" * 40, deploy_id="dep_restarted"),
         ])
 
         # Same commit is insufficient: a different Render deploy ID means
