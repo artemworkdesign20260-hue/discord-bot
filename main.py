@@ -9964,9 +9964,23 @@ def validate_generated_project(
                         f"Self-test {test_name}() має бути синхронною функцією, "
                         "щоб assert-перевірки виконувалися без event loop."
                     )
-                if not any(isinstance(node, ast.Assert) for node in _function_body_nodes(test_node)):
+                direct_assertions = [
+                    statement for statement in test_node.body
+                    if isinstance(statement, ast.Assert)
+                ]
+                all_test_assertions = [
+                    node for node in _function_body_nodes(test_node)
+                    if isinstance(node, ast.Assert)
+                ]
+                if not direct_assertions:
                     errors.append(
-                        f"Self-test {test_name}() має містити assert-перевірки."
+                        f"Self-test {test_name}() має містити assert-перевірки "
+                        "на верхньому рівні функції, щоб вони гарантовано виконувалися."
+                    )
+                if len(direct_assertions) != len(all_test_assertions):
+                    errors.append(
+                        f"Self-test {test_name}() не може ховати assert-перевірки "
+                        "в умовах, циклах або інших вкладених блоках."
                     )
                 unsafe_test_calls = set()
                 # Follow local helper calls made by each test. Otherwise a
@@ -10043,10 +10057,7 @@ def validate_generated_project(
                     and not node.func.id.startswith("test_")
                     and node.func.id not in {"run_self_tests"}
                 }
-                for assertion in (
-                    node for node in _function_body_nodes(test_node)
-                    if isinstance(node, ast.Assert)
-                ):
+                for assertion in direct_assertions:
                     # Every assertion must exercise a helper that is reachable
                     # from a real Discord entrypoint. A test must not satisfy
                     # the production-coverage check with a discarded call to
