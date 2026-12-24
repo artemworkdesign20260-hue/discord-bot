@@ -23,6 +23,14 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_review_response('{"issues": []}')
 
+    def test_rejects_missing_issues_field_even_when_approved(self):
+        with self.assertRaisesRegex(ValueError, "обов'язкове поле issues"):
+            parse_review_response('{"approved": true}')
+
+    def test_rejects_blank_issue_entries_even_when_approved(self):
+        with self.assertRaisesRegex(ValueError, "некоректний список issues"):
+            parse_review_response('{"approved": true, "issues": [" "]}')
+
     def test_contradictory_approval_becomes_rejection_with_actionable_issues(self):
         result = parse_review_response(
             '{"approved": true, "issues": ["Still broken"]}'
