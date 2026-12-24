@@ -46,6 +46,37 @@ class GeneratedProjectSandboxBootstrapWorkflowTests(unittest.TestCase):
             self.assertIn("if: ", section)
             self.assertIn("github.event_name == 'workflow_dispatch'", section)
 
+    def test_self_test_output_is_not_streamed_to_public_workflow_logs(self):
+        self.assertIn(
+            'grox-generated-smoke python main.py --self-test > "$RUNNER_TEMP/grox-self-test.log" 2>&1',
+            self.source,
+        )
+        self.assertNotIn('| tee "$RUNNER_TEMP/grox-self-test.log"', self.source)
+        self.assertNotIn("PIPESTATUS[0]", self.source)
+
+    def test_failure_diagnostics_are_redacted_before_public_artifact_upload(self):
+        diagnostic_step = self.source.split(
+            "- name: Create bounded failure diagnostics", 1
+        )[1].split("- name: Upload bounded failure diagnostics", 1)[0]
+        for marker in (
+            "import re",
+            r"authorization\s*[:=]\s*bearer",
+            "gsk_",
+            "AIza",
+            "rnd_",
+            r"mfa\.",
+            "AKIA",
+            r"api[_-]?key",
+            "https?://",
+            "[REDACTED]",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, diagnostic_step)
+        self.assertLess(
+            diagnostic_step.index("tail = re.sub"),
+            diagnostic_step.index('"diagnostic_tail": tail'),
+        )
+
     def test_generated_code_runs_without_secrets_or_network(self):
         self.assertIn("persist-credentials: false", self.source)
         self.assertIn("--network none", self.source)
