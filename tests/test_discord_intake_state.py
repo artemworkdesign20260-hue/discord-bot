@@ -146,6 +146,14 @@ class DurableIntakeStateTests(unittest.TestCase):
         with self.assertRaises(IntakeStateError):
             validate_intake_state(corrupt)
 
+    def test_malformed_version_and_phase_types_fail_closed(self):
+        for field, value in (("version", True), ("phase", [])):
+            with self.subTest(field=field):
+                corrupt = dict(self.state)
+                corrupt[field] = value
+                with self.assertRaises(IntakeStateError):
+                    validate_intake_state(corrupt)
+
     def test_boolean_and_invalid_snowflakes_fail_closed(self):
         for source_id in (True, 0, -1, "123"):
             with self.subTest(source_id=source_id):
