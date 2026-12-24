@@ -201,6 +201,15 @@ class DurableIntakeStateTests(unittest.TestCase):
             str(error.exception), "unexpected_pending_question_message_id"
         )
 
+    def test_non_question_state_rejects_missing_question_message_id_field(self):
+        malformed = dict(self.state)
+        malformed.pop("pending_question_message_id")
+        with self.assertRaises(IntakeStateError) as error:
+            validate_intake_state(malformed)
+        self.assertEqual(
+            str(error.exception), "unexpected_pending_question_message_id"
+        )
+
     def test_boolean_and_invalid_snowflakes_fail_closed(self):
         for source_id in (True, 0, -1, "123"):
             with self.subTest(source_id=source_id):
