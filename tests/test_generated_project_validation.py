@@ -3928,17 +3928,6 @@ async def ban(interaction, member):
         ), errors)
 
 
-class GeneratedOrder1049FixtureTests(unittest.TestCase):
-    def test_existing_order_1049_project_satisfies_current_generator_contract(self):
-        fixture_root = Path(__file__).parent / "fixtures" / "order_1049"
-        files = {
-            "main.py": (fixture_root / "main.py").read_text(encoding="utf-8"),
-            "requirements.txt": (fixture_root / "requirements.txt").read_text(encoding="utf-8"),
-            "README.md": (fixture_root / "README.md").read_text(encoding="utf-8"),
-        }
-        self.assertEqual(validate_generated_project(files, require_discord=True), [])
-
-
     def test_bot1_rejects_network_callable_alias_inside_self_test_runner(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
@@ -3964,6 +3953,19 @@ class GeneratedOrder1049FixtureTests(unittest.TestCase):
                     "globals" in error and ("run_self_tests" in error or "test_normalize_count" in error)
                     for error in errors
                 ), errors)
+
+
+
+class GeneratedOrder1049FixtureTests(unittest.TestCase):
+    def test_existing_order_1049_project_satisfies_current_generator_contract(self):
+        fixture_root = Path(__file__).parent / "fixtures" / "order_1049"
+        files = {
+            "main.py": (fixture_root / "main.py").read_text(encoding="utf-8"),
+            "requirements.txt": (fixture_root / "requirements.txt").read_text(encoding="utf-8"),
+            "README.md": (fixture_root / "README.md").read_text(encoding="utf-8"),
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
 
 
 
