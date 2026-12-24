@@ -580,5 +580,33 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("status in ('waiting_tz', 'in_progress')", sql)
 
 
+    def test_order_persists_source_channel_for_exact_thread_recovery(self):
+        order_node = next(
+            node for node in ast.walk(ast.parse(self.source))
+            if isinstance(node, ast.ClassDef) and node.name == "Order"
+        )
+        source_channel_fields = [
+            node for node in order_node.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "source_channel_id"
+        ]
+        self.assertEqual(len(source_channel_fields), 1)
+        self.assertIsInstance(source_channel_fields[0].value, ast.Constant)
+        self.assertEqual(source_channel_fields[0].value.value, 0)
+
+        create_node = self.functions["create_order"]
+        assignments = [
+            node for node in ast.walk(create_node)
+            if isinstance(node, ast.keyword) and node.arg == "source_channel_id"
+        ]
+        self.assertEqual(len(assignments), 1)
+        value = assignments[0].value
+        self.assertIsInstance(value, ast.Attribute)
+        self.assertEqual(value.attr, "id")
+        self.assertIsInstance(value.value, ast.Attribute)
+        self.assertEqual(value.value.attr, "channel")
+
+
 if __name__ == "__main__":
     unittest.main()
