@@ -6,12 +6,12 @@ import unittest
 def load_helpers():
     source = (Path(__file__).resolve().parents[1] / "render_deploy.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
-    names = {"select_render_service_candidate", "render_service_matches_request"}
+    names = {"select_render_service_candidate", "render_service_matches_request", "render_service_url_matches_name"}
     nodes = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in names
     ]
-    namespace = {}
+    namespace = {"re": __import__("re"), "urlsplit": __import__("urllib.parse", fromlist=["urlsplit"]).urlsplit}
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])),
                  str(Path(__file__).resolve().parents[1] / "render_deploy.py"), "exec"), namespace)
     return namespace
@@ -65,6 +65,27 @@ class RenderIdentityHelperTests(unittest.TestCase):
         self.assertTrue(self.helpers["render_service_matches_request"](
             candidate, **self.expected
         ))
+
+    def test_service_url_must_match_exact_canonical_render_hostname(self):
+        matches = self.helpers["render_service_url_matches_name"]
+        expected = self.expected["service_name"]
+        self.assertTrue(matches(
+            "https://grox-order-2001-ab12cd.onrender.com", expected
+        ))
+        self.assertTrue(matches(
+            "https://grox-order-2001-ab12cd.onrender.com/", expected
+        ))
+        for url in (
+            "https://attacker.example",
+            "https://grox-order-2001-ab12cd.onrender.com.attacker.example",
+            "https://grox-order-2001-ab12cd.onrender.com@attacker.example",
+            "http://grox-order-2001-ab12cd.onrender.com",
+            "https://grox-order-2001-ab12cd.onrender.com:444",
+            "https://grox-order-2001-ab12cd.onrender.com/health",
+            "https://grox-order-2001-ab12cd.onrender.com/?next=attacker",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(matches(url, expected))
 
     def test_candidate_selector_requires_one_exact_name(self):
         selector = self.helpers["select_render_service_candidate"]
