@@ -9982,6 +9982,31 @@ def validate_generated_project(
                         f"Self-test {test_name}() не може ховати assert-перевірки "
                         "в умовах, циклах або інших вкладених блоках."
                     )
+                first_assert_index = next(
+                    (
+                        index for index, statement in enumerate(test_node.body)
+                        if isinstance(statement, ast.Assert)
+                    ),
+                    None,
+                )
+                first_termination_index = next(
+                    (
+                        index for index, statement in enumerate(test_node.body)
+                        if isinstance(statement, (ast.Return, ast.Raise))
+                    ),
+                    None,
+                )
+                if (
+                    first_termination_index is not None
+                    and (
+                        first_assert_index is None
+                        or first_termination_index < first_assert_index
+                    )
+                ):
+                    errors.append(
+                        f"Self-test {test_name}() не може завершуватися через return "
+                        "або raise до виконання assert-перевірок."
+                    )
                 unsafe_test_calls = set()
                 # Follow local helper calls made by each test. Otherwise a
                 # test can hide network/database activity one function deeper
