@@ -469,6 +469,19 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsInstance(assignment.value.func, ast.Name)
         self.assertEqual(assignment.value.func.id, "parse_int_setting")
 
+    def test_owner_resume_blocks_deployment_for_incomplete_intake_even_with_ledger_rows(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        snapshot_guard = source.index('"intake_state" in payload')
+        candidate_guard = source.index("not intake_resume_candidate", snapshot_guard)
+        ready_guard = source.index("not ready_deployment_handoff", candidate_guard)
+        early_return = source.index("return", ready_guard)
+        unresolved_gate = source.index("if (", early_return)
+        deployment_worker = source.index("resume_interrupted_deployment(", unresolved_gate)
+        self.assertLess(snapshot_guard, unresolved_gate)
+        self.assertLess(early_return, deployment_worker)
+        self.assertIn("provider ledger rows alone must never promote", source)
+
     def test_owner_resume_command_requires_unresolved_operation_and_atomic_lease(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
