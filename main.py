@@ -9948,6 +9948,7 @@ def validate_generated_project(
                         break
 
             reachable_functions = set()
+            callable_parameter_aliases = {}
             pending_functions = list(discord_entrypoints)
             while pending_functions:
                 function_name = pending_functions.pop()
@@ -9957,10 +9958,17 @@ def validate_generated_project(
                 function_node = functions.get(function_name)
                 if function_node is None:
                     continue
+                positional_parameters = list(function_node.args.posonlyargs) + list(function_node.args.args)
                 for node in _reachable_function_body_nodes(function_node):
-                    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                    if not isinstance(node, ast.Call):
                         continue
-                    target_function = local_function_aliases.get(node.func.id)
+                    target_function = None
+                    if isinstance(node.func, ast.Name):
+                        target_function = local_function_aliases.get(node.func.id)
+                        if target_function is None:
+                            target_function = functions.get(
+                                callable_parameter_aliases.get((function_name, node.func.id), "")
+                            )
                     if target_function is None:
                         continue
                     target_name = target_function.name
@@ -9968,21 +9976,63 @@ def validate_generated_project(
                         target_name in functions
                         and not target_name.startswith("test_")
                         and target_name != "run_self_tests"
-                        and target_name not in reachable_functions
                     ):
-                        pending_functions.append(target_name)
+                        if target_name not in reachable_functions:
+                            pending_functions.append(target_name)
+                        # Track a local function passed as a callback into a
+                        # reachable helper, then resolve invocations of that
+                        # helper's callable parameter on the next traversal.
+                        for position, argument in enumerate(node.args):
+                            if (
+                                position < len(target_function.args.posonlyargs) + len(target_function.args.args)
+                                and isinstance(argument, ast.Name)
+                                and argument.id in local_function_aliases
+                            ):
+                                parameter = (
+                                    list(target_function.args.posonlyargs)
+                                    + list(target_function.args.args)
+                                )[position].arg
+                                key = (target_name, parameter)
+                                callback_target = local_function_aliases[argument.id]
+                                if callable_parameter_aliases.get(key) is not callback_target:
+                                    callable_parameter_aliases[key] = callback_target
+                                    if target_name in reachable_functions:
+                                        pending_functions.append(target_name)
+                        parameter_names = {arg.arg for arg in positional_parameters}
+                        for keyword in node.keywords:
+                            if (
+                                keyword.arg in {arg.arg for arg in (
+                                    list(target_function.args.posonlyargs)
+                                    + list(target_function.args.args)
+                                    + list(target_function.args.kwonlyargs)
+                                )}
+                                and isinstance(keyword.value, ast.Name)
+                                and keyword.value.id in local_function_aliases
+                            ):
+                                key = (target_name, keyword.arg)
+                                callback_target = local_function_aliases[keyword.value.id]
+                                if callable_parameter_aliases.get(key) is not callback_target:
+                                    callable_parameter_aliases[key] = callback_target
+                                    if target_name in reachable_functions:
+                                        pending_functions.append(target_name)
 
-            production_logic_calls = {
-                local_function_aliases[node.func.id].name
-                for function_name in reachable_functions
-                for node in _reachable_function_body_nodes(functions[function_name])
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in local_function_aliases
-                and local_function_aliases[node.func.id].name in functions
-                and not local_function_aliases[node.func.id].name.startswith("test_")
-                and local_function_aliases[node.func.id].name != "run_self_tests"
-            }
+            production_logic_calls = set()
+            for function_name in reachable_functions:
+                function_node = functions[function_name]
+                for node in _reachable_function_body_nodes(function_node):
+                    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                        continue
+                    target_function = local_function_aliases.get(node.func.id)
+                    if target_function is None:
+                        target_name = callable_parameter_aliases.get((function_name, node.func.id))
+                        target_function = functions.get(target_name) if target_name else None
+                    if (
+                        target_function is not None
+                        and target_function.name in functions
+                        and not target_function.name.startswith("test_")
+                        and target_function.name != "run_self_tests"
+                    ):
+                        production_logic_calls.add(target_function.name)
             if not test_functions:
                 errors.append(
                     "Discord-проєкт має містити self-test функції test_*() "
