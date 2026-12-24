@@ -1,6 +1,8 @@
 """Single-owner persistence adapter for one Discord order worker."""
 from __future__ import annotations
 
+import asyncio
+
 from order_leases import ACTIVE_ORDER_STATUSES, TERMINAL_ORDER_STATUSES
 
 
@@ -17,7 +19,7 @@ class OrderLeaseWriter:
         self._lease_context = lease_context
         self._terminal_status: str | None = None
         self._finalization_attempted = False
-        self._save_lock = __import__("asyncio").Lock()
+        self._save_lock = asyncio.Lock()
 
     @property
     def terminal_status(self) -> str | None:
