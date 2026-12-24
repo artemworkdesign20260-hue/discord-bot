@@ -150,6 +150,9 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         bot_a = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
         bot_b = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
         bot_c = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
+        bot_d = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
+        bot_e = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
+        bot_f = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
         fingerprint_a = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
         fingerprint_b = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
         fingerprint_c = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
@@ -186,15 +189,15 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
             # Different tokens for one order: the migration-created index admits one.
             same_order = await asyncio.gather(
-                insert_reservation(order_ids[2], fingerprint_b, bot_a),
-                insert_reservation(order_ids[2], fingerprint_c, bot_c),
+                insert_reservation(order_ids[2], fingerprint_b, bot_d),
+                insert_reservation(order_ids[2], fingerprint_c, bot_e),
             )
             self.assertEqual(sum(value is not None for value in same_order), 1)
 
             # Different orders for one Discord application: the identity index admits one.
             same_bot = await asyncio.gather(
-                insert_reservation(order_ids[4], fingerprint_d, bot_c),
-                insert_reservation(order_ids[5], fingerprint_e, bot_c),
+                insert_reservation(order_ids[4], fingerprint_d, bot_f),
+                insert_reservation(order_ids[5], fingerprint_e, bot_f),
             )
             self.assertEqual(sum(value is not None for value in same_bot), 1)
         finally:
