@@ -289,14 +289,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_discord_project_without_self_tests(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def normalize_count(value):\n    return max(0, min(int(value), 100))\n\n"
-            "async def clear_messages(count):\n    return normalize_count(count)\n\n"
-            "@bot.tree.command(name=\"count\")\n"
-            "async def count_command(interaction: discord.Interaction, count: int):\n"
-            "    await clear_messages(count)\n\n"
-            "def test_normalize_count():\n    assert normalize_count(5) == 5\n"
-            "    assert normalize_count(-1) == 0\n    assert normalize_count(101) == 100\n\n"
-            "def run_self_tests():\n    test_normalize_count()\n",
+            "def test_normalize_count():\n"
+            "    assert normalize_count(5) == 5\n"
+            "    assert normalize_count(-1) == 0\n"
+            "    assert normalize_count(101) == 100\n",
+            "",
+        ).replace(
+            "def run_self_tests():\n"
+            "    assert bot is not None\n"
+            "    assert callable(health_handler)\n"
+            "    assert callable(main)\n"
+            "    test_normalize_count()\n",
             "",
         )
         self.assertTrue(any("test_*()" in error for error in validate_generated_project(files, require_discord=True)))
@@ -425,7 +428,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    assert callable(main)\n",
             "    assert callable(main)\n    main()",
         )
-        self.assertTrue(any("run_self_tests() не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
+        self.assertTrue(any(
+            "run_self_tests()" in error and "Gateway" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
 
     def test_rejects_self_test_runner_that_skips_a_test(self):
         files = self.valid_files()
