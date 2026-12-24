@@ -233,3 +233,46 @@ it does not drain existing workers, prove all Render instances stopped, or
 make startup recovery lease-aware. It is not enabled in the live Render
 environment by this code change and must not be treated as a completed
 maintenance/drain procedure.
+
+## Discord token reservation fencing — branch-only verification (2026-12-24)
+
+The current feature branch now requires an `OrderLeaseWriter` for every new
+Discord token reservation. The raw token is hashed with SHA-256 before the
+database boundary; only its fingerprint, order ID, and Discord application ID
+are stored. The writer rejects a mismatched order or a finalized worker. The
+lease context additionally requires an active heartbeat and serializes the
+operation with its write lock. PostgreSQL then locks the exact order row and
+checks the active status, owner UUID, lease generation, and unexpired lease
+inside the same transaction that inserts the reservation.
+
+The reservation table's uniqueness constraints prevent reuse of a token
+fingerprint, Discord application ID, or order slot by another reservation.
+An exact repeat by the same order (same fingerprint and application ID) is
+idempotently accepted; a changed identity or a conflict owned by another order
+is rejected. The owner-run migrations are:
+- `2026-12-17-discord-application-identity.sql` — adds `bot_id` and its
+  partial unique index.
+- `2026-12-21-token-reservation-order-uniqueness.sql` — checks for duplicate
+  order IDs and aborts without deleting legacy rows before creating the
+  unique order index.
+
+Reservation release uses the same active lease fence. Runtime call sites only
+release before Render submission or after a provider response that proves
+there was no effect. Unknown GitHub/Render outcomes retain the reservation;
+automatic orphan cleanup remains disabled.
+
+Disposable-PostgreSQL integration now exercises concurrent inserts for
+same-token, same-order, and same-application conflicts, exact same-order reuse,
+and a stale worker attempting to reserve after a successor takes over. The
+latest exact branch head `7f85851935b4e434496d8318bf541f7eab95298d` passed:
+- Generated-project validation: **1,033 tests** on Python 3.12 and
+  **1,033 tests** on Python 3.14.
+- PostgreSQL lease/operation-ledger integration: **39 tests**.
+- Python syntax/dependency consistency and compile-all checks on Python 3.12
+  and Python 3.14.
+- BuildKit validation, synthetic restricted sandbox self-test, and actual
+  `order_1049` Bot 1 offline self-test.
+
+This is branch CI evidence only. Production Neon was not changed and none of
+the owner-run migrations was applied. Production still lacks the lease and
+operation-ledger schema described above; the live rollout remains **NO-GO**.
