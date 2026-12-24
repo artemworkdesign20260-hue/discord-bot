@@ -45,6 +45,30 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
             await self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
         self.context.save_active.assert_not_awaited()
 
+    async def test_terminal_finalize_waits_for_in_flight_active_snapshot(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause_active(order):
+            entered.set()
+            await release.wait()
+
+        self.context.save_active.side_effect = pause_active
+        active_task = asyncio.create_task(
+            self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
+        )
+        await entered.wait()
+        terminal_task = asyncio.create_task(
+            self.writer.save(type("Order", (), {"status": "COMPLETED"})())
+        )
+        await asyncio.sleep(0)
+        self.context.finalize.assert_not_awaited()
+        release.set()
+        await active_task
+        await terminal_task
+        self.context.save_active.assert_awaited_once()
+        self.context.finalize.assert_awaited_once()
+
     async def test_active_snapshot_is_rejected_while_terminal_finalize_is_in_flight(self):
         entered = asyncio.Event()
         release = asyncio.Event()
