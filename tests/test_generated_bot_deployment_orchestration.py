@@ -237,7 +237,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("generate",))
         return generated_files or {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
 
-    async def reserve(_order_id, _token, _bot_id):
+    async def reserve(_order_id, _token, _bot_id, _order_writer):
         state["events"].append(("reserve_token",))
         return True, "fingerprint"
 
