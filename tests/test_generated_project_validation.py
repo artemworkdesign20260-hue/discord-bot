@@ -3902,11 +3902,11 @@ async def ban(interaction, member):
     def test_bot1_rejects_network_client_alias_created_at_module_scope(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_normalize_count():\\n",
-            "import requests as http_client\\n"
-            "shared_session = http_client.Session()\\n"
-            "def test_normalize_count():\\n"
-            "    shared_session.get('https://example.invalid')\\n",
+            "def test_normalize_count():\n",
+            "import requests as http_client\n"
+            "shared_session = http_client.Session()\n"
+            "def test_normalize_count():\n"
+            "    shared_session.get('https://example.invalid')\n",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
