@@ -160,8 +160,8 @@ class SkipRequirementsTests(unittest.TestCase):
         self.assertEqual(result, "accepted")
         transcript = (
             "Клієнт: Початкове ТЗ"
-            "\\n\\nGrox: Уточнення?"
-            "\\n\\nКлієнт: !skip"
+            "\n\nGrox: Уточнення?"
+            "\n\nКлієнт: !skip"
         )
         discover, calls, order, thread, writer = load_discover_requirements(
             saved_state=state,
@@ -175,7 +175,7 @@ class SkipRequirementsTests(unittest.TestCase):
         self.assertEqual(order.intake_state["phase"], "READY")
         self.assertEqual(order.analysis_calls, [])
         self.assertEqual(order.wait_cursors, [])
-        self.assertEqual(calls[0][0], "Клієнт: Початкове ТЗ\\n\\nGrox: Уточнення?")
+        self.assertEqual(calls[0][0], "Клієнт: Початкове ТЗ\n\nGrox: Уточнення?")
 
     def test_saved_cancel_is_reconciled_before_requirements_analysis(self):
         state = new_intake_state(100)
@@ -191,8 +191,8 @@ class SkipRequirementsTests(unittest.TestCase):
         )
         transcript = (
             "Клієнт: Початкове ТЗ"
-            "\\n\\nGrox: Уточнення?"
-            "\\n\\nКлієнт: !cancel"
+            "\n\nGrox: Уточнення?"
+            "\n\nКлієнт: !cancel"
         )
         discover, calls, order, thread, writer = load_discover_requirements(
             saved_state=state,
