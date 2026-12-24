@@ -492,9 +492,10 @@ async def clear(interaction: Interaction, count: int) -> None:
         try:
             deleted = await interaction.channel.purge(limit=count, bulk=True)
         except discord.HTTPException as error:
-            if getattr(error, "code", None) != 50034:
+            if getattr(error, "code", None) == 50034:
+                deleted = await interaction.channel.purge(limit=count, bulk=False)
+            else:
                 raise
-            deleted = await interaction.channel.purge(limit=count, bulk=False)
         await interaction.followup.send(f"✅ Видалено {len(deleted)} повідомлень.", ephemeral=True)
     except discord.Forbidden:
         await interaction.followup.send("❌ Бот не має прав видаляти повідомлення.", ephemeral=True)
@@ -521,7 +522,12 @@ async def kick(interaction: Interaction, member: discord.Member, reason: str = "
         )
         return
     bot_member = guild.me
-    if bot_member is None or not bot_member.guild_permissions.kick_members:
+    if bot_member is None:
+        await interaction.followup.send(
+            "❌ Не вдалося визначити учасника-бота на сервері.", ephemeral=True
+        )
+        return
+    if not bot_member.guild_permissions.kick_members:
         await interaction.followup.send(
             "❌ Бот не має серверного права `Kick Members`.", ephemeral=True
         )
@@ -555,8 +561,8 @@ async def kick(interaction: Interaction, member: discord.Member, reason: str = "
 
 @bot.tree.command(name="ban", description="Забанити користувача.")
 @app_commands.guild_only()
-@app_commands.describe(target="Користувач для бану", reason="Причина")
-async def ban(interaction: Interaction, target: discord.Member, reason: str = "Немає") -> None:
+@app_commands.describe(member="Користувач для бану", reason="Причина")
+async def ban(interaction: Interaction, member: discord.Member, reason: str = "Немає") -> None:
     await interaction.response.defer()
     if not is_valid_moderation_reason(reason):
         await interaction.followup.send("❌ Причина має бути не довшою за 450 символів.", ephemeral=True)
@@ -568,30 +574,35 @@ async def ban(interaction: Interaction, target: discord.Member, reason: str = "�
         )
         return
     bot_member = guild.me
-    if bot_member is None or not bot_member.guild_permissions.ban_members:
+    if bot_member is None:
+        await interaction.followup.send(
+            "❌ Не вдалося визначити учасника-бота на сервері.", ephemeral=True
+        )
+        return
+    if not bot_member.guild_permissions.ban_members:
         await interaction.followup.send(
             "❌ Бот не має серверного права `Ban Members`.", ephemeral=True
         )
         return
-    if target.id in (guild.owner_id, bot.user.id, interaction.user.id):
+    if member.id in (guild.owner_id, bot.user.id, interaction.user.id):
         await interaction.followup.send(
             "❌ Не можна забанити власника сервера, самого бота або себе.", ephemeral=True
         )
         return
-    if target.top_role >= bot_member.top_role:
+    if member.top_role >= bot_member.top_role:
         await interaction.followup.send(
             "❌ Роль бота має бути вища за роль цього користувача.", ephemeral=True
         )
         return
-    if interaction.user.id != guild.owner_id and target.top_role >= interaction.user.top_role:
+    if interaction.user.id != guild.owner_id and member.top_role >= interaction.user.top_role:
         await interaction.followup.send(
             "❌ Ваша найвища роль має бути вища за роль цього користувача.", ephemeral=True
         )
         return
     try:
-        await target.ban(reason=reason)
+        await member.ban(reason=reason)
         await interaction.followup.send(
-            f"✅ Користувач {target.mention} забанено. Причина: {reason}"
+            f"✅ Користувач {member.mention} забанено. Причина: {reason}"
         )
     except discord.Forbidden:
         await interaction.followup.send("❌ Бот не має прав забанити цього користувача.")
