@@ -513,31 +513,50 @@ class RenderServiceCandidateSelectionTests(unittest.TestCase):
 class RenderRecoveryPayloadTests(unittest.TestCase):
     def test_persists_service_id_when_render_url_is_not_available_yet(self):
         from render_deploy import render_recovery_payload_updates
-        self.assertEqual(render_recovery_payload_updates("srv_123", None), {
+        service_name = "grox-order-1001-ab12cd"
+        self.assertEqual(render_recovery_payload_updates(
+            "srv_123", None, service_name=service_name
+        ), {
             "render_service_id": "srv_123",
             "status": "DEPLOYMENT_RECOVERED",
         })
-        self.assertEqual(render_recovery_payload_updates("srv_123", "  "), {
+        self.assertEqual(render_recovery_payload_updates(
+            "srv_123", "  ", service_name=service_name
+        ), {
             "render_service_id": "srv_123",
             "status": "DEPLOYMENT_RECOVERED",
         })
 
     def test_persists_and_normalizes_available_service_url(self):
         from render_deploy import render_recovery_payload_updates
+        service_name = "grox-order-1001-ab12cd"
         self.assertEqual(render_recovery_payload_updates(
-            " srv_123 ", " https://example.onrender.com/ "
+            " srv_123 ",
+            " https://grox-order-1001-ab12cd.onrender.com/ ",
+            service_name=service_name,
         ), {
             "render_service_id": "srv_123",
             "status": "DEPLOYMENT_RECOVERED",
-            "deployment_url": "https://example.onrender.com",
+            "deployment_url": "https://grox-order-1001-ab12cd.onrender.com",
         })
+
+    def test_rejects_url_for_a_different_host(self):
+        from render_deploy import render_recovery_payload_updates
+        with self.assertRaises(ValueError):
+            render_recovery_payload_updates(
+                "srv_123",
+                "https://attacker.example",
+                service_name="grox-order-1001-ab12cd",
+            )
 
     def test_rejects_missing_service_id(self):
         from render_deploy import render_recovery_payload_updates
         for service_id in (None, "", "  "):
             with self.subTest(service_id=service_id):
                 with self.assertRaises(ValueError):
-                    render_recovery_payload_updates(service_id, None)
+                    render_recovery_payload_updates(
+                        service_id, None, service_name="grox-order-1001-ab12cd"
+                    )
 
 
 class RenderOwnerSelectionTests(unittest.TestCase):
