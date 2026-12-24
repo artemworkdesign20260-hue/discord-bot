@@ -110,7 +110,11 @@ def validate_intake_state(state: object) -> dict:
         if key != expected_key:
             raise IntakeStateError("pending_question_key_mismatch")
         question_message_id = state.get("pending_question_message_id")
-        if phase == "QUESTION_PENDING" and (isinstance(question_message_id, bool) or question_message_id != 0):
+        if phase == "QUESTION_PENDING" and (
+            not isinstance(question_message_id, int)
+            or isinstance(question_message_id, bool)
+            or question_message_id != 0
+        ):
             raise IntakeStateError("unconfirmed_question_has_message_id")
         if phase == "AWAITING_ANSWER":
             sent_question_id = _snowflake(question_message_id, "pending_question_message_id")
@@ -121,9 +125,11 @@ def validate_intake_state(state: object) -> dict:
             raise IntakeStateError("unexpected_pending_question")
         if state.get("pending_question_key") is not None:
             raise IntakeStateError("unexpected_pending_question_key")
+        question_message_id = state.get("pending_question_message_id", 0)
         if (
-            isinstance(state.get("pending_question_message_id", 0), bool)
-            or state.get("pending_question_message_id", 0) != 0
+            not isinstance(question_message_id, int)
+            or isinstance(question_message_id, bool)
+            or question_message_id != 0
         ):
             raise IntakeStateError("unexpected_pending_question_message_id")
     return deepcopy(state)
