@@ -164,6 +164,23 @@ class DurableIntakeStateTests(unittest.TestCase):
                 with self.assertRaises(IntakeStateError):
                     validate_intake_state(corrupt)
 
+    def test_first_task_message_id_rejects_boolean_alias(self):
+        state = self.state.copy()
+        state["first_task_message_id"] = False
+        with self.assertRaises(IntakeStateError):
+            validate_intake_state(state)
+
+    def test_pending_question_key_must_match_exact_question_identity(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, _ = prepare_question(working, "Which commands?")
+        tampered = pending.copy()
+        tampered["pending_question_key"] = "0" * 64
+        with self.assertRaises(IntakeStateError) as error:
+            validate_intake_state(tampered)
+        self.assertEqual(str(error.exception), "pending_question_key_mismatch")
+
     def test_boolean_and_invalid_snowflakes_fail_closed(self):
         for source_id in (True, 0, -1, "123"):
             with self.subTest(source_id=source_id):
