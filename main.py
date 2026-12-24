@@ -9331,8 +9331,10 @@ def validate_generated_project(
             }
             network_method_names = {
                 "get", "post", "put", "delete", "patch", "head", "options",
-                "request", "urlopen", "open_connection", "create_connection",
-                "connect", "fetch", "execute", "executemany", "ClientSession",
+                "request", "open", "urlopen", "build_opener", "socket",
+                "open_connection", "create_connection", "create_datagram_endpoint",
+                "create_unix_connection", "connect", "fetch", "execute",
+                "executemany", "ClientSession",
                 "Session", "create_pool", "OpenAI", "AsyncOpenAI", "Groq",
                 "AsyncGroq", "Client", "AsyncClient", "MongoClient",
                 "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
