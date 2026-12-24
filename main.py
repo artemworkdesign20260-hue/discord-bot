@@ -9949,6 +9949,17 @@ def validate_generated_project(
 
             reachable_functions = set()
             callable_parameter_aliases = {}
+            callable_parameters = {
+                name: {
+                    arg.arg
+                    for arg in (
+                        list(node.args.posonlyargs)
+                        + list(node.args.args)
+                        + list(node.args.kwonlyargs)
+                    )
+                }
+                for name, node in functions.items()
+            }
             processed_callable_bindings = {}
             pending_functions = list(discord_entrypoints)
             while pending_functions:
@@ -9956,78 +9967,81 @@ def validate_generated_project(
                 function_node = functions.get(function_name)
                 if function_node is None:
                     continue
-                # A helper can be reached before another caller supplies its
-                # callback argument. Re-scan it when its callable bindings change.
+                # A helper can be reached before callers supply callbacks; revisit
+                # it whenever any callback binding is added.
                 current_callable_bindings = frozenset(
                     (parameter, target_name)
-                    for (owner, parameter), target_name in callable_parameter_aliases.items()
+                    for (owner, parameter), target_names in callable_parameter_aliases.items()
                     if owner == function_name
+                    for target_name in target_names
                 )
                 if processed_callable_bindings.get(function_name) == current_callable_bindings:
                     continue
                 processed_callable_bindings[function_name] = current_callable_bindings
                 reachable_functions.add(function_name)
-                if function_node is None:
-                    continue
                 for node in _reachable_function_body_nodes(function_node):
                     if not isinstance(node, ast.Call):
                         continue
-                    target_function = None
+                    target_functions = []
                     if isinstance(node.func, ast.Name):
-                        # A callable parameter shadows any module-level function
-                        # with the same name; resolve it in the current helper scope.
-                        callback_target_name = callable_parameter_aliases.get(
-                            (function_name, node.func.id)
-                        )
-                        target_function = (
-                            functions.get(callback_target_name)
-                            if callback_target_name else None
-                        )
-                        if target_function is None:
-                            target_function = local_function_aliases.get(node.func.id)
-                    if target_function is None:
-                        continue
-                    target_name = target_function.name
-                    if (
-                        target_name in functions
-                        and not target_name.startswith("test_")
-                        and target_name != "run_self_tests"
-                    ):
+                        callable_name = node.func.id
+                        if callable_name in callable_parameters.get(function_name, set()):
+                            target_names = callable_parameter_aliases.get(
+                                (function_name, callable_name), set()
+                            )
+                            target_functions = [
+                                functions[name] for name in target_names if name in functions
+                            ]
+                        else:
+                            target_function = local_function_aliases.get(callable_name)
+                            if target_function is not None:
+                                target_functions = [target_function]
+                    for target_function in target_functions:
+                        target_name = target_function.name
+                        if (
+                            target_name not in functions
+                            or target_name.startswith("test_")
+                            or target_name == "run_self_tests"
+                        ):
+                            continue
                         if target_name not in reachable_functions:
                             pending_functions.append(target_name)
-                        # Track a local function passed as a callback into a
-                        # reachable helper, then resolve invocations of that
-                        # helper's callable parameter on the next traversal.
+                        positional_parameters = (
+                            list(target_function.args.posonlyargs)
+                            + list(target_function.args.args)
+                        )
                         for position, argument in enumerate(node.args):
                             if (
-                                position < len(target_function.args.posonlyargs) + len(target_function.args.args)
+                                position < len(positional_parameters)
                                 and isinstance(argument, ast.Name)
                                 and argument.id in local_function_aliases
                             ):
-                                parameter = (
-                                    list(target_function.args.posonlyargs)
-                                    + list(target_function.args.args)
-                                )[position].arg
+                                parameter = positional_parameters[position].arg
                                 key = (target_name, parameter)
+                                callback_targets = callable_parameter_aliases.setdefault(key, set())
                                 callback_target = local_function_aliases[argument.id].name
-                                if callable_parameter_aliases.get(key) is not callback_target:
-                                    callable_parameter_aliases[key] = callback_target
+                                if callback_target not in callback_targets:
+                                    callback_targets.add(callback_target)
                                     if target_name in reachable_functions:
                                         pending_functions.append(target_name)
+                        parameter_names = {
+                            arg.arg
+                            for arg in (
+                                positional_parameters
+                                + list(target_function.args.kwonlyargs)
+                            )
+                        }
                         for keyword in node.keywords:
                             if (
-                                keyword.arg in {arg.arg for arg in (
-                                    list(target_function.args.posonlyargs)
-                                    + list(target_function.args.args)
-                                    + list(target_function.args.kwonlyargs)
-                                )}
+                                keyword.arg in parameter_names
                                 and isinstance(keyword.value, ast.Name)
                                 and keyword.value.id in local_function_aliases
                             ):
                                 key = (target_name, keyword.arg)
+                                callback_targets = callable_parameter_aliases.setdefault(key, set())
                                 callback_target = local_function_aliases[keyword.value.id].name
-                                if callable_parameter_aliases.get(key) is not callback_target:
-                                    callable_parameter_aliases[key] = callback_target
+                                if callback_target not in callback_targets:
+                                    callback_targets.add(callback_target)
                                     if target_name in reachable_functions:
                                         pending_functions.append(target_name)
 
@@ -10037,18 +10051,23 @@ def validate_generated_project(
                 for node in _reachable_function_body_nodes(function_node):
                     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
                         continue
-                    # Callable parameters shadow module-level functions.
-                    target_name = callable_parameter_aliases.get((function_name, node.func.id))
-                    target_function = functions.get(target_name) if target_name else None
-                    if target_function is None:
-                        target_function = local_function_aliases.get(node.func.id)
-                    if (
-                        target_function is not None
-                        and target_function.name in functions
-                        and not target_function.name.startswith("test_")
-                        and target_function.name != "run_self_tests"
-                    ):
-                        production_logic_calls.add(target_function.name)
+                    callable_name = node.func.id
+                    if callable_name in callable_parameters.get(function_name, set()):
+                        target_names = callable_parameter_aliases.get(
+                            (function_name, callable_name), set()
+                        )
+                    else:
+                        target = local_function_aliases.get(callable_name)
+                        target_names = {target.name} if target is not None else set()
+                    production_logic_calls.update(
+                        target_name
+                        for target_name in target_names
+                        if (
+                            target_name in functions
+                            and not target_name.startswith("test_")
+                            and target_name != "run_self_tests"
+                        )
+                    )
             if not test_functions:
                 errors.append(
                     "Discord-проєкт має містити self-test функції test_*() "
