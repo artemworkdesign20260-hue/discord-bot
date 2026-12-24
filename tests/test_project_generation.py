@@ -741,6 +741,7 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                 "run_attempt": 1,
                 "diagnostic_tail": (
                     "Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==\n"
+                    "Authorization: Token authschemesecret\n"
                     "-----BEGIN OPENSSH PRIVATE KEY-----\n"
                     "super-secret-private-key-material\n"
                     "-----END OPENSSH PRIVATE KEY-----"
