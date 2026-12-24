@@ -211,6 +211,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             "import re",
             r"authorization\s*[:=]\s*bearer",
             r"authorization\s*[:=]\s*basic",
+            r"authorization\s*[:=]\s*[A-Za-z][A-Za-z0-9_-]*",
             r"BEGIN [A-Z0-9 ]*PRIVATE KEY",
             "REDACTED_PRIVATE_KEY",
             "gsk_",
