@@ -168,7 +168,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         ))
         safe = sanitize_sandbox_diagnostic_tail(raw)
         for secret in (
-            "bearersecret", "plainsecret", "user:pass",
+            "bearersecret", "authschemesecret", "plainsecret", "user:pass",
             discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
         ):
             self.assertNotIn(secret, safe)
