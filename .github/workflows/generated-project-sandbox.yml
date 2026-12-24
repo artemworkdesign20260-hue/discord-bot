@@ -365,7 +365,7 @@ jobs:
           )
           tail = re.sub(
               r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
-              "[REDACTED_DISCORD_TOKEN]",
+              "[REDACTED_BOT_TOKEN]",
               tail,
           )
           tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", tail)
