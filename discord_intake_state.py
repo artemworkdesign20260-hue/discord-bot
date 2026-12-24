@@ -67,7 +67,22 @@ def validate_intake_state(state: object) -> dict:
         raise IntakeStateError("intake_cursor_does_not_match_conversation")
     if not conversation and last_id != source_id:
         raise IntakeStateError("intake_cursor_missing_conversation")
+    first_task_id = state.get("first_task_message_id")
+    if conversation:
+        if first_task_id != conversation[0]["message_id"]:
+            raise IntakeStateError("first_task_identity_mismatch")
+    elif first_task_id != 0:
+        raise IntakeStateError("first_task_without_client_message")
+    if phase == "AWAITING_INITIAL" and (conversation or round_number != 0):
+        raise IntakeStateError("invalid_initial_wait_state")
+    if phase == "READY":
+        if not isinstance(state.get("final_task"), str) or not state["final_task"].strip():
+            raise IntakeStateError("ready_state_missing_final_task")
+    elif state.get("final_task") is not None:
+        raise IntakeStateError("final_task_before_ready")
     if phase in {"QUESTION_PENDING", "AWAITING_ANSWER"}:
+        if not conversation or round_number < 1:
+            raise IntakeStateError("question_without_client_context")
         if not isinstance(state.get("pending_question"), str) or not state["pending_question"].strip():
             raise IntakeStateError("missing_pending_question")
         key = state.get("pending_question_key")
@@ -77,7 +92,16 @@ def validate_intake_state(state: object) -> dict:
         if phase == "QUESTION_PENDING" and question_message_id != 0:
             raise IntakeStateError("unconfirmed_question_has_message_id")
         if phase == "AWAITING_ANSWER":
-            _snowflake(question_message_id, "pending_question_message_id")
+            sent_question_id = _snowflake(question_message_id, "pending_question_message_id")
+            if sent_question_id <= last_id:
+                raise IntakeStateError("question_precedes_client_cursor")
+    else:
+        if state.get("pending_question") is not None:
+            raise IntakeStateError("unexpected_pending_question")
+        if state.get("pending_question_key") is not None:
+            raise IntakeStateError("unexpected_pending_question_key")
+        if state.get("pending_question_message_id", 0) != 0:
+            raise IntakeStateError("unexpected_pending_question_message_id")
     return deepcopy(state)
 
 
@@ -101,6 +125,11 @@ def record_client_message(
         return current, "duplicate"
     if current["phase"] not in {"AWAITING_INITIAL", "AWAITING_ANSWER"}:
         raise IntakeStateError("intake_not_waiting_for_client")
+    if (
+        current["phase"] == "AWAITING_ANSWER"
+        and incoming_id <= current["pending_question_message_id"]
+    ):
+        raise IntakeStateError("client_answer_precedes_pending_question")
     current["last_message_id"] = incoming_id
     current["conversation"].append({"message_id": incoming_id, "content": normalized})
     if current["phase"] == "AWAITING_INITIAL":
