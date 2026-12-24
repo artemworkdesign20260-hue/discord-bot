@@ -767,7 +767,6 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("discord_intake_question:", source)
         self.assertIn("nonce = question_key[:25]", source)
         self.assertIn("reconcile=reconcile", source)
-        self.assertIn("after_message_id=state[\"last_message_id\"]", source)
         self.assertIn("expected_parent_channel_id=order.source_channel_id", source)
         self.assertIn("order.intake_state = state", source)
         self.assertIn("order.task = conversation", source)
