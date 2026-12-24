@@ -12721,23 +12721,13 @@ async def resume_interrupted_deployment(
     order: Order,
     thread: discord.Thread,
     *,
-    lease_context=None,
+    lease_context,
 ):
-    """Resume only the persisted build/deploy stage under a fresh order lease."""
+    """Resume under the already-claimed, status-fenced order lease."""
+    if lease_context is None:
+        raise RuntimeError("a preclaimed, status-fenced order lease is required")
     order_writer = None
     try:
-        if lease_context is None:
-            lease_context = await OrderLeaseContext.claim_resumable(
-                db_pool,
-                order_id=order.order_id,
-                owner_id=uuid.uuid4(),
-            )
-        if lease_context is None:
-            print(
-                f"[ORDER RESUME] Order #{order.order_id} was claimed by another worker."
-            )
-            return
-
         worker_task = asyncio.current_task()
         if worker_task is None:
             raise RuntimeError("resume worker task is unavailable")
