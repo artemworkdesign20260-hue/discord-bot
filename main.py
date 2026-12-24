@@ -9739,6 +9739,9 @@ def validate_generated_project(
                         continue
                     yield node
                     if isinstance(node, ast.If):
+                        # The condition itself is always evaluated, even when
+                        # one branch can be pruned as statically unreachable.
+                        pending.append(node.test)
                         if isinstance(node.test, ast.Constant) and node.test.value is True:
                             pending.extend(reversed(node.body))
                         elif isinstance(node.test, ast.Constant) and node.test.value is False:
