@@ -118,6 +118,52 @@ class DurableIntakeStateTests(unittest.TestCase):
         self.assertEqual(answered["last_message_id"], ANSWER_ID)
         self.assertEqual([x["message_id"] for x in answered["conversation"]], [FIRST_ID, ANSWER_ID])
 
+    def test_ignored_answer_advances_seen_cursor_without_accepting_content(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, key = prepare_question(working, "Which commands?")
+        awaiting = confirm_question_sent(pending, question_key=key, message_id=QUESTION_ID)
+
+        ignored = advance_intake_seen_cursor(
+            awaiting, message_id=QUESTION_ID + 1
+        )
+        self.assertEqual(ignored["phase"], "AWAITING_ANSWER")
+        self.assertEqual(ignored["last_message_id"], FIRST_ID)
+        self.assertEqual(ignored["last_seen_message_id"], QUESTION_ID + 1)
+        self.assertEqual(ignored["conversation"], awaiting["conversation"])
+
+        accepted, result = record_client_message(
+            ignored,
+            message_id=QUESTION_ID + 2,
+            content="Help and moderation",
+            max_length=100,
+        )
+        self.assertEqual(result, "accepted")
+        self.assertEqual(accepted["last_message_id"], QUESTION_ID + 2)
+        self.assertEqual(accepted["last_seen_message_id"], QUESTION_ID + 2)
+
+    def test_ignored_answer_cursor_rejects_wrong_phase_and_non_monotonic_ids(self):
+        with self.assertRaises(IntakeStateError):
+            advance_intake_seen_cursor(self.state, message_id=FIRST_ID)
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, key = prepare_question(working, "Which commands?")
+        awaiting = confirm_question_sent(pending, question_key=key, message_id=QUESTION_ID)
+        for invalid_id in (QUESTION_ID, QUESTION_ID - 1, True):
+            with self.subTest(message_id=invalid_id), self.assertRaises(IntakeStateError):
+                advance_intake_seen_cursor(awaiting, message_id=invalid_id)
+
+    def test_seen_cursor_cannot_advance_outside_awaiting_answer(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        corrupt = dict(working)
+        corrupt["last_seen_message_id"] = FIRST_ID + 1
+        with self.assertRaises(IntakeStateError):
+            validate_intake_state(corrupt)
+
     def test_client_answer_must_follow_confirmed_question_message(self):
         working, _ = record_client_message(
             self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
