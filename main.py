@@ -521,6 +521,23 @@ async def resume_order_command(
         )
         return
 
+    # This command resumes deployment operations only. The original
+    # Discord thread is a confirmed provider operation too, so it can make an
+    # interrupted intake order appear resumable before requirement discovery
+    # has completed. Never send an intake-only snapshot into the deploy worker.
+    if (
+        order.project_type != "IT-проєкт"
+        or not isinstance(order.task, str)
+        or not order.task.strip()
+    ):
+        await interaction.followup.send(
+            "ℹ️ Уточнення технічного завдання ще не завершено. "
+            "Автоматичне відновлення розгортання для цього етапу недоступне; "
+            "замовлення не передаватиму до deploy worker.",
+            ephemeral=True,
+        )
+        return
+
     thread = None
     if order.thread_id > 0:
         thread = bot.get_channel(order.thread_id)
