@@ -50,6 +50,16 @@ class DurableIntakeStateTests(unittest.TestCase):
         self.assertEqual(status, "duplicate")
         self.assertEqual(replay, updated)
 
+    def test_replayed_message_id_with_different_content_fails_closed(self):
+        updated, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        with self.assertRaises(IntakeStateError) as error:
+            record_client_message(
+                updated, message_id=FIRST_ID, content="Different payload", max_length=100
+            )
+        self.assertEqual(str(error.exception), "client_message_identity_conflict")
+
     def test_rejects_empty_and_oversized_messages(self):
         for content in ("  ", "x" * 11):
             with self.subTest(content_length=len(content)):
