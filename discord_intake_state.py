@@ -125,7 +125,7 @@ def validate_intake_state(state: object) -> dict:
             raise IntakeStateError("unexpected_pending_question")
         if state.get("pending_question_key") is not None:
             raise IntakeStateError("unexpected_pending_question_key")
-        question_message_id = state.get("pending_question_message_id", 0)
+        question_message_id = state.get("pending_question_message_id")
         if (
             not isinstance(question_message_id, int)
             or isinstance(question_message_id, bool)
