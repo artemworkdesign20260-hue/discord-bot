@@ -130,7 +130,7 @@ def deploy_response(
     status="live", http_status=200, commit_sha="a" * 40,
     include_commit=True, image_ref=None, image_digest=None,
 ):
-    deploy = {"status": status}
+    deploy = {"id": "dep_expected", "status": status}
     if include_commit and commit_sha is not None:
         deploy["commit"] = {"id": commit_sha}
     if image_ref is not None or image_digest is not None:
@@ -150,6 +150,24 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self, responses, expected_bot_id=None, expected_commit_sha="a" * 40,
         expected_image_ref=None, expected_image_digest=None,
     ):
+        responses = list(responses)
+        if responses and isinstance(responses[-1], FakeResponse):
+            final_payload = responses[-1].payload
+            if (
+                isinstance(final_payload, dict)
+                and final_payload.get("status") == "ok"
+                and final_payload.get("discord_ready") is True
+                and final_payload.get("bot_id") == 123456789012345678
+                and isinstance(final_payload.get("guild_count"), int)
+                and final_payload.get("guild_count") > 0
+            ):
+                if expected_commit_sha is not None:
+                    responses.append(deploy_response("live", commit_sha=expected_commit_sha))
+                else:
+                    responses.append(deploy_response(
+                        "live", include_commit=False,
+                        image_ref=expected_image_ref, image_digest=expected_image_digest,
+                    ))
         namespace, aiohttp, notifications = load_readiness_function(responses)
         result = __import__("asyncio").run(
             namespace["wait_for_generated_service_ready"](
@@ -276,6 +294,24 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(len(calls), 1)
         self.assertIn("точний Git commit", notifications[-1])
+
+    def test_rejects_deploy_change_during_health_check(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live", commit_sha="a" * 40),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+            deploy_response("live", commit_sha="a" * 40),
+        ])
+
+        # Same commit is insufficient: a different Render deploy ID means
+        # the health response may have come from a different process generation.
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("деплой змінився", notifications[-1])
 
     def test_accepts_health_only_after_expected_render_commit_is_live(self):
         expected = "a" * 40
