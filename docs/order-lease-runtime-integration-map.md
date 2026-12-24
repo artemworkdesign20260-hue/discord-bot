@@ -1506,8 +1506,11 @@ The initial cursor is the persisted source-message ID. After a client message
 is accepted, its message ID and the updated conversation must be saved in the
 same lease-fenced order snapshot. A successor can then scan after that cursor
 to recover a message received just before a process crash without appending it
-twice. The helper intentionally does not wait for live events, send a greeting,
-or mutate the order.
+twice. `wait_for_next_client_message()` closes the event race: it registers
+`bot.wait_for()` first, then scans history, so a client message arriving
+during the scan is not lost. It cancels the listener when history already
+contains the message and distinguishes a live wait timeout from an exhaustive
+history result. The helpers do not send a greeting or mutate the order.
 
 The current `discover_requirements()` still keeps its pending question and
 conversation loop in local variables and uses `bot.wait_for()`. Therefore
