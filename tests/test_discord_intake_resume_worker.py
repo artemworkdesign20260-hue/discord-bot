@@ -49,6 +49,8 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
     def make_worker(self, lookup, discovery):
         namespace = {
             "asyncio": asyncio,
+            "Order": type("Order", (), {}),
+            "discord": SimpleNamespace(Thread=object),
             "bot": SimpleNamespace(user=SimpleNamespace(id=987654321098765432)),
             "OrderLeaseWriter": FakeOrderWriter,
             "validate_intake_state": __import__(
