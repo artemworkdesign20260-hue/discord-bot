@@ -268,6 +268,19 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('"OUTCOME_UNKNOWN"', runtime_source)
         self.assertIn('"REJECTED_NO_EFFECT"', runtime_source)
 
+    def test_owner_resume_rejects_intake_orders_before_deployment_worker(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('order.project_type != "IT-проєкт"', source)
+        self.assertIn('not isinstance(order.task, str)', source)
+        self.assertIn('not order.task.strip()', source)
+        self.assertIn("order не передаватиму до deploy worker", source)
+        guard_index = source.index('order.project_type != "IT-проєкт"')
+        slot_index = source.index("reserve_order_slot(")
+        worker_index = source.index("resume_interrupted_deployment(")
+        self.assertLess(guard_index, slot_index)
+        self.assertLess(guard_index, worker_index)
+
     def test_owner_resume_recovers_missing_thread_id_from_exact_starter_without_creating(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
