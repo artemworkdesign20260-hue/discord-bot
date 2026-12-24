@@ -16,8 +16,22 @@ A read-only audit of the live Neon production branch on 2026-12-24 found:
 - The three provider-operation ledger tables do not exist.
 - The unique reservation-by-order index does not exist.
 - There is one token reservation, no duplicate reservation order IDs, and no
-  orphaned reservation rows. The `grox_runtime` role exists; its final
-  privileges for the new schema still need explicit verification.
+  orphaned reservation rows.
+- The `grox_runtime` role exists and is login-capable. Read-only catalog checks
+  confirm table-level `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on
+  `grox_orders`, plus `SELECT`, `INSERT`, and `DELETE` on
+  `grox_discord_token_reservations`. Because the order-table grants are
+  table-level (not limited to individual columns), the three new lease columns
+  will inherit those existing privileges when added.
+- The provider-operation ledger tables do not exist yet, so their effective
+  runtime grants cannot be checked in Production. The owner-run ledger
+  migration explicitly grants `SELECT/INSERT/UPDATE` on
+  `grox_order_operations` and `INSERT` on the append-only attempts and
+  observations tables. Disposable-PostgreSQL CI executes this migration with
+  a `grox_runtime` role present; startup also checks the actual connection
+  role's required ledger privileges before enabling the bot. After any future
+  migration, verify the Render connection's actual database role and its
+  effective privileges before opening admission.
 
 The owner-run SQL migrations exist in the feature branch but have not been
 applied. The feature branch's startup schema check is fail-closed, so deploying
