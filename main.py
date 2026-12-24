@@ -6735,6 +6735,7 @@ def validate_generated_project(
                                 aliases.add(target.id)
                 return calls
 
+            # Follow bounded, statically resolvable helper edges; unknown dynamic dispatch is handled fail-closed below.
             def _helper_reaches_action(
                 helper, visiting=None, memo=None, inherited_action_aliases=None,
                 inherited_receiver_aliases=None,
