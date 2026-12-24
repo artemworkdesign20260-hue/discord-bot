@@ -209,11 +209,11 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         )[1].split("- name: Upload bounded failure diagnostics", 1)[0]
         for marker in (
             "import re",
-            r"authorization\\s*[:=]\\s*bearer",
+            r"authorization\s*[:=]\s*bearer",
             "gsk_",
             "AIza",
             "rnd_",
-            r"mfa\\.",
+            r"mfa\.",
             "AKIA",
             r"api[_-]?key",
             "https?://",
