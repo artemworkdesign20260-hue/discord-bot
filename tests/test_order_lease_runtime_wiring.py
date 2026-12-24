@@ -148,6 +148,43 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("OrderLeaseWriter", call_names)
         self.assertNotIn("save_order", call_names)
 
+    def test_thread_creation_preserves_ambiguous_provider_outcomes_for_resume(self):
+        node = self.functions["process_order"]
+        candidates = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Try)
+            and any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "create_or_recover_order_thread"
+                for statement in child.body
+                for call in ast.walk(statement)
+            )
+        ]
+        self.assertEqual(len(candidates), 1)
+        handlers = candidates[0].handlers
+        handler_types = [
+            ast.unparse(handler.type) if handler.type is not None else None
+            for handler in handlers
+        ]
+        self.assertEqual(handler_types[:3], [
+            "OrderLeaseOwnershipLost",
+            "(ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired)",
+            "discord.Forbidden",
+        ])
+
+        ownership_source = ast.get_source_segment(self.source, handlers[0])
+        self.assertIn("raise", ownership_source)
+        self.assertNotIn("retry_discord_request", ownership_source)
+        self.assertNotIn("order_writer.save", ownership_source)
+
+        recovery_source = ast.get_source_segment(self.source, handlers[1])
+        self.assertIn('order.status = "INTERRUPTED"', recovery_source)
+        self.assertIn("await order_writer.save(order)", recovery_source)
+        self.assertIn("return", recovery_source)
+        self.assertNotIn('order.status = "ERROR"', recovery_source)
+        self.assertNotIn("retry_discord_request", recovery_source)
+
     def test_process_order_uses_fenced_thread_creation_and_exact_recovery(self):
         node = self.functions["process_order"]
         calls = [
