@@ -11,10 +11,16 @@ from discord_intake_state import (
     confirm_question_sent,
     validate_intake_state,
     mark_intake_ready,
+    advance_intake_seen_cursor,
 )
 
 
-def load_discover_requirements(compact_result="COMPACTED", bot2=False, first_task="Початкове ТЗ"):
+def load_discover_requirements(
+    compact_result="COMPACTED",
+    bot2=False,
+    first_task="Початкове ТЗ",
+    replies=None,
+):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -85,8 +91,18 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False, first_tas
     order.intake_state = state
     order.task = ""
 
+    reply_queue = list(replies) if replies is not None else [FakeReply()]
+    order.wait_cursors = []
+
     async def wait_for_next_client_message(*args, **kwargs):
-        return SimpleNamespace(message=FakeReply(), status="found", reason="test")
+        order.wait_cursors.append(kwargs["after_message_id"])
+        if not reply_queue:
+            raise AssertionError("unexpected extra client-message wait")
+        return SimpleNamespace(
+            message=reply_queue.pop(0),
+            status="found",
+            reason="test",
+        )
 
     namespace = {
         "Order": type("Order", (), {}),
@@ -101,6 +117,7 @@ def load_discover_requirements(compact_result="COMPACTED", bot2=False, first_tas
         "prepare_question": prepare_question,
         "confirm_question_sent": confirm_question_sent,
         "mark_intake_ready": mark_intake_ready,
+        "advance_intake_seen_cursor": advance_intake_seen_cursor,
         "wait_for_next_client_message": wait_for_next_client_message,
         "analyze_requirements": analyze_requirements,
         "compact_final_requirements": compact_final_requirements,
@@ -126,6 +143,28 @@ class SkipRequirementsTests(unittest.TestCase):
         self.assertEqual(conversation, order.task)
         self.assertEqual(draft, conversation)
         self.assertFalse(bot2)
+
+    def test_invalid_reply_is_skipped_and_next_valid_reply_is_accepted(self):
+        author = type("Author", (), {"id": 123, "bot": False})()
+        channel = type("Channel", (), {"id": 456})()
+        replies = [
+            SimpleNamespace(id=104, author=author, channel=channel, content="   "),
+            SimpleNamespace(id=105, author=author, channel=channel, content="!skip"),
+        ]
+        discover, calls, order, thread, writer = load_discover_requirements(
+            replies=replies,
+        )
+
+        result = asyncio.run(
+            discover(order, thread, "Початкове ТЗ", writer)
+        )
+
+        self.assertEqual(result, "COMPACTED")
+        self.assertEqual(order.wait_cursors, [102, 104])
+        self.assertEqual(order.intake_state["phase"], "READY")
+        self.assertEqual(order.intake_state["last_message_id"], 105)
+        self.assertEqual(order.intake_state["last_seen_message_id"], 105)
+        self.assertEqual(len(calls), 1)
 
     def test_skip_preserves_bot2_compaction_rules(self):
         discover, calls, order, thread, writer = load_discover_requirements(bot2=True, first_task="Створи Bot 2 " + "x" * 4000)
