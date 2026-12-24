@@ -6242,7 +6242,10 @@ def validate_generated_project(
                             and isinstance(statement.test, ast.UnaryOp)
                             and isinstance(statement.test.op, ast.Not)
                             and isinstance(statement.test.operand, ast.Name)
-                            and any(isinstance(child, ast.Raise) for child in statement.body)
+                            # The guard must raise before any return or other
+                            # statement can bypass the empty-result failure.
+                            and bool(statement.body)
+                            and isinstance(statement.body[0], ast.Raise)
                         ):
                             empty_guard_lines.setdefault(
                                 statement.test.operand.id, []
