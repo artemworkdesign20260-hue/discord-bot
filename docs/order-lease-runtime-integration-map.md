@@ -1395,12 +1395,14 @@ persisted source message ID and its parent ID to equal the persisted channel
 ID. The exact starter-message identity is therefore inherent in the API
 lookup; the parent check is still required.
 
-The current order payload stores `discord_message_id` but does not store the
-source `channel_id`. The current `Order` dataclass likewise has no source
-channel field. A recovery implementation must first add and persist that
-field for new orders, with a fail-closed policy for older payloads that lack
-it. It must not infer the parent channel from a thread name or scan unrelated
-channels.
+The current `Order` dataclass and `create_order()` now persist
+`source_channel_id` for newly created orders. This closes the missing-identity
+prerequisite for new payloads, but it does not yet implement reconciliation:
+`/resume-order` still requires `thread_id > 0` and does not use
+`source_channel_id` to fetch the original source message or call
+`Message.fetch_thread()`. Older payloads without `source_channel_id` must remain
+fail-closed; the recovery code must not infer a parent channel from a thread
+name or scan unrelated channels.
 
 A successful `fetch_thread()` can reconcile a thread that already exists,
 including one no longer in the local cache. A `NotFound` response is the only
