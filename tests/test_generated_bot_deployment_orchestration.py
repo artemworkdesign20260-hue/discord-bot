@@ -783,7 +783,14 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertLess(names.index("deploy"), names.index("readiness"))
         self.assertEqual(names[-1], "readiness")
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
-        self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
+        self.assertEqual(
+            state["events"][-1][1]["expected_image_ref"],
+            "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64,
+        )
+        self.assertEqual(
+            state["events"][-1][1]["expected_image_digest"],
+            "sha256:" + "b" * 64,
+        )
         first_save = next(event for event in state["events"] if event[0] == "save")
         self.assertTrue(first_save[1].startswith("generated_projects/order_2001_"))
         self.assertTrue(first_save[2].startswith("generated-projects/order_2001_"))
@@ -860,7 +867,14 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             for event in state["events"]
         ))
         self.assertNotIn("publish", names)
-        self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
+        self.assertEqual(
+            state["events"][-1][1]["expected_image_ref"],
+            "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64,
+        )
+        self.assertEqual(
+            state["events"][-1][1]["expected_image_digest"],
+            "sha256:" + "b" * 64,
+        )
 
     async def test_unknown_github_operation_reconciles_exact_commit_before_render(self):
         result, state = await self.run_build(
@@ -886,7 +900,14 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         ))
         self.assertNotIn("publish", names)
         self.assertIn("deploy", names)
-        self.assertEqual(state["events"][-1][1]["expected_commit_sha"], "a" * 40)
+        self.assertEqual(
+            state["events"][-1][1]["expected_image_ref"],
+            "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64,
+        )
+        self.assertEqual(
+            state["events"][-1][1]["expected_image_digest"],
+            "sha256:" + "b" * 64,
+        )
 
     async def test_readiness_failure_is_not_reported_as_success(self):
         result, state = await self.run_build(readiness=False)
