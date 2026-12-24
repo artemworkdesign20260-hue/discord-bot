@@ -3959,6 +3959,36 @@ async def ban(interaction, member):
         ), errors)
 
 
+    def test_bot1_rejects_imported_socket_factory_created_at_module_scope(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "from socket import socket as make_socket\n"
+            "shared_socket = make_socket()\n"
+            "def test_normalize_count():\n"
+            "    shared_socket.connect(('example.invalid', 443))\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "shared_socket.connect" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_urllib_opener_factory_created_at_module_scope(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "from urllib.request import build_opener as make_opener\n"
+            "shared_opener = make_opener()\n"
+            "def test_normalize_count():\n"
+            "    shared_opener.open('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "shared_opener.open" in error
+            for error in errors
+        ), errors)
+
     def test_bot1_rejects_network_callable_alias_inside_self_test_runner(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
