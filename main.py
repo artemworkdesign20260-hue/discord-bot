@@ -9963,11 +9963,17 @@ def validate_generated_project(
                         continue
                     target_function = None
                     if isinstance(node.func, ast.Name):
-                        target_function = local_function_aliases.get(node.func.id)
+                        # A callable parameter shadows any module-level function
+                        # with the same name; resolve it in the current helper scope.
+                        callback_target_name = callable_parameter_aliases.get(
+                            (function_name, node.func.id)
+                        )
+                        target_function = (
+                            functions.get(callback_target_name)
+                            if callback_target_name else None
+                        )
                         if target_function is None:
-                            target_function = functions.get(
-                                callable_parameter_aliases.get((function_name, node.func.id), "")
-                            )
+                            target_function = local_function_aliases.get(node.func.id)
                     if target_function is None:
                         continue
                     target_name = target_function.name
@@ -10020,10 +10026,11 @@ def validate_generated_project(
                 for node in _reachable_function_body_nodes(function_node):
                     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
                         continue
-                    target_function = local_function_aliases.get(node.func.id)
+                    # Callable parameters shadow module-level functions.
+                    target_name = callable_parameter_aliases.get((function_name, node.func.id))
+                    target_function = functions.get(target_name) if target_name else None
                     if target_function is None:
-                        target_name = callable_parameter_aliases.get((function_name, node.func.id))
-                        target_function = functions.get(target_name) if target_name else None
+                        target_function = local_function_aliases.get(node.func.id)
                     if (
                         target_function is not None
                         and target_function.name in functions
