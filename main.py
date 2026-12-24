@@ -3127,10 +3127,16 @@ async def discover_requirements(
         await order_writer.save(order)
 
     def without_last_client_answer(value: str, answer: str) -> str | None:
-        suffix = f"\n\nКлієнт: {answer}"
-        if not value.endswith(suffix):
-            return None
-        return value[:-len(suffix)].rstrip()
+        # Older persisted transcripts contain literal backslash-n separators;
+        # newer/fixture transcripts may contain actual newline characters.
+        suffixes = (
+            f"\n\nКлієнт: {answer}",
+            f"\\n\\nКлієнт: {answer}",
+        )
+        for suffix in suffixes:
+            if value.endswith(suffix):
+                return value[:-len(suffix)].rstrip()
+        return None
 
     # A process can stop after the accepted answer snapshot is saved but
     # before its owner control command is applied. Reconcile that exact last
