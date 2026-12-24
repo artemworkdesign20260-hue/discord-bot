@@ -3015,147 +3015,230 @@ async def discover_requirements(
     first_message: str,
     order_writer: OrderLeaseWriter,
 ):
-    conversation = (
-        f"Клієнт: {first_message.strip()}"
-    )
-    order.task = conversation
-    await order_writer.save(order)
-
-    await retry_discord_request(thread.send,
-        "🧠 **Добре, спочатку розберімося із завданням.**\n\n"
-        "Я поставлю кілька коротких уточнень, якщо вони будуть потрібні. "
-        "Після цього сформую фінальне ТЗ і перевірю, чи достатньо даних для виконання."
-    )
-
-    for round_number in range(1, MAX_REQUIREMENT_ROUNDS + 1):
-        analysis = await analyze_requirements(
-            conversation
+    # The snapshot is the authoritative cursor and transition state. Legacy
+    # orders without it cannot safely resume a clarification conversation.
+    if order.intake_state is None:
+        raise DiscordIntakeRecoveryUnresolved(
+            "legacy_order_has_no_durable_intake_snapshot"
         )
+    state = validate_intake_state(order.intake_state)
+    if state["phase"] not in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"}:
+        raise DiscordIntakeRecoveryUnresolved("intake_snapshot_not_ready_for_discovery")
 
+    conversation = (order.task or "").strip()
+    if not conversation:
+        conversation = f"Клієнт: {first_message.strip()}"
+        order.task = conversation
+        await order_writer.save(order)
+
+    async def persist_answer(message):
+        nonlocal state, conversation
+        answer = message.content.strip()
+        if not answer:
+            raise DiscordIntakeRecoveryUnresolved("empty_client_message_cannot_advance_intake")
+        if len(answer) > MAX_TASK_LENGTH:
+            raise DiscordIntakeRecoveryUnresolved("client_message_exceeds_intake_limit")
+        updated_state, result = record_client_message(
+            state,
+            message_id=message.id,
+            content=answer,
+            max_length=MAX_TASK_LENGTH,
+        )
+        if result == "duplicate":
+            state = updated_state
+            order.intake_state = state
+            return answer
+        if result != "accepted":
+            raise DiscordIntakeRecoveryUnresolved("client_message_was_not_accepted")
+        updated_conversation = (
+            conversation
+            + f"\\n\\nGrox: {state.get('pending_question') or ''}"
+            + f"\\n\\nКлієнт: {answer}"
+        )
+        if len(updated_conversation) > MAX_TASK_LENGTH:
+            raise DiscordIntakeRecoveryUnresolved("conversation_exceeds_intake_limit")
+        state = updated_state
+        conversation = updated_conversation
+        order.intake_state = state
+        order.task = conversation
+        await order_writer.save(order)
+        return answer
+
+    async def send_question_once(question: str, question_key: str):
+        content = (
+            f"🤖 **Уточнення {state['round']}/{MAX_REQUIREMENT_ROUNDS}:**\\n\\n"
+            f"{question}"
+        )
+        if len(content) > 1900:
+            raise DiscordIntakeRecoveryUnresolved("clarification_question_exceeds_discord_limit")
+        nonce = question_key[:25]
+        content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        identity = {
+            "order_id": order.order_id,
+            "thread_id": thread.id,
+            "client_id": order.client_id,
+            "question_key": question_key,
+            "content_sha256": content_sha256,
+            "nonce": nonce,
+        }
+        fingerprint = "sha256:" + hashlib.sha256(
+            json.dumps(
+                identity,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        async def submit():
+            return await discord_rest_send_once(
+                bot.http, Route, thread, content, nonce
+            )
+
+        async def reconcile():
+            async for existing in thread.history(limit=None, oldest_first=True):
+                author = getattr(existing, "author", None)
+                if (
+                    getattr(author, "id", None) == bot.user.id
+                    and getattr(existing, "content", None) == content
+                    and getattr(existing, "channel", None) is not None
+                    and getattr(existing.channel, "id", None) == thread.id
+                ):
+                    message_id = getattr(existing, "id", None)
+                    if isinstance(message_id, int) and not isinstance(message_id, bool) and message_id > 0:
+                        return {"message_id": str(message_id), "channel_id": str(thread.id)}
+            return None
+
+        evidence = await execute_fenced_provider_operation(
+            order_writer,
+            order_id=order.order_id,
+            operation_key=f"discord_intake_question:{thread.id}:{question_key}",
+            provider="discord",
+            operation_kind="send_intake_question",
+            provider_identity=identity,
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint=fingerprint,
+            submit=submit,
+            reconcile=reconcile,
+            definitive_no_effect=discord_notification_definitive_no_effect,
+        )
+        message_id = evidence.get("message_id") if isinstance(evidence, dict) else None
+        if not isinstance(message_id, str) or not message_id.isdigit():
+            raise DiscordIntakeRecoveryUnresolved("question_send_has_no_exact_message_id")
+        return int(message_id)
+
+    for _ in range(MAX_REQUIREMENT_ROUNDS):
+        if state["phase"] == "READY":
+            return state["final_task"]
+
+        if state["phase"] == "QUESTION_PENDING":
+            question = state["pending_question"]
+            question_key = state["pending_question_key"]
+            question_message_id = await send_question_once(question, question_key)
+            state = confirm_question_sent(
+                state,
+                question_key=question_key,
+                message_id=question_message_id,
+            )
+            order.intake_state = state
+            await order_writer.save(order)
+
+        if state["phase"] == "AWAITING_ANSWER":
+            lookup = await wait_for_next_client_message(
+                bot,
+                thread,
+                expected_thread_id=thread.id,
+                expected_parent_channel_id=order.source_channel_id,
+                client_id=order.client_id,
+                after_message_id=state["last_message_id"],
+                timeout=CLIENT_TIMEOUT,
+            )
+            if lookup.status == "unresolved":
+                raise DiscordIntakeRecoveryUnresolved(lookup.reason)
+            if lookup.status == "timeout":
+                order.status = "EXPIRED"
+                await order_writer.save(order)
+                await retry_discord_request(
+                    thread.send,
+                    "⏰ Час очікування відповіді минув.\\n\\n"
+                    "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове.",
+                )
+                return None
+            if lookup.status != "found" or lookup.message is None:
+                raise DiscordIntakeRecoveryUnresolved("client_answer_not_found")
+            answer = await persist_answer(lookup.message)
+            control_action = requirement_control_action(answer)
+            if control_action == "cancel":
+                order.status = "CANCELLED"
+                await order_writer.save(order)
+                await retry_discord_request(
+                    thread.send,
+                    "🛑 **Уточнення зупинено.** Замовлення скасовано.",
+                )
+                return None
+            if control_action == "skip":
+                ready = mark_intake_ready(
+                    state,
+                    final_task=conversation,
+                )
+                order.intake_state = ready
+                await order_writer.save(order)
+                return await compact_final_requirements(
+                    conversation,
+                    conversation,
+                    bot2=is_bot2_project(conversation),
+                )
+            if control_action == "unknown":
+                await retry_discord_request(
+                    thread.send,
+                    "⚙️ Це схоже на команду, а не на відповідь. "
+                    "Доступні команди: !cancel — зупинити замовлення; "
+                    "!skip — продовжити без наступних уточнень.",
+                )
+                continue
+            await retry_discord_request(thread.send, "✅ **Зрозумів.**")
+
+        analysis = await analyze_requirements(conversation)
         if analysis["ready"] and analysis["final_tz"]:
+            ready = mark_intake_ready(
+                state,
+                final_task=analysis["final_tz"],
+            )
+            order.intake_state = ready
+            await order_writer.save(order)
             return await compact_final_requirements(
                 conversation,
                 analysis["final_tz"],
                 bot2=is_bot2_project(conversation),
             )
 
-        question = analysis["question"]
-
-        if not question:
-            question = (
-                "Що саме має робити цей проєкт і який результат "
-                "ви хочете отримати?"
-            )
-
-        await send_chunks(
-            thread,
-            f"🤖 **Уточнення {round_number}/{MAX_REQUIREMENT_ROUNDS}:**\n\n"
-            f"{question}"
+        question = analysis["question"] or (
+            "Що саме має робити цей проєкт і який результат ви хочете отримати?"
         )
-
-        def check(msg: discord.Message):
-            return (
-                msg.author.id == order.client_id
-                and msg.channel.id == order.thread_id
-                and not msg.author.bot
-            )
-
-        try:
-            reply = await bot.wait_for(
-                "message",
-                check=check,
-                timeout=CLIENT_TIMEOUT
-            )
-        except asyncio.TimeoutError:
-            order.status = "EXPIRED"
-            await order_writer.save(order)
-            await retry_discord_request(thread.send,
-                "⏰ Час очікування відповіді минув.\n\n"
-                "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове."
-            )
-            return None
-
-        answer = reply.content.strip()
-
-        control_action = requirement_control_action(answer)
-        if control_action == "cancel":
-            order.status = "CANCELLED"
-            await order_writer.save(order)
-            await retry_discord_request(thread.send,
-                "🛑 **Уточнення зупинено.** Замовлення скасовано; "
-                "це повідомлення не було додане до технічного завдання."
-            )
-            return None
-
-        if control_action == "skip":
-            await retry_discord_request(thread.send,
-                "⏭️ **Уточнення пропущено.** Продовжую роботу "
-                "з інформацією, яку ви вже надали."
-            )
-            return await compact_final_requirements(
-                conversation,
-                conversation,
-                bot2=is_bot2_project(conversation),
-            )
-
-        if control_action == "unknown":
-            await retry_discord_request(thread.send,
-                "⚙️ Це схоже на команду, а не на відповідь. "
-                "Доступні команди: !cancel — зупинити замовлення; "
-                "!skip — продовжити без наступних уточнень."
-            )
-            continue
-
-        if not answer:
-            await retry_discord_request(thread.send,
-                "❌ Будь ласка, напишіть відповідь текстом."
-            )
-            continue
-
-        if len(answer) > MAX_TASK_LENGTH:
-            await retry_discord_request(thread.send,
-                "❌ Повідомлення занадто велике.\n"
-                f"Максимум: {MAX_TASK_LENGTH} символів."
-            )
-            continue
-
-        updated_conversation = (
-            conversation
-            + f"\n\nGrox: {question}"
-            + f"\n\nКлієнт: {answer}"
-        )
-        if len(updated_conversation) > MAX_TASK_LENGTH:
-            await retry_discord_request(thread.send,
-                "❌ Загальний обсяг ТЗ разом з уточненнями перевищив ліміт "
-                f"{MAX_TASK_LENGTH} символів. Скороти відповідь і надішли її ще раз."
-            )
-            continue
-
-        conversation = updated_conversation
-        order.task = conversation
+        state, question_key = prepare_question(state, question)
+        order.intake_state = state
         await order_writer.save(order)
 
-        await retry_discord_request(thread.send,
-            "✅ **Зрозумів.**"
-        )
-
-    # The clarification budget is deliberately small. If Groq still asks
-    # for optional details, build from the information already supplied.
-    final_analysis = await analyze_requirements(
-        conversation
-    )
-
+    final_analysis = await analyze_requirements(conversation)
     if final_analysis["ready"] and final_analysis["final_tz"]:
+        ready = mark_intake_ready(
+            state,
+            final_task=final_analysis["final_tz"],
+        )
+        order.intake_state = ready
+        await order_writer.save(order)
         return await compact_final_requirements(
             conversation,
             final_analysis["final_tz"],
             bot2=is_bot2_project(conversation),
         )
 
-    await retry_discord_request(thread.send,
+    await retry_discord_request(
+        thread.send,
         "⚠️ Не вдалося сформувати достатньо повне технічне завдання "
-        "після всіх уточнень. Я не починатиму створення навмання.\n\n"
-        "Будь ласка, створіть нове замовлення та опишіть бажаний результат детальніше."
+        "після всіх уточнень. Я не починатиму створення навмання.\\n\\n"
+        "Будь ласка, створіть нове замовлення та опишіть бажаний результат детальніше.",
     )
     return None
 
