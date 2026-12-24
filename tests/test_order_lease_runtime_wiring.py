@@ -226,6 +226,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('"immutable image evidence; left incomplete."', source)
         self.assertIn('**readiness_evidence', source)
         self.assertIn("expected_bot_id=bot_id", source)
+        self.assertIn('expected_status="DEPLOYMENT_RECOVERED"', source)
 
     def test_recovered_order_routes_unresolved_notice_through_fenced_reconciliation(self):
         node = self.functions["verify_recovered_render_orders"]
