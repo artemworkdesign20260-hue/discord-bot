@@ -17,6 +17,7 @@ class OrderLeaseWriter:
         self._lease_context = lease_context
         self._terminal_status: str | None = None
         self._finalization_attempted = False
+        self._save_lock = __import__("asyncio").Lock()
 
     @property
     def terminal_status(self) -> str | None:
@@ -95,6 +96,12 @@ class OrderLeaseWriter:
 
 
     async def save(self, order) -> None:
+        # Serialize snapshots and terminal CAS so an earlier active write
+        # cannot complete after a terminal transition.
+        async with self._save_lock:
+            await self._save_locked(order)
+
+    async def _save_locked(self, order) -> None:
         status = getattr(order, "status", None)
         if status in ACTIVE_ORDER_STATUSES:
             if self._terminal_status is not None or self._finalization_attempted:
