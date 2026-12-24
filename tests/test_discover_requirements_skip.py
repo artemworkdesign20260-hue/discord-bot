@@ -145,6 +145,31 @@ def load_discover_requirements(
 
 
 class SkipRequirementsTests(unittest.TestCase):
+    def test_awaiting_initial_recovers_first_task_from_exact_thread_cursor(self):
+        initial_message = SimpleNamespace(
+            id=101,
+            author=type("Author", (), {"id": 123, "bot": False})(),
+            channel=type("Channel", (), {"id": 456})(),
+            content="Початкове ТЗ",
+        )
+        discover, calls, order, thread, writer = load_discover_requirements(
+            saved_state=new_intake_state(100),
+            saved_task="",
+            replies=[initial_message],
+            analysis_result={"ready": True, "question": "", "final_tz": "Фінальне ТЗ"},
+        )
+
+        result = asyncio.run(discover(order, thread, "", writer))
+
+        self.assertEqual(result, "COMPACTED")
+        self.assertEqual(order.wait_cursors, [100])
+        self.assertEqual(order.intake_state["phase"], "READY")
+        self.assertEqual(
+            order.intake_state["conversation"],
+            [{"message_id": 101, "content": "Початкове ТЗ"}],
+        )
+        self.assertEqual(calls[0][0], "Клієнт: Початкове ТЗ")
+
     def test_saved_skip_is_reconciled_before_requirements_analysis(self):
         state = new_intake_state(100)
         state, _ = record_client_message(
