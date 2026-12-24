@@ -381,6 +381,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
         self.assertIn("is_intake_resume_candidate(", source)
+        self.assertIn('"AWAITING_INITIAL"', source)
         self.assertIn("is_ready_deployment_handoff(", source)
         self.assertIn("ready_deployment_handoff", source)
         self.assertIn("not ready_deployment_handoff", source)
@@ -404,7 +405,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         source = ast.get_source_segment(self.source, node)
         self.assertIn("lease_context.start_heartbeat(worker_task)", source)
         self.assertIn("order.intake_state = validate_intake_state(order.intake_state)", source)
-        self.assertIn('first_message = order.intake_state["conversation"][0]["content"]', source)
+        self.assertIn('saved_conversation = order.intake_state["conversation"]', source)
+        self.assertIn('first_message = saved_conversation[0]["content"] if saved_conversation else ""', source)
         self.assertIn("discover_requirements(", source)
         self.assertIn("order_writer=order_writer", source)
         self.assertIn("build_and_deploy_software_bot(", source)
@@ -856,6 +858,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('after_message_id=max(', source)
         self.assertIn('state["last_seen_message_id"]', source)
         self.assertIn("advance_intake_seen_cursor(", source)
+        self.assertIn('state["phase"] == "AWAITING_INITIAL"', source)
+        self.assertIn("initial_client_message_not_found", source)
         self.assertNotIn("await bot.wait_for(", source)
 
 
