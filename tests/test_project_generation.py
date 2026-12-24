@@ -750,6 +750,7 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         }
         safe_tail = _normalize_repair_context(context)["diagnostic"]["diagnostic_tail"]
         self.assertNotIn("dXNlcjpzdXBlcnNlY3JldA==", safe_tail)
+        self.assertNotIn("authschemesecret", safe_tail)
         self.assertNotIn("super-secret-private-key-material", safe_tail)
         self.assertIn("Authorization: Basic [REDACTED]", safe_tail)
         self.assertIn("[REDACTED_PRIVATE_KEY]", safe_tail)
