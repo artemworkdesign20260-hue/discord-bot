@@ -39,7 +39,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read", self.source)
         self.assertIn("persist-credentials: false", self.source)
 
-    def test_registry_write_token_is_explicitly_scoped_to_image_publish_step(self):
+    def test_registry_token_is_only_explicitly_mapped_in_publish_step(self):
         before_publish = self.source.split(
             "- name: Publish tested image to GitHub Container Registry", 1
         )[0]
