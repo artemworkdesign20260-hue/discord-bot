@@ -1654,6 +1654,7 @@ async def verify_recovered_render_orders():
                                 db_pool,
                                 order_id=order_id,
                                 owner_id=uuid.uuid4(),
+                                expected_status="DEPLOYMENT_RECOVERED",
                             )
                             if lease_context is None:
                                 print(
