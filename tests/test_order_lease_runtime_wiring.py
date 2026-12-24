@@ -160,6 +160,11 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for statement in child.body
                 for call in ast.walk(statement)
             )
+            and any(
+                ast.unparse(handler.type) == "discord.Forbidden"
+                for handler in child.handlers
+                if handler.type is not None
+            )
         ]
         self.assertEqual(len(candidates), 1)
         handlers = candidates[0].handlers
