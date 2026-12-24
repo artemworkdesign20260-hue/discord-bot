@@ -203,6 +203,11 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         safe_tail,
     )
     safe_tail = re.sub(
+        r"(?i)(authorization\s*[:=]\s*[A-Za-z][A-Za-z0-9_-]*\s+)\S+",
+        r"\1[REDACTED]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
         "[REDACTED_PRIVATE_KEY]",
         safe_tail,
