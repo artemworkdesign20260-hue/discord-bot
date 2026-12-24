@@ -97,8 +97,8 @@ class OrderLeaseWriter:
     async def save(self, order) -> None:
         status = getattr(order, "status", None)
         if status in ACTIVE_ORDER_STATUSES:
-            if self._terminal_status is not None:
-                raise RuntimeError("cannot write an active snapshot after terminal finalization")
+            if self._terminal_status is not None or self._finalization_attempted:
+                raise RuntimeError("cannot write an active snapshot after terminal finalization has started")
             await self._lease_context.save_active(order)
             return
 
