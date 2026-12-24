@@ -1841,51 +1841,29 @@ async def cleanup_runtime_resources(bot_close_task, health_runner):
                     )
 
 
-async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str) -> tuple[bool, str]:
-    """Reserve both token fingerprint and Discord bot identity without storing the token."""
-    if db_pool is None:
-        raise RuntimeError("Grox database is not initialized.")
+async def reserve_generated_discord_token(
+    order_id: int,
+    token: str,
+    bot_id: str,
+    order_writer: OrderLeaseWriter,
+) -> tuple[bool, str]:
+    """Reserve both token fingerprint and Discord identity under the active order lease."""
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
     if not isinstance(token, str) or len(token) < 30:
         raise RuntimeError("Токен нового Discord-бота відсутній або має неправильний формат.")
     if not isinstance(bot_id, str) or not bot_id.isdigit() or not 17 <= len(bot_id) <= 20:
         raise RuntimeError("Discord application ID відсутній або має неправильний формат.")
+    if order_writer is None:
+        raise RuntimeError("A fenced order writer is required for token reservation.")
 
     fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    async with db_pool.acquire() as connection:
-        inserted = await connection.fetchval(
-            """
-            INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id, bot_id)
-            VALUES ($1, $2, $3)
-            ON CONFLICT DO NOTHING
-            RETURNING token_fingerprint
-            """,
-            fingerprint,
-            order_id,
-            bot_id,
-        )
-        if inserted:
-            return True, fingerprint
-
-        # A retry may reuse the exact same token only for the same order and
-        # Discord application. The durable Render operation ledger prevents a
-        # second service create; the unique fingerprint/order constraints
-        # continue to reject cross-order or changed-token reuse.
-        existing = await connection.fetchrow(
-            """
-            SELECT token_fingerprint, bot_id
-            FROM grox_discord_token_reservations
-            WHERE order_id = $1
-            FOR UPDATE
-            """,
-            order_id,
-        )
-        if (
-            existing is not None
-            and existing["token_fingerprint"] == fingerprint
-            and existing["bot_id"] == bot_id
-        ):
-            return True, fingerprint
-        return False, fingerprint
+    reserved = await order_writer.reserve_pre_render_token_reservation(
+        order_id=order_id,
+        token_fingerprint=fingerprint,
+        bot_id=bot_id,
+    )
+    return reserved, fingerprint
 
 
 async def get_generated_discord_token_reservation(order_id: int) -> tuple[str, str] | None:
@@ -11757,7 +11735,7 @@ async def build_and_deploy_software_bot(
     # in memory here. Reserve its fingerprint before publishing or deploying.
     if not render_operation_recovery:
         token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-            order.order_id, generated_discord_token, generated_bot_id
+            order.order_id, generated_discord_token, generated_bot_id, order_writer
         )
         if not token_reserved:
             await retry_discord_request(thread.send,
