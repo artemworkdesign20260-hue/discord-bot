@@ -4281,6 +4281,23 @@ from DISCORD_TOKEN, and never print or commit secrets.
 """
 
 
+def _is_dynamic_builtin_lookup(node):
+    if not isinstance(node, ast.Subscript):
+        return False
+    target = node.value
+    while isinstance(target, ast.Subscript):
+        target = target.value
+    return (
+        isinstance(target, ast.Name)
+        and target.id in {"__builtins__", "builtins"}
+    ) or (
+        isinstance(target, ast.Attribute)
+        and target.attr == "__dict__"
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "builtins"
+    )
+
+
 def validate_generated_project(
     files: dict[str, str],
     bot2: bool = False,
@@ -9110,22 +9127,6 @@ def validate_generated_project(
                 )
                 for node in ast.walk(self_test_runner)
             )
-            def _is_dynamic_builtin_lookup(node):
-                if not isinstance(node, ast.Subscript):
-                    return False
-                target = node.value
-                while isinstance(target, ast.Subscript):
-                    target = target.value
-                return (
-                    isinstance(target, ast.Name)
-                    and target.id in {"__builtins__", "builtins"}
-                ) or (
-                    isinstance(target, ast.Attribute)
-                    and target.attr == "__dict__"
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "builtins"
-                )
-
             calls_unsafe_runtime = any(
                 isinstance(node, ast.Call)
                 and (
