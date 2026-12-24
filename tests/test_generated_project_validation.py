@@ -3949,10 +3949,15 @@ async def ban(interaction, member):
                 files = self.valid_files()
                 files["main.py"] = files["main.py"].replace(anchor, anchor + injected, 1)
                 errors = validate_generated_project(files, require_discord=True)
-                self.assertTrue(any(
-                    "globals" in error and ("run_self_tests" in error or "test_normalize_count" in error)
-                    for error in errors
-                ), errors)
+                if anchor.startswith("def run_self_tests"):
+                    self.assertTrue(any(
+                        "run_self_tests() не повинен" in error for error in errors
+                    ), errors)
+                else:
+                    self.assertTrue(any(
+                        "Self-test test_normalize_count()" in error and "globals" in error
+                        for error in errors
+                    ), errors)
 
 
 
