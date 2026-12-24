@@ -73,9 +73,14 @@ def validate_intake_state(state: object) -> dict:
         raise IntakeStateError("intake_cursor_missing_conversation")
     first_task_id = state.get("first_task_message_id")
     if conversation:
+        _snowflake(first_task_id, "first_task_message_id")
         if first_task_id != conversation[0]["message_id"]:
             raise IntakeStateError("first_task_identity_mismatch")
-    elif first_task_id != 0:
+    elif (
+        not isinstance(first_task_id, int)
+        or isinstance(first_task_id, bool)
+        or first_task_id != 0
+    ):
         raise IntakeStateError("first_task_without_client_message")
     if phase == "AWAITING_INITIAL" and (conversation or round_number != 0):
         raise IntakeStateError("invalid_initial_wait_state")
@@ -96,6 +101,14 @@ def validate_intake_state(state: object) -> dict:
         key = state.get("pending_question_key")
         if not isinstance(key, str) or len(key) != 64:
             raise IntakeStateError("missing_pending_question_key")
+        identity = json.dumps(
+            [source_id, round_number, state["pending_question"].strip()],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        expected_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        if key != expected_key:
+            raise IntakeStateError("pending_question_key_mismatch")
         question_message_id = state.get("pending_question_message_id")
         if phase == "QUESTION_PENDING" and (isinstance(question_message_id, bool) or question_message_id != 0):
             raise IntakeStateError("unconfirmed_question_has_message_id")
