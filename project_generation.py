@@ -108,7 +108,7 @@ def _normalize_repair_context(repair_context):
         safe_tail,
     )
     safe_tail = re.sub(
-        r"(https?://)[^/@\s:]+:[^/@\s]+@",
+        r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@",
         r"\1[REDACTED]@",
         safe_tail,
     )

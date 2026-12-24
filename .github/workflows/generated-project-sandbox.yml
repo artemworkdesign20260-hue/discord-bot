@@ -398,7 +398,7 @@ jobs:
               r"\1\2[REDACTED]",
               tail,
           )
-          tail = re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", tail)
+          tail = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", r"\1[REDACTED]@", tail)
           try:
               exit_code = int(os.environ.get("SELF_TEST_EXIT_CODE") or "1")
           except ValueError:

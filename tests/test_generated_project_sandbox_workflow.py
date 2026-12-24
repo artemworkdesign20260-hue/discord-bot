@@ -237,7 +237,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             r"mfa\.",
             "AKIA",
             r"api[_-]?key",
-            "https?://",
+            "A-Za-z0-9+.-]*://",
             "[REDACTED]",
         ):
             with self.subTest(marker=marker):

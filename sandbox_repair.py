@@ -229,7 +229,7 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         r"\1\2[REDACTED]",
         safe_tail,
     )
-    return re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", safe_tail)
+        r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@",
 
 
 def build_sandbox_repair_context(

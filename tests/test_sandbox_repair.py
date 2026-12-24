@@ -158,6 +158,8 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             "Authorization: Token authschemesecret",
             "token=plainsecret",
             "https://user:pass@example.com",
+            "postgresql://dbuser:dbpassword@db.example:5432/grox",
+            "redis://cacheuser:cachepassword@cache.example:6379/0",
             discord_token,
             mfa_token,
             slack_token,
@@ -169,6 +171,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         safe = sanitize_sandbox_diagnostic_tail(raw)
         for secret in (
             "bearersecret", "authschemesecret", "plainsecret", "user:pass",
+            "dbuser:dbpassword", "cacheuser:cachepassword",
             discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
         ):
             self.assertNotIn(secret, safe)
