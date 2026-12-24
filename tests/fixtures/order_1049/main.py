@@ -295,16 +295,13 @@ async def on_ready() -> None:
             except discord.HTTPException as error:
                 if getattr(error, "status", None) not in (429, 500, 502, 503, 504) or attempt == 3:
                     logging.exception("Не вдалося синхронізувати slash-команди")
-                    return
+                    raise
                 delay = float(2 ** (attempt - 1))
                 logging.warning(
                     "Тимчасова помилка синхронізації команд сервера; повтор %s/3 через %.1fs",
                     attempt + 1, delay,
                 )
                 await asyncio.sleep(delay)
-            except Exception:
-                logging.exception("Не вдалося синхронізувати slash-команди")
-                return
         if not commands_synced:
             return
     discord_ready = True
