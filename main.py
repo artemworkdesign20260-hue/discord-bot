@@ -9352,6 +9352,14 @@ def validate_generated_project(
             }
             network_module_aliases = set()
             network_callable_aliases = set()
+            network_client_aliases = set()
+            network_client_factory_names = {
+                "Session", "ClientSession", "AsyncClient", "OpenAI",
+                "AsyncOpenAI", "Groq", "AsyncGroq", "Client", "MongoClient",
+                "AsyncIOMotorClient", "Redis", "ConnectionPool", "PoolManager",
+                "ProxyManager", "HTTPConnectionPool", "HTTPSConnectionPool",
+                "create_pool", "create_engine", "session",
+            }
             for import_node in ast.walk(main_tree):
                 if isinstance(import_node, ast.Import):
                     for imported in import_node.names:
@@ -9388,6 +9396,29 @@ def validate_generated_project(
                         isinstance(alias_value, ast.Name)
                         and alias_value.id in network_callable_aliases
                     )
+                    is_network_client_alias = (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in network_client_aliases
+                    )
+                    if isinstance(alias_value, ast.Call):
+                        called_factory = alias_value.func
+                        if isinstance(called_factory, ast.Name):
+                            is_network_client_alias = (
+                                called_factory.id in network_callable_aliases
+                                and called_factory.id in network_client_factory_names
+                            )
+                        elif isinstance(called_factory, ast.Attribute):
+                            factory_receiver = called_factory.value
+                            while isinstance(factory_receiver, ast.Attribute):
+                                factory_receiver = factory_receiver.value
+                            is_network_client_alias = (
+                                isinstance(factory_receiver, ast.Name)
+                                and (
+                                    factory_receiver.id in network_module_aliases
+                                    or factory_receiver.id in network_client_aliases
+                                )
+                                and called_factory.attr in network_client_factory_names
+                            )
                     if isinstance(alias_value, ast.Attribute):
                         receiver = alias_value.value
                         while isinstance(receiver, ast.Attribute):
@@ -9411,6 +9442,12 @@ def validate_generated_project(
                             and alias_target.id not in network_callable_aliases
                         ):
                             network_callable_aliases.add(alias_target.id)
+                            changed_network_aliases = True
+                        if (
+                            is_network_client_alias
+                            and alias_target.id not in network_client_aliases
+                        ):
+                            network_client_aliases.add(alias_target.id)
                             changed_network_aliases = True
             discord_entrypoints = set()
             for function_name, function_node in functions.items():
@@ -9521,6 +9558,12 @@ def validate_generated_project(
                             if (
                                 isinstance(receiver, ast.Name)
                                 and receiver.id in network_module_aliases
+                                and function.attr in network_method_names
+                            ):
+                                unsafe_test_calls.add(f"{receiver.id}.{function.attr}")
+                            elif (
+                                isinstance(receiver, ast.Name)
+                                and receiver.id in network_client_aliases
                                 and function.attr in network_method_names
                             ):
                                 unsafe_test_calls.add(f"{receiver.id}.{function.attr}")
