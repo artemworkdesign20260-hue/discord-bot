@@ -64,6 +64,16 @@ OPERATION_LEDGER_MIGRATION = (
     / "migrations"
     / "2026-12-22-order-operation-ledger.sql"
 ).read_text(encoding="utf-8")
+TOKEN_RESERVATION_IDENTITY_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "2026-12-17-discord-application-identity.sql"
+).read_text(encoding="utf-8")
+TOKEN_RESERVATION_ORDER_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "2026-12-21-token-reservation-order-uniqueness.sql"
+).read_text(encoding="utf-8")
 
 
 @unittest.skipUnless(
@@ -100,12 +110,15 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             """
             CREATE TABLE IF NOT EXISTS public.grox_discord_token_reservations (
                 token_fingerprint TEXT PRIMARY KEY,
-                order_id BIGINT NOT NULL UNIQUE,
-                bot_id TEXT NOT NULL,
+                order_id BIGINT NOT NULL,
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
             """
         )
+        # Exercise the actual owner-run identity and one-reservation-per-order
+        # migrations; the runtime must never silently manufacture these indexes.
+        await self.connection.execute(TOKEN_RESERVATION_IDENTITY_MIGRATION)
+        await self.connection.execute(TOKEN_RESERVATION_ORDER_MIGRATION)
         self.order_id = uuid.uuid4().int % (2**60) + 10_000
         self.owner_a = uuid.uuid4()
         self.owner_b = uuid.uuid4()
@@ -131,6 +144,64 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.order_id,
             )
             await self.connection.close()
+
+    async def test_token_reservation_unique_constraints_survive_concurrent_inserts(self):
+        base = uuid.uuid4().int % (2**60) + 100_000
+        bot_a = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
+        bot_b = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
+        bot_c = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
+        fingerprint_a = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
+        fingerprint_b = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
+        fingerprint_c = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
+        fingerprint_d = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
+        fingerprint_e = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
+        fingerprint_f = __import__("hashlib").sha256(uuid.uuid4().bytes).hexdigest()
+        order_ids = [base + index for index in range(1, 7)]
+
+        async def insert_reservation(order_id, fingerprint, bot_id):
+            connection = await asyncpg.connect(DATABASE_URL)
+            try:
+                return await connection.fetchval(
+                    """
+                    INSERT INTO public.grox_discord_token_reservations
+                        (token_fingerprint, order_id, bot_id)
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT DO NOTHING
+                    RETURNING token_fingerprint
+                    """,
+                    fingerprint,
+                    order_id,
+                    bot_id,
+                )
+            finally:
+                await connection.close()
+
+        try:
+            # Same token across orders: the fingerprint primary key admits one.
+            same_token = await asyncio.gather(
+                insert_reservation(order_ids[0], fingerprint_a, bot_a),
+                insert_reservation(order_ids[1], fingerprint_a, bot_b),
+            )
+            self.assertEqual(sum(value is not None for value in same_token), 1)
+
+            # Different tokens for one order: the migration-created index admits one.
+            same_order = await asyncio.gather(
+                insert_reservation(order_ids[2], fingerprint_b, bot_a),
+                insert_reservation(order_ids[2], fingerprint_c, bot_c),
+            )
+            self.assertEqual(sum(value is not None for value in same_order), 1)
+
+            # Different orders for one Discord application: the identity index admits one.
+            same_bot = await asyncio.gather(
+                insert_reservation(order_ids[4], fingerprint_d, bot_c),
+                insert_reservation(order_ids[5], fingerprint_e, bot_c),
+            )
+            self.assertEqual(sum(value is not None for value in same_bot), 1)
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE order_id = ANY($1::bigint[])",
+                order_ids,
+            )
 
     async def test_operation_ledger_migration_grants_least_privilege_runtime_access(self):
         self.assertTrue(await self.connection.fetchval(
