@@ -926,5 +926,37 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
 
 
+    def test_normalize_repair_context_redacts_quoted_json_secret_fields(self):
+        sha = "a" * 40
+        tail = (
+            '{"api_key": "generic-api-secret", '
+            '"AWS_SECRET_ACCESS_KEY": "generic-aws-secret", '
+            '"GEMINI_API_KEY": "generic-gemini-secret"} '
+            'GROQ_API_KEY=generic-groq-secret'
+        )
+        context = _normalize_repair_context({
+            "commit_sha": sha,
+            "files": {"main.py": "print('safe')", "requirements.txt": ""},
+            "diagnostic": {
+                "artifact_id": 17,
+                "source_commit_sha": sha,
+                "workflow_run_id": 23,
+                "run_attempt": 1,
+                "exit_code": 1,
+                "truncated": False,
+                "diagnostic_tail": tail,
+            },
+        })
+        safe = context["diagnostic"]["diagnostic_tail"]
+        for secret in (
+            "generic-api-secret",
+            "generic-aws-secret",
+            "generic-gemini-secret",
+            "generic-groq-secret",
+        ):
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, safe)
+
+
 if __name__ == "__main__":
     unittest.main()

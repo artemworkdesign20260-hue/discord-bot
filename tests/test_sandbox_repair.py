@@ -916,5 +916,25 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
 
 
 
+    def test_sanitizes_json_and_environment_style_secret_assignments(self):
+        raw = (
+            '{"api_key": "generic-api-secret", '
+            '"AWS_SECRET_ACCESS_KEY": "generic-aws-secret", '
+            '"GEMINI_API_KEY": "generic-gemini-secret"} '
+            'GROQ_API_KEY=generic-groq-secret'
+        )
+        safe = sanitize_sandbox_diagnostic_tail(raw)
+        for secret in (
+            "generic-api-secret",
+            "generic-aws-secret",
+            "generic-gemini-secret",
+            "generic-groq-secret",
+        ):
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, safe)
+        self.assertIn('"api_key": "[REDACTED]"', safe)
+        self.assertIn('"AWS_SECRET_ACCESS_KEY": "[REDACTED]"', safe)
+
+
 if __name__ == "__main__":
     unittest.main()

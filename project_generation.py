@@ -103,7 +103,7 @@ def _normalize_repair_context(repair_context):
         safe_tail,
     )
     safe_tail = re.sub(
-        r"(?i)(token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
+        r"(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*[\"']?)([^\s,\"';}]+)",
         r"\1\2[REDACTED]",
         safe_tail,
     )
