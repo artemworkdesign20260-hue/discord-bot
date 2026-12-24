@@ -397,6 +397,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("Кожен assert" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_assertion_on_unrelated_helper_after_discarded_production_call(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "def unrelated_helper():\n    return True\n\ndef test_normalize_count():",
+        ).replace(
+            "    assert normalize_count(5) == 5",
+            "    normalize_count(5)\n    assert unrelated_helper()",
+        )
+        self.assertTrue(any(
+            "використовується робочою логікою" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_self_test_that_does_not_call_project_logic(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
