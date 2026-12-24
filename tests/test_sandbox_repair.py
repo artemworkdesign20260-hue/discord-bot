@@ -155,6 +155,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         aws_key = "AKIA" + "F" * 16
         raw = " ".join((
             "Authorization: Bearer bearersecret",
+            "Authorization: Token authschemesecret",
             "token=plainsecret",
             "https://user:pass@example.com",
             discord_token,
