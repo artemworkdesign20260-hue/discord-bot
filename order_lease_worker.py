@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 
 from order_leases import ACTIVE_ORDER_STATUSES, TERMINAL_ORDER_STATUSES
 
@@ -25,6 +26,29 @@ class OrderLeaseWriter:
     def terminal_status(self) -> str | None:
         return self._terminal_status
 
+    @asynccontextmanager
+    async def provider_operation_guard(self):
+        """Hold the lease writer against finalization for one complete provider flow."""
+        async with self._provider_method_guard():
+            owner = asyncio.current_task()
+            if getattr(self, "_provider_operation_owner", None) is not None:
+                raise RuntimeError("provider operation guard is not reentrant across tasks")
+            self._provider_operation_owner = owner
+            try:
+                self._ensure_active("provider operation is blocked after finalization")
+                yield
+            finally:
+                self._provider_operation_owner = None
+
+    @asynccontextmanager
+    async def _provider_method_guard(self):
+        """Reuse the operation-wide lock when called by its owning task."""
+        if getattr(self, "_provider_operation_owner", None) is asyncio.current_task():
+            yield
+        else:
+            async with self._provider_method_guard():
+                yield
+
     def _ensure_active(self, message: str = "operation is blocked after finalization") -> None:
         if self._terminal_status is not None or self._finalization_attempted:
             raise RuntimeError(message)
@@ -37,7 +61,7 @@ class OrderLeaseWriter:
         self, *, order_id: int, token_fingerprint: str, bot_id: str
     ) -> bool:
         """Reserve a Discord identity through this worker's exact lease."""
-        async with self._save_lock:
+        async with self._provider_method_guard():
             self._ensure_order(order_id)
             self._ensure_active("cannot reserve a token after finalization")
             return await self._lease_context.reserve_pre_render_token_reservation(
@@ -48,7 +72,7 @@ class OrderLeaseWriter:
         self, *, order_id: int, token_fingerprint: str
     ) -> bool:
         """Release a pre-Render reservation through this worker's exact lease."""
-        async with self._save_lock:
+        async with self._provider_method_guard():
             self._ensure_order(order_id)
             self._ensure_active("cannot release a token reservation after finalization")
             return await self._lease_context.release_pre_render_token_reservation(
@@ -56,13 +80,13 @@ class OrderLeaseWriter:
             )
 
     async def get_provider_operation(self, *, order_id: int, operation_key: str):
-        async with self._save_lock:
+        async with self._provider_method_guard():
             self._ensure_order(order_id, "provider operation order does not match this lease writer")
             self._ensure_active("provider operation reads are blocked after finalization")
             return await self._lease_context.get_provider_operation(operation_key)
 
     async def plan_provider_operation(self, *, order_id: int, **operation):
-        async with self._save_lock:
+        async with self._provider_method_guard():
             self._ensure_order(order_id, "provider operation order does not match this lease writer")
             self._ensure_active("provider operations are blocked after finalization")
             return await self._lease_context.plan_provider_operation(**operation)
