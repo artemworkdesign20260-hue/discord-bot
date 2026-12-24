@@ -3899,6 +3899,21 @@ async def ban(interaction, member):
         self.assertTrue(any("--self-test" in error for error in errors))
 
 
+    def test_bot1_rejects_network_client_alias_created_at_module_scope(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\\n",
+            "import requests as http_client\\n"
+            "shared_session = http_client.Session()\\n"
+            "def test_normalize_count():\\n"
+            "    shared_session.get('https://example.invalid')\\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "shared_session.get" in error
+            for error in errors
+        ), errors)
+
     def test_bot1_rejects_requests_session_factory_inside_test_function(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
