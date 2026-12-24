@@ -13148,8 +13148,63 @@ async def resume_interrupted_intake(
         order.intake_state = validate_intake_state(order.intake_state)
         await order_writer.save(order)
 
-        saved_conversation = order.intake_state["conversation"]
-        first_message = saved_conversation[0]["content"] if saved_conversation else ""
+        if order.intake_state["phase"] == "AWAITING_INITIAL":
+            initial_lookup = await wait_for_next_client_message(
+                bot,
+                thread,
+                expected_thread_id=thread.id,
+                expected_parent_channel_id=order.source_channel_id,
+                client_id=order.client_id,
+                after_message_id=order.intake_state["last_message_id"],
+                timeout=CLIENT_TIMEOUT,
+            )
+            if initial_lookup.status == "unresolved":
+                raise DiscordIntakeRecoveryUnresolved(initial_lookup.reason)
+            if initial_lookup.status == "timeout":
+                await notify_order_progress(
+                    thread,
+                    "⏰ Час очікування початкового ТЗ минув. Замовлення закрито.",
+                )
+                order.status = "EXPIRED"
+                await order_writer.save(order)
+                return
+            if initial_lookup.status != "found" or initial_lookup.message is None:
+                raise DiscordIntakeRecoveryUnresolved("initial_client_message_not_found")
+
+            first_message = initial_lookup.message.content.strip()
+            if not first_message:
+                await notify_order_progress(thread, "❌ ТЗ не може бути порожнім.")
+                order.status = "ERROR"
+                order.error_type = "EmptyTask"
+                order.error_stage = "validate_initial_task"
+                await order_writer.save(order)
+                return
+            if len(first_message) > MAX_TASK_LENGTH:
+                await notify_order_progress(
+                    thread,
+                    f"❌ ТЗ занадто велике. Максимум: {MAX_TASK_LENGTH} символів.",
+                )
+                order.status = "ERROR"
+                order.error_type = "InitialTaskTooLong"
+                order.error_stage = "validate_initial_task"
+                await order_writer.save(order)
+                return
+
+            order.intake_state, intake_result = record_client_message(
+                order.intake_state,
+                message_id=initial_lookup.message.id,
+                content=first_message,
+                max_length=MAX_TASK_LENGTH,
+            )
+            if intake_result != "accepted":
+                raise DiscordIntakeRecoveryUnresolved("initial_task_not_newly_accepted")
+            await order_writer.save(order)
+        else:
+            saved_conversation = order.intake_state["conversation"]
+            if not saved_conversation:
+                raise DiscordIntakeRecoveryUnresolved("saved_intake_conversation_missing")
+            first_message = saved_conversation[0]["content"]
+
         final_task = await discover_requirements(
             order,
             thread,
@@ -13470,7 +13525,15 @@ async def process_order(
         order_writer = OrderLeaseWriter(lease_context)
         await order_writer.save(order)
 
-        # ====================================================
+        # Save the source-message cursor before thread creation. If Discord
+        # accepts the request but its response is lost, the owner can recover
+        # the exact thread and continue waiting for the first client message.
+        if order.intake_state is None:
+            order.intake_state = new_intake_state(message.id)
+        else:
+            order.intake_state = validate_intake_state(order.intake_state)
+        await order_writer.save(order)
+
         # CREATE THREAD
         # ====================================================
 
@@ -13536,10 +13599,6 @@ async def process_order(
             return
 
         order.thread_id = thread.id
-        if order.intake_state is None:
-            order.intake_state = new_intake_state(message.id)
-        else:
-            order.intake_state = validate_intake_state(order.intake_state)
         await order_writer.save(order)
 
         print(
