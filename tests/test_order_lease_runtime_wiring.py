@@ -381,11 +381,11 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             )
         )
 
-    def test_resume_worker_claims_lease_before_replaying_build_and_completion(self):
+    def test_resume_worker_requires_preclaimed_status_fenced_lease(self):
         node = self.functions["resume_interrupted_deployment"]
         source = ast.get_source_segment(self.source, node)
-        self.assertIn("OrderLeaseContext.claim_resumable", source)
-        self.assertNotIn("lease_context = None", source)
+        self.assertNotIn("OrderLeaseContext.claim_resumable", source)
+        self.assertIn("a preclaimed, status-fenced order lease is required", source)
         self.assertIn("build_and_deploy_software_bot", source)
         self.assertIn("send_order_completion_notice", source)
         self.assertIn('order.status = "COMPLETED"', source)
