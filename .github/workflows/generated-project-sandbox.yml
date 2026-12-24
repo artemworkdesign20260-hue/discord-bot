@@ -300,7 +300,12 @@ jobs:
           raw = log_path.read_bytes() if log_path.exists() else b""
           limit = 65536
           truncated = len(raw) > limit
-          tail = raw[-limit:].decode("utf-8", errors="replace")
+          # A byte-limit cut can split a credential token; never publish partial raw tails.
+          tail = (
+              "Diagnostic output exceeded the safe capture limit; raw tail omitted."
+              if truncated
+              else raw.decode("utf-8", errors="replace")
+          )
           # Never publish raw generated-code output to public workflow artifacts.
           # Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.
           tail = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", tail)
