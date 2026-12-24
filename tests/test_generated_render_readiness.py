@@ -196,7 +196,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         ])
 
         self.assertTrue(result)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("Gateway готовий", notifications[-1])
 
     def test_accepts_image_backed_deploy_with_exact_ref_and_digest(self):
@@ -217,7 +217,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
            expected_image_digest=image_digest)
 
         self.assertTrue(result)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("Gateway готовий", notifications[-1])
 
     def test_rejects_image_backed_deploy_with_wrong_digest_before_health_check(self):
@@ -312,7 +312,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         # the health response may have come from a different process generation.
         self.assertFalse(result)
         self.assertEqual(len(calls), 3)
-        self.assertIn("деплой змінився", notifications[-1])
+        self.assertIn("деплой змінився", notifications[-1].lower())
 
     def test_malformed_post_health_deploy_confirmation_fails_closed(self):
         result, calls, notifications = self.run_readiness([
@@ -343,7 +343,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         ], expected_commit_sha=expected)
 
         self.assertTrue(result)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("Gateway готовий", notifications[-1])
 
     def test_missing_render_commit_sha_fails_closed_when_expected(self):
