@@ -3,11 +3,27 @@
 ## Status and hard boundary
 
 This is a proposed operational sequence, not an executable runbook yet.
-The branch now contains a tested maintenance/admission gate for new Discord
-orders, but it does not provide a verified multi-instance drain procedure or
-lease-aware runtime integration. Do not apply the lease migration, remove
-startup interruption, deploy lease code, or allow automatic takeover based on
-this document alone.
+The current feature branch now contains lease-aware Discord order-worker
+integration and a durable provider-operation ledger for GitHub publication,
+Render service creation, and Discord completion notices. Those are branch
+changes with unit and disposable-PostgreSQL coverage; they are not evidence
+that the live production database or Render workers have been migrated.
+
+A read-only audit of the live Neon production branch on 2026-12-24 found:
+- Only `grox_orders` and `grox_discord_token_reservations` exist.
+- `grox_orders` does not yet contain `lease_owner`, `lease_generation`, or
+  `lease_expires_at`.
+- The three provider-operation ledger tables do not exist.
+- The unique reservation-by-order index does not exist.
+- There is one token reservation, no duplicate reservation order IDs, and no
+  orphaned reservation rows. The `grox_runtime` role exists; its final
+  privileges for the new schema still need explicit verification.
+
+The owner-run SQL migrations exist in the feature branch but have not been
+applied. The feature branch's startup schema check is fail-closed, so deploying
+it before the required schema migration would prevent the bot from starting.
+Do not apply migrations, remove startup interruption, deploy lease code, or
+allow automatic takeover based on this document alone.
 
 The goal is to prevent any interval in which a legacy worker and a lease-aware
 worker can both process the same order.
@@ -156,15 +172,32 @@ A rollout is **NO-GO** unless every item is evidenced:
 - [ ] All deployed instances run the same lease-aware commit.
 - [ ] Controlled order passes end-to-end verification with one terminal CAS.
 
-## Current repository status
+## Current repository status — refreshed 2026-12-24
 
-The lease SQL helpers and context are tested independently but are not
-called from `main.py`. A branch-only maintenance/admission gate is implemented
-and its parser has focused unit tests; it is not enabled in the live Render
-environment by this code change. The blanket startup interruption remains
-active, and no verified multi-instance drain procedure exists. Therefore this
-runbook is currently **NO-GO** and must not be treated as permission to perform
-a live migration or deployment.
+The current feature branch now wires the lease context into the Discord order
+worker: it claims a lease before follow-up work, starts heartbeat supervision,
+and routes active snapshots and terminal transitions through
+`OrderLeaseWriter`. The provider-operation wrapper is used for GitHub
+publication and Render service creation; the Discord completion-notice runtime
+also uses the same durable operation protocol. Ambiguous provider outcomes
+are reconciled by exact identity and are not automatically resubmitted.
+
+These are feature-branch capabilities, not live-production capabilities.
+The live Neon production branch still lacks all three lease columns and all
+three provider-operation ledger tables. The unique token-reservation index is
+also absent. A read-only preflight found one reservation, zero duplicate
+order IDs, and zero orphan reservations; this makes the unique-index
+precondition appear clear, but does not apply or authorize the migration.
+The `grox_runtime` role exists; its required post-migration grants still need
+verification.
+
+The branch-only maintenance/admission gate has focused parser and handler
+tests, but the live Render maintenance setting and a complete multi-instance
+drain have not been evidenced. The required SQL migrations remain owner-run;
+no startup migration is performed. The live rollout is therefore **NO-GO**:
+do not deploy the lease-aware branch or allow automatic takeover until the
+database schema, runtime grants, multi-instance drain, provider reconciliation,
+and rollback barriers are all verified.
 
 
 ## Implemented maintenance admission gate (branch-only)
