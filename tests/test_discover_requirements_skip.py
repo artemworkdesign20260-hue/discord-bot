@@ -208,6 +208,38 @@ class SkipRequirementsTests(unittest.TestCase):
         self.assertEqual(order.wait_cursors, [])
         self.assertNotIn("!cancel", order.task)
 
+    def test_saved_unknown_command_recovery_is_idempotent_after_filter_save(self):
+        state = new_intake_state(100)
+        state, _ = record_client_message(
+            state, message_id=101, content="Початкове ТЗ", max_length=10000
+        )
+        state, question_key = prepare_question(state, "Уточнення?")
+        state = confirm_question_sent(
+            state, question_key=question_key, message_id=102
+        )
+        state, _ = record_client_message(
+            state, message_id=103, content="!unknown", max_length=10000
+        )
+        # Simulate a crash after the filtered transcript was persisted but
+        # before the acknowledgement was sent.
+        filtered_transcript = (
+            "Клієнт: Початкове ТЗ"
+            "\n\nGrox: Уточнення?"
+        )
+        discover, calls, order, thread, writer = load_discover_requirements(
+            saved_state=state,
+            saved_task=filtered_transcript,
+            control_action=lambda text: "unknown" if text.startswith("!") else None,
+            analysis_result={"ready": True, "question": "", "final_tz": "Фінальне ТЗ"},
+        )
+
+        result = asyncio.run(discover(order, thread, "Початкове ТЗ", writer))
+
+        self.assertEqual(result, "COMPACTED")
+        self.assertEqual(order.analysis_calls, [filtered_transcript])
+        self.assertNotIn("!unknown", order.task)
+        self.assertEqual(order.intake_state["phase"], "READY")
+
     def test_unknown_control_command_is_removed_before_model_analysis(self):
         reply = SimpleNamespace(
             id=103,
