@@ -9958,7 +9958,6 @@ def validate_generated_project(
                 function_node = functions.get(function_name)
                 if function_node is None:
                     continue
-                positional_parameters = list(function_node.args.posonlyargs) + list(function_node.args.args)
                 for node in _reachable_function_body_nodes(function_node):
                     if not isinstance(node, ast.Call):
                         continue
@@ -9998,7 +9997,6 @@ def validate_generated_project(
                                     callable_parameter_aliases[key] = callback_target
                                     if target_name in reachable_functions:
                                         pending_functions.append(target_name)
-                        parameter_names = {arg.arg for arg in positional_parameters}
                         for keyword in node.keywords:
                             if (
                                 keyword.arg in {arg.arg for arg in (

@@ -432,9 +432,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_production_logic_passed_as_callback_to_reachable_helper(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "async def clear_messages(count):\\n    return normalize_count(count)",
-            "def apply_callback(callback, value):\\n    return callback(value)\\n"
-            "async def clear_messages(count):\\n"
+            "async def clear_messages(count):\n    return normalize_count(count)",
+            "def apply_callback(callback, value):\n    return callback(value)\n"
+            "async def clear_messages(count):\n"
             "    return apply_callback(normalize_count, count)",
         )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
