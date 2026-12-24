@@ -65,6 +65,28 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             order_id=41,
             owner_id=self.owner,
             lease_seconds=90,
+            expected_status=None,
+        )
+
+    async def test_claim_resumable_passes_exact_expected_status(self):
+        with patch.object(
+            order_lease_context,
+            "claim_resumable_order_lease",
+            new=AsyncMock(return_value=12),
+        ) as claim:
+            context = await OrderLeaseContext.claim_resumable(
+                self.pool,
+                order_id=41,
+                owner_id=self.owner,
+                expected_status="DEPLOYMENT_RECOVERED",
+            )
+        self.assertEqual(context.generation, 12)
+        claim.assert_awaited_once_with(
+            self.pool.connection,
+            order_id=41,
+            owner_id=self.owner,
+            lease_seconds=90,
+            expected_status="DEPLOYMENT_RECOVERED",
         )
 
     async def test_claim_conflict_returns_none_without_context(self):
