@@ -55,7 +55,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         async def fake_gemini(prompt, max_output_tokens, return_metadata):
             prompts.append(prompt)
             return {
-                "content": "import os\\nDISCORD_TOKEN = os.getenv('DISCORD_TOKEN')\\n",
+                "content": "import os\nDISCORD_TOKEN = os.getenv('DISCORD_TOKEN')\n",
                 "finish_reason": "stop",
             }
 
