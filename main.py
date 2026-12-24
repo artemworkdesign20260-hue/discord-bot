@@ -6300,6 +6300,164 @@ def validate_generated_project(
                         "фактично синхронізованого списку команд."
                     )
 
+                # The sync response is Discord's read-only command metadata.
+                # Require the local guild command names to match the names
+                # actually returned by Discord before declaring sync complete.
+                guild_sync_metadata_contract_valid = False
+                for helper in guild_sync_helpers:
+                    statement_blocks = {}
+                    for owner in ast.walk(helper):
+                        for field_name, field_value in ast.iter_fields(owner):
+                            if isinstance(field_value, list):
+                                for child in field_value:
+                                    if isinstance(child, ast.stmt):
+                                        statement_blocks[child] = (owner, field_name)
+
+                    sync_nodes = {}
+                    empty_guard_nodes = {}
+                    expected_name_sets = {}
+                    synced_name_sets = {}
+                    mismatch_guards = {}
+                    count_return_nodes = {}
+                    for statement in ast.walk(helper):
+                        block_key = statement_blocks.get(statement)
+                        if block_key is None:
+                            continue
+                        if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                            targets = (
+                                statement.targets
+                                if isinstance(statement, ast.Assign)
+                                else [statement.target]
+                            )
+                            target_names = [
+                                target.id for target in targets if isinstance(target, ast.Name)
+                            ]
+                            value = statement.value
+                            if (
+                                isinstance(value, ast.Await)
+                                and isinstance(value.value, ast.Call)
+                                and isinstance(value.value.func, ast.Attribute)
+                                and value.value.func.attr == "sync"
+                                and any(keyword.arg == "guild" for keyword in value.value.keywords)
+                            ):
+                                for target_name in target_names:
+                                    sync_nodes.setdefault(target_name, []).append(
+                                        (statement, block_key)
+                                    )
+                            if isinstance(value, ast.SetComp) and len(value.generators) == 1:
+                                generator = value.generators[0]
+                                target = generator.target
+                                element = value.elt
+                                if (
+                                    isinstance(target, ast.Name)
+                                    and isinstance(element, ast.Attribute)
+                                    and element.attr == "name"
+                                    and isinstance(element.value, ast.Name)
+                                    and element.value.id == target.id
+                                ):
+                                    iterator = generator.iter
+                                    if (
+                                        isinstance(iterator, ast.Call)
+                                        and isinstance(iterator.func, ast.Attribute)
+                                        and iterator.func.attr == "get_commands"
+                                        and isinstance(iterator.func.value, ast.Attribute)
+                                        and iterator.func.value.attr == "tree"
+                                        and isinstance(iterator.func.value.value, ast.Name)
+                                        and iterator.func.value.value.id == "bot"
+                                        and any(
+                                            keyword.arg == "guild"
+                                            and isinstance(keyword.value, ast.Name)
+                                            and keyword.value.id == "guild"
+                                            for keyword in iterator.keywords
+                                        )
+                                    ):
+                                        for target_name in target_names:
+                                            expected_name_sets[target_name] = (
+                                                statement, block_key
+                                            )
+                                    elif isinstance(iterator, ast.Name):
+                                        for target_name in target_names:
+                                            synced_name_sets[target_name] = (
+                                                statement, block_key, iterator.id
+                                            )
+                        if (
+                            isinstance(statement, ast.If)
+                            and isinstance(statement.test, ast.UnaryOp)
+                            and isinstance(statement.test.op, ast.Not)
+                            and isinstance(statement.test.operand, ast.Name)
+                            and bool(statement.body)
+                            and isinstance(statement.body[0], ast.Raise)
+                        ):
+                            empty_guard_nodes.setdefault(
+                                statement.test.operand.id, []
+                            ).append((statement, block_key))
+                        if (
+                            isinstance(statement, ast.If)
+                            and isinstance(statement.test, ast.Compare)
+                            and len(statement.test.ops) == 1
+                            and isinstance(statement.test.ops[0], ast.NotEq)
+                            and len(statement.test.comparators) == 1
+                            and isinstance(statement.test.left, ast.Name)
+                            and isinstance(statement.test.comparators[0], ast.Name)
+                            and bool(statement.body)
+                            and isinstance(statement.body[0], ast.Raise)
+                        ):
+                            mismatch_guards.setdefault(
+                                (statement.test.left.id, statement.test.comparators[0].id), []
+                            ).append((statement, block_key))
+                        if (
+                            isinstance(statement, ast.Return)
+                            and isinstance(statement.value, ast.Call)
+                            and isinstance(statement.value.func, ast.Name)
+                            and statement.value.func.id == "len"
+                            and statement.value.args
+                            and isinstance(statement.value.args[0], ast.Name)
+                        ):
+                            count_return_nodes.setdefault(
+                                statement.value.args[0].id, []
+                            ).append((statement, block_key))
+
+                    for result_name, sync_entries in sync_nodes.items():
+                        guards = empty_guard_nodes.get(result_name, [])
+                        returns = count_return_nodes.get(result_name, [])
+                        for expected_name, (expected_node, expected_block) in expected_name_sets.items():
+                            for synced_name, (synced_node, synced_block, synced_source) in synced_name_sets.items():
+                                if synced_source != result_name:
+                                    continue
+                                for pair in (
+                                    (expected_name, synced_name),
+                                    (synced_name, expected_name),
+                                ):
+                                    for mismatch_node, mismatch_block in mismatch_guards.get(pair, []):
+                                        if any(
+                                            sync_node.lineno < empty_node.lineno
+                                            < expected_node.lineno < synced_node.lineno
+                                            < mismatch_node.lineno < return_node.lineno
+                                            and sync_block == empty_block == expected_block
+                                            == synced_block == mismatch_block == return_block
+                                            for sync_node, sync_block in sync_entries
+                                            for empty_node, empty_block in guards
+                                            for return_node, return_block in returns
+                                        ):
+                                            guild_sync_metadata_contract_valid = True
+                                            break
+                                    if guild_sync_metadata_contract_valid:
+                                        break
+                                if guild_sync_metadata_contract_valid:
+                                    break
+                            if guild_sync_metadata_contract_valid:
+                                break
+                        if guild_sync_metadata_contract_valid:
+                            break
+                    if guild_sync_metadata_contract_valid:
+                        break
+                if not guild_sync_metadata_contract_valid:
+                    errors.append(
+                        "sync_guild_commands() має порівнювати назви локальних "
+                        "tree.get_commands(guild=guild) із фактично синхронізованими "
+                        "назвами з tree.sync(guild=guild) та відхиляти будь-яку розбіжність."
+                    )
+
                 # Global sync bulk-overwrites the application-wide command set.
                 # Generated projects may share an Application ID accidentally,
                 # so require guild-scoped sync only.
