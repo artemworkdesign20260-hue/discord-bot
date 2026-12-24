@@ -603,6 +603,9 @@ class Order:
     client_id: int
     client_name: str
 
+    # Original parent channel for exact recovery of the initial message thread.
+    source_channel_id: int = 0
+
     budget: int = 0
 
     thread_id: int = 0
@@ -2023,6 +2026,7 @@ async def create_order(message: discord.Message):
     order = Order(
         order_id=order_id,
         discord_message_id=message.id,
+        source_channel_id=message.channel.id,
         client_id=message.author.id,
         client_name=message.author.name,
     )
