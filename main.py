@@ -10170,6 +10170,11 @@ async def process_order(
         order.status = "COMPLETED"
         await order_writer.save(order)
 
+        # Terminal CAS clears the lease; stop renewal before the optional
+        # post-delivery conversation, which may remain open for many hours.
+        if lease_context is not None:
+            await lease_context.stop_heartbeat()
+
         if order.site_url:
             await retry_discord_request(thread.send,
                 f"🔗 **Фінальний сайт:**\n"
