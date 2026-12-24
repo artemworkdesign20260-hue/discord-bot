@@ -9226,6 +9226,37 @@ def validate_generated_project(
                 name: node for name, node in functions.items()
                 if name.startswith("test_")
             }
+
+            # Offline self-tests must not make HTTP, database, or socket calls.
+            # Resolve imported module/function aliases so network calls cannot
+            # hide behind a renamed import.
+            network_module_names = {
+                "requests", "httpx", "aiohttp", "urllib", "urllib3",
+                "socket", "websockets", "asyncpg", "psycopg", "psycopg2",
+                "pymongo", "motor", "redis", "openai", "groq",
+            }
+            network_method_names = {
+                "get", "post", "put", "delete", "patch", "head", "options",
+                "request", "urlopen", "open_connection", "create_connection",
+                "connect", "fetch", "execute", "executemany", "ClientSession",
+                "Session", "create_pool",
+            }
+            network_module_aliases = set()
+            network_callable_aliases = set()
+            for import_node in ast.walk(main_tree):
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        root_name = imported.name.split(".", 1)[0]
+                        if root_name in network_module_names:
+                            network_module_aliases.add(imported.asname or root_name)
+                elif (
+                    isinstance(import_node, ast.ImportFrom)
+                    and (import_node.module or "").split(".", 1)[0]
+                    in network_module_names
+                ):
+                    for imported in import_node.names:
+                        if imported.name in network_method_names:
+                            network_callable_aliases.add(imported.asname or imported.name)
             discord_entrypoints = set()
             for function_name, function_node in functions.items():
                 if function_name.startswith("on_"):
@@ -9295,11 +9326,26 @@ def validate_generated_project(
                         "connect_database",
                     }:
                         unsafe_test_calls.add(function.id)
-                    elif isinstance(function, ast.Attribute) and function.attr in {
-                        "start", "run", "run_forever", "connect", "request",
-                        "send", "sync", "create_task",
-                    }:
-                        unsafe_test_calls.add(function.attr)
+                    elif (
+                        isinstance(function, ast.Name)
+                        and function.id in network_callable_aliases
+                    ):
+                        unsafe_test_calls.add(function.id)
+                    elif isinstance(function, ast.Attribute):
+                        if function.attr in {
+                            "start", "run", "run_forever", "connect", "request",
+                            "send", "sync", "create_task",
+                        }:
+                            unsafe_test_calls.add(function.attr)
+                        receiver = function.value
+                        while isinstance(receiver, ast.Attribute):
+                            receiver = receiver.value
+                        if (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id in network_module_aliases
+                            and function.attr in network_method_names
+                        ):
+                            unsafe_test_calls.add(f"{receiver.id}.{function.attr}")
                 if unsafe_test_calls:
                     errors.append(
                         f"Self-test {test_name}() не може запускати Gateway, "
