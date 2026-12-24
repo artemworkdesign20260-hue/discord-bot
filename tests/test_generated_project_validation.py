@@ -3748,6 +3748,20 @@ async def ban(interaction, member):
             for error in errors
         ), errors)
 
+    def test_bot1_rejects_process_creation_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import subprocess as process_runner\n"
+            "    process_runner.Popen(['echo', 'unsafe'])\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "Popen" in error
+            for error in errors
+        ), errors)
+
     def test_bot1_rejects_process_creation_inside_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
