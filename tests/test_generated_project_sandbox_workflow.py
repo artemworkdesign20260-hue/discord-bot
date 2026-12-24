@@ -39,16 +39,18 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read", self.source)
         self.assertIn("persist-credentials: false", self.source)
 
-    def test_registry_token_is_only_explicitly_mapped_in_publish_step(self):
-        before_publish = self.source.split(
-            "- name: Publish tested image to GitHub Container Registry", 1
-        )[0]
-        publish_step = self.source.split(
-            "- name: Publish tested image to GitHub Container Registry", 1
-        )[1].split("- name: Upload immutable image evidence", 1)[0]
-        self.assertNotIn("secrets.GITHUB_TOKEN", before_publish)
-        self.assertIn("GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}", publish_step)
-        self.assertIn("docker login ghcr.io --username \"$GITHUB_ACTOR\" --password-stdin", publish_step)
+    def test_registry_token_is_only_available_in_separate_publish_job(self):
+        test_job = self.source.split("  publish-tested-image:", 1)[0]
+        publish_job = self.source.split("  publish-tested-image:", 1)[1]
+        self.assertIn("permissions:\\n  contents: read", self.source)
+        self.assertNotIn("packages: write", test_job)
+        self.assertIn("packages: write", publish_job)
+        self.assertIn("needs: isolated-smoke-test", publish_job)
+        self.assertNotIn("secrets.GITHUB_TOKEN", test_job)
+        self.assertIn("GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}", publish_job)
+        self.assertIn("docker login ghcr.io --username \"$GITHUB_ACTOR\" --password-stdin", publish_job)
+        self.assertIn("docker save grox-generated-smoke", test_job)
+        self.assertIn("docker load --input", publish_job)
 
     def test_manual_run_requires_and_verifies_exact_published_commit(self):
         dispatch = self.source.split("workflow_dispatch:", 1)[1].split("\npermissions:", 1)[0]
@@ -190,12 +192,12 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         )
 
     def test_successful_manual_run_publishes_digest_evidence_and_failure_diagnostics(self):
-        self.assertIn("packages: write", self.source)
-        self.assertIn("docker push", self.source)
+        self.assertIn("packages: write", self.source.split("  publish-tested-image:", 1)[1])
+        self.assertIn("docker push", self.source.split("  publish-tested-image:", 1)[1])
         self.assertIn('push_output="$(docker push "$image_name:$PROJECT_COMMIT_SHA" 2>&1)"', self.source)
         self.assertIn("matches = re.findall(", self.source)
         self.assertNotIn("docker buildx imagetools inspect", self.source)
-        self.assertIn("grox-image-evidence-${{ inputs.project_commit_sha }}", self.source)
+        self.assertIn("grox-image-evidence-${{ inputs.project_commit_sha }}", self.source.split("  publish-tested-image:", 1)[1])
         self.assertIn("grox-sandbox-diagnostics-${{ inputs.project_commit_sha }}-${{ github.run_attempt }}", self.source)
         self.assertIn("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", self.source)
         self.assertIn('"image_digest": digest', self.source)

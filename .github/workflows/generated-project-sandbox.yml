@@ -21,7 +21,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}-${{ inputs.project_commit_sha || github.sha }}
@@ -268,75 +267,19 @@ jobs:
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
 
-      - name: Publish tested image to GitHub Container Registry
+      - name: Save tested image for isolated publication
         if: success() && github.event_name == 'workflow_dispatch'
         shell: bash
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
-          PROJECT_BRANCH: ${{ inputs.project_branch }}
-          PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
-          IMAGE_OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          image_owner="$(printf '%s' "$IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
-          image_name="ghcr.io/$image_owner/grox-generated-projects"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker tag grox-generated-smoke "$image_name:$PROJECT_COMMIT_SHA"
-          # Capture the digest reported by this exact push. Resolving the
-          # mutable commit tag in a second request creates a tag-replacement race.
-          push_output="$(docker push "$image_name:$PROJECT_COMMIT_SHA" 2>&1)" || {
-            printf '%s\\n' "$push_output" >&2
-            exit 1
-          }
-          printf '%s\\n' "$push_output"
-          digest="$(printf '%s\\n' "$push_output" | python3 -c '
-          import re
-          import sys
+        run: docker save grox-generated-smoke --output "$RUNNER_TEMP/grox-generated-smoke.tar"
 
-          output = sys.stdin.read()
-          matches = re.findall(
-              r"^.*: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$",
-              output,
-              re.MULTILINE,
-          )
-          if len(matches) != 1:
-              raise SystemExit("Docker push did not report exactly one manifest digest.")
-          print(matches[0])
-          ')"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          IMAGE_NAME="$image_name" IMAGE_DIGEST="$digest" PROJECT_BRANCH="$PROJECT_BRANCH" \
-            PROJECT_COMMIT_SHA="$PROJECT_COMMIT_SHA" PROJECT_REPOSITORY="$PROJECT_REPOSITORY" \
-            python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          digest = os.environ["IMAGE_DIGEST"]
-          image_name = os.environ["IMAGE_NAME"]
-          evidence = {
-              "schema_version": 1,
-              "repository": os.environ["PROJECT_REPOSITORY"],
-              "project_branch": os.environ["PROJECT_BRANCH"],
-              "project_commit_sha": os.environ["PROJECT_COMMIT_SHA"],
-              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
-              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
-              "image_ref": f"{image_name}@{digest}",
-              "image_digest": digest,
-              "platform": "linux/amd64",
-              "sandbox_conclusion": "success",
-          }
-          Path("evidence.json").write_text(json.dumps(evidence, sort_keys=True), encoding="utf-8")
-          PY
-
-      - name: Upload immutable image evidence
+      - name: Upload tested image archive
         if: success() && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: grox-image-evidence-${{ inputs.project_commit_sha }}
-          path: evidence.json
+          name: grox-tested-image-\${{ inputs.project_commit_sha }}
+          path: \${{ runner.temp }}/grox-generated-smoke.tar
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
       - name: Create bounded failure diagnostics
         if: failure() && github.event_name == 'workflow_dispatch'
@@ -427,3 +370,94 @@ jobs:
           path: diagnostic.txt
           if-no-files-found: error
           retention-days: 7
+
+  publish-tested-image:
+    needs: isolated-smoke-test
+    if: success() && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      packages: write
+    steps:
+      - name: Download the image tested by the isolated job
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: grox-tested-image-\${{ inputs.project_commit_sha }}
+          path: \${{ runner.temp }}/grox-tested-image
+
+      - name: Load the tested image
+        shell: bash
+        run: docker load --input "$RUNNER_TEMP/grox-tested-image/grox-generated-smoke.tar"
+
+        - name: Publish tested image to GitHub Container Registry
+          shell: bash
+          env:
+            GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+            PROJECT_BRANCH: ${{ inputs.project_branch }}
+            PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
+            IMAGE_OWNER: ${{ github.repository_owner }}
+          run: |
+            set -euo pipefail
+            image_owner="$(printf '%s' "$IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
+            image_name="ghcr.io/$image_owner/grox-generated-projects"
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+            docker tag grox-generated-smoke "$image_name:$PROJECT_COMMIT_SHA"
+            # Capture the digest reported by this exact push. Resolving the
+            # mutable commit tag in a second request creates a tag-replacement race.
+            push_output="$(docker push "$image_name:$PROJECT_COMMIT_SHA" 2>&1)" || {
+              printf '%s\\n' "$push_output" >&2
+              exit 1
+            }
+            printf '%s\\n' "$push_output"
+            digest="$(printf '%s\\n' "$push_output" | python3 -c '
+            import re
+            import sys
+  
+            output = sys.stdin.read()
+            matches = re.findall(
+                r"^.*: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$",
+                output,
+                re.MULTILINE,
+            )
+            if len(matches) != 1:
+                raise SystemExit("Docker push did not report exactly one manifest digest.")
+            print(matches[0])
+            ')"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            IMAGE_NAME="$image_name" IMAGE_DIGEST="$digest" PROJECT_BRANCH="$PROJECT_BRANCH" \
+              PROJECT_COMMIT_SHA="$PROJECT_COMMIT_SHA" PROJECT_REPOSITORY="$PROJECT_REPOSITORY" \
+              python3 - <<'PY'
+            import json
+            import os
+            from pathlib import Path
+  
+            digest = os.environ["IMAGE_DIGEST"]
+            image_name = os.environ["IMAGE_NAME"]
+            evidence = {
+                "schema_version": 1,
+                "repository": os.environ["PROJECT_REPOSITORY"],
+                "project_branch": os.environ["PROJECT_BRANCH"],
+                "project_commit_sha": os.environ["PROJECT_COMMIT_SHA"],
+                "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+                "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                "image_ref": f"{image_name}@{digest}",
+                "image_digest": digest,
+                "platform": "linux/amd64",
+                "sandbox_conclusion": "success",
+            }
+            Path("evidence.json").write_text(json.dumps(evidence, sort_keys=True), encoding="utf-8")
+            PY
+  
+  
+        - name: Upload immutable image evidence
+          if: success() && github.event_name == 'workflow_dispatch'
+          uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+          with:
+            name: grox-image-evidence-${{ inputs.project_commit_sha }}
+            path: evidence.json
+            if-no-files-found: error
+            retention-days: 7
+  
+  
