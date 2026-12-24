@@ -123,8 +123,6 @@ def validate_intake_state(state: object) -> dict:
         raise IntakeStateError("intake_round_exceeds_answer_count")
     if phase != "AWAITING_ANSWER" and last_seen_id != last_id:
         raise IntakeStateError("seen_cursor_ahead_without_pending_answer")
-    if phase == "AWAITING_ANSWER" and last_seen_id >= state.get("pending_question_message_id", 0) and last_seen_id < 1:
-        raise IntakeStateError("invalid_seen_cursor")
     if phase == "READY":
         if not isinstance(state.get("final_task"), str) or not state["final_task"].strip():
             raise IntakeStateError("ready_state_missing_final_task")
