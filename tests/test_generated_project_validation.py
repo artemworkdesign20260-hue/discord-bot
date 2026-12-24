@@ -1445,6 +1445,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_unawaited_or_swallowed_guild_sync_task(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "        await sync_guild_commands(guild)",
+            "        await asyncio.gather(sync_guild_commands(guild), return_exceptions=True)",
+        )
+        self.assertTrue(any(
+            "on_ready() має синхронізувати slash-команди" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_swallowed_guild_sync_failure(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
