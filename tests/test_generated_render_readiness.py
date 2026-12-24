@@ -314,6 +314,22 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertIn("деплой змінився", notifications[-1])
 
+    def test_malformed_post_health_deploy_confirmation_fails_closed(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live", commit_sha="a" * 40),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+            FakeResponse(payload=json.JSONDecodeError("bad json", "{", 0)),
+        ])
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("JSONDecodeError", notifications[-1])
+
     def test_accepts_health_only_after_expected_render_commit_is_live(self):
         expected = "a" * 40
         result, calls, notifications = self.run_readiness([
