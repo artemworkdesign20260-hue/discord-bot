@@ -384,6 +384,22 @@ async def provide_bot_token(interaction: discord.Interaction, order_id: int):
     await interaction.response.send_modal(GeneratedDiscordBotTokenModal(order_id))
 
 
+def resume_order_can_reenter_discord_token(
+    status: str,
+    payload: object,
+    operation_count: int,
+) -> bool:
+    """Allow a fresh token prompt only before any provider operation exists."""
+    return (
+        status == "INTERRUPTED"
+        and isinstance(payload, dict)
+        and payload.get("error_stage") == "discord_token_input"
+        and isinstance(operation_count, int)
+        and not isinstance(operation_count, bool)
+        and operation_count == 0
+    )
+
+
 @bot.tree.command(
     name="resume-order",
     description="Безпечно відновити перерване замовлення Grox",
@@ -410,9 +426,16 @@ async def resume_order_command(
     async with db_pool.acquire() as connection:
         row = await connection.fetchrow(
             """
-            SELECT status, payload
-            FROM public.grox_orders
-            WHERE order_id = $1
+            SELECT
+                orders.status,
+                orders.payload,
+                (
+                    SELECT COUNT(*)
+                    FROM public.grox_order_operations AS operations
+                    WHERE operations.order_id = orders.order_id
+                ) AS operation_count
+            FROM public.grox_orders AS orders
+            WHERE orders.order_id = $1
             """,
             order_id,
         )
@@ -438,14 +461,6 @@ async def resume_order_command(
             ephemeral=True,
         )
         return
-    if not unresolved_count:
-        await interaction.followup.send(
-            "ℹ️ Для цього замовлення немає невирішеної зовнішньої операції. "
-            "Автоматичне відновлення не запускаю.",
-            ephemeral=True,
-        )
-        return
-
     payload = row["payload"]
     if isinstance(payload, str):
         try:
@@ -455,6 +470,19 @@ async def resume_order_command(
     if not isinstance(payload, dict):
         await interaction.followup.send(
             "⚠️ Збережені дані замовлення пошкоджені. Відновлення зупинено.",
+            ephemeral=True,
+        )
+        return
+
+    safe_token_reentry = resume_order_can_reenter_discord_token(
+        row["status"],
+        payload,
+        row["operation_count"],
+    )
+    if not unresolved_count and not safe_token_reentry:
+        await interaction.followup.send(
+            "ℹ️ Для цього замовлення немає безпечної невирішеної операції. "
+            "Автоматичне відновлення не запускаю.",
             ephemeral=True,
         )
         return
