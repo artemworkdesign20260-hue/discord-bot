@@ -26,18 +26,20 @@ def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
     if not isinstance(snapshot, dict):
         return False
     phase = snapshot.get("phase")
-    if phase == "READY":
-        # READY is a durable handoff marker. Keep it resumable even after the
-        # compacted task and project_type have already been persisted.
-        return True
-    if phase not in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"}:
+    if phase not in {
+        "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
+    }:
         return False
     task = payload.get("task")
-    return (
-        payload.get("project_type") != "IT-проєкт"
-        or not isinstance(task, str)
-        or not task.strip()
+    handoff_complete = (
+        phase == "READY"
+        and payload.get("project_type") == "IT-проєкт"
+        and isinstance(task, str)
+        and bool(task.strip())
     )
+    # Once the compacted task is persisted with its project type, recovery
+    # belongs to the deployment worker, not the intake worker.
+    return not handoff_complete
 
 
 def _snowflake(value: object, field: str) -> int:
