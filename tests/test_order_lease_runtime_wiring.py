@@ -43,6 +43,31 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertLess(accepted_at, persisted_at)
         self.assertLess(persisted_at, discovery_at)
 
+    def test_process_order_registers_listener_before_initial_history_recovery(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+        ]
+        names = {
+            child.func.id if isinstance(child.func, ast.Name)
+            else child.func.attr if isinstance(child.func, ast.Attribute)
+            else None
+            for child in calls
+        }
+        self.assertIn("wait_for_next_client_message", names)
+        source = ast.get_source_segment(self.source, node)
+        lookup_at = source.index("intake_lookup = await wait_for_next_client_message(")
+        self.assertLess(
+            source.index("await retry_discord_request(thread.send", source.index("# GREETING")),
+            lookup_at,
+        )
+        self.assertIn('after_message_id=order.intake_state["last_message_id"]', source)
+        self.assertIn("expected_parent_channel_id=order.source_channel_id", source)
+        self.assertIn('if intake_lookup.status == "unresolved":', source)
+        self.assertIn('if intake_lookup.status == "timeout":', source)
+        self.assertNotIn('await bot.wait_for(\n                "message"', source)
+
     def test_order_model_has_optional_legacy_compatible_intake_snapshot(self):
         order_class = next(
             node for node in self.tree.body
