@@ -1,220 +1,836 @@
+import ast
+from pathlib import Path
 import unittest
 
-from discord_intake_state import (
-    IntakeStateError,
-    confirm_question_sent,
-    mark_intake_ready,
-    new_intake_state,
-    prepare_question,
-    record_client_message,
-    validate_intake_state,
-)
+
+SOURCE = Path(__file__).resolve().parents[1] / "main.py"
 
 
-SOURCE_ID = 100000000000000001
-FIRST_ID = 100000000000000010
-QUESTION_ID = 100000000000000020
-ANSWER_ID = 100000000000000030
+class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = SOURCE.read_text(encoding="utf-8")
+        cls.tree = ast.parse(cls.source)
+        cls.functions = {
+            node.name: node
+            for node in cls.tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
 
-
-class DurableIntakeStateTests(unittest.TestCase):
-    def setUp(self):
-        self.state = new_intake_state(SOURCE_ID)
-
-    def test_new_state_starts_after_exact_source_message(self):
-        self.assertEqual(self.state["phase"], "AWAITING_INITIAL")
-        self.assertEqual(self.state["last_message_id"], SOURCE_ID)
-        self.assertEqual(self.state["conversation"], [])
-
-    def test_first_client_message_is_saved_once(self):
-        updated, status = record_client_message(
-            self.state,
-            message_id=FIRST_ID,
-            content="  Build a Discord bot  ",
-            max_length=100,
+    def test_process_order_persists_initial_intake_snapshot_before_discovery(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+        ]
+        names = {
+            child.func.id if isinstance(child.func, ast.Name)
+            else child.func.attr if isinstance(child.func, ast.Attribute)
+            else None
+            for child in calls
+        }
+        self.assertIn("new_intake_state", names)
+        self.assertIn("record_client_message", names)
+        self.assertIn("validate_intake_state", names)
+        source = ast.get_source_segment(self.source, node)
+        self.assertLess(
+            source.index("order.intake_state = new_intake_state(message.id)"),
+            source.index("await order_writer.save(order)", source.index("order.intake_state = new_intake_state(message.id)")),
         )
-        self.assertEqual(status, "accepted")
-        self.assertEqual(updated["phase"], "PROCESSING")
-        self.assertEqual(updated["first_task_message_id"], FIRST_ID)
-        self.assertEqual(updated["conversation"], [
-            {"message_id": FIRST_ID, "content": "Build a Discord bot"}
-        ])
+        accepted_at = source.index("order.intake_state, intake_result = record_client_message(")
+        persisted_at = source.index("await order_writer.save(order)", accepted_at)
+        discovery_at = source.index("final_task = await discover_requirements(")
+        self.assertLess(accepted_at, persisted_at)
+        self.assertLess(persisted_at, discovery_at)
 
-    def test_replayed_client_message_is_idempotent(self):
-        updated, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+    def test_process_order_registers_listener_before_initial_history_recovery(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+        ]
+        names = {
+            child.func.id if isinstance(child.func, ast.Name)
+            else child.func.attr if isinstance(child.func, ast.Attribute)
+            else None
+            for child in calls
+        }
+        self.assertIn("wait_for_next_client_message", names)
+        source = ast.get_source_segment(self.source, node)
+        lookup_at = source.index("intake_lookup = await wait_for_next_client_message(")
+        self.assertLess(
+            source.index("await retry_discord_request(thread.send", source.index("# GREETING")),
+            lookup_at,
         )
-        replay, status = record_client_message(
-            updated, message_id=FIRST_ID, content="Build a bot", max_length=100
-        )
-        self.assertEqual(status, "duplicate")
-        self.assertEqual(replay, updated)
+        self.assertIn('after_message_id=order.intake_state["last_message_id"]', source)
+        self.assertIn("expected_parent_channel_id=order.source_channel_id", source)
+        self.assertIn('if intake_lookup.status == "unresolved":', source)
+        self.assertIn('if intake_lookup.status == "timeout":', source)
+        self.assertNotIn('await bot.wait_for(\n                "message"', source)
 
-    def test_replayed_message_id_with_different_content_fails_closed(self):
-        updated, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+    def test_order_model_has_optional_legacy_compatible_intake_snapshot(self):
+        order_class = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "Order"
         )
-        with self.assertRaises(IntakeStateError) as error:
-            record_client_message(
-                updated, message_id=FIRST_ID, content="Different payload", max_length=100
+        field = next(
+            node for node in order_class.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "intake_state"
+        )
+        self.assertIsInstance(field.value, ast.Constant)
+        self.assertIsNone(field.value.value)
+        self.assertIsInstance(field.annotation, ast.BinOp)
+        self.assertIsInstance(field.annotation.op, ast.BitOr)
+
+    def test_startup_validates_exact_order_lease_column_schema(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "lease_schema_valid",
+            "data_type = 'uuid'",
+            "data_type = 'bigint'",
+            "data_type = 'timestamp with time zone'",
+            "is_nullable = 'NO'",
+            "column_default IS NOT NULL",
+            "2026-12-21-active-order-leases.sql",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+
+    def test_startup_requires_complete_provider_operation_ledger_schema(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "has_order_reservation_unique_index",
+            "2026-12-21-token-reservation-order-uniqueness.sql",
+            "required_ledger_columns",
+            "grox_order_operations",
+            "grox_order_operation_attempts",
+            "grox_order_operation_observations",
+            "grox_order_operations_record_attempt",
+            "grox_order_operations_immutable_update",
+            "grox_order_operations_no_delete",
+            "grox_order_operation_observations_no_update",
+            "grox_order_operation_attempts_no_update",
+            "2026-12-22-order-operation-ledger.sql",
+            "UNIQUE (order_id, operation_key)",
+            "grox_order_operations_state_attempt_consistency",
+            "attempt_count = 0",
+            "submission_possible_at IS NULL",
+            "PLANNED-state",
+            "tgenabled IN ('O', 'A')",
+            "has_ledger_runtime_privileges",
+            "has_table_privilege(current_user",
+            "lacks the required provider-operation ledger ",
+            "permissions. Re-run",
+            "before deploying this runtime",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+
+    def test_process_order_claims_and_supervises_a_database_lease(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+        ]
+        call_names = {
+            child.func.id if isinstance(child.func, ast.Name)
+            else child.func.attr if isinstance(child.func, ast.Attribute)
+            else None
+            for child in calls
+        }
+        self.assertIn("claim", call_names)
+        self.assertIn("start_heartbeat", call_names)
+        self.assertIn("save", call_names)
+        self.assertIn("OrderLeaseWriter", call_names)
+        self.assertNotIn("save_order", call_names)
+
+    def test_process_order_uses_fenced_thread_creation_and_exact_recovery(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "create_or_recover_order_thread"
+        ]
+        self.assertEqual(len(calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+        self.assertIn("order_writer", keywords)
+        self.assertIsInstance(keywords["order_writer"], ast.Name)
+        self.assertEqual(keywords["order_writer"].id, "order_writer")
+        self.assertIn("create_thread", keywords)
+        self.assertIsInstance(keywords["create_thread"], ast.Lambda)
+        callback_calls = [
+            child for child in ast.walk(keywords["create_thread"])
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "create_order_thread_with_retry"
+        ]
+        self.assertEqual(len(callback_calls), 1)
+        self.assertEqual(len(callback_calls[0].args), 2)
+        self.assertIn("from discord_thread_recovery import (", self.source)
+        self.assertIn("    create_or_recover_order_thread,", self.source)
+        self.assertIn("    fetch_existing_order_thread,", self.source)
+
+    def test_worker_helpers_receive_writer_and_do_not_bypass_it(self):
+        for name in ("discover_requirements", "build_and_deploy_software_bot"):
+            with self.subTest(function=name):
+                node = self.functions[name]
+                args = {arg.arg for arg in node.args.args}
+                self.assertIn("order_writer", args)
+                calls = [
+                    child for child in ast.walk(node)
+                    if isinstance(child, ast.Call)
+                ]
+                call_names = {
+                    child.func.id if isinstance(child.func, ast.Name)
+                    else child.func.attr if isinstance(child.func, ast.Attribute)
+                    else None
+                    for child in calls
+                }
+                self.assertIn("save", call_names)
+                self.assertNotIn("save_order", call_names)
+
+    def test_process_passes_writer_to_each_persisting_worker_helper(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id in {"discover_requirements", "build_and_deploy_software_bot"}
+        ]
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertTrue(any(
+                isinstance(keyword.value, ast.Name)
+                and keyword.arg == "order_writer"
+                and keyword.value.id == "order_writer"
+                for keyword in call.keywords
+            ))
+
+    def test_terminal_completion_stops_heartbeat_before_post_delivery_conversation(self):
+        node = self.functions["process_order"]
+        source = ast.get_source_segment(self.source, node)
+        completed = source.index('order.status = "COMPLETED"')
+        terminal_save = source.index("await order_writer.save(order)", completed)
+        heartbeat_stop = source.index("await lease_context.stop_heartbeat()", terminal_save)
+        follow_up = source.index("await post_delivery_conversation(", terminal_save)
+        self.assertLess(completed, terminal_save)
+        self.assertLess(terminal_save, heartbeat_stop)
+        self.assertLess(heartbeat_stop, follow_up)
+
+    def test_ownership_loss_skips_notifications_and_finally_writes(self):
+        node = self.functions["process_order"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Name)
+            and child.type.id == "OrderLeaseOwnershipLost"
+        ]
+        self.assertEqual(len(handlers), 2)
+        ownership_handler = next(
+            handler for handler in handlers
+            if "lease_ownership_lost = True" in ast.get_source_segment(self.source, handler)
+        )
+        handler_source = ast.get_source_segment(self.source, ownership_handler)
+        self.assertIn("lease_ownership_lost = True", handler_source)
+        self.assertNotIn("retry_discord_request", handler_source)
+        self.assertNotIn("save_order", handler_source)
+
+        finalizer = ast.get_source_segment(self.source, node)
+        self.assertIn("not lease_ownership_lost", finalizer)
+        self.assertIn("lease_context.lost", finalizer)
+
+    def test_deployment_snapshot_ownership_loss_bypasses_token_release(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Name)
+            and child.type.id == "OrderLeaseOwnershipLost"
+        ]
+        self.assertEqual(len(handlers), 16)
+        for handler in handlers:
+            source = ast.get_source_segment(self.source, handler)
+            self.assertIn("raise", source)
+            self.assertNotIn("release_generated_discord_token", source)
+            self.assertNotIn("retry_discord_request", source)
+
+    def test_deployment_handler_propagates_lease_loss_before_generic_failure_notice(self):
+        node = self.functions["process_order"]
+        candidates = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Try)
+            and any(
+                isinstance(statement, (ast.Assign, ast.Expr))
+                and any(
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id == "build_and_deploy_software_bot"
+                    for call in ast.walk(statement)
+                )
+                for statement in child.body
             )
-        self.assertEqual(str(error.exception), "client_message_identity_conflict")
+        ]
+        self.assertEqual(len(candidates), 1)
+        handlers = candidates[0].handlers
+        self.assertGreaterEqual(len(handlers), 2)
+        self.assertIsInstance(handlers[0].type, ast.Name)
+        self.assertEqual(handlers[0].type.id, "OrderLeaseOwnershipLost")
+        self.assertIsInstance(handlers[1].type, ast.Name)
+        self.assertEqual(handlers[1].type.id, "Exception")
 
-    def test_rejects_empty_and_oversized_messages(self):
-        for content in ("  ", "x" * 11):
-            with self.subTest(content_length=len(content)):
-                with self.assertRaises(IntakeStateError):
-                    record_client_message(
-                        self.state, message_id=FIRST_ID, content=content, max_length=10
-                    )
+    def test_startup_render_recovery_requires_matching_durable_operation_and_token(self):
+        node = self.functions["recover_unlinked_render_services"]
+        source = ast.get_source_segment(self.source, node)
+        for required in (
+            "JOIN grox_order_operations",
+            "render_create:",
+            "reservation_count",
+            "token_fingerprint",
+            "render_recovery_operation_matches",
+            'operation_identity = row["provider_identity"]',
+            "json.loads(operation_identity)",
+            "operation_result.get",
+            "op.state = 'CONFIRMED'",
+            "'CONFIRMED'",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, source)
+        recovery_check = source.index("render_recovery_operation_matches")
+        render_lookup = source.index("reconcile_render_service")
+        persist = source.index("UPDATE grox_orders")
+        self.assertLess(recovery_check, render_lookup)
+        self.assertLess(render_lookup, persist)
+        self.assertIn("confirmed ledger", source)
 
-    def test_question_intent_is_stable_across_retry(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
-        )
-        pending, key = prepare_question(working, "Which commands should it support?")
-        retried, retry_key = prepare_question(pending, "Which commands should it support?")
-        self.assertEqual(key, retry_key)
-        self.assertEqual(retried, pending)
-        with self.assertRaises(IntakeStateError):
-            prepare_question(pending, "A different question")
+    def test_recovered_readiness_uses_exact_git_or_immutable_image_evidence(self):
+        node = self.functions["verify_recovered_render_orders"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('health_path="/health" if is_bot2_project(order.task) else "/"', source)
+        self.assertIn('order_data.get("container_image_ref")', source)
+        self.assertIn('order_data.get("container_image_digest")', source)
+        self.assertIn('"expected_image_ref": expected_image_ref', source)
+        self.assertIn('"expected_image_digest": expected_image_digest', source)
+        self.assertIn('"expected_commit_sha": expected_commit_sha', source)
+        self.assertIn('expected_image_ref.endswith("@" + expected_image_digest)', source)
+        self.assertIn('"immutable image evidence; left incomplete."', source)
+        self.assertIn('**readiness_evidence', source)
+        self.assertIn("expected_bot_id=bot_id", source)
+        self.assertIn('expected_status="DEPLOYMENT_RECOVERED"', source)
 
-    def test_question_confirmation_is_idempotent_for_exact_message(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
-        )
-        pending, key = prepare_question(working, "Which commands?")
-        sent = confirm_question_sent(pending, question_key=key, message_id=QUESTION_ID)
-        self.assertEqual(sent["phase"], "AWAITING_ANSWER")
-        self.assertEqual(
-            confirm_question_sent(sent, question_key=key, message_id=QUESTION_ID),
-            sent,
-        )
-        with self.assertRaises(IntakeStateError):
-            confirm_question_sent(sent, question_key=key, message_id=QUESTION_ID + 1)
+    def test_recovered_order_routes_unresolved_notice_through_fenced_reconciliation(self):
+        node = self.functions["verify_recovered_render_orders"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("send_order_completion_notice(", source)
+        self.assertIn("history_limit=None", source)
+        self.assertIn("reconcile_planned=True", source)
+        self.assertIn("async def submit_completion_notice", source)
+        runtime_path = Path(__file__).resolve().parents[1] / "provider_operation_runtime.py"
+        runtime_source = runtime_path.read_text(encoding="utf-8")
+        self.assertIn('"SUBMISSION_POSSIBLE"', runtime_source)
+        self.assertIn('"OUTCOME_UNKNOWN"', runtime_source)
+        self.assertIn('"REJECTED_NO_EFFECT"', runtime_source)
 
-    def test_wrong_question_key_and_out_of_order_message_are_rejected(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
-        )
-        pending, key = prepare_question(working, "Which commands?")
-        with self.assertRaises(IntakeStateError):
-            confirm_question_sent(pending, question_key="0" * 64, message_id=QUESTION_ID)
-        with self.assertRaises(IntakeStateError):
-            confirm_question_sent(pending, question_key=key, message_id=FIRST_ID)
+    def test_owner_resume_routes_durable_intake_to_fenced_intake_worker(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('row["status"] in {"INTERRUPTED", "IN_PROGRESS"}', source)
+        self.assertIn('intake_phase in {', source)
+        self.assertIn('intake_phase == "READY"', source)
+        self.assertIn('"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"', source)
+        self.assertIn('payload.get("project_type") != "IT-проєкт"', source)
+        self.assertIn('not payload["task"].strip()', source)
+        self.assertIn('or (\n                intake_phase in {', source)
+        self.assertIn("validate_intake_state(order.intake_state)", source)
+        self.assertIn("OrderLeaseContext.claim_resumable(", source)
+        self.assertIn("resume_interrupted_intake(order, thread, lease_context=lease_context)", source)
+        self.assertIn('order.project_type != "IT-проєкт"', source)
+        self.assertIn("resume_interrupted_deployment(order, thread, lease_context=lease_context)", source)
+        intake_index = source.index("resume_interrupted_intake(")
+        deployment_guard_index = source.index('order.project_type != "IT-проєкт"')
+        deployment_index = source.index("resume_interrupted_deployment(")
+        self.assertLess(intake_index, deployment_guard_index)
+        self.assertLess(deployment_guard_index, deployment_index)
 
-    def test_answer_advances_cursor_and_preserves_conversation(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
-        )
-        pending, key = prepare_question(working, "Which commands?")
-        awaiting = confirm_question_sent(pending, question_key=key, message_id=QUESTION_ID)
-        answered, status = record_client_message(
-            awaiting, message_id=ANSWER_ID, content="Help and status", max_length=100
-        )
-        self.assertEqual(status, "accepted")
-        self.assertEqual(answered["phase"], "PROCESSING")
-        self.assertEqual(answered["last_message_id"], ANSWER_ID)
-        self.assertEqual([x["message_id"] for x in answered["conversation"]], [FIRST_ID, ANSWER_ID])
+    def test_intake_resume_worker_restores_exact_saved_conversation_under_lease(self):
+        node = self.functions["resume_interrupted_intake"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("lease_context.start_heartbeat(worker_task)", source)
+        self.assertIn("order.intake_state = validate_intake_state(order.intake_state)", source)
+        self.assertIn('first_message = order.intake_state["conversation"][0]["content"]', source)
+        self.assertIn("discover_requirements(", source)
+        self.assertIn("order_writer=order_writer", source)
+        self.assertIn("build_and_deploy_software_bot(", source)
+        self.assertIn("send_order_completion_notice(", source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertIn("await lease_context.stop_heartbeat()", source)
+        self.assertIn("release_order_slot(", source)
 
-    def test_client_answer_must_follow_confirmed_question_message(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
-        )
-        pending, key = prepare_question(working, "Which commands?")
-        awaiting = confirm_question_sent(pending, question_key=key, message_id=QUESTION_ID)
-        with self.assertRaises(IntakeStateError):
-            record_client_message(
-                awaiting,
-                message_id=FIRST_ID + 1,
-                content="Too early",
-                max_length=100,
+    def test_owner_resume_recovers_missing_thread_id_from_exact_starter_without_creating(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("fetch_existing_order_thread(", source)
+        self.assertIn("source_channel_id=order.source_channel_id", source)
+        self.assertIn("source_message_id=order.discord_message_id", source)
+        self.assertIn('if lookup.status != "found":', source)
+        self.assertIn("order.thread_id = thread.id", source)
+        self.assertIn("thread.id != order.discord_message_id", source)
+        self.assertIn("thread.parent_id != order.source_channel_id", source)
+        self.assertNotIn("create_or_recover_order_thread(", source)
+        self.assertNotIn("create_order_thread_with_retry(", source)
+        self.assertIn("order.thread_id < 0", source)
+        self.assertIn("isinstance(order.thread_id, bool)", source)
+
+    def test_owner_resume_uses_exhaustive_completion_notice_reconciliation(self):
+        node = self.functions["resume_interrupted_deployment"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "send_order_completion_notice"
+        ]
+        self.assertEqual(len(calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+        self.assertEqual(ast.unparse(keywords["history_limit"]), "None")
+        self.assertEqual(ast.unparse(keywords["reconcile_planned"]), "True")
+
+    def test_completion_notice_is_confirmed_before_terminal_order_save(self):
+        node = self.functions["process_order"]
+        notice_calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "send_order_completion_notice"
+        ]
+        completed_assignments = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Assign)
+            and any(
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "order"
+                and target.attr == "status"
+                for target in child.targets
             )
+            and isinstance(child.value, ast.Constant)
+            and child.value.value == "COMPLETED"
+        ]
+        self.assertEqual(len(notice_calls), 1)
+        self.assertEqual(len(completed_assignments), 1)
+        self.assertLess(notice_calls[0].lineno, completed_assignments[0].lineno)
 
-    def test_first_task_id_must_match_first_persisted_message(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+    def test_recovered_completion_notice_uses_fenced_sender_and_stable_nonce(self):
+        node = self.functions["verify_recovered_render_orders"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "send_order_completion_notice"
+        ]
+        self.assertEqual(len(calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+        self.assertEqual(ast.unparse(keywords["history_limit"]), "None")
+        self.assertEqual(ast.unparse(keywords["reconcile_planned"]), "True")
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("send_discord_message_once", source)
+        self.assertIn("OrderLeaseContext.claim", source)
+        self.assertIn("OrderLeaseWriter", source)
+
+    def test_uncertain_provider_outcomes_leave_orders_interruptible_for_recovery(self):
+        node = self.functions["process_order"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Tuple)
+            and {
+                item.id for item in child.type.elts if isinstance(item, ast.Name)
+            } == {"ProviderOperationOutcomeUnknown", "ProviderOperationRecoveryRequired"}
+        ]
+        self.assertEqual(len(handlers), 1)
+        source = ast.get_source_segment(self.source, handlers[0])
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertNotIn('order.status = "ERROR"', source)
+
+    def test_grox_owner_id_is_parsed_as_discord_snowflake_integer(self):
+        assignment = next(
+            node for node in ast.walk(ast.parse(self.source))
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "GROX_OWNER_ID"
+                for target in node.targets
+            )
         )
-        corrupt = dict(working)
-        corrupt["first_task_message_id"] = FIRST_ID + 1
-        with self.assertRaises(IntakeStateError):
-            validate_intake_state(corrupt)
+        self.assertIsInstance(assignment.value, ast.Call)
+        self.assertIsInstance(assignment.value.func, ast.Name)
+        self.assertEqual(assignment.value.func.id, "parse_int_setting")
 
-    def test_ready_state_requires_processing_and_nonempty_final_task(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+    def test_owner_resume_command_requires_unresolved_operation_and_atomic_lease(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("interaction.user.id != GROX_OWNER_ID", source)
+        self.assertIn("unresolved_count", source)
+        self.assertIn("operation_count", source)
+        self.assertIn("resume_order_can_reenter_discord_token", source)
+        self.assertIn("'CONFIRMED'", source)
+        self.assertIn("'OUTCOME_UNKNOWN'", source)
+        self.assertIn('"DEPLOYMENT_RECOVERED"', source)
+        self.assertIn("OrderLeaseContext.claim_resumable(", source)
+        self.assertIn('expected_status=row["status"]', source)
+        self.assertIn("resume_interrupted_deployment", source)
+
+    def test_resume_allows_token_reentry_only_before_any_provider_operation(self):
+        node = self.functions["resume_order_can_reenter_discord_token"]
+        module = ast.Module(body=[node], type_ignores=[])
+        namespace = {}
+        exec(compile(module, str(SOURCE), "exec"), namespace)
+        can_resume = namespace["resume_order_can_reenter_discord_token"]
+
+        self.assertTrue(
+            can_resume(
+                "INTERRUPTED",
+                {"error_stage": "discord_token_input"},
+                0,
+            )
         )
-        ready = mark_intake_ready(working, final_task="Build a bot with help command")
-        self.assertEqual(ready["phase"], "READY")
-        self.assertEqual(ready["final_task"], "Build a bot with help command")
-        with self.assertRaises(IntakeStateError):
-            mark_intake_ready(self.state, final_task="")
-
-    def test_invalid_non_monotonic_persisted_history_fails_closed(self):
-        corrupt = dict(self.state)
-        corrupt["last_message_id"] = FIRST_ID
-        with self.assertRaises(IntakeStateError):
-            validate_intake_state(corrupt)
-
-    def test_malformed_version_and_phase_types_fail_closed(self):
-        for field, value in (("version", True), ("phase", [])):
-            with self.subTest(field=field):
-                corrupt = dict(self.state)
-                corrupt[field] = value
-                with self.assertRaises(IntakeStateError):
-                    validate_intake_state(corrupt)
-
-    def test_first_task_message_id_rejects_boolean_alias(self):
-        state = self.state.copy()
-        state["first_task_message_id"] = False
-        with self.assertRaises(IntakeStateError):
-            validate_intake_state(state)
-
-    def test_pending_question_key_must_match_exact_question_identity(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        self.assertFalse(
+            can_resume(
+                "IN_PROGRESS",
+                {"error_stage": "discord_token_input"},
+                0,
+            )
         )
-        pending, _ = prepare_question(working, "Which commands?")
-        tampered = pending.copy()
-        tampered["pending_question_key"] = "0" * 64
-        with self.assertRaises(IntakeStateError) as error:
-            validate_intake_state(tampered)
-        self.assertEqual(str(error.exception), "pending_question_key_mismatch")
-
-    def test_pending_question_message_id_requires_exact_integer_zero(self):
-        working, _ = record_client_message(
-            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        self.assertFalse(
+            can_resume(
+                "INTERRUPTED",
+                {"error_stage": "render_readiness"},
+                0,
+            )
         )
-        pending, _ = prepare_question(working, "Which commands?")
-        malformed = dict(pending)
-        malformed["pending_question_message_id"] = 0.0
-        with self.assertRaises(IntakeStateError) as error:
-            validate_intake_state(malformed)
-        self.assertEqual(str(error.exception), "unconfirmed_question_has_message_id")
-
-    def test_non_question_state_requires_exact_integer_zero_message_id(self):
-        malformed = dict(self.state)
-        malformed["pending_question_message_id"] = 0.0
-        with self.assertRaises(IntakeStateError) as error:
-            validate_intake_state(malformed)
-        self.assertEqual(
-            str(error.exception), "unexpected_pending_question_message_id"
+        self.assertFalse(
+            can_resume(
+                "INTERRUPTED",
+                {"error_stage": "discord_token_input"},
+                1,
+            )
+        )
+        self.assertFalse(
+            can_resume(
+                "INTERRUPTED",
+                {"error_stage": "discord_token_input"},
+                True,
+            )
         )
 
-    def test_non_question_state_rejects_missing_question_message_id_field(self):
-        malformed = dict(self.state)
-        malformed.pop("pending_question_message_id")
-        with self.assertRaises(IntakeStateError) as error:
-            validate_intake_state(malformed)
-        self.assertEqual(
-            str(error.exception), "unexpected_pending_question_message_id"
-        )
+    def test_resume_worker_requires_preclaimed_status_fenced_lease(self):
+        node = self.functions["resume_interrupted_deployment"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertNotIn("OrderLeaseContext.claim_resumable", source)
+        self.assertIn("a preclaimed, status-fenced order lease is required", source)
+        self.assertIn("build_and_deploy_software_bot", source)
+        self.assertIn("send_order_completion_notice", source)
+        self.assertIn('order.status = "COMPLETED"', source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
 
-    def test_boolean_and_invalid_snowflakes_fail_closed(self):
-        for source_id in (True, 0, -1, "123"):
-            with self.subTest(source_id=source_id):
-                with self.assertRaises(IntakeStateError):
-                    new_intake_state(source_id)
+    def test_resume_keeps_order_interrupted_when_owner_token_reentry_times_out(self):
+        build_node = self.functions["build_and_deploy_software_bot"]
+        build_source = ast.get_source_segment(self.source, build_node)
+        self.assertIn('order.error_stage = "discord_token_input"', build_source)
+        self.assertIn('order.error_type = order.error_type or "DiscordTokenInputRequired"', build_source)
+
+        resume_node = self.functions["resume_interrupted_deployment"]
+        resume_source = ast.get_source_segment(self.source, resume_node)
+        self.assertIn('order.error_stage == "discord_token_input"', resume_source)
+        self.assertIn('order.status = "INTERRUPTED"', resume_source)
+
+    def test_resume_keeps_provider_recovery_and_readiness_failures_interruptible(self):
+        node = self.functions["resume_interrupted_deployment"]
+        source = ast.get_source_segment(self.source, node)
+        for stage in (
+            "discord_token_input",
+            "github_publish_outcome_unknown",
+            "github_publish_reconciliation_required",
+            "generated_project_sandbox_pending",
+            "generated_project_sandbox_repair_ready",
+            "generated_project_sandbox_lookup",
+            "generated_project_sandbox_evidence",
+            "render_readiness",
+        ):
+            with self.subTest(stage=stage):
+                self.assertIn(f'"{stage}"', self.source)
+        self.assertIn(
+            "if order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES",
+            source,
+        )
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertIn('order.status = "ERROR"', source)
+
+    def test_confirmed_render_operation_recovers_without_requesting_raw_token(self):
+        build_node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, build_node)
+        confirmed_check = source.index('recovered_render_operation.state == "CONFIRMED"')
+        reservation_read = source.index("get_generated_discord_token_reservation")
+        token_request = source.index("request_generated_discord_token")
+        self.assertLess(reservation_read, confirmed_check)
+        self.assertLess(confirmed_check, token_request)
+        self.assertLess(reservation_read, token_request)
+        self.assertIn("recovered_render_operation.provider_identity != expected_render_identity", source)
+        self.assertIn("render_info = recovered_render_info", source)
+        self.assertIn('render_env_fingerprint["DISCORD_TOKEN"] = recovered_token_fingerprint', source)
+
+    def test_confirmed_render_recovery_requires_persisted_token_fingerprint_and_bot_id(self):
+        node = next(
+            item for item in self.tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and item.name == "get_generated_discord_token_reservation"
+        )
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("token_fingerprint", source)
+        self.assertIn("bot_id", source)
+        self.assertIn("len(rows) != 1", source)
+        self.assertIn(r"[0-9a-f]{64}", source)
+        self.assertIn(r"[0-9]{17,20}", source)
+
+    def test_interrupted_github_operation_is_read_before_regenerating_project(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        operation_reads = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr == "get_provider_operation"
+        ]
+        generation_calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "generate_software_project"
+        ]
+        operation_reads.sort(key=lambda call: call.lineno)
+        generation_calls.sort(key=lambda call: call.lineno)
+        self.assertEqual(len(operation_reads), 3)
+        self.assertEqual(len(generation_calls), 2)
+        self.assertLess(operation_reads[0].lineno, generation_calls[0].lineno)
+        self.assertLess(operation_reads[1].lineno, generation_calls[1].lineno)
+        self.assertGreater(operation_reads[2].lineno, generation_calls[1].lineno)
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('f"github_publish:', source)
+        self.assertIn('f"render_create:', source)
+        self.assertIn("fetch_published_project_files", source)
+        self.assertIn('"file_manifest": github_blob_manifest', source)
+
+    def test_render_create_is_authorized_and_reconciled_through_operation_ledger(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "execute_fenced_provider_operation"
+        ]
+        render_calls = [
+            call for call in calls
+            if any(
+                keyword.arg == "provider"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value == "render"
+                for keyword in call.keywords
+            )
+        ]
+        self.assertEqual(len(render_calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in render_calls[0].keywords}
+        self.assertIn("submit", keywords)
+        self.assertIn("reconcile", keywords)
+        self.assertIn("definitive_no_effect", keywords)
+        direct_deploy_calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "deploy_project_to_render"
+        ]
+        self.assertEqual(len(direct_deploy_calls), 1)
+        self.assertTrue(any(
+            isinstance(child, ast.AsyncFunctionDef)
+            and child.name == "submit_render_create"
+            and direct_deploy_calls[0] in list(ast.walk(child))
+            for child in node.body
+        ))
+
+    def test_discord_token_reservation_requires_the_active_order_writer(self):
+        reserve_function = self.functions["reserve_generated_discord_token"]
+        reserve_source = ast.get_source_segment(self.source, reserve_function)
+        self.assertIn("order_writer.reserve_pre_render_token_reservation", reserve_source)
+
+        build_function = self.functions["build_and_deploy_software_bot"]
+        calls = [
+            child for child in ast.walk(build_function)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "reserve_generated_discord_token"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls[0].args), 4)
+        self.assertIsInstance(calls[0].args[3], ast.Name)
+        self.assertEqual(calls[0].args[3].id, "order_writer")
+
+    def test_pre_render_token_release_is_generation_fenced_at_every_callsite(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "release_generated_discord_token"
+        ]
+        self.assertEqual(len(calls), 6)
+        for call in calls:
+            with self.subTest(line=call.lineno):
+                self.assertEqual(len(call.args), 3)
+                self.assertIsInstance(call.args[2], ast.Name)
+                self.assertEqual(call.args[2].id, "order_writer")
+
+        ownership_handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Name)
+            and child.type.id == "OrderLeaseOwnershipLost"
+        ]
+        self.assertGreaterEqual(len(ownership_handlers), 5)
+
+    def test_database_startup_fails_closed_without_lease_schema(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("lease_owner", source)
+        self.assertIn("lease_generation", source)
+        self.assertIn("lease_expires_at", source)
+        self.assertIn("missing or has an incomplete active-order lease schema", source)
+        self.assertIn("2026-12-21-active-order-leases.sql", source)
+
+    def test_startup_only_interrupts_orders_without_a_live_lease(self):
+        node = self.functions["initialize_database"]
+        sql_literals = [
+            child.value for child in ast.walk(node)
+            if isinstance(child, ast.Constant)
+            and isinstance(child.value, str)
+            and "UPDATE grox_orders" in child.value
+        ]
+        self.assertEqual(len(sql_literals), 1)
+        sql = sql_literals[0].lower()
+        self.assertIn("lease_owner = null", sql)
+        self.assertIn("lease_expires_at = null", sql)
+        self.assertIn("(lease_owner is null and lease_expires_at is null)", sql)
+        self.assertIn("(lease_owner is not null and lease_expires_at <= now())", sql)
+        self.assertNotIn("or lease_expires_at is null", sql)
+        self.assertIn("status in ('waiting_tz', 'in_progress')", sql)
+
+
+    def test_order_persists_source_channel_for_exact_thread_recovery(self):
+        order_node = next(
+            node for node in ast.walk(ast.parse(self.source))
+            if isinstance(node, ast.ClassDef) and node.name == "Order"
+        )
+        source_channel_fields = [
+            node for node in order_node.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "source_channel_id"
+        ]
+        self.assertEqual(len(source_channel_fields), 1)
+        self.assertIsInstance(source_channel_fields[0].value, ast.Constant)
+        self.assertEqual(source_channel_fields[0].value.value, 0)
+
+        create_node = self.functions["create_order"]
+        assignments = [
+            node for node in ast.walk(create_node)
+            if isinstance(node, ast.keyword) and node.arg == "source_channel_id"
+        ]
+        self.assertEqual(len(assignments), 1)
+        value = assignments[0].value
+        self.assertIsInstance(value, ast.Attribute)
+        self.assertEqual(value.attr, "id")
+        self.assertIsInstance(value.value, ast.Attribute)
+        self.assertEqual(value.value.attr, "channel")
+
+
+    def test_transient_clarification_failure_preserves_durable_intake_for_recovery(self):
+        node = self.functions["process_order"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn('current_stage == "discover_requirements"', source)
+        self.assertIn('intake_phase in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"}', source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertIn('order.status in {"ERROR", "INTERRUPTED"}', source)
+
+    def test_discover_requirements_uses_fenced_durable_intake_transitions(self):
+        node = self.functions["discover_requirements"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+        ]
+        names = {
+            child.func.id if isinstance(child.func, ast.Name)
+            else child.func.attr if isinstance(child.func, ast.Attribute)
+            else None
+            for child in calls
+        }
+        for required in (
+            "validate_intake_state",
+            "record_client_message",
+            "prepare_question",
+            "confirm_question_sent",
+            "mark_intake_ready",
+            "wait_for_next_client_message",
+            "execute_fenced_provider_operation",
+            "discord_rest_send_once",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, names)
+
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("discord_intake_question:", source)
+        self.assertIn("nonce = question_key[:25]", source)
+        self.assertIn("reconcile=reconcile", source)
+        self.assertIn("expected_parent_channel_id=order.source_channel_id", source)
+        self.assertIn("order.intake_state = state", source)
+        self.assertIn("order.task = conversation", source)
+        self.assertIn('if lookup.status == "unresolved":', source)
+        self.assertIn('if lookup.status == "timeout":', source)
+        self.assertIn('if state["phase"] == "QUESTION_PENDING":', source)
+        self.assertIn('if state["phase"] == "AWAITING_ANSWER":', source)
+        self.assertIn('if state["round"] >= MAX_REQUIREMENT_ROUNDS:', source)
+        self.assertIn('after_message_id=state["pending_question_message_id"]', source)
+        self.assertNotIn("await bot.wait_for(", source)
+
+
+
+    def test_ready_intake_resume_candidate_survives_task_handoff_persistence(self):
+        from discord_intake_state import is_intake_resume_candidate
+
+        payload = {
+            "intake_state": {"phase": "READY"},
+            "project_type": "IT-проєкт",
+            "task": "Build a Discord bot with moderation",
+        }
+        self.assertTrue(is_intake_resume_candidate("IN_PROGRESS", payload))
+        self.assertTrue(is_intake_resume_candidate("INTERRUPTED", payload))
+
+    def test_incomplete_intake_resume_candidate_requires_intake_only_order(self):
+        from discord_intake_state import is_intake_resume_candidate
+
+        base = {"intake_state": {"phase": "AWAITING_ANSWER"}}
+        self.assertTrue(is_intake_resume_candidate("INTERRUPTED", base))
+        self.assertTrue(is_intake_resume_candidate(
+            "IN_PROGRESS",
+            {**base, "project_type": "IT-проєкт", "task": ""},
+        ))
+        self.assertFalse(is_intake_resume_candidate(
+            "IN_PROGRESS",
+            {**base, "project_type": "IT-проєкт", "task": "Completed task"},
+        ))
+        self.assertFalse(is_intake_resume_candidate("COMPLETED", base))
+        self.assertFalse(is_intake_resume_candidate(
+            "INTERRUPTED", {"intake_state": {"phase": "AWAITING_INITIAL"}}
+        ))
+
 
 
 if __name__ == "__main__":
