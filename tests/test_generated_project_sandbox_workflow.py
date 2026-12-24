@@ -42,7 +42,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
     def test_registry_token_is_only_available_in_separate_publish_job(self):
         test_job = self.source.split("  publish-tested-image:", 1)[0]
         publish_job = self.source.split("  publish-tested-image:", 1)[1]
-        self.assertIn("permissions:\\n  contents: read", self.source)
+        self.assertIn("permissions:\n  contents: read", self.source)
         self.assertNotIn("packages: write", test_job)
         self.assertIn("packages: write", publish_job)
         self.assertIn("needs: isolated-smoke-test", publish_job)
