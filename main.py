@@ -4287,6 +4287,40 @@ def validate_generated_project(
     require_discord: bool = False,
 ) -> list[str]:
     """Perform deterministic checks before any generated files are published."""
+    def _is_dynamic_builtin_lookup(node):
+        # Inspect the complete call target, not only a direct subscript:
+        # __builtins__.get("eval")() and builtins.__dict__.get("__import__")()
+        # are reflective routes to dynamic code/import execution too.
+        for candidate in ast.walk(node):
+            if isinstance(candidate, ast.Subscript):
+                target = candidate.value
+                while isinstance(target, ast.Subscript):
+                    target = target.value
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id in {"__builtins__", "builtins"}
+                ) or (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "__dict__"
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "builtins"
+                ):
+                    return True
+            if (
+                isinstance(candidate, ast.Attribute)
+                and isinstance(candidate.value, ast.Name)
+                and candidate.value.id == "__builtins__"
+            ):
+                return True
+            if (
+                isinstance(candidate, ast.Attribute)
+                and candidate.attr == "__dict__"
+                and isinstance(candidate.value, ast.Name)
+                and candidate.value.id == "builtins"
+            ):
+                return True
+        return False
+
     errors: list[str] = []
 
     def static_string_value(node: ast.AST) -> str | None:
@@ -9057,10 +9091,41 @@ def validate_generated_project(
                 "posix_spawn", "posix_spawnp", "startfile", "kill", "killpg", "waitpid",
                 "eval", "exec", "compile", "__import__", "Process",
                 "start_new_thread", "run_in_executor",
-                "getattr", "vars", "locals", "dir",
+                "getattr", "vars", "locals", "globals", "dir",
                 "__getattribute__", "__getattr__",
             }
-            forbidden_self_test_modules = {"subprocess", "multiprocessing", "importlib"}
+            # Resolve imported network callables under their local aliases too.
+            forbidden_network_modules = {
+                "requests", "httpx", "aiohttp", "urllib", "urllib3", "socket",
+                "websockets", "asyncpg", "psycopg", "psycopg2", "pymongo",
+                "motor", "redis", "openai", "groq", "sqlalchemy",
+                "builtins", "importlib",
+            }
+            forbidden_network_call_names = {
+                "get", "post", "put", "delete", "patch", "head", "options",
+                "request", "open", "urlopen", "build_opener", "socket",
+                "open_connection", "create_connection", "create_datagram_endpoint",
+                "create_unix_connection", "connect", "fetch", "execute",
+                "executemany", "ClientSession",
+                "Session", "create_pool", "OpenAI", "AsyncOpenAI", "Groq",
+                "AsyncGroq", "Client", "AsyncClient", "MongoClient",
+                "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
+                "PoolManager", "ProxyManager", "HTTPConnectionPool",
+                "HTTPSConnectionPool", "session", "__import__", "import_module", "reload",
+            }
+            for import_node in ast.walk(main_tree_for_self_test):
+                if (
+                    isinstance(import_node, ast.ImportFrom)
+                    and (import_node.module or "").split(".", 1)[0]
+                    in forbidden_network_modules
+                ):
+                    for imported in import_node.names:
+                        if imported.name in forbidden_network_call_names:
+                            forbidden_self_test_calls.add(imported.asname or imported.name)
+            forbidden_self_test_modules = {
+                "subprocess", "multiprocessing", "importlib",
+                *forbidden_network_modules,
+            }
             imports_unsafe_runtime = any(
                 (
                     isinstance(node, ast.Import)
@@ -9086,6 +9151,7 @@ def validate_generated_project(
                 and (
                     (isinstance(node.func, ast.Name) and node.func.id in forbidden_self_test_calls)
                     or (isinstance(node.func, ast.Attribute) and node.func.attr in forbidden_self_test_calls)
+                    or _is_dynamic_builtin_lookup(node.func)
                 )
                 for node in ast.walk(self_test_runner)
             )
@@ -9226,6 +9292,182 @@ def validate_generated_project(
                 name: node for name, node in functions.items()
                 if name.startswith("test_")
             }
+
+            # Follow simple aliases of local functions as well as direct
+            # calls, so helper = unsafe_helper; helper() cannot hide a side effect.
+            local_function_aliases = dict(functions)
+            changed_local_function_aliases = True
+            while changed_local_function_aliases:
+                changed_local_function_aliases = False
+                for alias_node in ast.walk(main_tree):
+                    if isinstance(alias_node, ast.Assign):
+                        alias_targets, alias_value = alias_node.targets, alias_node.value
+                    elif isinstance(alias_node, (ast.AnnAssign, ast.NamedExpr)):
+                        alias_targets, alias_value = [alias_node.target], alias_node.value
+                    else:
+                        continue
+                    if not (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in local_function_aliases
+                    ):
+                        continue
+                    target_function = local_function_aliases[alias_value.id]
+                    for alias_target in alias_targets:
+                        if (
+                            isinstance(alias_target, ast.Name)
+                            and alias_target.id not in local_function_aliases
+                        ):
+                            local_function_aliases[alias_target.id] = target_function
+                            changed_local_function_aliases = True
+
+            # Offline self-tests must not make HTTP, database, or socket calls.
+            # Resolve imported module/function aliases so network calls cannot
+            # hide behind renamed imports.
+            network_module_names = {
+                "requests", "httpx", "aiohttp", "urllib", "urllib3",
+                "socket", "asyncio", "websockets", "asyncpg", "psycopg", "psycopg2",
+                "pymongo", "motor", "redis", "openai", "groq", "sqlalchemy",
+                "builtins", "importlib",
+            }
+            network_method_names = {
+                "get", "post", "put", "delete", "patch", "head", "options",
+                "request", "open", "urlopen", "build_opener", "socket",
+                "open_connection", "create_connection", "create_datagram_endpoint",
+                "create_unix_connection", "connect", "fetch", "execute",
+                "executemany", "ClientSession",
+                "Session", "create_pool", "OpenAI", "AsyncOpenAI", "Groq",
+                "AsyncGroq", "Client", "AsyncClient", "MongoClient",
+                "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
+                "PoolManager", "ProxyManager", "HTTPConnectionPool",
+                "HTTPSConnectionPool", "session", "__import__", "import_module", "reload",
+            }
+            forbidden_test_runtime_calls = {
+                "main", "start_health_server", "start_database", "connect_database",
+                "start", "run", "run_forever", "connect", "request", "send",
+                "sync", "create_task", "create_subprocess_exec",
+                "create_subprocess_shell", "Popen", "call", "check_call",
+                "check_output", "getoutput", "getstatusoutput", "system", "popen",
+                "spawn", "fork", "forkpty", "execv", "execve", "execl", "execlp",
+                "execle", "execvp", "execvpe", "posix_spawn", "posix_spawnp",
+                "startfile", "kill", "killpg", "waitpid", "Process",
+                "start_new_thread", "run_in_executor", "eval", "exec",
+                "__import__", "getattr", "vars", "locals", "globals", "dir",
+                "__getattribute__", "__getattr__",
+            }
+            network_module_aliases = set()
+            network_callable_aliases = set()
+            network_client_aliases = set()
+            network_client_factory_aliases = set()
+            network_client_factory_names = {
+                "Session", "ClientSession", "AsyncClient", "OpenAI",
+                "AsyncOpenAI", "Groq", "AsyncGroq", "Client", "MongoClient",
+                "AsyncIOMotorClient", "Redis", "ConnectionPool", "PoolManager",
+                "ProxyManager", "HTTPConnectionPool", "HTTPSConnectionPool",
+                "create_pool", "create_engine", "session", "socket",
+                "create_connection", "open_connection", "create_datagram_endpoint",
+                "create_unix_connection", "build_opener",
+            }
+            for import_node in ast.walk(main_tree):
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        root_name = imported.name.split(".", 1)[0]
+                        if root_name in network_module_names:
+                            network_module_aliases.add(imported.asname or root_name)
+                elif (
+                    isinstance(import_node, ast.ImportFrom)
+                    and (import_node.module or "").split(".", 1)[0]
+                    in network_module_names
+                ):
+                    for imported in import_node.names:
+                        imported_alias = imported.asname or imported.name
+                        if imported.name in network_method_names:
+                            network_callable_aliases.add(imported_alias)
+                        if imported.name in network_client_factory_names:
+                            network_client_factory_aliases.add(imported_alias)
+
+            # Propagate aliases such as http = requests, fetch = http.get,
+            # and fetch_again = fetch so simple reassignment cannot evade the
+            # offline-call check.
+            changed_network_aliases = True
+            while changed_network_aliases:
+                changed_network_aliases = False
+                for alias_node in ast.walk(main_tree):
+                    if isinstance(alias_node, ast.Assign):
+                        alias_targets, alias_value = alias_node.targets, alias_node.value
+                    elif isinstance(alias_node, (ast.AnnAssign, ast.NamedExpr)):
+                        alias_targets, alias_value = [alias_node.target], alias_node.value
+                    else:
+                        continue
+                    is_network_module_alias = (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in network_module_aliases
+                    )
+                    is_network_callable_alias = (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in network_callable_aliases
+                    )
+                    is_network_client_factory_alias = (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in network_client_factory_aliases
+                    )
+                    is_network_client_alias = (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in network_client_aliases
+                    )
+                    if isinstance(alias_value, ast.Call):
+                        called_factory = alias_value.func
+                        if isinstance(called_factory, ast.Name):
+                            is_network_client_alias = (
+                                called_factory.id in network_client_factory_aliases
+                            )
+                        elif isinstance(called_factory, ast.Attribute):
+                            factory_receiver = called_factory.value
+                            while isinstance(factory_receiver, ast.Attribute):
+                                factory_receiver = factory_receiver.value
+                            is_network_client_alias = (
+                                isinstance(factory_receiver, ast.Name)
+                                and (
+                                    factory_receiver.id in network_module_aliases
+                                    or factory_receiver.id in network_client_aliases
+                                )
+                                and called_factory.attr in network_client_factory_names
+                            )
+                    if isinstance(alias_value, ast.Attribute):
+                        receiver = alias_value.value
+                        while isinstance(receiver, ast.Attribute):
+                            receiver = receiver.value
+                        is_network_callable_alias = (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id in network_module_aliases
+                            and alias_value.attr in network_method_names
+                        )
+                    for alias_target in alias_targets:
+                        if not isinstance(alias_target, ast.Name):
+                            continue
+                        if (
+                            is_network_module_alias
+                            and alias_target.id not in network_module_aliases
+                        ):
+                            network_module_aliases.add(alias_target.id)
+                            changed_network_aliases = True
+                        if (
+                            is_network_callable_alias
+                            and alias_target.id not in network_callable_aliases
+                        ):
+                            network_callable_aliases.add(alias_target.id)
+                            changed_network_aliases = True
+                        if (
+                            is_network_client_factory_alias
+                            and alias_target.id not in network_client_factory_aliases
+                        ):
+                            network_client_factory_aliases.add(alias_target.id)
+                            changed_network_aliases = True
+                        if (
+                            is_network_client_alias
+                            and alias_target.id not in network_client_aliases
+                        ):
+                            network_client_aliases.add(alias_target.id)
+                            changed_network_aliases = True
             discord_entrypoints = set()
             for function_name, function_node in functions.items():
                 if function_name.startswith("on_"):
@@ -9286,20 +9528,64 @@ def validate_generated_project(
                         f"Self-test {test_name}() має містити assert-перевірки."
                     )
                 unsafe_test_calls = set()
-                for node in _function_body_nodes(test_node):
-                    if not isinstance(node, ast.Call):
+                # Follow local helper calls made by each test. Otherwise a
+                # test can hide network/database activity one function deeper
+                # while the direct test body appears completely offline.
+                reachable_test_functions = []
+                pending_test_functions = [test_node]
+                seen_test_function_ids = set()
+                while pending_test_functions:
+                    current_test_function = pending_test_functions.pop()
+                    if id(current_test_function) in seen_test_function_ids:
                         continue
-                    function = node.func
-                    if isinstance(function, ast.Name) and function.id in {
-                        "main", "start_health_server", "start_database",
-                        "connect_database",
-                    }:
-                        unsafe_test_calls.add(function.id)
-                    elif isinstance(function, ast.Attribute) and function.attr in {
-                        "start", "run", "run_forever", "connect", "request",
-                        "send", "sync", "create_task",
-                    }:
-                        unsafe_test_calls.add(function.attr)
+                    seen_test_function_ids.add(id(current_test_function))
+                    reachable_test_functions.append(current_test_function)
+                    for candidate_call in _function_body_nodes(current_test_function):
+                        if (
+                            isinstance(candidate_call, ast.Call)
+                            and isinstance(candidate_call.func, ast.Name)
+                        ):
+                            local_target = local_function_aliases.get(candidate_call.func.id)
+                            if (
+                                local_target is not None
+                                and candidate_call.func.id != "run_self_tests"
+                            ):
+                                pending_test_functions.append(local_target)
+                for reachable_test_function in reachable_test_functions:
+                    for node in _function_body_nodes(reachable_test_function):
+                        if not isinstance(node, ast.Call):
+                            continue
+                        function = node.func
+                        if (
+                            isinstance(function, ast.Name)
+                            and function.id in forbidden_test_runtime_calls
+                        ):
+                            unsafe_test_calls.add(function.id)
+                        elif (
+                            isinstance(function, ast.Name)
+                            and function.id in network_callable_aliases
+                        ):
+                            unsafe_test_calls.add(function.id)
+                        elif _is_dynamic_builtin_lookup(function):
+                            unsafe_test_calls.add("dynamic __builtins__ lookup")
+                        elif isinstance(function, ast.Attribute):
+                            if function.attr in forbidden_test_runtime_calls:
+                                unsafe_test_calls.add(function.attr)
+                            receiver = function.value
+                            while isinstance(receiver, ast.Attribute):
+                                receiver = receiver.value
+                            if (
+                                isinstance(receiver, ast.Name)
+                                and receiver.id in network_module_aliases
+                                and function.attr in network_method_names
+                            ):
+                                unsafe_test_calls.add(f"{receiver.id}.{function.attr}")
+                            elif (
+                                isinstance(receiver, ast.Name)
+                                and receiver.id in network_client_aliases
+                                and function.attr in network_method_names
+                            ):
+                                unsafe_test_calls.add(f"{receiver.id}.{function.attr}")
                 if unsafe_test_calls:
                     errors.append(
                         f"Self-test {test_name}() не може запускати Gateway, "

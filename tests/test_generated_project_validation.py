@@ -3674,6 +3674,125 @@ async def ban(interaction, member):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("мережеві запити" in error for error in errors))
 
+    def test_bot1_rejects_network_request_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import requests as http_client\n"
+            "    http_client.get('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "http_client.get" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_imported_network_callable_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    from urllib.request import urlopen as fetch_url\n"
+            "    fetch_url('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "fetch_url" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_network_request_in_helper_called_by_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def normalize_count(value):\n"
+            "    return max(0, min(int(value), 100))",
+            "def normalize_count(value):\n"
+            "    import requests as http_client\n"
+            "    http_client.get('https://example.invalid')\n"
+            "    return max(0, min(int(value), 100))",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "http_client.get" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_reassigned_network_callable_inside_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import requests as http_client\n"
+            "    fetch = http_client.get\n"
+            "    fetch('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "fetch" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_reassigned_network_module_inside_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import requests as http_client\n"
+            "    renamed_client = http_client\n"
+            "    renamed_client.get('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "renamed_client.get" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_process_creation_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import subprocess as process_runner\n"
+            "    process_runner.Popen(['echo', 'unsafe'])\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "Popen" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_process_creation_in_aliased_helper_called_by_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def unsafe_helper():\n"
+            "    import subprocess as process_runner\n"
+            "    process_runner.Popen(['echo', 'unsafe'])\n"
+            "def test_normalize_count():\n"
+            "    run_helper = unsafe_helper\n"
+            "    run_helper()\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "Popen" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_model_client_creation_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import groq as llm\n"
+            "    llm.Groq(api_key='placeholder')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "llm.Groq" in error
+            for error in errors
+        ), errors)
+
     def test_bot1_rejects_process_creation_inside_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
@@ -3778,6 +3897,166 @@ async def ban(interaction, member):
         files["main.py"] = files["main.py"].replace("--self-test", "--offline-check")
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("--self-test" in error for error in errors))
+
+
+    def test_bot1_rejects_network_client_alias_created_at_module_scope(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "import requests as http_client\n"
+            "shared_session = http_client.Session()\n"
+            "def test_normalize_count():\n"
+            "    shared_session.get('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "shared_session.get" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_imported_network_factory_alias_created_at_module_scope(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "from requests import Session as make_session\n"
+            "create_session = make_session\n"
+            "shared_session = create_session()\n"
+            "def test_normalize_count():\n"
+            "    shared_session.get('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "shared_session.get" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_requests_session_factory_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import requests as http_client\n"
+            "    http_client.session().get('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "session" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_urllib3_pool_manager_inside_test_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    import urllib3 as http_pool\n"
+            "    http_pool.PoolManager().request('GET', 'https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "PoolManager" in error
+            for error in errors
+        ), errors)
+
+
+    def test_bot1_rejects_imported_socket_factory_created_at_module_scope(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "from socket import socket as make_socket\n"
+            "shared_socket = make_socket()\n"
+            "def test_normalize_count():\n"
+            "    shared_socket.connect(('example.invalid', 443))\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "shared_socket.connect" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_urllib_opener_factory_created_at_module_scope(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "from urllib.request import build_opener as make_opener\n"
+            "shared_opener = make_opener()\n"
+            "def test_normalize_count():\n"
+            "    shared_opener.open('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Self-test test_normalize_count()" in error and "shared_opener.open" in error
+            for error in errors
+        ), errors)
+
+    def test_bot1_rejects_network_callable_alias_inside_self_test_runner(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\n",
+            "def run_self_tests():\n"
+            "    from urllib.request import urlopen as fetch_url\n"
+            "    fetch_url('https://example.invalid')\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("run_self_tests() не повинен" in error for error in errors), errors)
+
+    def test_bot1_rejects_globals_reflection_inside_self_tests(self):
+        cases = (
+            ("def run_self_tests():\n", "    globals()\n"),
+            ("def test_normalize_count():\n", "    globals()\n"),
+        )
+        for anchor, injected in cases:
+            with self.subTest(anchor=anchor):
+                files = self.valid_files()
+                files["main.py"] = files["main.py"].replace(anchor, anchor + injected, 1)
+                errors = validate_generated_project(files, require_discord=True)
+                if anchor.startswith("def run_self_tests"):
+                    self.assertTrue(any(
+                        "run_self_tests() не повинен" in error for error in errors
+                    ), errors)
+                else:
+                    self.assertTrue(any(
+                        "Self-test test_normalize_count()" in error and "globals" in error
+                        for error in errors
+                    ), errors)
+
+
+
+
+    def test_bot1_rejects_subscripted_and_reflective_builtin_import_inside_self_tests(self):
+        cases = (
+            ("def run_self_tests():\n", '    __builtins__["__import__"]("socket")\n'),
+            ("def test_normalize_count():\n", '    __builtins__["__import__"]("socket")\n'),
+            ("def test_normalize_count():\n", '    __builtins__.get("eval")("1 + 1")\n'),
+            ("def test_normalize_count():\n", '    import builtins\n    builtins.__dict__.get("__import__")("socket")\n'),
+        )
+        for anchor, injected in cases:
+            with self.subTest(anchor=anchor):
+                files = self.valid_files()
+                files["main.py"] = files["main.py"].replace(anchor, anchor + injected, 1)
+                errors = validate_generated_project(files, require_discord=True)
+                if anchor.startswith("def run_self_tests"):
+                    self.assertTrue(any(
+                        "run_self_tests() не повинен" in error for error in errors
+                    ), errors)
+                else:
+                    self.assertTrue(any(
+                        "Self-test test_normalize_count()" in error
+                        and "dynamic __builtins__ lookup" in error
+                        for error in errors
+                    ), errors)
+
+class GeneratedOrder1049FixtureTests(unittest.TestCase):
+    def test_existing_order_1049_project_satisfies_current_generator_contract(self):
+        fixture_root = Path(__file__).parent / "fixtures" / "order_1049"
+        files = {
+            "main.py": (fixture_root / "main.py").read_text(encoding="utf-8"),
+            "requirements.txt": (fixture_root / "requirements.txt").read_text(encoding="utf-8"),
+            "README.md": (fixture_root / "README.md").read_text(encoding="utf-8"),
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+
 
 
 if __name__ == "__main__":
