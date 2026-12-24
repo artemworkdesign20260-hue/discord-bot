@@ -7,6 +7,16 @@ REVIEW_CHUNK_SIZE = 5000
 REVIEW_CHUNK_OVERLAP = 300
 
 
+def _unique_json_object(pairs):
+    """Reject duplicate JSON keys instead of accepting last-value-wins ambiguity."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Groq reviewer повернув JSON із повторним ключем.")
+        result[key] = value
+    return result
+
+
 def parse_review_response(content: str) -> dict:
     """Parse a strict, fail-closed JSON review response."""
     if not isinstance(content, str) or not content.strip():
@@ -23,7 +33,7 @@ def parse_review_response(content: str) -> dict:
         if start < 0 or end <= start:
             raise ValueError("Groq reviewer повернув відповідь не у форматі JSON.")
         candidate = candidate[start:end + 1]
-    data = json.loads(candidate)
+    data = json.loads(candidate, object_pairs_hook=_unique_json_object)
     if not isinstance(data, dict) or not isinstance(data.get("approved"), bool):
         raise ValueError("Groq reviewer не повернув булеве поле approved.")
     if "issues" not in data:

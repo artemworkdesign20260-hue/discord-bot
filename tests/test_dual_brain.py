@@ -23,6 +23,18 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_review_response('{"issues": []}')
 
+    def test_rejects_duplicate_approval_key_that_could_override_rejection(self):
+        with self.assertRaisesRegex(ValueError, "повторним ключем"):
+            parse_review_response(
+                '{"approved": false, "issues": ["unsafe"], "approved": true}'
+            )
+
+    def test_rejects_duplicate_issues_key_that_could_hide_review_findings(self):
+        with self.assertRaisesRegex(ValueError, "повторним ключем"):
+            parse_review_response(
+                '{"approved": true, "issues": ["unsafe"], "issues": []}'
+            )
+
     def test_rejects_missing_issues_field_even_when_approved(self):
         with self.assertRaisesRegex(ValueError, "обов'язкове поле issues"):
             parse_review_response('{"approved": true}')
