@@ -89,6 +89,7 @@ from discord_thread_recovery import (
 )
 from discord_intake_state import (
     is_intake_resume_candidate,
+    is_ready_deployment_handoff,
     new_intake_state,
     record_client_message,
     advance_intake_seen_cursor,
@@ -493,13 +494,22 @@ async def resume_order_command(
         row["status"],
         payload,
     )
+    ready_deployment_handoff = is_ready_deployment_handoff(
+        row["status"],
+        payload,
+    )
 
     safe_token_reentry = resume_order_can_reenter_discord_token(
         row["status"],
         payload,
         row["operation_count"],
     )
-    if not unresolved_count and not safe_token_reentry and not intake_resume_candidate:
+    if (
+        not unresolved_count
+        and not safe_token_reentry
+        and not intake_resume_candidate
+        and not ready_deployment_handoff
+    ):
         await interaction.followup.send(
             "ℹ️ Для цього замовлення немає безпечної невирішеної операції. "
             "Автоматичне відновлення не запускаю.",
