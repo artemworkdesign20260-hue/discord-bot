@@ -209,6 +209,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    assert bot is not None\n"
             "    assert callable(health_handler)\n"
             "    assert callable(main)\n"
+            "    test_normalize_count()",
+            "def run_self_tests():\n"
+            "    assert bot is not None\n"
+            "    assert callable(health_handler)\n"
+            "    assert callable(main)\n"
             "    test_lead_classification()\n"
             "    test_deduplication()\n"
             "    test_minimum_member_filter()\n"
