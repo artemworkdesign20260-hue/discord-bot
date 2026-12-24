@@ -10439,7 +10439,7 @@ async def wait_for_generated_service_ready(
                             last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
                     else:
                         last_problem = f"Health endpoint повернув HTTP {response.status}."
-            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
                 last_problem = f"Очікування health endpoint: {type(error).__name__}."
 
             await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
