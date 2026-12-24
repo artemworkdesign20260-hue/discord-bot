@@ -266,6 +266,21 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('"OUTCOME_UNKNOWN"', runtime_source)
         self.assertIn('"REJECTED_NO_EFFECT"', runtime_source)
 
+    def test_owner_resume_recovers_missing_thread_id_from_exact_starter_without_creating(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("fetch_existing_order_thread(", source)
+        self.assertIn("source_channel_id=order.source_channel_id", source)
+        self.assertIn("source_message_id=order.discord_message_id", source)
+        self.assertIn('if lookup.status != "found":', source)
+        self.assertIn("order.thread_id = thread.id", source)
+        self.assertIn("thread.id != order.discord_message_id", source)
+        self.assertIn("thread.parent_id != order.source_channel_id", source)
+        self.assertNotIn("create_or_recover_order_thread(", source)
+        self.assertNotIn("create_order_thread_with_retry(", source)
+        self.assertIn("order.thread_id < 0", source)
+        self.assertIn("isinstance(order.thread_id, bool)", source)
+
     def test_owner_resume_uses_exhaustive_completion_notice_reconciliation(self):
         node = self.functions["resume_interrupted_deployment"]
         calls = [
