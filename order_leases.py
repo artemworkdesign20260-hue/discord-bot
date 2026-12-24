@@ -110,13 +110,17 @@ async def claim_resumable_order_lease(
     order_id: int,
     owner_id: uuid.UUID,
     lease_seconds: int = 90,
+    expected_status: str | None = None,
 ) -> int | None:
     """Atomically resume a recoverable order and claim its lease.
 
-    The status transition and fencing lease are one PostgreSQL statement, so
-    a crash cannot strand a recoverable order as IN_PROGRESS without an owner.
+    When expected_status is supplied, the status check is part of the same
+    UPDATE as the lease claim. Recovery callers can therefore avoid claiming
+    a different resumable state after a separate preflight status read races.
     """
     _validate_lease_arguments(order_id, owner_id, lease_seconds)
+    if expected_status not in {None, "INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}:
+        raise ValueError("expected_status must be a supported resumable order status")
     generation = await connection.fetchval(
         """
         UPDATE public.grox_orders
@@ -126,6 +130,7 @@ async def claim_resumable_order_lease(
             lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
         WHERE order_id = $1
           AND status IN ('INTERRUPTED', 'IN_PROGRESS', 'DEPLOYMENT_RECOVERED')
+          AND ($4::text IS NULL OR status = $4)
           AND lease_generation >= 0
           AND (
               (lease_owner IS NULL AND lease_expires_at IS NULL)
@@ -136,6 +141,7 @@ async def claim_resumable_order_lease(
         order_id,
         owner_id,
         lease_seconds,
+        expected_status,
     )
     return int(generation) if generation is not None else None
 
