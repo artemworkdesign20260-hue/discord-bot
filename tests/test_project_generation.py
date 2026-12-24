@@ -62,12 +62,15 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {"content": "unused", "finish_reason": "stop"}
 
+        async def fake_review(**kwargs):
+            return {"approved": True, "issues": []}
+
         await generate_discord_project(
             client_task="Створи простого Discord-бота.",
             groq_request=fake_groq,
             planning_request=_fake_plan,
             code_request=fake_gemini,
-            review_request=lambda **kwargs: {"approved": True, "issues": []},
+            review_request=fake_review,
             validate_project=lambda files, bot2, require_discord: [],
             bot2=False,
             special_requirements="",
