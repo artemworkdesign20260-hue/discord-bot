@@ -12947,7 +12947,6 @@ async def resume_interrupted_intake(
     if lease_context is None:
         raise RuntimeError("a preclaimed, status-fenced intake lease is required")
     order_writer = None
-    handed_off = False
     try:
         worker_task = asyncio.current_task()
         if worker_task is None:
@@ -13042,7 +13041,6 @@ async def resume_interrupted_intake(
         )
         order.status = "COMPLETED"
         await order_writer.save(order)
-        await lease_context.stop_heartbeat()
         try:
             await post_delivery_conversation(order, thread)
         except Exception as error:
