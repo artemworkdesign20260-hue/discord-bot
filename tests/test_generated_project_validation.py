@@ -429,6 +429,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_accepts_production_logic_reached_through_local_function_alias(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def clear_messages(count):\n    return normalize_count(count)",
+            "normalize_count_alias = normalize_count\n"
+            "async def clear_messages(count):\n    return normalize_count_alias(count)",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
     def test_rejects_production_logic_only_referenced_in_unreachable_branch(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(

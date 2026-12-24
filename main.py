@@ -9958,25 +9958,30 @@ def validate_generated_project(
                 if function_node is None:
                     continue
                 for node in _reachable_function_body_nodes(function_node):
+                    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                        continue
+                    target_function = local_function_aliases.get(node.func.id)
+                    if target_function is None:
+                        continue
+                    target_name = target_function.name
                     if (
-                        isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                        and node.func.id in functions
-                        and not node.func.id.startswith("test_")
-                        and node.func.id != "run_self_tests"
-                        and node.func.id not in reachable_functions
+                        target_name in functions
+                        and not target_name.startswith("test_")
+                        and target_name != "run_self_tests"
+                        and target_name not in reachable_functions
                     ):
-                        pending_functions.append(node.func.id)
+                        pending_functions.append(target_name)
 
             production_logic_calls = {
-                node.func.id
+                local_function_aliases[node.func.id].name
                 for function_name in reachable_functions
                 for node in _reachable_function_body_nodes(functions[function_name])
                 if isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id in functions
-                and not node.func.id.startswith("test_")
-                and node.func.id != "run_self_tests"
+                and node.func.id in local_function_aliases
+                and local_function_aliases[node.func.id].name in functions
+                and not local_function_aliases[node.func.id].name.startswith("test_")
+                and local_function_aliases[node.func.id].name != "run_self_tests"
             }
             if not test_functions:
                 errors.append(
