@@ -17,6 +17,32 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
+    def test_process_order_persists_initial_intake_snapshot_before_discovery(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+        ]
+        names = {
+            child.func.id if isinstance(child.func, ast.Name)
+            else child.func.attr if isinstance(child.func, ast.Attribute)
+            else None
+            for child in calls
+        }
+        self.assertIn("new_intake_state", names)
+        self.assertIn("record_client_message", names)
+        self.assertIn("validate_intake_state", names)
+        source = ast.get_source_segment(self.source, node)
+        self.assertLess(
+            source.index("order.intake_state = new_intake_state(message.id)"),
+            source.index("await order_writer.save(order)", source.index("order.intake_state = new_intake_state(message.id)")),
+        )
+        accepted_at = source.index("order.intake_state, intake_result = record_client_message(")
+        persisted_at = source.index("await order_writer.save(order)", accepted_at)
+        discovery_at = source.index("final_task = await discover_requirements(")
+        self.assertLess(accepted_at, persisted_at)
+        self.assertLess(persisted_at, discovery_at)
+
     def test_order_model_has_optional_legacy_compatible_intake_snapshot(self):
         order_class = next(
             node for node in self.tree.body
