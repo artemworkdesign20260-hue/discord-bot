@@ -503,7 +503,7 @@ async def resume_order_command(
     # after its exact READY final_task has been durably handed off. Provider
     # ledger rows alone must never promote an incomplete or malformed intake.
     if (
-        "intake_state" in payload
+        payload.get("intake_state") is not None
         and not intake_resume_candidate
         and not ready_deployment_handoff
     ):
