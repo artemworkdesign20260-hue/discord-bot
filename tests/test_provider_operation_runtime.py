@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -217,6 +218,68 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         submit.assert_not_awaited()
         self.assertEqual([call[0] for call in writer.calls], ["plan"])
+
+    async def test_worker_cancellation_after_authorization_recovers_without_resubmission(self):
+        class DurableFakeWriter(FakeWriter):
+            async def authorize_provider_operation(self, **kwargs):
+                self.calls.append(("authorize", kwargs))
+                if self.state != "PLANNED":
+                    return None
+                self.state = "SUBMISSION_POSSIBLE"
+                return object()
+
+            async def observe_provider_operation(self, **kwargs):
+                self.calls.append(("observe", kwargs))
+                self.state = kwargs["observation_state"]
+                self.result = kwargs["evidence"]
+
+        writer = DurableFakeWriter()
+        interrupted_submit = AsyncMock(side_effect=asyncio.CancelledError())
+
+        with self.assertRaises(asyncio.CancelledError):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="render_create:service",
+                provider="render",
+                operation_kind="create_service",
+                provider_identity={"service_name": "grox-order-41-ab12cd"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=interrupted_submit,
+            )
+
+        self.assertEqual(writer.state, "SUBMISSION_POSSIBLE")
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize"])
+        interrupted_submit.assert_awaited_once()
+
+        recovered = {"id": "srv-123", "url": "https://service.onrender.com"}
+        reconcile = AsyncMock(return_value=recovered)
+        second_submit = AsyncMock()
+
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="render_create:service",
+            provider="render",
+            operation_kind="create_service",
+            provider_identity={"service_name": "grox-order-41-ab12cd"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=second_submit,
+            reconcile=reconcile,
+        )
+
+        self.assertEqual(result, recovered)
+        self.assertEqual(writer.state, "CONFIRMED")
+        reconcile.assert_awaited_once()
+        second_submit.assert_not_awaited()
+        self.assertEqual(
+            [call[0] for call in writer.calls],
+            ["plan", "authorize", "plan", "observe"],
+        )
+        self.assertEqual(writer.calls[-1][1]["expected_state"], "SUBMISSION_POSSIBLE")
+        self.assertEqual(writer.calls[-1][1]["observation_state"], "CONFIRMED")
 
     async def test_provider_exception_is_persisted_as_unknown_and_not_retried(self):
         writer = FakeWriter()
