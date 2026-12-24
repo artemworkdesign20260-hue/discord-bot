@@ -7,6 +7,7 @@ from discord_intake_recovery import (
     find_first_client_task,
     find_next_client_message,
     wait_for_next_client_message,
+    DiscordIntakeRecoveryUnresolved,
 )
 
 
@@ -246,6 +247,21 @@ class DiscordIntakeWaitRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.status, "timeout")
         self.assertEqual(result.reason, "client_message_wait_timeout")
+
+    async def test_live_listener_failure_is_unresolved(self):
+        thread = FakeThread([])
+        bot = FakeBot(error=RuntimeError("gateway listener failed"))
+
+        with self.assertRaises(DiscordIntakeRecoveryUnresolved):
+            await wait_for_next_client_message(
+                bot,
+                thread,
+                expected_thread_id=THREAD_ID,
+                expected_parent_channel_id=PARENT_ID,
+                client_id=CLIENT_ID,
+                after_message_id=CURSOR_ID,
+                timeout=30,
+            )
 
     async def test_history_failure_cancels_registered_listener(self):
         thread = FakeThread(error=TimeoutError("history unavailable"))
