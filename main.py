@@ -9103,8 +9103,10 @@ def validate_generated_project(
             }
             forbidden_network_call_names = {
                 "get", "post", "put", "delete", "patch", "head", "options",
-                "request", "urlopen", "open_connection", "create_connection",
-                "connect", "fetch", "execute", "executemany", "ClientSession",
+                "request", "open", "urlopen", "build_opener", "socket",
+                "open_connection", "create_connection", "create_datagram_endpoint",
+                "create_unix_connection", "connect", "fetch", "execute",
+                "executemany", "ClientSession",
                 "Session", "create_pool", "OpenAI", "AsyncOpenAI", "Groq",
                 "AsyncGroq", "Client", "AsyncClient", "MongoClient",
                 "AsyncIOMotorClient", "Redis", "ConnectionPool", "create_engine",
@@ -9323,7 +9325,7 @@ def validate_generated_project(
             # hide behind renamed imports.
             network_module_names = {
                 "requests", "httpx", "aiohttp", "urllib", "urllib3",
-                "socket", "websockets", "asyncpg", "psycopg", "psycopg2",
+                "socket", "asyncio", "websockets", "asyncpg", "psycopg", "psycopg2",
                 "pymongo", "motor", "redis", "openai", "groq", "sqlalchemy",
                 "builtins", "importlib",
             }
@@ -9359,7 +9361,9 @@ def validate_generated_project(
                 "AsyncOpenAI", "Groq", "AsyncGroq", "Client", "MongoClient",
                 "AsyncIOMotorClient", "Redis", "ConnectionPool", "PoolManager",
                 "ProxyManager", "HTTPConnectionPool", "HTTPSConnectionPool",
-                "create_pool", "create_engine", "session",
+                "create_pool", "create_engine", "session", "socket",
+                "create_connection", "open_connection", "create_datagram_endpoint",
+                "create_unix_connection", "build_opener",
             }
             for import_node in ast.walk(main_tree):
                 if isinstance(import_node, ast.Import):
