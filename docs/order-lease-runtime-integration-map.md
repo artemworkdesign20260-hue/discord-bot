@@ -1446,5 +1446,6 @@ worker, durable create-intent/late-worker barrier, greeting idempotency, and
 production schema rollout are still prerequisites before recovery can mutate
 the order or resume intake. Focused mocked tests cover exact match, uncached
 parent fetch, missing starter message, NotFound, Forbidden/HTTP failures,
-wrong starter, wrong parent, and invalid IDs. These tests do not claim a live
+wrong starter, wrong parent-channel object, inaccessible/non-messageable channels,
+unexpected response types, and invalid IDs. These tests do not claim a live
 Discord integration test.
