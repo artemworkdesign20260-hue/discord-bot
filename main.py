@@ -29,7 +29,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_r
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
+from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, render_service_url_matches_name, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
@@ -1373,7 +1373,9 @@ LIMIT 100
                             """,
                             row["order_id"],
                             json.dumps(render_recovery_payload_updates(
-                                recovered_service_id, recovered.get("url")
+                                recovered_service_id,
+                                recovered.get("url"),
+                                service_name=identity["service_name"],
                             )),
                             persisted_service_id,
                             identity["service_name"],
@@ -1535,8 +1537,9 @@ async def verify_recovered_render_orders():
                         or not str(thread_id or "").isdigit()
                         or not isinstance(service_id, str)
                         or not service_id.strip()
-                        or not isinstance(service_url, str)
-                        or not service_url.startswith("https://")
+                        or not render_service_url_matches_name(
+                            service_url, order_data.get("render_service_name")
+                        )
                     ):
                         print(
                             f"[RENDER RECOVERY VERIFY] Order #{order_id} is missing "
