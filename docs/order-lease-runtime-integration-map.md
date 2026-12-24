@@ -1371,3 +1371,47 @@ ambiguous.
 This is a source-inspection finding, not a live Discord API test. No runtime
 code, production Discord state, Neon schema, Render service, or deployment was
 changed by this audit.
+
+### discord.py 2.7.1 identity semantics verified against upstream source
+
+The pinned dependency is `discord.py==2.7.1`. Its upstream implementation
+confirms the following facts:
+
+- `Message.thread` is only a guild-cache lookup by the source message ID.
+  It does not retrieve archived threads; a cache miss is not proof that no
+  thread exists.
+- `Message.fetch_thread()` performs an API fetch for the public thread attached
+  to that exact source message. The library documents `NotFound` when no
+  thread is attached, and separately documents `Forbidden` and
+  `HTTPException` for inaccessible or failed lookups.
+- `Thread.id` is explicitly documented as the same ID as the thread starter
+  message ID. `Thread.parent_id` identifies the parent channel, and
+  `Thread.owner_id` identifies its creator.
+
+This gives recovery a much stronger identity proof than searching by thread
+name: fetch the original source message from its persisted parent channel,
+call `fetch_thread()`, and require the returned thread ID to equal the
+persisted source message ID and its parent ID to equal the persisted channel
+ID. The exact starter-message identity is therefore inherent in the API
+lookup; the parent check is still required.
+
+The current order payload stores `discord_message_id` but does not store the
+source `channel_id`. The current `Order` dataclass likewise has no source
+channel field. A recovery implementation must first add and persist that
+field for new orders, with a fail-closed policy for older payloads that lack
+it. It must not infer the parent channel from a thread name or scan unrelated
+channels.
+
+A successful `fetch_thread()` can reconcile a thread that already exists,
+including one no longer in the local cache. A `NotFound` response is the only
+documented negative result suitable for considering the thread absent;
+Forbidden, other HTTP failures, timeouts, or malformed identity remain
+unresolved. Even after NotFound, automatic creation must not be enabled until
+a durable submission fence and late-worker exclusion protocol are designed.
+The initial intake stage also needs its own resume path: the existing
+deployment-resume worker cannot safely replace the greeting and initial-TZ
+collection stage.
+
+No runtime change is made by this clarification. Upstream source reviewed:
+`Rapptz/discord.py` tag `v2.7.1`, `discord/message.py` and
+`discord/threads.py`.
