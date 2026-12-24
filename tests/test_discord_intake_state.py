@@ -312,6 +312,7 @@ class DurableIntakeStateTests(unittest.TestCase):
         }
         self.assertTrue(is_ready_deployment_handoff("IN_PROGRESS", handed_off))
         self.assertTrue(is_ready_deployment_handoff("INTERRUPTED", handed_off))
+        self.assertTrue(is_ready_deployment_handoff("DEPLOYMENT_RECOVERED", handed_off))
         self.assertFalse(is_ready_deployment_handoff("COMPLETED", handed_off))
         self.assertFalse(is_ready_deployment_handoff(
             "INTERRUPTED",
