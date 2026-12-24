@@ -6216,10 +6216,25 @@ def validate_generated_project(
                 # cannot pass the deployment readiness gate.
                 guild_sync_contract_valid = False
                 for helper in guild_sync_helpers:
-                    sync_result_lines = {}
-                    empty_guard_lines = {}
-                    count_return_lines = {}
-                    for statement in helper.body:
+                    # Inspect nested try/loop blocks too, but require the sync,
+                    # empty-result guard, and count return to share one exact
+                    # statement list. This accepts legitimate retry helpers
+                    # without allowing unrelated branches to satisfy the check.
+                    statement_blocks = {}
+                    for owner in ast.walk(helper):
+                        for field_name, field_value in ast.iter_fields(owner):
+                            if isinstance(field_value, list):
+                                for child in field_value:
+                                    if isinstance(child, ast.stmt):
+                                        statement_blocks[child] = (owner, field_name)
+
+                    sync_assignments = {}
+                    empty_guards = {}
+                    count_returns = {}
+                    for statement in ast.walk(helper):
+                        block_key = statement_blocks.get(statement)
+                        if block_key is None:
+                            continue
                         if isinstance(statement, (ast.Assign, ast.AnnAssign)):
                             value = statement.value
                             if (
@@ -6236,20 +6251,22 @@ def validate_generated_project(
                                 )
                                 for target in targets:
                                     if isinstance(target, ast.Name):
-                                        sync_result_lines.setdefault(target.id, []).append(statement.lineno)
+                                        sync_assignments.setdefault(target.id, []).append(
+                                            (statement, block_key)
+                                        )
                         if (
                             isinstance(statement, ast.If)
                             and isinstance(statement.test, ast.UnaryOp)
                             and isinstance(statement.test.op, ast.Not)
                             and isinstance(statement.test.operand, ast.Name)
-                            # The guard must raise before any return or other
-                            # statement can bypass the empty-result failure.
+                            # The first branch statement must raise; no return
+                            # or side effect may bypass the empty-result failure.
                             and bool(statement.body)
                             and isinstance(statement.body[0], ast.Raise)
                         ):
-                            empty_guard_lines.setdefault(
+                            empty_guards.setdefault(
                                 statement.test.operand.id, []
-                            ).append(statement.lineno)
+                            ).append((statement, block_key))
                         if (
                             isinstance(statement, ast.Return)
                             and isinstance(statement.value, ast.Call)
@@ -6258,17 +6275,19 @@ def validate_generated_project(
                             and statement.value.args
                             and isinstance(statement.value.args[0], ast.Name)
                         ):
-                            count_return_lines.setdefault(
+                            count_returns.setdefault(
                                 statement.value.args[0].id, []
-                            ).append(statement.lineno)
-                    for result_name, sync_lines in sync_result_lines.items():
-                        guards = empty_guard_lines.get(result_name, [])
-                        returns = count_return_lines.get(result_name, [])
+                            ).append((statement, block_key))
+
+                    for result_name, sync_nodes in sync_assignments.items():
+                        guards = empty_guards.get(result_name, [])
+                        returns = count_returns.get(result_name, [])
                         if any(
-                            sync_line < guard_line < return_line
-                            for sync_line in sync_lines
-                            for guard_line in guards
-                            for return_line in returns
+                            sync_node.lineno < guard_node.lineno < return_node.lineno
+                            and sync_block == guard_block == return_block
+                            for sync_node, sync_block in sync_nodes
+                            for guard_node, guard_block in guards
+                            for return_node, return_block in returns
                         ):
                             guild_sync_contract_valid = True
                             break
