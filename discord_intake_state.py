@@ -38,10 +38,14 @@ def new_intake_state(source_message_id: int) -> dict:
 
 
 def validate_intake_state(state: object) -> dict:
-    if not isinstance(state, dict) or state.get("version") != 1:
+    if (
+        not isinstance(state, dict)
+        or isinstance(state.get("version"), bool)
+        or state.get("version") != 1
+    ):
         raise IntakeStateError("unsupported_intake_state")
     phase = state.get("phase")
-    if phase not in {"AWAITING_INITIAL", "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"}:
+    if not isinstance(phase, str) or phase not in {"AWAITING_INITIAL", "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"}:
         raise IntakeStateError("invalid_intake_phase")
     source_id = _snowflake(state.get("source_message_id"), "source_message_id")
     last_id = _snowflake(state.get("last_message_id"), "last_message_id")
@@ -93,7 +97,7 @@ def validate_intake_state(state: object) -> dict:
         if not isinstance(key, str) or len(key) != 64:
             raise IntakeStateError("missing_pending_question_key")
         question_message_id = state.get("pending_question_message_id")
-        if phase == "QUESTION_PENDING" and question_message_id != 0:
+        if phase == "QUESTION_PENDING" and (isinstance(question_message_id, bool) or question_message_id != 0):
             raise IntakeStateError("unconfirmed_question_has_message_id")
         if phase == "AWAITING_ANSWER":
             sent_question_id = _snowflake(question_message_id, "pending_question_message_id")
@@ -104,7 +108,10 @@ def validate_intake_state(state: object) -> dict:
             raise IntakeStateError("unexpected_pending_question")
         if state.get("pending_question_key") is not None:
             raise IntakeStateError("unexpected_pending_question_key")
-        if state.get("pending_question_message_id", 0) != 0:
+        if (
+            isinstance(state.get("pending_question_message_id", 0), bool)
+            or state.get("pending_question_message_id", 0) != 0
+        ):
             raise IntakeStateError("unexpected_pending_question_message_id")
     return deepcopy(state)
 
