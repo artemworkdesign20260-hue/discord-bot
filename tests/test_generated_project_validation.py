@@ -44,6 +44,10 @@ async def sync_guild_commands(guild):
     synced = await bot.tree.sync(guild=guild)
     if not synced:
         raise RuntimeError("No slash commands were synchronized")
+    expected_names = {command.name for command in bot.tree.get_commands(guild=guild)}
+    synced_names = {command.name for command in synced}
+    if expected_names != synced_names:
+        raise RuntimeError("Discord slash command registration mismatch")
     return len(synced)
 
 @bot.event
