@@ -199,6 +199,23 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertIn("Gateway готовий", notifications[-1])
 
+    def test_health_endpoint_redirect_is_not_followed_or_accepted(self):
+        healthy_payload = {
+            "status": "ok",
+            "discord_ready": True,
+            "bot_id": 123456789012345678,
+            "guild_count": 1,
+        }
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            health_response(healthy_payload, http_status=302),
+        ])
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 2)
+        self.assertIs(calls[1][1].get("allow_redirects"), False)
+        self.assertNotIn("Gateway готовий", notifications[-1])
+
     def test_accepts_image_backed_deploy_with_exact_ref_and_digest(self):
         image_ref = "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64
         image_digest = "sha256:" + "b" * 64
