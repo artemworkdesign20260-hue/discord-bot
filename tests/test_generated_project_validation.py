@@ -3967,7 +3967,7 @@ async def ban(interaction, member):
             ("def run_self_tests():\n", '    __builtins__["__import__"]("socket")\n'),
             ("def test_normalize_count():\n", '    __builtins__["__import__"]("socket")\n'),
             ("def test_normalize_count():\n", '    __builtins__.get("eval")("1 + 1")\n'),
-            ("def test_normalize_count():\n", '    import builtins\\n    builtins.__dict__.get("__import__")("socket")\n'),
+            ("def test_normalize_count():\n", '    import builtins\n    builtins.__dict__.get("__import__")("socket")\n'),
         )
         for anchor, injected in cases:
             with self.subTest(anchor=anchor):
