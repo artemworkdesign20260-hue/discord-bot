@@ -487,12 +487,22 @@ async def resume_order_command(
         )
         return
 
+    intake_snapshot = payload.get("intake_state") if isinstance(payload, dict) else None
+    intake_phase = (
+        intake_snapshot.get("phase")
+        if isinstance(intake_snapshot, dict)
+        else None
+    )
+    intake_resume_candidate = intake_phase in {
+        "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
+    }
+
     safe_token_reentry = resume_order_can_reenter_discord_token(
         row["status"],
         payload,
         row["operation_count"],
     )
-    if not unresolved_count and not safe_token_reentry:
+    if not unresolved_count and not safe_token_reentry and not intake_resume_candidate:
         await interaction.followup.send(
             "ℹ️ Для цього замовлення немає безпечної невирішеної операції. "
             "Автоматичне відновлення не запускаю.",
@@ -530,22 +540,24 @@ async def resume_order_command(
         )
         return
 
-    # This command resumes deployment operations only. The original
-    # Discord thread is a confirmed provider operation too, so it can make an
-    # interrupted intake order appear resumable before requirement discovery
-    # has completed. Never send an intake-only snapshot into the deploy worker.
-    if (
-        order.project_type != "IT-проєкт"
-        or not isinstance(order.task, str)
-        or not order.task.strip()
-    ):
-        await interaction.followup.send(
-            "ℹ️ Уточнення технічного завдання ще не завершено. "
-            "Автоматичне відновлення розгортання для цього етапу недоступне; "
-            "замовлення не передаватиму до deploy worker.",
-            ephemeral=True,
-        )
-        return
+    if intake_resume_candidate:
+        try:
+            order.intake_state = validate_intake_state(order.intake_state)
+        except (TypeError, ValueError):
+            await interaction.followup.send(
+                "⚠️ Збережений стан уточнень не пройшов перевірку. "
+                "Відновлення зупинено без змін.",
+                ephemeral=True,
+            )
+            return
+        if order.intake_state["phase"] not in {
+            "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
+        }:
+            await interaction.followup.send(
+                "ℹ️ Стан уточнень не потребує відновлення.",
+                ephemeral=True,
+            )
+            return
 
     thread = None
     if order.thread_id > 0:
@@ -596,6 +608,58 @@ async def resume_order_command(
     if reservation != "reserved":
         await interaction.followup.send(
             "⌛ Для цього користувача вже досягнуто ліміт активних замовлень.",
+            ephemeral=True,
+        )
+        return
+
+    if intake_resume_candidate:
+        lease_context = await OrderLeaseContext.claim_resumable(
+            db_pool,
+            order_id=order.order_id,
+            owner_id=uuid.uuid4(),
+            expected_status=row["status"],
+        )
+        if lease_context is None:
+            release_order_slot(
+                order.discord_message_id,
+                order.client_id,
+                active_orders,
+                active_clients,
+            )
+            await interaction.followup.send(
+                "⌛ Інший процес уже володіє замовленням або його стан змінився. "
+                "Повторне відновлення не виконано.",
+                ephemeral=True,
+            )
+            return
+        task = asyncio.create_task(
+            resume_interrupted_intake(order, thread, lease_context=lease_context),
+            name=f"grox-intake-resume-{order.order_id}",
+        )
+        order_tasks.add(task)
+        task.add_done_callback(order_tasks.discard)
+        await interaction.followup.send(
+            f"♻️ Відновлення уточнень замовлення **#{order.order_id}** запущено. "
+            "Grox продовжить із збереженого курсора Discord.",
+            ephemeral=True,
+        )
+        return
+
+    # Deployment recovery is deliberately separate from intake recovery.
+    if (
+        order.project_type != "IT-проєкт"
+        or not isinstance(order.task, str)
+        or not order.task.strip()
+    ):
+        release_order_slot(
+            order.discord_message_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
+        await interaction.followup.send(
+            "ℹ️ Уточнення технічного завдання ще не завершено. "
+            "Збережений стан не передаватиму до deploy worker.",
             ephemeral=True,
         )
         return
@@ -12871,6 +12935,165 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             # Keep the saved order and active slot. Do not mark it ERROR or
             # create another order just because Discord temporarily blocks API calls.
             await asyncio.sleep(delay)
+
+
+async def resume_interrupted_intake(
+    order: Order,
+    thread: discord.Thread,
+    *,
+    lease_context,
+):
+    """Resume durable requirement discovery under a newly claimed order lease."""
+    if lease_context is None:
+        raise RuntimeError("a preclaimed, status-fenced intake lease is required")
+    order_writer = None
+    handed_off = False
+    try:
+        worker_task = asyncio.current_task()
+        if worker_task is None:
+            raise RuntimeError("intake recovery worker task is unavailable")
+        lease_context.start_heartbeat(worker_task)
+        order_writer = OrderLeaseWriter(lease_context)
+
+        order.status = "IN_PROGRESS"
+        order.error_type = None
+        order.error_stage = None
+        order.intake_state = validate_intake_state(order.intake_state)
+        await order_writer.save(order)
+
+        first_message = order.intake_state["conversation"][0]["content"]
+        final_task = await discover_requirements(
+            order,
+            thread,
+            first_message,
+            order_writer=order_writer,
+        )
+        if not final_task:
+            if order.status not in {"CANCELLED", "EXPIRED"}:
+                order.status = "ERROR"
+                order.error_type = order.error_type or "RequirementsNotCompleted"
+                order.error_stage = order.error_stage or "discover_requirements"
+            await order_writer.save(order)
+            return
+
+        if len(final_task) > MAX_TASK_LENGTH:
+            order.status = "ERROR"
+            order.error_type = "FinalTaskTooLong"
+            order.error_stage = "validate_final_task"
+            await order_writer.save(order)
+            return
+
+        order.task = final_task
+        order.project_type = "IT-проєкт"
+        order.client_budget = extract_budget(final_task)
+        order.complexity = "Не оцінюється"
+        order.price_reason = ""
+        order.budget = 0
+        order.client_approved_price = True
+        await order_writer.save(order)
+
+        if not is_software_bot_project(final_task) or detect_bot_platform(final_task) != "Discord":
+            await retry_discord_request(
+                thread.send,
+                "ℹ️ Уточнення завершено, але цей запит не визначено як Discord-бот. "
+                "Автоматичне розгортання не запускатиму.",
+            )
+            order.status = "UNSUPPORTED"
+            await order_writer.save(order)
+            return
+
+        await retry_discord_request(
+            thread.send,
+            "📋 **Фінальне ТЗ відновлено.**\n\n"
+            "🧠 Продовжую створення Discord-бота зі збереженого стану.",
+        )
+        current_stage = "software_bot_build_and_deploy"
+        success = await build_and_deploy_software_bot(
+            order,
+            thread,
+            order_writer=order_writer,
+        )
+        if not success:
+            if detect_bot_platform(order.task) != "Discord":
+                order.status = "UNSUPPORTED"
+            elif order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES:
+                order.status = "INTERRUPTED"
+                order.error_type = order.error_type or "DeploymentEvidencePending"
+            else:
+                order.status = "ERROR"
+                order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
+                order.error_stage = order.error_stage or current_stage
+            await order_writer.save(order)
+            return
+
+        async def submit_completion_notice(content: str, nonce: str):
+            return await send_discord_message_once(thread, content, nonce)
+
+        await send_order_completion_notice(
+            order_writer,
+            order_id=order.order_id,
+            channel=thread,
+            bot_user_id=bot.user.id,
+            content=completed_message(order),
+            send_once=submit_completion_notice,
+            definitive_no_effect=discord_notification_definitive_no_effect,
+            history_limit=None,
+            reconcile_planned=True,
+        )
+        order.status = "COMPLETED"
+        await order_writer.save(order)
+        await lease_context.stop_heartbeat()
+        try:
+            await post_delivery_conversation(order, thread)
+        except Exception as error:
+            print(
+                f"[POST-DELIVERY CONVERSATION ERROR] order_id={order.order_id}; "
+                f"{safe_exception(error)}."
+            )
+
+    except OrderLeaseOwnershipLost as error:
+        print(
+            f"[INTAKE RESUME LEASE LOST] order_id={order.order_id}; "
+            f"{type(error).__name__}; no shared cleanup attempted."
+        )
+    except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
+        if order_writer is not None and order_writer.terminal_status is None:
+            order.status = "INTERRUPTED"
+            order.error_type = order.error_type or type(error).__name__
+            order.error_stage = order.error_stage or "provider_recovery"
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    except Exception as error:
+        print(
+            f"[INTAKE RESUME ERROR] order_id={order.order_id}; "
+            f"{safe_exception(error)}."
+        )
+        if order_writer is not None and order_writer.terminal_status is None:
+            order.status = "INTERRUPTED"
+            order.error_type = order.error_type or type(error).__name__
+            order.error_stage = order.error_stage or "intake_recovery"
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    finally:
+        if lease_context is not None:
+            try:
+                await lease_context.stop_heartbeat()
+            except Exception as error:
+                print(
+                    f"[INTAKE RESUME HEARTBEAT STOP ERROR] "
+                    f"{safe_exception(error)}."
+                )
+        if not handed_off:
+            release_order_slot(
+                order.discord_message_id,
+                order.client_id,
+                active_orders,
+                active_clients,
+            )
 
 
 async def resume_interrupted_deployment(
