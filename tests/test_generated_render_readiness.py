@@ -312,7 +312,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         # the health response may have come from a different process generation.
         self.assertFalse(result)
         self.assertEqual(len(calls), 3)
-        self.assertIn("деплой змінився", notifications[-1].lower())
+        self.assertIn("змінився під час health check", notifications[-1].lower())
 
     def test_malformed_post_health_deploy_confirmation_fails_closed(self):
         result, calls, notifications = self.run_readiness([
