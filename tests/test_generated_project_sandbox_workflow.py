@@ -91,8 +91,25 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn(r'find "source/$PROJECT_ROOT" -type f \(', self.source)
         self.assertNotIn(r'\\(', self.source)
         self.assertIn("-name '.env'", self.source)
-        self.assertIn("-name '*.pem'", self.source)
-        self.assertIn("-name '*.key'", self.source)
+        self.assertIn("-iname '*.pem'", self.source)
+        self.assertIn("-iname '*.key'", self.source)
+        for credential_pattern in (
+            "-iname '.env'",
+            "-iname '*.p12'",
+            "-iname '*.pfx'",
+            "-iname '*.jks'",
+            "-iname '*.keystore'",
+            "-iname 'id_rsa'",
+            "-iname 'id_ed25519'",
+            "-iname 'credentials.json'",
+            "-iname 'service-account*.json'",
+            "-iname '.npmrc'",
+            "-iname '.pypirc'",
+            "-iname '*_credentials.*'",
+            "-iname '*_secrets.*'",
+        ):
+            with self.subTest(pattern=credential_pattern):
+                self.assertIn(credential_pattern, self.source)
         self.assertIn('rm -f "$RUNNER_TEMP/grox-project/.dockerignore"', self.source)
 
     def test_build_context_has_file_count_and_size_limits(self):
