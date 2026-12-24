@@ -213,11 +213,18 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertLess(render_lookup, persist)
         self.assertIn("confirmed ledger", source)
 
-    def test_recovered_readiness_uses_the_generated_project_health_path(self):
+    def test_recovered_readiness_uses_exact_git_or_immutable_image_evidence(self):
         node = self.functions["verify_recovered_render_orders"]
         source = ast.get_source_segment(self.source, node)
         self.assertIn('health_path="/health" if is_bot2_project(order.task) else "/"', source)
-        self.assertIn("expected_commit_sha=expected_commit_sha", source)
+        self.assertIn('order_data.get("container_image_ref")', source)
+        self.assertIn('order_data.get("container_image_digest")', source)
+        self.assertIn('"expected_image_ref": expected_image_ref', source)
+        self.assertIn('"expected_image_digest": expected_image_digest', source)
+        self.assertIn('"expected_commit_sha": expected_commit_sha', source)
+        self.assertIn('expected_image_ref.endswith("@" + expected_image_digest)', source)
+        self.assertIn('"immutable image evidence; left incomplete."', source)
+        self.assertIn('**readiness_evidence', source)
         self.assertIn("expected_bot_id=bot_id", source)
 
     def test_recovered_order_routes_unresolved_notice_through_fenced_reconciliation(self):
