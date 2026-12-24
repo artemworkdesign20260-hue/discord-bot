@@ -259,17 +259,11 @@ async def sync_guild_commands(guild: discord.Guild) -> int:
 @bot.event
 async def on_guild_join(guild: discord.Guild) -> None:
     """Синхронізує slash-команди одразу після додавання бота на сервер."""
-    try:
-        count = await sync_guild_commands(guild)
-        logging.info(
-            "Новий сервер підключено; синхронізовано %s команд для %s (%s)",
-            count, guild.name, guild.id
-        )
-    except Exception:
-        logging.exception(
-            "Не вдалося синхронізувати команди після додавання на сервер %s (%s)",
-            guild.name, guild.id
-        )
+    count = await sync_guild_commands(guild)
+    logging.info(
+        "Новий сервер підключено; синхронізовано %s команд для %s (%s)",
+        count, guild.name, guild.id
+    )
 
 
 @bot.event
