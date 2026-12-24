@@ -981,9 +981,8 @@ async def initialize_database():
                 updated_at = NOW()
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
               AND (
-                  lease_owner IS NULL
-                  OR lease_expires_at IS NULL
-                  OR lease_expires_at <= NOW()
+                  (lease_owner IS NULL AND lease_expires_at IS NULL)
+                  OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
               )
             """
         )
@@ -12809,6 +12808,11 @@ async def process_order(
 
         order.status = "COMPLETED"
         await order_writer.save(order)
+
+        # Terminal CAS clears the lease; stop renewal before the optional
+        # post-delivery conversation, which may remain open for many hours.
+        if lease_context is not None:
+            await lease_context.stop_heartbeat()
 
         if order.site_url:
             await retry_discord_request(thread.send,
