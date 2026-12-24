@@ -277,6 +277,12 @@ class DurableIntakeStateTests(unittest.TestCase):
         self.assertFalse(is_intake_resume_candidate("IN_PROGRESS", handed_off))
         self.assertFalse(is_intake_resume_candidate("INTERRUPTED", handed_off))
 
+        mismatched_handoff = {
+            **handed_off,
+            "task": "A different task that must not reach deployment",
+        }
+        self.assertTrue(is_intake_resume_candidate("INTERRUPTED", mismatched_handoff))
+
         not_yet_handed_off = {
             "intake_state": {"phase": "READY"},
             "project_type": "",
