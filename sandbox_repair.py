@@ -198,6 +198,17 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         tail,
     )
     safe_tail = re.sub(
+        r"(?i)(authorization\s*[:=]\s*basic\s+)\S+",
+        r"\1[REDACTED]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        "[REDACTED_PRIVATE_KEY]",
+        safe_tail,
+        flags=re.IGNORECASE,
+    )
+    safe_tail = re.sub(
         r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
         "[REDACTED]",
         safe_tail,
