@@ -29,7 +29,7 @@ class OrderLeaseWriter:
     @asynccontextmanager
     async def provider_operation_guard(self):
         """Hold the lease writer against finalization for one complete provider flow."""
-        async with self._provider_method_guard():
+        async with self._save_lock:
             owner = asyncio.current_task()
             if getattr(self, "_provider_operation_owner", None) is not None:
                 raise RuntimeError("provider operation guard is not reentrant across tasks")
@@ -46,7 +46,7 @@ class OrderLeaseWriter:
         if getattr(self, "_provider_operation_owner", None) is asyncio.current_task():
             yield
         else:
-            async with self._provider_method_guard():
+            async with self._save_lock:
                 yield
 
     def _ensure_active(self, message: str = "operation is blocked after finalization") -> None:
@@ -92,7 +92,7 @@ class OrderLeaseWriter:
             return await self._lease_context.plan_provider_operation(**operation)
 
     async def authorize_provider_operation(self, *, order_id: int, operation_key: str):
-        async with self._save_lock:
+        async with self._provider_method_guard():
             self._ensure_order(order_id, "provider operation order does not match this lease writer")
             self._ensure_active("provider operations are blocked after finalization")
             return await self._lease_context.authorize_provider_operation(
@@ -108,7 +108,7 @@ class OrderLeaseWriter:
         observation_state: str,
         evidence: dict,
     ):
-        async with self._save_lock:
+        async with self._provider_method_guard():
             self._ensure_order(order_id, "provider operation order does not match this lease writer")
             self._ensure_active("provider operations are blocked after finalization")
             return await self._lease_context.observe_provider_operation(
