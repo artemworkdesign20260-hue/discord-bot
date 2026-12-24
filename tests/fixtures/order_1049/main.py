@@ -493,7 +493,13 @@ async def clear(interaction: Interaction, count: int) -> None:
             deleted = await interaction.channel.purge(limit=count, bulk=True)
         except discord.HTTPException as error:
             if getattr(error, "code", None) == 50034:
-                deleted = await interaction.channel.purge(limit=count, bulk=False)
+                deleted = []
+                async for old_message in interaction.channel.history(limit=count):
+                    try:
+                        await old_message.delete()
+                        deleted.append(old_message)
+                    except discord.NotFound:
+                        continue
             else:
                 raise
         await interaction.followup.send(f"✅ Видалено {len(deleted)} повідомлень.", ephemeral=True)
