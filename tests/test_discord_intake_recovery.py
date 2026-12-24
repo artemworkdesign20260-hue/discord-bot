@@ -7,7 +7,6 @@ from discord_intake_recovery import (
     find_first_client_task,
     find_next_client_message,
     wait_for_next_client_message,
-    DiscordIntakeRecoveryUnresolved,
 )
 
 
