@@ -219,16 +219,24 @@ class DurableIntakeStateTests(unittest.TestCase):
 
 
 
-    def test_ready_intake_resume_candidate_survives_task_handoff_persistence(self):
+    def test_ready_intake_resume_candidate_stops_after_task_handoff_persistence(self):
         from discord_intake_state import is_intake_resume_candidate
 
-        payload = {
+        handed_off = {
             "intake_state": {"phase": "READY"},
             "project_type": "IT-проєкт",
             "task": "Build a Discord bot with moderation",
         }
-        self.assertTrue(is_intake_resume_candidate("IN_PROGRESS", payload))
-        self.assertTrue(is_intake_resume_candidate("INTERRUPTED", payload))
+        self.assertFalse(is_intake_resume_candidate("IN_PROGRESS", handed_off))
+        self.assertFalse(is_intake_resume_candidate("INTERRUPTED", handed_off))
+
+        not_yet_handed_off = {
+            "intake_state": {"phase": "READY"},
+            "project_type": "",
+            "task": "Conversation transcript",
+        }
+        self.assertTrue(is_intake_resume_candidate("IN_PROGRESS", not_yet_handed_off))
+        self.assertTrue(is_intake_resume_candidate("INTERRUPTED", not_yet_handed_off))
 
     def test_incomplete_intake_resume_candidate_requires_intake_only_order(self):
         from discord_intake_state import is_intake_resume_candidate
