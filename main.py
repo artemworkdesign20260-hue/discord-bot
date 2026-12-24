@@ -9229,7 +9229,7 @@ def validate_generated_project(
 
             # Offline self-tests must not make HTTP, database, or socket calls.
             # Resolve imported module/function aliases so network calls cannot
-            # hide behind a renamed import.
+            # hide behind renamed imports.
             network_module_names = {
                 "requests", "httpx", "aiohttp", "urllib", "urllib3",
                 "socket", "websockets", "asyncpg", "psycopg", "psycopg2",
