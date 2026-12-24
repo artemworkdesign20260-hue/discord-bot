@@ -6332,6 +6332,34 @@ def validate_generated_project(
                     for handler in guild_join_handlers
                     for node in ast.walk(handler)
                 )
+                # A helper can correctly reject an empty sync result, but
+                # on_ready must not swallow that exception and mark the bot ready.
+                swallowed_guild_sync_errors = []
+                for handler in ready_handlers_for_sync:
+                    for try_node in ast.walk(handler):
+                        if not isinstance(try_node, ast.Try):
+                            continue
+                        try_contains_guild_sync = any(
+                            isinstance(node, ast.Await)
+                            and isinstance(node.value, ast.Call)
+                            and isinstance(node.value.func, ast.Name)
+                            and node.value.func.id == "sync_guild_commands"
+                            for node in ast.walk(try_node)
+                        )
+                        if not try_contains_guild_sync:
+                            continue
+                        for except_handler in try_node.handlers:
+                            if not any(
+                                isinstance(statement, ast.Raise)
+                                for statement in except_handler.body
+                            ):
+                                swallowed_guild_sync_errors.append(except_handler)
+                if swallowed_guild_sync_errors:
+                    errors.append(
+                        "on_ready() не має придушувати помилки sync_guild_commands(): "
+                        "кожен except навколо синхронізації повинен повторно піднімати помилку."
+                    )
+
                 if not ready_syncs_guilds:
                     errors.append(
                         "on_ready() має синхронізувати slash-команди для кожного "
