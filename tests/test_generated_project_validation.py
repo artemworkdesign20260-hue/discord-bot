@@ -3961,6 +3961,28 @@ async def ban(interaction, member):
 
 
 
+
+    def test_bot1_rejects_subscripted_builtin_import_inside_self_tests(self):
+        cases = (
+            ("def run_self_tests():\\n", '    __builtins__["__import__"]("socket")\\n'),
+            ("def test_normalize_count():\\n", '    __builtins__["__import__"]("socket")\\n'),
+        )
+        for anchor, injected in cases:
+            with self.subTest(anchor=anchor):
+                files = self.valid_files()
+                files["main.py"] = files["main.py"].replace(anchor, anchor + injected, 1)
+                errors = validate_generated_project(files, require_discord=True)
+                if anchor.startswith("def run_self_tests"):
+                    self.assertTrue(any(
+                        "run_self_tests() не повинен" in error for error in errors
+                    ), errors)
+                else:
+                    self.assertTrue(any(
+                        "Self-test test_normalize_count()" in error
+                        and "dynamic __builtins__ lookup" in error
+                        for error in errors
+                    ), errors)
+
 class GeneratedOrder1049FixtureTests(unittest.TestCase):
     def test_existing_order_1049_project_satisfies_current_generator_contract(self):
         fixture_root = Path(__file__).parent / "fixtures" / "order_1049"
