@@ -174,6 +174,22 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         self.assertIn("[REDACTED_DISCORD_TOKEN]", safe)
         self.assertIn("[REDACTED_AWS_KEY]", safe)
 
+    def test_sanitizes_basic_auth_and_pem_private_keys(self):
+        private_key = (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+            "super-secret-private-key-material\n"
+            "-----END OPENSSH PRIVATE KEY-----"
+        )
+        raw = (
+            "Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==\n"
+            + private_key
+        )
+        safe = sanitize_sandbox_diagnostic_tail(raw)
+        self.assertNotIn("dXNlcjpzdXBlcnNlY3JldA==", safe)
+        self.assertNotIn("super-secret-private-key-material", safe)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", safe)
+        self.assertIn("Authorization: Basic [REDACTED]", safe)
+
     def test_diagnostic_tail_sanitizer_rejects_oversized_or_control_data(self):
         for raw in ("x" * 65_537, "bad\x00log"):
             with self.subTest(raw_length=len(raw)), self.assertRaises(ValueError):
