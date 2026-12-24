@@ -4288,20 +4288,38 @@ def validate_generated_project(
 ) -> list[str]:
     """Perform deterministic checks before any generated files are published."""
     def _is_dynamic_builtin_lookup(node):
-        if not isinstance(node, ast.Subscript):
-            return False
-        target = node.value
-        while isinstance(target, ast.Subscript):
-            target = target.value
-        return (
-            isinstance(target, ast.Name)
-            and target.id in {"__builtins__", "builtins"}
-        ) or (
-            isinstance(target, ast.Attribute)
-            and target.attr == "__dict__"
-            and isinstance(target.value, ast.Name)
-            and target.value.id == "builtins"
-        )
+        # Inspect the complete call target, not only a direct subscript:
+        # __builtins__.get("eval")() and builtins.__dict__.get("__import__")()
+        # are reflective routes to dynamic code/import execution too.
+        for candidate in ast.walk(node):
+            if isinstance(candidate, ast.Subscript):
+                target = candidate.value
+                while isinstance(target, ast.Subscript):
+                    target = target.value
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id in {"__builtins__", "builtins"}
+                ) or (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "__dict__"
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "builtins"
+                ):
+                    return True
+            if (
+                isinstance(candidate, ast.Attribute)
+                and isinstance(candidate.value, ast.Name)
+                and candidate.value.id == "__builtins__"
+            ):
+                return True
+            if (
+                isinstance(candidate, ast.Attribute)
+                and candidate.attr == "__dict__"
+                and isinstance(candidate.value, ast.Name)
+                and candidate.value.id == "builtins"
+            ):
+                return True
+        return False
 
     errors: list[str] = []
 
