@@ -81,6 +81,31 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("OrderLeaseWriter", call_names)
         self.assertNotIn("save_order", call_names)
 
+    def test_process_order_uses_fenced_thread_creation_and_exact_recovery(self):
+        node = self.functions["process_order"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "create_or_recover_order_thread"
+        ]
+        self.assertEqual(len(calls), 1)
+        keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+        self.assertIn("order_writer", keywords)
+        self.assertIsInstance(keywords["order_writer"], ast.Name)
+        self.assertEqual(keywords["order_writer"].id, "order_writer")
+        self.assertIn("create_thread", keywords)
+        self.assertIsInstance(keywords["create_thread"], ast.Lambda)
+        callback_calls = [
+            child for child in ast.walk(keywords["create_thread"])
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "create_order_thread_with_retry"
+        ]
+        self.assertEqual(len(callback_calls), 1)
+        self.assertEqual(len(callback_calls[0].args), 2)
+        self.assertIn("from discord_thread_recovery import create_or_recover_order_thread", self.source)
+
     def test_worker_helpers_receive_writer_and_do_not_bypass_it(self):
         for name in ("discover_requirements", "build_and_deploy_software_bot"):
             with self.subTest(function=name):
