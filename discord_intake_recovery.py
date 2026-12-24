@@ -1,6 +1,7 @@
 """Read-only Discord intake history recovery."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 
@@ -82,3 +83,94 @@ async def find_first_client_task(
         client_id=client_id,
         after_message_id=source_message_id,
     )
+
+async def wait_for_next_client_message(
+    bot,
+    thread,
+    *,
+    expected_thread_id: int,
+    expected_parent_channel_id: int,
+    client_id: int,
+    after_message_id: int,
+    timeout: float,
+) -> IntakeMessageLookup:
+    """Avoid the history-scan/event-listener race while waiting for client input.
+
+    Register the live Discord listener first, then scan persisted history. If
+    history is empty, the already-registered listener remains active. A timeout
+    is distinct from a successful empty history scan.
+    """
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or timeout <= 0
+    ):
+        return IntakeMessageLookup(None, "unresolved", "invalid_timeout")
+
+    for name, value in (
+        ("expected_thread_id", expected_thread_id),
+        ("expected_parent_channel_id", expected_parent_channel_id),
+        ("client_id", client_id),
+        ("after_message_id", after_message_id),
+    ):
+        if not _positive_snowflake(value):
+            return IntakeMessageLookup(None, "unresolved", f"invalid_{name}")
+
+    if (
+        getattr(thread, "id", None) != expected_thread_id
+        or getattr(thread, "parent_id", None) != expected_parent_channel_id
+    ):
+        return IntakeMessageLookup(None, "unresolved", "thread_identity_mismatch")
+
+    def check(message):
+        author = getattr(message, "author", None)
+        channel = getattr(message, "channel", None)
+        message_id = getattr(message, "id", None)
+        return (
+            _positive_snowflake(message_id)
+            and message_id > after_message_id
+            and getattr(channel, "id", None) == expected_thread_id
+            and getattr(author, "id", None) == client_id
+            and getattr(author, "bot", False) is False
+        )
+
+    wait_for = getattr(bot, "wait_for", None)
+    if not callable(wait_for):
+        return IntakeMessageLookup(None, "unresolved", "discord_wait_for_unavailable")
+
+    waiter = asyncio.create_task(
+        wait_for("message", check=check, timeout=timeout)
+    )
+    try:
+        # Ensure discord.py has registered the listener before history begins.
+        await asyncio.sleep(0)
+        history_result = await find_next_client_message(
+            thread,
+            expected_thread_id=expected_thread_id,
+            expected_parent_channel_id=expected_parent_channel_id,
+            client_id=client_id,
+            after_message_id=after_message_id,
+        )
+        if history_result.status == "unresolved":
+            raise DiscordIntakeRecoveryUnresolved(history_result.reason)
+        if history_result.status == "found":
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+            return history_result
+
+        try:
+            live_message = await waiter
+        except asyncio.TimeoutError:
+            return IntakeMessageLookup(None, "timeout", "client_message_wait_timeout")
+        if not check(live_message):
+            return IntakeMessageLookup(None, "unresolved", "live_message_identity_mismatch")
+        return IntakeMessageLookup(live_message, "found", "live_client_message")
+    except asyncio.CancelledError:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+        raise
+    except Exception:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+        raise
+
