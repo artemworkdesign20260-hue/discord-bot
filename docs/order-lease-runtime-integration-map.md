@@ -1244,13 +1244,15 @@ Render mutation/deployment, secret change, or PR merge was performed.
 
 
 The recovered-Render finalizer also checks the durable completion-notice
-operation state while holding its PostgreSQL advisory lock. If the operation is
-already SUBMISSION_POSSIBLE, OUTCOME_UNKNOWN, or REJECTED_NO_EFFECT and no exact
-bot-authored notice is found in thread history, it leaves the order
-DEPLOYMENT_RECOVERED and does not send again. A history match is sufficient to
-finish the order without another Discord request. Backfilling that recovered
-history evidence into the operation-observation table remains a follow-up
-cleanup; the order cannot be re-sent once it is finalized.
+operation state while holding its PostgreSQL advisory lock. It now routes the
+notice through `send_order_completion_notice()` with `reconcile_planned=True`,
+using the same lease-fenced operation protocol as the normal worker. An exact
+bot-authored history match is recorded as durable `CONFIRMED` evidence: a
+`PLANNED` operation first consumes its single submission authorization, while
+`SUBMISSION_POSSIBLE` or `OUTCOME_UNKNOWN` advances directly through the
+observation API. If history has no exact match, or history cannot be read, the
+operation remains unresolved and no second Discord send is authorized. The
+recovered order is finalized only after the operation is confirmed.
 
 
 ## Interrupted GitHub project restoration — 2026-12-22 (Draft follow-up)
