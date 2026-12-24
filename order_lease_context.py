@@ -133,6 +133,7 @@ class OrderLeaseContext:
             heartbeat_interval_seconds=heartbeat_interval_seconds,
             renew_timeout_seconds=renew_timeout_seconds,
             resumable=True,
+            expected_status=expected_status,
         )
 
     @classmethod
@@ -146,6 +147,7 @@ class OrderLeaseContext:
         heartbeat_interval_seconds: float,
         renew_timeout_seconds: float,
         resumable: bool,
+        expected_status: str | None = None,
     ) -> "OrderLeaseContext | None":
         # Validate all local configuration before touching PostgreSQL. A bad
         # heartbeat setting must never leave behind a claimed lease.
@@ -160,12 +162,14 @@ class OrderLeaseContext:
         )
         async with pool.acquire() as connection:
             claim = claim_resumable_order_lease if resumable else claim_order_lease
-            generation = await claim(
-                connection,
-                order_id=order_id,
-                owner_id=owner_id,
-                lease_seconds=lease_seconds,
-            )
+            claim_arguments = {
+                "order_id": order_id,
+                "owner_id": owner_id,
+                "lease_seconds": lease_seconds,
+            }
+            if resumable:
+                claim_arguments["expected_status"] = expected_status
+            generation = await claim(connection, **claim_arguments)
         if generation is None:
             return None
         context.generation = generation
