@@ -1516,16 +1516,38 @@ async def verify_recovered_render_orders():
                         )
                         continue
 
-                    expected_commit_sha = order_data.get("project_commit_sha")
-                    if (
-                        not isinstance(expected_commit_sha, str)
-                        or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
-                    ):
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has no valid "
-                            "published Git commit SHA; left incomplete."
-                        )
-                        continue
+                    expected_image_ref = order_data.get("container_image_ref")
+                    expected_image_digest = order_data.get("container_image_digest")
+                    if expected_image_ref is not None or expected_image_digest is not None:
+                        if (
+                            not isinstance(expected_image_ref, str)
+                            or not isinstance(expected_image_digest, str)
+                            or not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_image_digest)
+                            or not expected_image_ref.endswith("@" + expected_image_digest)
+                        ):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has invalid "
+                                "immutable image evidence; left incomplete."
+                            )
+                            continue
+                        readiness_evidence = {
+                            "expected_image_ref": expected_image_ref,
+                            "expected_image_digest": expected_image_digest,
+                        }
+                    else:
+                        expected_commit_sha = order_data.get("project_commit_sha")
+                        if (
+                            not isinstance(expected_commit_sha, str)
+                            or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
+                        ):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has no valid "
+                                "published Git commit SHA; left incomplete."
+                            )
+                            continue
+                        readiness_evidence = {
+                            "expected_commit_sha": expected_commit_sha,
+                        }
 
                     order = Order(**order_data)
                     try:
@@ -1551,7 +1573,7 @@ async def verify_recovered_render_orders():
                         require_discord_ready=True,
                         health_path="/health" if is_bot2_project(order.task) else "/",
                         expected_bot_id=bot_id,
-                        expected_commit_sha=expected_commit_sha,
+                        **readiness_evidence,
                     )
                     if not ready:
                         print(
