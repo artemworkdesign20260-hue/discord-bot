@@ -18,7 +18,7 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.source = WORKFLOW.read_text(encoding="utf-8")
 
-    def test_workflow_is_manual_and_read_only(self):
+    def test_workflow_is_manual_and_checkout_does_not_persist_credentials(self):
         self.assertIn("workflow_dispatch:", self.source)
         self.assertNotIn("\n  push:\n", self.source)
         self.assertIn("Publishing-capable sandbox runs are manual only.", self.source)
@@ -38,6 +38,17 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn('ref: ${{ inputs.project_commit_sha || inputs.project_branch', self.source)
         self.assertIn("permissions:\n  contents: read", self.source)
         self.assertIn("persist-credentials: false", self.source)
+
+    def test_registry_write_token_is_explicitly_scoped_to_image_publish_step(self):
+        before_publish = self.source.split(
+            "- name: Publish tested image to GitHub Container Registry", 1
+        )[0]
+        publish_step = self.source.split(
+            "- name: Publish tested image to GitHub Container Registry", 1
+        )[1].split("- name: Upload immutable image evidence", 1)[0]
+        self.assertNotIn("secrets.GITHUB_TOKEN", before_publish)
+        self.assertIn("GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}", publish_step)
+        self.assertIn("docker login ghcr.io --username \"$GITHUB_ACTOR\" --password-stdin", publish_step)
 
     def test_manual_run_requires_and_verifies_exact_published_commit(self):
         dispatch = self.source.split("workflow_dispatch:", 1)[1].split("\npermissions:", 1)[0]
