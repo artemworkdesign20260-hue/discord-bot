@@ -214,6 +214,11 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertNotIn("GEMINI_API_KEY", self.source)
 
 
+    def test_oversized_failure_diagnostics_omit_raw_tail(self):
+        self.assertIn("truncated = len(raw) > limit", self.source)
+        self.assertIn("Diagnostic output exceeded the safe capture limit; raw tail omitted.", self.source)
+        self.assertIn("if truncated", self.source)
+
     def test_failure_diagnostics_redact_standalone_jwt_and_incomplete_private_keys(self):
         self.assertIn("PRIVATE KEY(?: BLOCK)?", self.source)
         self.assertIn("REDACTED_PRIVATE_KEY", self.source)
