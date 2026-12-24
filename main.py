@@ -6211,6 +6211,59 @@ def validate_generated_project(
                         "і виконувати await bot.tree.sync(guild=guild)."
                     )
 
+                # A successful HTTP sync can still return an empty command list.
+                # Treat that as not-ready so a bot with no usable slash commands
+                # cannot pass the deployment readiness gate.
+                guild_sync_returns_count = False
+                guild_sync_rejects_empty = False
+                for helper in guild_sync_helpers:
+                    sync_result_names = set()
+                    for statement in helper.body:
+                        if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                            value = statement.value
+                            if (
+                                isinstance(value, ast.Await)
+                                and isinstance(value.value, ast.Call)
+                                and isinstance(value.value.func, ast.Attribute)
+                                and value.value.func.attr == "sync"
+                                and any(keyword.arg == "guild" for keyword in value.value.keywords)
+                            ):
+                                targets = (
+                                    statement.targets
+                                    if isinstance(statement, ast.Assign)
+                                    else [statement.target]
+                                )
+                                sync_result_names.update(
+                                    target.id for target in targets
+                                    if isinstance(target, ast.Name)
+                                )
+                    for statement in helper.body:
+                        if (
+                            isinstance(statement, ast.If)
+                            and isinstance(statement.test, ast.UnaryOp)
+                            and isinstance(statement.test.op, ast.Not)
+                            and isinstance(statement.test.operand, ast.Name)
+                            and statement.test.operand.id in sync_result_names
+                            and any(isinstance(child, ast.Raise) for child in statement.body)
+                        ):
+                            guild_sync_rejects_empty = True
+                        if (
+                            isinstance(statement, ast.Return)
+                            and isinstance(statement.value, ast.Call)
+                            and isinstance(statement.value.func, ast.Name)
+                            and statement.value.func.id == "len"
+                            and statement.value.args
+                            and isinstance(statement.value.args[0], ast.Name)
+                            and statement.value.args[0].id in sync_result_names
+                        ):
+                            guild_sync_returns_count = True
+                if not guild_sync_rejects_empty or not guild_sync_returns_count:
+                    errors.append(
+                        "sync_guild_commands() має відхиляти порожній результат "
+                        "tree.sync(guild=guild) через raise і повертати len() "
+                        "фактично синхронізованого списку команд."
+                    )
+
                 # Global sync bulk-overwrites the application-wide command set.
                 # Generated projects may share an Application ID accidentally,
                 # so require guild-scoped sync only.
