@@ -13171,7 +13171,12 @@ async def resume_interrupted_intake(
             if initial_lookup.status != "found" or initial_lookup.message is None:
                 raise DiscordIntakeRecoveryUnresolved("initial_client_message_not_found")
 
-            first_message = initial_lookup.message.content.strip()
+            initial_content = getattr(initial_lookup.message, "content", None)
+            if not isinstance(initial_content, str):
+                raise DiscordIntakeRecoveryUnresolved(
+                    "initial_client_message_content_unavailable"
+                )
+            first_message = initial_content.strip()
             if not first_message:
                 await notify_order_progress(thread, "❌ ТЗ не може бути порожнім.")
                 order.status = "ERROR"
