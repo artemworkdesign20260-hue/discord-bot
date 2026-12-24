@@ -499,6 +499,21 @@ async def resume_order_command(
         payload,
     )
 
+    # Once an intake snapshot exists, deployment recovery is allowed only
+    # after its exact READY final_task has been durably handed off. Provider
+    # ledger rows alone must never promote an incomplete or malformed intake.
+    if (
+        "intake_state" in payload
+        and not intake_resume_candidate
+        and not ready_deployment_handoff
+    ):
+        await interaction.followup.send(
+            "⚠️ Збережений стан уточнень не підтверджує передачу фінального ТЗ. "
+            "До deploy worker не переходжу.",
+            ephemeral=True,
+        )
+        return
+
     safe_token_reentry = resume_order_can_reenter_discord_token(
         row["status"],
         payload,
