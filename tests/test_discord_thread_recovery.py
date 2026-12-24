@@ -18,6 +18,7 @@ from provider_operation_runtime import (
 
 SOURCE_CHANNEL_ID = 123456789012345678
 SOURCE_MESSAGE_ID = 234567890123456789
+ORDER_ID = 3001
 
 
 class ExistingOrderThreadRecoveryTests(unittest.IsolatedAsyncioTestCase):
