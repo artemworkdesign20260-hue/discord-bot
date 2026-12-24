@@ -42,6 +42,25 @@ def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
     return not handoff_complete
 
 
+def is_ready_deployment_handoff(order_status: object, payload: object) -> bool:
+    """Return whether READY intake has already handed a concrete task to deploy."""
+    if (
+        not isinstance(order_status, str)
+        or order_status not in {"INTERRUPTED", "IN_PROGRESS"}
+        or not isinstance(payload, dict)
+    ):
+        return False
+    snapshot = payload.get("intake_state")
+    task = payload.get("task")
+    return (
+        isinstance(snapshot, dict)
+        and snapshot.get("phase") == "READY"
+        and payload.get("project_type") == "IT-проєкт"
+        and isinstance(task, str)
+        and bool(task.strip())
+    )
+
+
 def _snowflake(value: object, field: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise IntakeStateError(f"invalid_{field}")
