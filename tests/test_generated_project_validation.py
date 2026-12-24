@@ -3780,5 +3780,16 @@ async def ban(interaction, member):
         self.assertTrue(any("--self-test" in error for error in errors))
 
 
+class GeneratedOrder1049FixtureTests(unittest.TestCase):
+    def test_existing_order_1049_project_satisfies_current_generator_contract(self):
+        fixture_root = Path(__file__).parent / "fixtures" / "order_1049"
+        files = {
+            "main.py": (fixture_root / "main.py").read_text(encoding="utf-8"),
+            "requirements.txt": (fixture_root / "requirements.txt").read_text(encoding="utf-8"),
+            "README.md": (fixture_root / "README.md").read_text(encoding="utf-8"),
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+
 if __name__ == "__main__":
     unittest.main()
