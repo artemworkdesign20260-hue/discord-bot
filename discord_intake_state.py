@@ -14,6 +14,28 @@ class IntakeStateError(ValueError):
     """The persisted intake snapshot or requested transition is invalid."""
 
 
+def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
+    """Return whether an order snapshot belongs to the durable intake worker."""
+    if order_status not in {"INTERRUPTED", "IN_PROGRESS"} or not isinstance(payload, dict):
+        return False
+    snapshot = payload.get("intake_state")
+    if not isinstance(snapshot, dict):
+        return False
+    phase = snapshot.get("phase")
+    if phase == "READY":
+        # READY is a durable handoff marker. Keep it resumable even after the
+        # compacted task and project_type have already been persisted.
+        return True
+    if phase not in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"}:
+        return False
+    task = payload.get("task")
+    return (
+        payload.get("project_type") != "IT-проєкт"
+        or not isinstance(task, str)
+        or not task.strip()
+    )
+
+
 def _snowflake(value: object, field: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise IntakeStateError(f"invalid_{field}")
