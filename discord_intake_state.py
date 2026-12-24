@@ -75,6 +75,10 @@ def validate_intake_state(state: object) -> dict:
         raise IntakeStateError("first_task_without_client_message")
     if phase == "AWAITING_INITIAL" and (conversation or round_number != 0):
         raise IntakeStateError("invalid_initial_wait_state")
+    if phase in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"} and not conversation:
+        raise IntakeStateError("active_intake_without_client_message")
+    if round_number > max(0, len(conversation) - 1):
+        raise IntakeStateError("intake_round_exceeds_answer_count")
     if phase == "READY":
         if not isinstance(state.get("final_task"), str) or not state["final_task"].strip():
             raise IntakeStateError("ready_state_missing_final_task")
