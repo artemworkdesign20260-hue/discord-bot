@@ -27,6 +27,7 @@ validate_generated_project = load_validator()
 
 VALID_DISCORD_MAIN = '''
 import os
+import sys
 import asyncio
 import discord
 from discord.ext import commands
@@ -102,9 +103,19 @@ def test_normalize_count():
 
 def run_self_tests():
     test_normalize_count()
+    assert bot is not None
+    assert callable(health_handler)
+    assert callable(main)
+    if "test_lead_classification" in globals():
+        test_lead_classification()
+    if "test_deduplication" in globals():
+        test_deduplication()
+    if "test_minimum_member_filter" in globals():
+        test_minimum_member_filter()
+    if "test_moderator_authorization" in globals():
+        test_moderator_authorization()
 
 if __name__ == "__main__":
-    import sys
     if "--self-test" in sys.argv:
         run_self_tests()
     else:
@@ -130,7 +141,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "Self-test: python main.py --self-test.\n"
         )
         files["main.py"] = files["main.py"].replace(
-            "import os\n",
+            "import os\nimport sys\n",
             "import os\nimport sys\nimport " + database_driver + "\n",
         )
         files["main.py"] = files["main.py"].replace(
@@ -3607,6 +3618,157 @@ async def ban(interaction, member):
                     for error in errors
                 ), errors)
 
+
+
+    def test_bot1_rejects_missing_offline_self_test_runner(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():",
+            "def missing_self_tests():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("run_self_tests()" in error for error in errors))
+
+    def test_bot1_rejects_self_test_that_reads_discord_token(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    assert os.getenv("DISCORD_TOKEN")',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("не повинен читати DISCORD_TOKEN" in error for error in errors))
+
+    def test_bot1_rejects_gateway_start_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    bot.start("not-a-real-token")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("не повинен запускати Gateway" in error for error in errors))
+
+    def test_bot1_rejects_async_self_test_runner(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():",
+            "async def run_self_tests():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("синхронною функцією" in error for error in errors))
+
+    def test_bot1_rejects_network_request_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    requests.get("https://example.invalid")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("мережеві запити" in error for error in errors))
+
+    def test_bot1_rejects_process_creation_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    subprocess.Popen(["echo", "unsafe"])\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_aliased_process_import_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            "    from subprocess import Popen as launch_process\n    launch_process([\"echo\", \"unsafe\"])\n    assert bot is not None",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_shell_execution_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    os.system("echo unsafe")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_aliased_subprocess_check_output_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            "    from subprocess import check_output as capture\n    capture([\"echo\", \"unsafe\"])\n    assert bot is not None",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_reflective_process_lookup_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    getattr(os, "system")("echo unsafe")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_aliased_process_callable_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    launch = os.system\n    launch("echo unsafe")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_process_lookup_through_module_dictionary(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    os.__dict__["system"]("echo unsafe")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_dynamic_code_execution_inside_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert bot is not None",
+            '    eval("1 + 1")\n    assert bot is not None',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зовнішні процеси" in error for error in errors))
+
+    def test_bot1_rejects_self_test_runner_nested_inside_another_function(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():",
+            "def wrapper():\n    def run_self_tests():",
+        ).replace(
+            "    assert bot is not None",
+            "        assert bot is not None",
+        ).replace(
+            "    assert callable(health_handler)",
+            "        assert callable(health_handler)",
+        ).replace(
+            "    assert callable(main)",
+            "        assert callable(main)",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("run_self_tests()" in error for error in errors))
+
+    def test_bot1_rejects_self_test_cli_without_sys_argv(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '"--self-test" in sys.argv',
+            '"--self-test" in os.environ',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("sys.argv" in error for error in errors))
+
+    def test_bot1_rejects_missing_self_test_cli_branch(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace("--self-test", "--offline-check")
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("--self-test" in error for error in errors))
 
 
 if __name__ == "__main__":
