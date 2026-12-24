@@ -416,6 +416,9 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("wait_for_next_client_message(", source)
         self.assertIn('after_message_id=order.intake_state["last_message_id"]', source)
         self.assertIn("record_client_message(", source)
+        self.assertIn('initial_content = getattr(initial_lookup.message, "content", None)', source)
+        self.assertIn("if not isinstance(initial_content, str):", source)
+        self.assertIn('"initial_client_message_content_unavailable"', source)
         self.assertIn('order.status = "EXPIRED"', source)
         self.assertIn('order.error_type = "EmptyTask"', source)
 
