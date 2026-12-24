@@ -3919,7 +3919,8 @@ async def ban(interaction, member):
         files["main.py"] = files["main.py"].replace(
             "def test_normalize_count():\n",
             "from requests import Session as make_session\n"
-            "shared_session = make_session()\n"
+            "create_session = make_session\n"
+            "shared_session = create_session()\n"
             "def test_normalize_count():\n"
             "    shared_session.get('https://example.invalid')\n",
         )
