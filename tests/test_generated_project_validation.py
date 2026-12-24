@@ -102,10 +102,11 @@ def test_normalize_count():
     assert normalize_count(101) == 100
 
 def run_self_tests():
-    test_normalize_count()
     assert bot is not None
     assert callable(health_handler)
     assert callable(main)
+    if "test_normalize_count" in globals():
+        test_normalize_count()
     if "test_lead_classification" in globals():
         test_lead_classification()
     if "test_deduplication" in globals():
@@ -428,26 +429,24 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_self_test_runner_that_starts_the_gateway(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def run_self_tests():\n    test_normalize_count()",
-            "def run_self_tests():\n    test_normalize_count()\n    main()",
+            "    assert callable(main)\n",
+            "    assert callable(main)\n    main()",
         )
         self.assertTrue(any("run_self_tests() не може запускати Gateway" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_self_test_runner_that_skips_a_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "    test_normalize_count()\n",
-            "    pass\n",
+            "        test_normalize_count()\n",
+            "        pass\n",
         )
         self.assertTrue(any("запускати всі self-test" in error for error in validate_generated_project(files, require_discord=True)))
 
     def test_rejects_runner_that_only_calls_tests_inside_nested_function(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def run_self_tests():\n    test_normalize_count()",
-            "def run_self_tests():\n"
-            "    def never_executed():\n"
-            "        test_normalize_count()",
+            "    if \"test_normalize_count\" in globals():\n        test_normalize_count()",
+            "    def never_executed():\n        test_normalize_count()",
         )
         self.assertTrue(any(
             "запускати всі self-test" in error
