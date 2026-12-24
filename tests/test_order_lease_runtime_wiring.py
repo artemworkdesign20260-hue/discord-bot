@@ -514,7 +514,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
     def test_owner_resume_blocks_deployment_for_incomplete_intake_even_with_ledger_rows(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
-        snapshot_guard = source.index('"intake_state" in payload')
+        snapshot_guard = source.index('payload.get("intake_state") is not None')
         candidate_guard = source.index("not intake_resume_candidate", snapshot_guard)
         ready_guard = source.index("not ready_deployment_handoff", candidate_guard)
         early_return = source.index("return", ready_guard)
