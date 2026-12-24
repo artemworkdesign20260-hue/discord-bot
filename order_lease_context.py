@@ -123,6 +123,7 @@ class OrderLeaseContext:
         lease_seconds: int = 90,
         heartbeat_interval_seconds: float = 25.0,
         renew_timeout_seconds: float = 10.0,
+        expected_status: str | None = None,
     ) -> "OrderLeaseContext | None":
         """Atomically move a recoverable order to IN_PROGRESS and claim it."""
         return await cls._claim(
