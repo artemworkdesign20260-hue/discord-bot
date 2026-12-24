@@ -730,5 +730,46 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertEqual(value.value.attr, "channel")
 
 
+    def test_discover_requirements_uses_fenced_durable_intake_transitions(self):
+        node = self.functions["discover_requirements"]
+        calls = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Call)
+        ]
+        names = {
+            child.func.id if isinstance(child.func, ast.Name)
+            else child.func.attr if isinstance(child.func, ast.Attribute)
+            else None
+            for child in calls
+        }
+        for required in (
+            "validate_intake_state",
+            "record_client_message",
+            "prepare_question",
+            "confirm_question_sent",
+            "mark_intake_ready",
+            "wait_for_next_client_message",
+            "execute_fenced_provider_operation",
+            "discord_rest_send_once",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, names)
+
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("discord_intake_question:", source)
+        self.assertIn("nonce = question_key[:25]", source)
+        self.assertIn("reconcile=reconcile", source)
+        self.assertIn("after_message_id=state[\"last_message_id\"]", source)
+        self.assertIn("expected_parent_channel_id=order.source_channel_id", source)
+        self.assertIn("order.intake_state = state", source)
+        self.assertIn("order.task = conversation", source)
+        self.assertIn('if lookup.status == "unresolved":', source)
+        self.assertIn('if lookup.status == "timeout":', source)
+        self.assertIn('if state["phase"] == "QUESTION_PENDING":', source)
+        self.assertIn('if state["phase"] == "AWAITING_ANSWER":', source)
+        self.assertNotIn("await bot.wait_for(", source)
+
+
+
 if __name__ == "__main__":
     unittest.main()
