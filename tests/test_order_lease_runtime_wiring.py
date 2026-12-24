@@ -335,18 +335,35 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('"OUTCOME_UNKNOWN"', runtime_source)
         self.assertIn('"REJECTED_NO_EFFECT"', runtime_source)
 
-    def test_owner_resume_rejects_intake_orders_before_deployment_worker(self):
+    def test_owner_resume_routes_durable_intake_to_fenced_intake_worker(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
+        self.assertIn('intake_phase in {', source)
+        self.assertIn('"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"', source)
+        self.assertIn("validate_intake_state(order.intake_state)", source)
+        self.assertIn("OrderLeaseContext.claim_resumable(", source)
+        self.assertIn("resume_interrupted_intake(order, thread, lease_context=lease_context)", source)
         self.assertIn('order.project_type != "IT-проєкт"', source)
-        self.assertIn('not isinstance(order.task, str)', source)
-        self.assertIn('not order.task.strip()', source)
-        self.assertIn("замовлення не передаватиму до deploy worker", source)
-        guard_index = source.index('order.project_type != "IT-проєкт"')
-        slot_index = source.index("reserve_order_slot(")
-        worker_index = source.index("resume_interrupted_deployment(")
-        self.assertLess(guard_index, slot_index)
-        self.assertLess(guard_index, worker_index)
+        self.assertIn("resume_interrupted_deployment(order, thread, lease_context=lease_context)", source)
+        intake_index = source.index("resume_interrupted_intake(")
+        deployment_guard_index = source.index('order.project_type != "IT-проєкт"')
+        deployment_index = source.index("resume_interrupted_deployment(")
+        self.assertLess(intake_index, deployment_guard_index)
+        self.assertLess(deployment_guard_index, deployment_index)
+
+    def test_intake_resume_worker_restores_exact_saved_conversation_under_lease(self):
+        node = self.functions["resume_interrupted_intake"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("lease_context.start_heartbeat(worker_task)", source)
+        self.assertIn("order.intake_state = validate_intake_state(order.intake_state)", source)
+        self.assertIn('first_message = order.intake_state["conversation"][0]["content"]', source)
+        self.assertIn("discover_requirements(", source)
+        self.assertIn("order_writer=order_writer", source)
+        self.assertIn("build_and_deploy_software_bot(", source)
+        self.assertIn("send_order_completion_notice(", source)
+        self.assertIn('order.status = "INTERRUPTED"', source)
+        self.assertIn("await lease_context.stop_heartbeat()", source)
+        self.assertIn("release_order_slot(", source)
 
     def test_owner_resume_recovers_missing_thread_id_from_exact_starter_without_creating(self):
         node = self.functions["resume_order_command"]
