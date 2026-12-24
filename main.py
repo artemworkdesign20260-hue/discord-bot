@@ -10047,12 +10047,16 @@ def validate_generated_project(
                     node for node in _function_body_nodes(test_node)
                     if isinstance(node, ast.Assert)
                 ):
+                    # Every assertion must exercise a helper that is reachable
+                    # from a real Discord entrypoint. A test must not satisfy
+                    # the production-coverage check with a discarded call to
+                    # one production helper and assert an unrelated helper.
                     direct_truthy_call = (
                         isinstance(assertion.test, ast.Call)
                         and isinstance(assertion.test.func, ast.Name)
-                        and assertion.test.func.id in project_logic_calls
+                        and assertion.test.func.id in production_logic_calls
                     )
-                    project_call_operands = (
+                    production_call_operands = (
                         [
                             operand
                             for operand in (
@@ -10060,23 +10064,24 @@ def validate_generated_project(
                             )
                             if isinstance(operand, ast.Call)
                             and isinstance(operand.func, ast.Name)
-                            and operand.func.id in project_logic_calls
+                            and operand.func.id in production_logic_calls
                         ]
                         if isinstance(assertion.test, ast.Compare)
                         else []
                     )
-                    direct_project_call = direct_truthy_call or (
-                        len(project_call_operands) == 1
+                    direct_production_call = direct_truthy_call or (
+                        len(production_call_operands) == 1
                         and not any(
                             isinstance(node, ast.BoolOp)
                             for node in ast.walk(assertion.test)
                         )
                     )
-                    if not direct_project_call:
+                    if not direct_production_call:
                         errors.append(
                             f"Кожен assert у self-test {test_name}() має безпосередньо "
-                            "порівнювати результат виклику реальної функції проєкту; "
-                            "логічні обхідні вирази та вкладені виклики заборонені."
+                            "перевіряти результат функції, яка використовується робочою "
+                            "логікою Discord-бота; логічні обхідні вирази, сторонні "
+                            "helper-и та вкладені виклики заборонені."
                         )
                         break
                 calls_project_logic = bool(project_logic_calls)
