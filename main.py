@@ -10321,7 +10321,7 @@ async def wait_for_generated_service_ready(
                 continue
 
             try:
-                async with session.get(health_url) as response:
+                async with session.get(health_url, allow_redirects=False) as response:
                     body = await response.text()
                     if response.status == 200:
                         try:
