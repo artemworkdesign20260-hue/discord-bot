@@ -21,7 +21,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}-${{ inputs.project_commit_sha || github.sha }}
@@ -91,7 +90,15 @@ jobs:
             echo "Generated project contains symlinks; refusing to build." >&2
             exit 1
           fi
-          if find "source/$PROJECT_ROOT" -type f \( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' \) -print -quit | grep -q .; then
+          if find "source/$PROJECT_ROOT" -type f \( \
+            -iname '.env' -o -iname '.env.*' \
+            -o -iname '*.pem' -o -iname '*.key' \
+            -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.jks' -o -iname '*.keystore' \
+            -o -iname 'id_rsa' -o -iname 'id_ed25519' -o -iname 'id_ecdsa' \
+            -o -iname 'credentials.json' -o -iname 'service-account*.json' \
+            -o -iname '.npmrc' -o -iname '.pypirc' \
+            -o -iname '*_credentials.*' -o -iname '*_secrets.*' \
+          \) -print -quit | grep -q .; then
             echo "Generated project contains a credential-like file; refusing to build." >&2
             exit 1
           fi
@@ -260,8 +267,130 @@ jobs:
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
 
-      - name: Publish tested image to GitHub Container Registry
+      - name: Save tested image for isolated publication
         if: success() && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: docker save grox-generated-smoke --output "$RUNNER_TEMP/grox-generated-smoke.tar"
+
+      - name: Upload tested image archive
+        if: success() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grox-tested-image-${{ inputs.project_commit_sha }}
+          path: ${{ runner.temp }}/grox-generated-smoke.tar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Create bounded failure diagnostics
+        if: failure() && github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+          PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
+          SELF_TEST_EXIT_CODE: ${{ steps.self-test.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          log_path = Path(os.environ["RUNNER_TEMP"]) / "grox-self-test.log"
+          raw = log_path.read_bytes() if log_path.exists() else b""
+          limit = 65536
+          truncated = len(raw) > limit
+          tail = raw[-limit:].decode("utf-8", errors="replace")
+          # Never publish raw generated-code output to public workflow artifacts.
+          # Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.
+          tail = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", tail)
+          tail = re.sub(
+              r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+",
+              r"\1[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)(authorization\s*[:=]\s*basic\s+)\S+",
+              r"\1[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)(authorization\s*[:=]\s*[A-Za-z][A-Za-z0-9_-]*\s+)\S+",
+              r"\1[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+              "[REDACTED_PRIVATE_KEY]",
+              tail,
+              flags=re.IGNORECASE,
+          )
+          tail = re.sub(
+              r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
+              "[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
+              "[REDACTED_BOT_TOKEN]",
+              tail,
+          )
+          tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", tail)
+          tail = re.sub(
+              r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
+              r"\1\2[REDACTED]",
+              tail,
+          )
+          tail = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", r"\1[REDACTED]@", tail)
+          try:
+              exit_code = int(os.environ.get("SELF_TEST_EXIT_CODE") or "1")
+          except ValueError:
+              exit_code = 1
+          if exit_code == 0:
+              exit_code = 1
+              tail = (tail + "\nWorkflow failed after the isolated self-test; inspect the failed workflow step.").strip()
+          report = {
+              "schema_version": 1,
+              "repository": os.environ["PROJECT_REPOSITORY"],
+              "source_commit_sha": os.environ["PROJECT_COMMIT_SHA"],
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "exit_code": exit_code,
+              "diagnostic_tail": tail or "Sandbox workflow failed before diagnostic output was captured.",
+              "truncated": truncated,
+          }
+          Path("diagnostic.txt").write_text(json.dumps(report, sort_keys=True), encoding="utf-8")
+          PY
+
+      - name: Upload bounded failure diagnostics
+        if: failure() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grox-sandbox-diagnostics-${{ inputs.project_commit_sha }}-${{ github.run_attempt }}
+          path: diagnostic.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-tested-image:
+    needs: isolated-smoke-test
+    if: success() && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      packages: write
+    steps:
+      - name: Download the image tested by the isolated job
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: grox-tested-image-${{ inputs.project_commit_sha }}
+          path: ${{ runner.temp }}/grox-tested-image
+
+      - name: Load the tested image
+        shell: bash
+        run: docker load --input "$RUNNER_TEMP/grox-tested-image/grox-generated-smoke.tar"
+
+      - name: Publish tested image to GitHub Container Registry
         shell: bash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -330,76 +459,3 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Create bounded failure diagnostics
-        if: failure() && github.event_name == 'workflow_dispatch'
-        shell: bash
-        env:
-          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
-          PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
-          SELF_TEST_EXIT_CODE: ${{ steps.self-test.outputs.exit_code }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          log_path = Path(os.environ["RUNNER_TEMP"]) / "grox-self-test.log"
-          raw = log_path.read_bytes() if log_path.exists() else b""
-          limit = 65536
-          truncated = len(raw) > limit
-          tail = raw[-limit:].decode("utf-8", errors="replace")
-          # Never publish raw generated-code output to public workflow artifacts.
-          # Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.
-          tail = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", tail)
-          tail = re.sub(
-              r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+",
-              r"\1[REDACTED]",
-              tail,
-          )
-          tail = re.sub(
-              r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
-              "[REDACTED]",
-              tail,
-          )
-          tail = re.sub(
-              r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
-              "[REDACTED_BOT_TOKEN]",
-              tail,
-          )
-          tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", tail)
-          tail = re.sub(
-              r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
-              r"\1\2[REDACTED]",
-              tail,
-          )
-          tail = re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", tail)
-          try:
-              exit_code = int(os.environ.get("SELF_TEST_EXIT_CODE") or "1")
-          except ValueError:
-              exit_code = 1
-          if exit_code == 0:
-              exit_code = 1
-              tail = (tail + "\nWorkflow failed after the isolated self-test; inspect the failed workflow step.").strip()
-          report = {
-              "schema_version": 1,
-              "repository": os.environ["PROJECT_REPOSITORY"],
-              "source_commit_sha": os.environ["PROJECT_COMMIT_SHA"],
-              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
-              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
-              "exit_code": exit_code,
-              "diagnostic_tail": tail or "Sandbox workflow failed before diagnostic output was captured.",
-              "truncated": truncated,
-          }
-          Path("diagnostic.txt").write_text(json.dumps(report, sort_keys=True), encoding="utf-8")
-          PY
-
-      - name: Upload bounded failure diagnostics
-        if: failure() && github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: grox-sandbox-diagnostics-${{ inputs.project_commit_sha }}-${{ github.run_attempt }}
-          path: diagnostic.txt
-          if-no-files-found: error
-          retention-days: 7
