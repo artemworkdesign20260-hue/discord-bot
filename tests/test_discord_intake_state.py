@@ -1,0 +1,134 @@
+import unittest
+
+from discord_intake_state import (
+    IntakeStateError,
+    confirm_question_sent,
+    mark_intake_ready,
+    new_intake_state,
+    prepare_question,
+    record_client_message,
+    validate_intake_state,
+)
+
+
+SOURCE_ID = 100000000000000001
+FIRST_ID = 100000000000000010
+QUESTION_ID = 100000000000000020
+ANSWER_ID = 100000000000000030
+
+
+class DurableIntakeStateTests(unittest.TestCase):
+    def setUp(self):
+        self.state = new_intake_state(SOURCE_ID)
+
+    def test_new_state_starts_after_exact_source_message(self):
+        self.assertEqual(self.state["phase"], "AWAITING_INITIAL")
+        self.assertEqual(self.state["last_message_id"], SOURCE_ID)
+        self.assertEqual(self.state["conversation"], [])
+
+    def test_first_client_message_is_saved_once(self):
+        updated, status = record_client_message(
+            self.state,
+            message_id=FIRST_ID,
+            content="  Build a Discord bot  ",
+            max_length=100,
+        )
+        self.assertEqual(status, "accepted")
+        self.assertEqual(updated["phase"], "PROCESSING")
+        self.assertEqual(updated["first_task_message_id"], FIRST_ID)
+        self.assertEqual(updated["conversation"], [
+            {"message_id": FIRST_ID, "content": "Build a Discord bot"}
+        ])
+
+    def test_replayed_client_message_is_idempotent(self):
+        updated, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        replay, status = record_client_message(
+            updated, message_id=FIRST_ID, content="different replay", max_length=100
+        )
+        self.assertEqual(status, "duplicate")
+        self.assertEqual(replay, updated)
+
+    def test_rejects_empty_and_oversized_messages(self):
+        for content in ("  ", "x" * 11):
+            with self.subTest(content_length=len(content)):
+                with self.assertRaises(IntakeStateError):
+                    record_client_message(
+                        self.state, message_id=FIRST_ID, content=content, max_length=10
+                    )
+
+    def test_question_intent_is_stable_across_retry(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, key = prepare_question(working, "Which commands should it support?")
+        retried, retry_key = prepare_question(pending, "Which commands should it support?")
+        self.assertEqual(key, retry_key)
+        self.assertEqual(retried, pending)
+        with self.assertRaises(IntakeStateError):
+            prepare_question(pending, "A different question")
+
+    def test_question_confirmation_is_idempotent_for_exact_message(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, key = prepare_question(working, "Which commands?")
+        sent = confirm_question_sent(pending, question_key=key, message_id=QUESTION_ID)
+        self.assertEqual(sent["phase"], "AWAITING_ANSWER")
+        self.assertEqual(
+            confirm_question_sent(sent, question_key=key, message_id=QUESTION_ID),
+            sent,
+        )
+        with self.assertRaises(IntakeStateError):
+            confirm_question_sent(sent, question_key=key, message_id=QUESTION_ID + 1)
+
+    def test_wrong_question_key_and_out_of_order_message_are_rejected(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, key = prepare_question(working, "Which commands?")
+        with self.assertRaises(IntakeStateError):
+            confirm_question_sent(pending, question_key="0" * 64, message_id=QUESTION_ID)
+        with self.assertRaises(IntakeStateError):
+            confirm_question_sent(pending, question_key=key, message_id=FIRST_ID)
+
+    def test_answer_advances_cursor_and_preserves_conversation(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, key = prepare_question(working, "Which commands?")
+        awaiting = confirm_question_sent(pending, question_key=key, message_id=QUESTION_ID)
+        answered, status = record_client_message(
+            awaiting, message_id=ANSWER_ID, content="Help and status", max_length=100
+        )
+        self.assertEqual(status, "accepted")
+        self.assertEqual(answered["phase"], "PROCESSING")
+        self.assertEqual(answered["last_message_id"], ANSWER_ID)
+        self.assertEqual([x["message_id"] for x in answered["conversation"]], [FIRST_ID, ANSWER_ID])
+
+    def test_ready_state_requires_processing_and_nonempty_final_task(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        ready = mark_intake_ready(working, final_task="Build a bot with help command")
+        self.assertEqual(ready["phase"], "READY")
+        self.assertEqual(ready["final_task"], "Build a bot with help command")
+        with self.assertRaises(IntakeStateError):
+            mark_intake_ready(self.state, final_task="")
+
+    def test_invalid_non_monotonic_persisted_history_fails_closed(self):
+        corrupt = dict(self.state)
+        corrupt["last_message_id"] = FIRST_ID
+        with self.assertRaises(IntakeStateError):
+            validate_intake_state(corrupt)
+
+    def test_boolean_and_invalid_snowflakes_fail_closed(self):
+        for source_id in (True, 0, -1, "123"):
+            with self.subTest(source_id=source_id):
+                with self.assertRaises(IntakeStateError):
+                    new_intake_state(source_id)
+
+
+if __name__ == "__main__":
+    unittest.main()
