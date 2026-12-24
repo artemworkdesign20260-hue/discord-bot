@@ -292,6 +292,9 @@ class DiscordThreadOperationTests(unittest.IsolatedAsyncioTestCase):
     async def test_fresh_order_creates_once_and_confirms_durable_identity(self):
         ledger = MemoryLedger()
         create = AsyncMock(return_value=self.thread)
+        self.message.fetch_thread.side_effect = discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "thread not found"
+        )
 
         result = await create_or_recover_order_thread(
             self.bot, self.message, self.order,
@@ -345,7 +348,7 @@ class DiscordThreadOperationTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(status=403, reason="Forbidden"), "forbidden"
         )
 
-        with self.assertRaises(DiscordThreadRecoveryUnresolved):
+        with self.assertRaises(ProviderOperationRecoveryRequired):
             await create_or_recover_order_thread(
                 self.bot, self.message, self.order,
                 order_writer=ledger, create_thread=create,
@@ -358,6 +361,9 @@ class DiscordThreadOperationTests(unittest.IsolatedAsyncioTestCase):
     async def test_ambiguous_create_is_reconciled_without_second_submission(self):
         ledger = MemoryLedger()
         create = AsyncMock(side_effect=TimeoutError("response lost"))
+        self.message.fetch_thread.side_effect = discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "thread not found"
+        )
 
         with self.assertRaises(ProviderOperationOutcomeUnknown):
             await create_or_recover_order_thread(
