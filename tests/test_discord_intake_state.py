@@ -379,11 +379,18 @@ class DurableIntakeStateTests(unittest.TestCase):
             {**base, "project_type": "IT-проєкт", "task": "Completed task"},
         ))
         self.assertFalse(is_intake_resume_candidate("COMPLETED", base))
-        self.assertTrue(is_intake_resume_candidate(
+        valid_initial_wait = {
+            "intake_state": new_intake_state(SOURCE_ID),
+            "task": "",
+            "project_type": "",
+        }
+        self.assertTrue(is_intake_resume_candidate("INTERRUPTED", valid_initial_wait))
+        self.assertTrue(is_intake_resume_candidate("IN_PROGRESS", valid_initial_wait))
+        self.assertFalse(is_intake_resume_candidate(
             "INTERRUPTED", {"intake_state": {"phase": "AWAITING_INITIAL"}}
         ))
         self.assertFalse(is_intake_resume_candidate(
-            "COMPLETED", {"intake_state": {"phase": "AWAITING_INITIAL"}}
+            "COMPLETED", valid_initial_wait
         ))
 
     def test_ignored_message_advances_seen_cursor_without_polluting_conversation(self):
