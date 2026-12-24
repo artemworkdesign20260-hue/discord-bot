@@ -1464,13 +1464,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_swallowed_guild_join_sync_failure(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "@bot.event\\nasync def on_guild_join(guild):\\n"
-            "    await sync_guild_commands(guild)\\n",
-            "@bot.event\\nasync def on_guild_join(guild):\\n"
-            "    try:\\n"
-            "        await sync_guild_commands(guild)\\n"
-            "    except RuntimeError:\\n"
-            "        pass\\n",
+            "@bot.event\nasync def on_guild_join(guild):\n"
+            "    await sync_guild_commands(guild)\n",
+            "@bot.event\nasync def on_guild_join(guild):\n"
+            "    try:\n"
+            "        await sync_guild_commands(guild)\n"
+            "    except RuntimeError:\n"
+            "        pass\n",
         )
         self.assertTrue(any(
             "on_guild_join() не має придушувати помилки" in error
@@ -1480,13 +1480,13 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_allows_guild_sync_error_to_propagate(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "    for guild in bot.guilds:\\n"
-            "        await sync_guild_commands(guild)\\n",
-            "    for guild in bot.guilds:\\n"
-            "        try:\\n"
-            "            await sync_guild_commands(guild)\\n"
-            "        except RuntimeError:\\n"
-            "            raise\\n",
+            "    for guild in bot.guilds:\n"
+            "        await sync_guild_commands(guild)\n",
+            "    for guild in bot.guilds:\n"
+            "        try:\n"
+            "            await sync_guild_commands(guild)\n"
+            "        except RuntimeError:\n"
+            "            raise\n",
         )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
