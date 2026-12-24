@@ -210,6 +210,39 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order.status, "IN_PROGRESS")
         self.assertEqual(lease.stopped, 1)
 
+    async def test_ambiguous_provider_outcome_preserves_interrupted_state(self):
+        source_id = 345678901234567890
+        order = self.make_order(new_intake_state(source_id))
+        thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
+        discovery_calls = []
+
+        async def lookup(*args, **kwargs):
+            raise worker.__globals__["ProviderOperationOutcomeUnknown"](
+                "provider result is ambiguous"
+            )
+
+        async def discovery(*args, **kwargs):
+            discovery_calls.append(True)
+            return "must not run"
+
+        lease = FakeLeaseContext()
+        worker = self.make_worker(lookup, discovery)
+        worker.__globals__["ProviderOperationOutcomeUnknown"] = type(
+            "ProviderOperationOutcomeUnknown", (RuntimeError,), {}
+        )
+
+        await worker(order, thread, lease_context=lease)
+
+        snapshots = worker.writer_instances[0].snapshots
+        self.assertEqual(
+            [snapshot["status"] for snapshot in snapshots],
+            ["IN_PROGRESS", "INTERRUPTED"],
+        )
+        self.assertEqual(order.error_type, "ProviderOperationOutcomeUnknown")
+        self.assertEqual(order.error_stage, "provider_recovery")
+        self.assertEqual(discovery_calls, [])
+        self.assertEqual(lease.stopped, 1)
+
     async def test_non_string_first_message_fails_closed_before_discovery(self):
         source_id = 345678901234567890
         order = self.make_order(new_intake_state(source_id))
