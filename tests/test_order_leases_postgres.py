@@ -389,7 +389,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "SELECT status, payload, lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
             self.order_id,
         )
-        self.assertIsNone(stale_saved)
+        self.assertFalse(stale_saved)
         self.assertEqual(row_after_stale_write["status"], "IN_PROGRESS")
         self.assertEqual(row_after_stale_write["payload"], {"writer": "owner-a-initial"})
         self.assertEqual(row_after_stale_write["lease_owner"], self.owner_b)
