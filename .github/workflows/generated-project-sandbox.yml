@@ -91,15 +91,15 @@ jobs:
             echo "Generated project contains symlinks; refusing to build." >&2
             exit 1
           fi
-          if find "source/$PROJECT_ROOT" -type f \\( \\
-            -iname '.env' -o -iname '.env.*' \\
-            -o -iname '*.pem' -o -iname '*.key' \\
-            -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.jks' -o -iname '*.keystore' \\
-            -o -iname 'id_rsa' -o -iname 'id_ed25519' -o -iname 'id_ecdsa' \\
-            -o -iname 'credentials.json' -o -iname 'service-account*.json' \\
-            -o -iname '.npmrc' -o -iname '.pypirc' \\
-            -o -iname '*_credentials.*' -o -iname '*_secrets.*' \\
-          \\) -print -quit | grep -q .; then
+          if find "source/$PROJECT_ROOT" -type f \( \
+            -iname '.env' -o -iname '.env.*' \
+            -o -iname '*.pem' -o -iname '*.key' \
+            -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.jks' -o -iname '*.keystore' \
+            -o -iname 'id_rsa' -o -iname 'id_ed25519' -o -iname 'id_ecdsa' \
+            -o -iname 'credentials.json' -o -iname 'service-account*.json' \
+            -o -iname '.npmrc' -o -iname '.pypirc' \
+            -o -iname '*_credentials.*' -o -iname '*_secrets.*' \
+          \) -print -quit | grep -q .; then
             echo "Generated project contains a credential-like file; refusing to build." >&2
             exit 1
           fi
