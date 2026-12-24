@@ -17,6 +17,7 @@ class FakeOrder:
     client_name: str
     thread_id: int = 0
     render_service_id: str | None = None
+    render_service_name: str | None = None
     deployment_url: str | None = None
     project_commit_sha: str | None = None
     task: str = "Create a Discord bot"
