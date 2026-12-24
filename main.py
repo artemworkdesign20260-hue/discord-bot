@@ -9317,35 +9317,59 @@ def validate_generated_project(
                         f"Self-test {test_name}() має містити assert-перевірки."
                     )
                 unsafe_test_calls = set()
-                for node in _function_body_nodes(test_node):
-                    if not isinstance(node, ast.Call):
+                # Follow local helper calls made by each test. Otherwise a
+                # test can hide network/database activity one function deeper
+                # while the direct test body appears completely offline.
+                reachable_test_functions = []
+                pending_test_functions = [test_node]
+                seen_test_function_ids = set()
+                while pending_test_functions:
+                    current_test_function = pending_test_functions.pop()
+                    if id(current_test_function) in seen_test_function_ids:
                         continue
-                    function = node.func
-                    if isinstance(function, ast.Name) and function.id in {
-                        "main", "start_health_server", "start_database",
-                        "connect_database",
-                    }:
-                        unsafe_test_calls.add(function.id)
-                    elif (
-                        isinstance(function, ast.Name)
-                        and function.id in network_callable_aliases
-                    ):
-                        unsafe_test_calls.add(function.id)
-                    elif isinstance(function, ast.Attribute):
-                        if function.attr in {
-                            "start", "run", "run_forever", "connect", "request",
-                            "send", "sync", "create_task",
-                        }:
-                            unsafe_test_calls.add(function.attr)
-                        receiver = function.value
-                        while isinstance(receiver, ast.Attribute):
-                            receiver = receiver.value
+                    seen_test_function_ids.add(id(current_test_function))
+                    reachable_test_functions.append(current_test_function)
+                    for candidate_call in _function_body_nodes(current_test_function):
                         if (
-                            isinstance(receiver, ast.Name)
-                            and receiver.id in network_module_aliases
-                            and function.attr in network_method_names
+                            isinstance(candidate_call, ast.Call)
+                            and isinstance(candidate_call.func, ast.Name)
                         ):
-                            unsafe_test_calls.add(f"{receiver.id}.{function.attr}")
+                            local_target = functions.get(candidate_call.func.id)
+                            if (
+                                local_target is not None
+                                and candidate_call.func.id != "run_self_tests"
+                            ):
+                                pending_test_functions.append(local_target)
+                for reachable_test_function in reachable_test_functions:
+                    for node in _function_body_nodes(reachable_test_function):
+                        if not isinstance(node, ast.Call):
+                            continue
+                        function = node.func
+                        if isinstance(function, ast.Name) and function.id in {
+                            "main", "start_health_server", "start_database",
+                            "connect_database",
+                        }:
+                            unsafe_test_calls.add(function.id)
+                        elif (
+                            isinstance(function, ast.Name)
+                            and function.id in network_callable_aliases
+                        ):
+                            unsafe_test_calls.add(function.id)
+                        elif isinstance(function, ast.Attribute):
+                            if function.attr in {
+                                "start", "run", "run_forever", "connect", "request",
+                                "send", "sync", "create_task",
+                            }:
+                                unsafe_test_calls.add(function.attr)
+                            receiver = function.value
+                            while isinstance(receiver, ast.Attribute):
+                                receiver = receiver.value
+                            if (
+                                isinstance(receiver, ast.Name)
+                                and receiver.id in network_module_aliases
+                                and function.attr in network_method_names
+                            ):
+                                unsafe_test_calls.add(f"{receiver.id}.{function.attr}")
                 if unsafe_test_calls:
                     errors.append(
                         f"Self-test {test_name}() не може запускати Gateway, "
