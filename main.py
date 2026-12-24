@@ -88,6 +88,7 @@ from discord_thread_recovery import (
     fetch_existing_order_thread,
 )
 from discord_intake_state import (
+    is_intake_resume_candidate,
     new_intake_state,
     record_client_message,
     validate_intake_state,
@@ -487,27 +488,9 @@ async def resume_order_command(
         )
         return
 
-    intake_snapshot = payload.get("intake_state") if isinstance(payload, dict) else None
-    intake_phase = (
-        intake_snapshot.get("phase")
-        if isinstance(intake_snapshot, dict)
-        else None
-    )
-    intake_resume_candidate = (
-        row["status"] in {"INTERRUPTED", "IN_PROGRESS"}
-        and (
-            intake_phase == "READY"
-            or (
-                intake_phase in {
-                    "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"
-                }
-                and (
-                    payload.get("project_type") != "IT-проєкт"
-                    or not isinstance(payload.get("task"), str)
-                    or not payload["task"].strip()
-                )
-            )
-        )
+    intake_resume_candidate = is_intake_resume_candidate(
+        row["status"],
+        payload,
     )
 
     safe_token_reentry = resume_order_can_reenter_discord_token(
