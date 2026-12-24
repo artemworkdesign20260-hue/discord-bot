@@ -29,7 +29,8 @@ def is_intake_resume_candidate(order_status: object, payload: object) -> bool:
     if (
         not isinstance(phase, str)
         or phase not in {
-            "PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER", "READY"
+            "AWAITING_INITIAL", "PROCESSING", "QUESTION_PENDING",
+            "AWAITING_ANSWER", "READY"
         }
     ):
         return False
