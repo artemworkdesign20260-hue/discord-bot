@@ -61,6 +61,17 @@ async def execute_fenced_provider_operation(
                 reconcile_planned=reconcile_planned,
             )
 
+    planned = await writer.plan_provider_operation(
+        order_id=order_id,
+        operation_key=operation_key,
+        provider=provider,
+        operation_kind=operation_kind,
+        provider_identity=provider_identity,
+        fingerprint_version=fingerprint_version,
+        request_fingerprint=request_fingerprint,
+    )
+    operation = planned.operation
+
     if operation.state == "CONFIRMED":
         if not isinstance(operation.result, dict):
             raise ProviderOperationRecoveryRequired(
