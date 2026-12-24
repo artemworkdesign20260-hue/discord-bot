@@ -725,6 +725,35 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    def test_repair_context_redacts_basic_auth_and_private_keys(self):
+        context = {
+            "commit_sha": "b" * 40,
+            "files": {
+                "main.py": "import discord\n",
+                "requirements.txt": "discord.py==2.7.1\n",
+            },
+            "diagnostic": {
+                "artifact_id": 790,
+                "source_commit_sha": "b" * 40,
+                "truncated": False,
+                "exit_code": 1,
+                "workflow_run_id": 124,
+                "run_attempt": 1,
+                "diagnostic_tail": (
+                    "Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==\n"
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+                    "super-secret-private-key-material\n"
+                    "-----END OPENSSH PRIVATE KEY-----"
+                ),
+            },
+        }
+        safe_tail = _normalize_repair_context(context)["diagnostic"]["diagnostic_tail"]
+        self.assertNotIn("dXNlcjpzdXBlcnNlY3JldA==", safe_tail)
+        self.assertNotIn("super-secret-private-key-material", safe_tail)
+        self.assertIn("Authorization: Basic [REDACTED]", safe_tail)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", safe_tail)
+
+
     def test_repair_context_redacts_secrets_and_rejects_malformed_identity(self):
         context = {
             "commit_sha": "a" * 40,
