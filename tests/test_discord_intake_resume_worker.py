@@ -47,12 +47,19 @@ class FakeOrderWriter:
 
 class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
     def make_worker(self, lookup, discovery):
+        writer_instances = []
+
+        class RecordingOrderWriter(FakeOrderWriter):
+            def __init__(self, lease_context):
+                super().__init__(lease_context)
+                writer_instances.append(self)
+
         namespace = {
             "asyncio": asyncio,
             "Order": type("Order", (), {}),
             "discord": SimpleNamespace(Thread=object),
             "bot": SimpleNamespace(user=SimpleNamespace(id=987654321098765432)),
-            "OrderLeaseWriter": FakeOrderWriter,
+            "OrderLeaseWriter": RecordingOrderWriter,
             "validate_intake_state": __import__(
                 "discord_intake_state"
             ).validate_intake_state,
@@ -72,7 +79,9 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
             "active_clients": {},
         }
         exec(compile(MODULE, str(SOURCE), "exec"), namespace)
-        return namespace["resume_interrupted_intake"]
+        worker = namespace["resume_interrupted_intake"]
+        worker.writer_instances = writer_instances
+        return worker
 
     async def noop(self, *args, **kwargs):
         return None
@@ -170,10 +179,8 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
         order = self.make_order(new_intake_state(source_id))
         thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
         discovery_calls = []
-        ownership_lost = RuntimeError("lease ownership lost")
-
         async def lookup(*args, **kwargs):
-            raise ownership_lost
+            raise worker.__globals__["OrderLeaseOwnershipLost"]("lease lost")
 
         async def discovery(*args, **kwargs):
             discovery_calls.append(True)
@@ -190,9 +197,11 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
         # Only the initial IN_PROGRESS snapshot is allowed. Once the fenced
         # operation reports ownership loss, the worker must not write cleanup.
-        self.assertEqual(len(worker.__globals__["OrderLeaseWriter"](
-            lease
-        ).snapshots), 0)
+        self.assertEqual(len(worker.writer_instances), 1)
+        self.assertEqual(
+            [snapshot["status"] for snapshot in worker.writer_instances[0].snapshots],
+            ["IN_PROGRESS"],
+        )
         self.assertEqual(discovery_calls, [])
         self.assertEqual(order.status, "IN_PROGRESS")
         self.assertEqual(lease.stopped, 1)
