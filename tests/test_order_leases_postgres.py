@@ -318,6 +318,38 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await second.close()
 
 
+    async def test_recovery_claim_cannot_take_over_changed_in_progress_order(self):
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET status = 'IN_PROGRESS',
+                lease_owner = $2,
+                lease_generation = 3,
+                lease_expires_at = NOW() - INTERVAL '1 second'
+            WHERE order_id = $1
+            """,
+            self.order_id,
+            self.owner_a,
+        )
+        generation = await claim_resumable_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            owner_id=self.owner_b,
+            expected_status="DEPLOYMENT_RECOVERED",
+        )
+        self.assertIsNone(generation)
+        row = await self.connection.fetchrow(
+            """
+            SELECT status, lease_owner, lease_generation, lease_expires_at
+            FROM public.grox_orders
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        self.assertEqual(row["status"], "IN_PROGRESS")
+        self.assertEqual(row["lease_owner"], self.owner_a)
+        self.assertEqual(row["lease_generation"], 3)
+
     async def test_live_lease_owner_can_reserve_and_reuse_exact_token_identity(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
