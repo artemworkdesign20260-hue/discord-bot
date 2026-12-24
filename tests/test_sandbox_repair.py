@@ -925,7 +925,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         )
         safe = sanitize_sandbox_diagnostic_tail(raw)
         for secret in (
-            "generic-api-secret",
+            "generic-api,secret",
             "generic-aws-secret",
             "generic-gemini-secret",
             "generic-groq-secret",

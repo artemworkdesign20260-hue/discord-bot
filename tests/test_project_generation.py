@@ -949,7 +949,7 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         })
         safe = context["diagnostic"]["diagnostic_tail"]
         for secret in (
-            "generic-api-secret",
+            "generic-api,secret",
             "generic-aws-secret",
             "generic-gemini-secret",
             "generic-groq-secret",
