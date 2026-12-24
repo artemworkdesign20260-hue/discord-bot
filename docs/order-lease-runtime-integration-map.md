@@ -1449,3 +1449,39 @@ parent fetch, missing starter message, NotFound, Forbidden/HTTP failures,
 wrong starter, wrong parent-channel object, inaccessible/non-messageable channels,
 unexpected response types, and invalid IDs. These tests do not claim a live
 Discord integration test.
+
+### Durable fence for initial Discord thread creation — branch-only
+
+The thread recovery module now has a second layer,
+`create_or_recover_order_thread()`, built on
+`execute_fenced_provider_operation()`. Its logical operation key is derived
+from the exact source message ID; immutable provider identity includes the
+source channel ID, source message ID, deterministic thread name, and archive
+duration. A canonical SHA-256 request fingerprint is stored without secrets.
+
+The behavior is deliberately asymmetric:
+- For `PLANNED`, the worker first checks the exact starter message. If its
+  thread already exists, it adopts that thread under the durable authorization
+  transition and records the exact identity. If it is absent, only the worker
+  that wins the fenced authorization may call Discord create.
+- For `SUBMISSION_POSSIBLE` or `OUTCOME_UNKNOWN`, a successor performs only
+  exact reconciliation. A found thread is confirmed; a negative lookup remains
+  unresolved and never authorizes a second create.
+- An inaccessible channel, missing starter message, wrong parent, unexpected
+  response, or transport failure is not treated as absence.
+- The caller may retry explicit Discord 429 responses inside the same
+  authorized submission callback. Timeouts and other ambiguous errors must
+  propagate into the durable unknown-outcome path.
+
+A deterministic barrier test pauses worker A after its durable submission
+authorization, lets worker B take over and observe a negative exact lookup,
+then resumes A. B is required not to submit; A may finish its already-authorized
+request and confirm the exact thread. This is the late-sender case that a
+database lease alone cannot prevent.
+
+This is a tested branch-only primitive, not a live runtime integration. It is
+not yet called from `process_order()` or `/resume-order`. The production Neon
+schema still lacks the operation ledger and lease columns, so wiring this into
+the running bot would break order processing. Do not deploy, migrate, or enable
+this path until the owner-run schema migration, runtime grants, multi-instance
+drain, initial-intake resume worker, and greeting idempotency are complete.
