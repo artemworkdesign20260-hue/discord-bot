@@ -144,6 +144,59 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order.intake_state["conversation"][0]["message_id"], message_id)
         self.assertEqual(lease.stopped, 1)
 
+    async def test_initial_message_timeout_expires_order_without_discovery(self):
+        source_id = 345678901234567890
+        order = self.make_order(new_intake_state(source_id))
+        thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
+        discovery_calls = []
+
+        async def lookup(*args, **kwargs):
+            return SimpleNamespace(status="timeout", message=None)
+
+        async def discovery(*args, **kwargs):
+            discovery_calls.append(True)
+            return "must not run"
+
+        lease = FakeLeaseContext()
+        worker = self.make_worker(lookup, discovery)
+        await worker(order, thread, lease_context=lease)
+
+        self.assertEqual(discovery_calls, [])
+        self.assertEqual(order.status, "EXPIRED")
+        self.assertEqual(lease.stopped, 1)
+
+    async def test_lease_ownership_loss_does_not_attempt_recovery_writes(self):
+        source_id = 345678901234567890
+        order = self.make_order(new_intake_state(source_id))
+        thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
+        discovery_calls = []
+        ownership_lost = RuntimeError("lease ownership lost")
+
+        async def lookup(*args, **kwargs):
+            raise ownership_lost
+
+        async def discovery(*args, **kwargs):
+            discovery_calls.append(True)
+            return "must not run"
+
+        lease = FakeLeaseContext()
+        worker = self.make_worker(lookup, discovery)
+        worker.__globals__["OrderLeaseOwnershipLost"] = type(
+            "OrderLeaseOwnershipLost", (RuntimeError,), {}
+        )
+        ownership_lost = worker.__globals__["OrderLeaseOwnershipLost"]("lease lost")
+
+        await worker(order, thread, lease_context=lease)
+
+        # Only the initial IN_PROGRESS snapshot is allowed. Once the fenced
+        # operation reports ownership loss, the worker must not write cleanup.
+        self.assertEqual(len(worker.__globals__["OrderLeaseWriter"](
+            lease
+        ).snapshots), 0)
+        self.assertEqual(discovery_calls, [])
+        self.assertEqual(order.status, "IN_PROGRESS")
+        self.assertEqual(lease.stopped, 1)
+
     async def test_non_string_first_message_fails_closed_before_discovery(self):
         source_id = 345678901234567890
         order = self.make_order(new_intake_state(source_id))
