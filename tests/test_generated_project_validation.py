@@ -339,6 +339,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("assert-перевірки" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_self_test_assertion_hidden_in_unreachable_branch(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5\\n"
+            "    assert normalize_count(-1) == 0\\n"
+            "    assert normalize_count(101) == 100",
+            "    if False:\\n"
+            "        assert normalize_count(5) == 5\\n"
+            "        assert normalize_count(-1) == 0\\n"
+            "        assert normalize_count(101) == 100",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "верхньому рівні функції" in error or "вкладених блоках" in error
+            for error in errors
+        ), errors)
+
     def test_rejects_self_test_assertion_weakened_by_boolean_short_circuit(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
