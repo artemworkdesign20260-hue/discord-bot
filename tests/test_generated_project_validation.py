@@ -342,12 +342,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_self_test_assertion_hidden_in_unreachable_branch(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "    assert normalize_count(5) == 5\\n"
-            "    assert normalize_count(-1) == 0\\n"
+            "    assert normalize_count(5) == 5\n"
+            "    assert normalize_count(-1) == 0\n"
             "    assert normalize_count(101) == 100",
-            "    if False:\\n"
-            "        assert normalize_count(5) == 5\\n"
-            "        assert normalize_count(-1) == 0\\n"
+            "    if False:\n"
+            "        assert normalize_count(5) == 5\n"
+            "        assert normalize_count(-1) == 0\n"
             "        assert normalize_count(101) == 100",
         )
         errors = validate_generated_project(files, require_discord=True)
