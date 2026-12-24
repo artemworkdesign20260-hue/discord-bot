@@ -52,12 +52,16 @@ def is_ready_deployment_handoff(order_status: object, payload: object) -> bool:
         return False
     snapshot = payload.get("intake_state")
     task = payload.get("task")
+    if not isinstance(snapshot, dict) or not isinstance(task, str) or not task.strip():
+        return False
+    try:
+        validated_snapshot = validate_intake_state(snapshot)
+    except (TypeError, ValueError):
+        return False
     return (
-        isinstance(snapshot, dict)
-        and snapshot.get("phase") == "READY"
+        validated_snapshot["phase"] == "READY"
+        and validated_snapshot["final_task"] == task.strip()
         and payload.get("project_type") == "IT-проєкт"
-        and isinstance(task, str)
-        and bool(task.strip())
     )
 
 
