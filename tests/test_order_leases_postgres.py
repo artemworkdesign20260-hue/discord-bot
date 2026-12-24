@@ -1802,8 +1802,25 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
             first_lookup = await provider.lookup(identity["service_name"])
             self.assertIsNone(first_lookup)
-            # A negative lookup is not permission to issue another create:
-            # the durable state is still SUBMISSION_POSSIBLE.
+            # Persist ambiguity under B's live fence. A negative lookup does
+            # not prove that the paused predecessor cannot send later.
+            marked_unknown = await record_operation_observation(
+                worker_b,
+                order_id=self.order_id,
+                operation_key=key,
+                expected_state="SUBMISSION_POSSIBLE",
+                observation_state="OUTCOME_UNKNOWN",
+                evidence={
+                    "lookup": "not_found",
+                    "predecessor_sender_quiesced": False,
+                },
+                owner_id=self.owner_b,
+                generation=generation_b,
+            )
+            self.assertEqual(marked_unknown.operation.state, "OUTCOME_UNKNOWN")
+
+            # A negative lookup cannot authorize another create while the
+            # predecessor may still send its already-authorized request.
             retry_authorization = await authorize_operation_submission(
                 worker_b,
                 order_id=self.order_id,
@@ -1821,6 +1838,20 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             created = await asyncio.wait_for(create_task, timeout=2)
             self.assertEqual(provider.create_calls, 1)
             self.assertEqual(created["service_id"], "srv_late_sender")
+
+            # A late provider response does not restore A's database authority.
+            with self.assertRaises(OperationLeaseLost):
+                await record_operation_observation(
+                    worker_a,
+                    order_id=self.order_id,
+                    operation_key=key,
+                    expected_state="OUTCOME_UNKNOWN",
+                    observation_state="CONFIRMED",
+                    evidence=created,
+                    owner_id=self.owner_a,
+                    generation=generation_a,
+                )
+
             reconciled = await provider.lookup(identity["service_name"])
             self.assertEqual(reconciled, created)
 
@@ -1828,7 +1859,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 worker_b,
                 order_id=self.order_id,
                 operation_key=key,
-                expected_state="SUBMISSION_POSSIBLE",
+                expected_state="OUTCOME_UNKNOWN",
                 observation_state="CONFIRMED",
                 evidence=reconciled,
                 owner_id=self.owner_b,
