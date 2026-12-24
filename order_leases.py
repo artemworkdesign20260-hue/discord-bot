@@ -203,6 +203,83 @@ async def release_order_lease(
     return released is not None
 
 
+async def reserve_pre_render_token_reservation(
+    connection,
+    *,
+    order_id: int,
+    token_fingerprint: str,
+    bot_id: str,
+    owner_id: uuid.UUID,
+    generation: int,
+) -> bool | None:
+    """Reserve a Discord identity only while holding the exact live order fence.
+
+    None means lease ownership could not be proven; False means another order
+    or a different identity already owns the token, application, or order slot.
+    """
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
+    if not isinstance(owner_id, uuid.UUID):
+        raise TypeError("owner_id must be a uuid.UUID")
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise ValueError("generation must be a positive integer")
+    if not isinstance(token_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", token_fingerprint):
+        raise ValueError("token_fingerprint must be a SHA-256 hex digest")
+    if not isinstance(bot_id, str) or not re.fullmatch(r"[0-9]{17,20}", bot_id):
+        raise ValueError("bot_id must be a Discord application ID")
+
+    async with connection.transaction():
+        owned_order = await connection.fetchval(
+            """
+            SELECT order_id
+            FROM public.grox_orders
+            WHERE order_id = $1
+              AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+              AND lease_owner = $2
+              AND lease_generation = $3
+              AND lease_expires_at > clock_timestamp()
+            FOR UPDATE
+            """,
+            order_id,
+            owner_id,
+            generation,
+        )
+        if owned_order is None:
+            return None
+
+        inserted = await connection.fetchval(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT DO NOTHING
+            RETURNING token_fingerprint
+            """,
+            token_fingerprint,
+            order_id,
+            bot_id,
+        )
+        if inserted is not None:
+            return True
+
+        # A retry may reuse only the exact identity already held by this order.
+        # Conflicts owned by another order intentionally resolve to False.
+        existing = await connection.fetchrow(
+            """
+            SELECT token_fingerprint, bot_id
+            FROM public.grox_discord_token_reservations
+            WHERE order_id = $1
+            FOR UPDATE
+            """,
+            order_id,
+        )
+        return (
+            existing is not None
+            and existing["token_fingerprint"] == token_fingerprint
+            and existing["bot_id"] == bot_id
+        )
+
+
 async def release_pre_render_token_reservation(
     connection,
     *,
