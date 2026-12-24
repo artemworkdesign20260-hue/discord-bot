@@ -1421,8 +1421,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_guild_sync_that_returns_no_commands(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            '    if not synced:\\n'
-            '        raise RuntimeError("No slash commands were synchronized")\\n',
+            '    if not synced:\n'
+            '        raise RuntimeError("No slash commands were synchronized")\n',
             '',
         )
         self.assertTrue(any(
