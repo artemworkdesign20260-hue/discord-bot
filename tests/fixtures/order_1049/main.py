@@ -229,6 +229,8 @@ async def sync_guild_commands(guild: discord.Guild) -> int:
         try:
             bot.tree.copy_global_to(guild=guild)
             synced = await bot.tree.sync(guild=guild)
+            if not synced:
+                raise RuntimeError("No slash commands were synchronized")
             logging.info(
                 "Slash-команди синхронізовано для сервера %s (%s): %s команд",
                 guild.name, guild.id, len(synced)
