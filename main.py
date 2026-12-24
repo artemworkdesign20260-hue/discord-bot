@@ -10173,11 +10173,27 @@ async def wait_for_generated_service_ready(
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
     *,
-    expected_commit_sha: str,
+    expected_commit_sha: str | None = None,
+    expected_image_ref: str | None = None,
+    expected_image_digest: str | None = None,
 ) -> bool:
-    """Require the exact published commit, a live deploy, and healthy application."""
-    if not isinstance(expected_commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha):
+    """Require the exact Git commit or immutable image, a live deploy, and a healthy application."""
+    git_mode = expected_commit_sha is not None
+    image_mode = expected_image_ref is not None or expected_image_digest is not None
+    if git_mode == image_mode:
+        raise ValueError("Provide exactly one expected Git commit or immutable image identity.")
+    if git_mode and (
+        not isinstance(expected_commit_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
+    ):
         raise ValueError("A valid published Git commit SHA is required.")
+    if image_mode and (
+        not isinstance(expected_image_ref, str)
+        or not isinstance(expected_image_digest, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_image_digest)
+        or not expected_image_ref.endswith("@" + expected_image_digest)
+    ):
+        raise ValueError("A valid immutable image reference and digest are required.")
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
@@ -10227,17 +10243,36 @@ async def wait_for_generated_service_ready(
                             "я не позначаю бота як готового. Сервіс автоматично не видаляю."
                         )
                         return False
-                    deploy_commit = deploy.get("commit") if isinstance(deploy, dict) else None
-                    actual_commit_sha = (
-                        deploy_commit.get("id") if isinstance(deploy_commit, dict) else None
-                    )
-                    if expected_commit_sha is not None and actual_commit_sha != expected_commit_sha:
-                        last_problem = (
-                            "Render ще не підтвердив точний Git commit Grox; "
-                            "готовність не підтверджена."
+                    if expected_commit_sha is not None:
+                        deploy_commit = deploy.get("commit") if isinstance(deploy, dict) else None
+                        actual_commit_sha = (
+                            deploy_commit.get("id") if isinstance(deploy_commit, dict) else None
                         )
-                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
-                        continue
+                        if actual_commit_sha != expected_commit_sha:
+                            last_problem = (
+                                "Render ще не підтвердив точний Git commit Grox; "
+                                "готовність не підтверджена."
+                            )
+                            await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                            continue
+                    else:
+                        deploy_image = deploy.get("image") if isinstance(deploy, dict) else None
+                        actual_image_ref = (
+                            deploy_image.get("ref") if isinstance(deploy_image, dict) else None
+                        )
+                        actual_image_digest = (
+                            deploy_image.get("sha") if isinstance(deploy_image, dict) else None
+                        )
+                        if (
+                            actual_image_ref != expected_image_ref
+                            or actual_image_digest != expected_image_digest
+                        ):
+                            last_problem = (
+                                "Render ще не підтвердив точний незмінний Docker-образ Grox; "
+                                "готовність не підтверджена."
+                            )
+                            await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                            continue
                     if deploy_status != "live":
                         last_problem = (
                             f"Render deploy status: {deploy_status or 'невідомий'}."
@@ -12504,6 +12539,15 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_render_identity"
         raise
 
+    render_readiness_evidence = (
+        {"expected_commit_sha": published_commit_sha}
+        if legacy_render_recovery
+        else {
+            "expected_image_ref": image_ref,
+            "expected_image_digest": image_digest,
+        }
+    )
+
     if bot2:
         # Use the same Render deploy-state check as every other generated bot;
         # Bot 2 exposes its health payload at /health rather than /.
@@ -12515,7 +12559,7 @@ async def build_and_deploy_software_bot(
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
             expected_bot_id=generated_bot_id,
-            expected_commit_sha=published_commit_sha,
+            **render_readiness_evidence,
         )
         if not ready:
             order.error_type = "RenderReadinessFailed"
@@ -12536,7 +12580,7 @@ async def build_and_deploy_software_bot(
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
         expected_bot_id=generated_bot_id,
-        expected_commit_sha=published_commit_sha,
+        **render_readiness_evidence,
     )
     if not ready:
         order.error_type = "RenderReadinessFailed"
