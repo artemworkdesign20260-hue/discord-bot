@@ -368,6 +368,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ), errors)
 
+    def test_rejects_self_test_assertion_weakened_by_conditional_expression(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5",
+            "    assert normalize_count(5) == 5 if False else True",
+        )
+        self.assertTrue(any(
+            "Кожен assert" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_self_test_assertion_weakened_by_boolean_short_circuit(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(

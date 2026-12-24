@@ -10127,11 +10127,21 @@ def validate_generated_project(
                         if isinstance(assertion.test, ast.Compare)
                         else []
                     )
-                    direct_production_call = direct_truthy_call or (
-                        len(production_call_operands) == 1
-                        and not any(
-                            isinstance(node, ast.BoolOp)
-                            for node in ast.walk(assertion.test)
+                    has_conditional_expression = any(
+                        isinstance(node, (ast.IfExp, ast.NamedExpr))
+                        for node in ast.walk(assertion.test)
+                    )
+                    direct_production_call = (
+                        not has_conditional_expression
+                        and (
+                            direct_truthy_call
+                            or (
+                                len(production_call_operands) == 1
+                                and not any(
+                                    isinstance(node, ast.BoolOp)
+                                    for node in ast.walk(assertion.test)
+                                )
+                            )
                         )
                     )
                     if not direct_production_call:
