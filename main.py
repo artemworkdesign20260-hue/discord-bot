@@ -13085,13 +13085,12 @@ async def resume_interrupted_intake(
                     f"[INTAKE RESUME HEARTBEAT STOP ERROR] "
                     f"{safe_exception(error)}."
                 )
-        if not handed_off:
-            release_order_slot(
-                order.discord_message_id,
-                order.client_id,
-                active_orders,
-                active_clients,
-            )
+        release_order_slot(
+            order.discord_message_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
 
 
 async def resume_interrupted_deployment(
