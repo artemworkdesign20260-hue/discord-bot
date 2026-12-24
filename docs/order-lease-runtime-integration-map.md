@@ -1426,3 +1426,25 @@ path or persisted source channel identity.
 No runtime change is made by this clarification. Upstream source reviewed:
 `Rapptz/discord.py` tag `v2.7.1`, `discord/message.py` and
 `discord/threads.py`.
+
+### Read-only exact Discord thread lookup helper
+
+The branch now contains `discord_thread_recovery.fetch_existing_order_thread()`.
+It is intentionally a read-only primitive: it resolves the persisted parent
+channel, fetches only the exact persisted starter message, calls that message's
+`fetch_thread()`, and validates both the starter/thread ID and parent channel
+ID. It returns `found`, `absent`, or `unresolved`; only
+`Message.fetch_thread()` returning `discord.NotFound` is classified as
+`absent`. A missing source message, inaccessible channel, Forbidden, HTTP
+failure, timeout, malformed identity, or unexpected response remains
+`unresolved`.
+
+The helper never calls `create_thread()`, never changes order state, and is
+not yet wired into `/resume-order`. This is deliberate: an existing thread
+can be safely discovered with exact identity, but the initial-intake recovery
+worker, durable create-intent/late-worker barrier, greeting idempotency, and
+production schema rollout are still prerequisites before recovery can mutate
+the order or resume intake. Focused mocked tests cover exact match, uncached
+parent fetch, missing starter message, NotFound, Forbidden/HTTP failures,
+wrong starter, wrong parent, and invalid IDs. These tests do not claim a live
+Discord integration test.
