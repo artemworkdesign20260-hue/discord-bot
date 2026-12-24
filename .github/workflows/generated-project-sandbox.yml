@@ -254,8 +254,8 @@ jobs:
             --user 65532:65532 \
             --env HOME=/tmp \
             --env PYTHONDONTWRITEBYTECODE=1 \
-            grox-generated-smoke python main.py --self-test 2>&1 | tee "$RUNNER_TEMP/grox-self-test.log"
-          status=${PIPESTATUS[0]}
+            grox-generated-smoke python main.py --self-test > "$RUNNER_TEMP/grox-self-test.log" 2>&1
+          status=$?
           set -e
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
@@ -342,6 +342,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import re
           from pathlib import Path
 
           log_path = Path(os.environ["RUNNER_TEMP"]) / "grox-self-test.log"
@@ -349,6 +350,31 @@ jobs:
           limit = 65536
           truncated = len(raw) > limit
           tail = raw[-limit:].decode("utf-8", errors="replace")
+          # Never publish raw generated-code output to public workflow artifacts.
+          # Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.
+          tail = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", tail)
+          tail = re.sub(
+              r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+",
+              r"\1[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
+              "[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
+              "[REDACTED_DISCORD_TOKEN]",
+              tail,
+          )
+          tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", tail)
+          tail = re.sub(
+              r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
+              r"\1\2[REDACTED]",
+              tail,
+          )
+          tail = re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", tail)
           try:
               exit_code = int(os.environ.get("SELF_TEST_EXIT_CODE") or "1")
           except ValueError:
