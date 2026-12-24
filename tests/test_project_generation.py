@@ -754,15 +754,24 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         mfa_token = "mfa." + "D" * 84
         slack_token = "xoxb-" + "E" * 30
         aws_key = "AKIA" + "F" * 16
+        groq_key = "gsk_" + "G" * 30
+        gemini_key = "AIza" + "H" * 35
+        render_key = "rnd_" + "I" * 30
         extended = dict(context)
         extended["diagnostic"] = dict(
             context["diagnostic"],
             diagnostic_tail=" ".join(
-                (discord_token, mfa_token, slack_token, aws_key)
+                (
+                    discord_token, mfa_token, slack_token, aws_key,
+                    groq_key, gemini_key, render_key,
+                )
             ),
         )
         extended_tail = _normalize_repair_context(extended)["diagnostic"]["diagnostic_tail"]
-        for secret in (discord_token, mfa_token, slack_token, aws_key):
+        for secret in (
+            discord_token, mfa_token, slack_token, aws_key,
+            groq_key, gemini_key, render_key,
+        ):
             self.assertNotIn(secret, extended_tail)
         self.assertIn("[REDACTED_DISCORD_OR_SLACK_TOKEN]", extended_tail)
         self.assertIn("[REDACTED_AWS_KEY]", extended_tail)
