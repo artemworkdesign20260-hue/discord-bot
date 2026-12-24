@@ -181,6 +181,26 @@ class DurableIntakeStateTests(unittest.TestCase):
             validate_intake_state(tampered)
         self.assertEqual(str(error.exception), "pending_question_key_mismatch")
 
+    def test_pending_question_message_id_requires_exact_integer_zero(self):
+        working, _ = record_client_message(
+            self.state, message_id=FIRST_ID, content="Build a bot", max_length=100
+        )
+        pending, _ = prepare_question(working, "Which commands?")
+        malformed = dict(pending)
+        malformed["pending_question_message_id"] = 0.0
+        with self.assertRaises(IntakeStateError) as error:
+            validate_intake_state(malformed)
+        self.assertEqual(str(error.exception), "unconfirmed_question_has_message_id")
+
+    def test_non_question_state_requires_exact_integer_zero_message_id(self):
+        malformed = dict(self.state)
+        malformed["pending_question_message_id"] = 0.0
+        with self.assertRaises(IntakeStateError) as error:
+            validate_intake_state(malformed)
+        self.assertEqual(
+            str(error.exception), "unexpected_pending_question_message_id"
+        )
+
     def test_boolean_and_invalid_snowflakes_fail_closed(self):
         for source_id in (True, 0, -1, "123"):
             with self.subTest(source_id=source_id):
