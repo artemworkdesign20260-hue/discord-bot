@@ -9241,6 +9241,19 @@ def validate_generated_project(
                 "connect", "fetch", "execute", "executemany", "ClientSession",
                 "Session", "create_pool",
             }
+            forbidden_test_runtime_calls = {
+                "main", "start_health_server", "start_database", "connect_database",
+                "start", "run", "run_forever", "connect", "request", "send",
+                "sync", "create_task", "create_subprocess_exec",
+                "create_subprocess_shell", "Popen", "call", "check_call",
+                "check_output", "getoutput", "getstatusoutput", "system", "popen",
+                "spawn", "fork", "forkpty", "execv", "execve", "execl", "execlp",
+                "execle", "execvp", "execvpe", "posix_spawn", "posix_spawnp",
+                "startfile", "kill", "killpg", "waitpid", "Process",
+                "start_new_thread", "run_in_executor", "eval", "exec",
+                "__import__", "getattr", "vars", "locals", "dir",
+                "__getattribute__", "__getattr__",
+            }
             network_module_aliases = set()
             network_callable_aliases = set()
             for import_node in ast.walk(main_tree):
@@ -9391,10 +9404,10 @@ def validate_generated_project(
                         if not isinstance(node, ast.Call):
                             continue
                         function = node.func
-                        if isinstance(function, ast.Name) and function.id in {
-                            "main", "start_health_server", "start_database",
-                            "connect_database",
-                        }:
+                        if (
+                            isinstance(function, ast.Name)
+                            and function.id in forbidden_test_runtime_calls
+                        ):
                             unsafe_test_calls.add(function.id)
                         elif (
                             isinstance(function, ast.Name)
@@ -9402,10 +9415,7 @@ def validate_generated_project(
                         ):
                             unsafe_test_calls.add(function.id)
                         elif isinstance(function, ast.Attribute):
-                            if function.attr in {
-                                "start", "run", "run_forever", "connect", "request",
-                                "send", "sync", "create_task",
-                            }:
+                            if function.attr in forbidden_test_runtime_calls:
                                 unsafe_test_calls.add(function.attr)
                             receiver = function.value
                             while isinstance(receiver, ast.Attribute):
