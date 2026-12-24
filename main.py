@@ -87,6 +87,11 @@ from discord_thread_recovery import (
     create_or_recover_order_thread,
     fetch_existing_order_thread,
 )
+from discord_intake_state import (
+    new_intake_state,
+    record_client_message,
+    validate_intake_state,
+)
 
 from playwright.async_api import async_playwright
 
@@ -13013,6 +13018,10 @@ async def process_order(
             return
 
         order.thread_id = thread.id
+        if order.intake_state is None:
+            order.intake_state = new_intake_state(message.id)
+        else:
+            order.intake_state = validate_intake_state(order.intake_state)
         await order_writer.save(order)
 
         print(
@@ -13090,6 +13099,18 @@ async def process_order(
             order.error_stage = "validate_initial_task"
             await order_writer.save(order)
             return
+
+        # Persist the exact initial client message under the active lease
+        # before any model call or conversational requirement discovery.
+        order.intake_state, intake_result = record_client_message(
+            order.intake_state,
+            message_id=initial_message.id,
+            content=first_task,
+            max_length=MAX_TASK_LENGTH,
+        )
+        if intake_result != "accepted":
+            raise RuntimeError("initial intake message was not newly accepted")
+        await order_writer.save(order)
 
         # ====================================================
         # CONVERSATIONAL REQUIREMENT DISCOVERY
