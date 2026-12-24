@@ -247,6 +247,21 @@ class DiscordIntakeWaitRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "timeout")
         self.assertEqual(result.reason, "client_message_wait_timeout")
 
+    async def test_non_finite_timeout_is_unresolved(self):
+        for timeout in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(timeout=timeout):
+                result = await wait_for_next_client_message(
+                    FakeBot(),
+                    FakeThread([]),
+                    expected_thread_id=THREAD_ID,
+                    expected_parent_channel_id=PARENT_ID,
+                    client_id=CLIENT_ID,
+                    after_message_id=CURSOR_ID,
+                    timeout=timeout,
+                )
+                self.assertEqual(result.status, "unresolved")
+                self.assertEqual(result.reason, "invalid_timeout")
+
     async def test_live_listener_failure_is_unresolved(self):
         thread = FakeThread([])
         bot = FakeBot(error=RuntimeError("gateway listener failed"))
