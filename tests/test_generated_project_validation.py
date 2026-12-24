@@ -1449,6 +1449,42 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_rejects_missing_exact_registered_command_metadata_check(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    expected_names = {command.name for command in bot.tree.get_commands(guild=guild)}\n'
+            '    synced_names = {command.name for command in synced}\n'
+            '    if expected_names != synced_names:\n'
+            '        raise RuntimeError("Discord slash command registration mismatch")\n',
+            '',
+        )
+        self.assertTrue(any(
+            "порівнювати назви локальних" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_inverted_registered_command_metadata_comparison(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "if expected_names != synced_names:",
+            "if expected_names == synced_names:",
+        )
+        self.assertTrue(any(
+            "порівнювати назви локальних" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_global_command_metadata_lookup(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "bot.tree.get_commands(guild=guild)",
+            "bot.tree.get_commands()",
+        )
+        self.assertTrue(any(
+            "порівнювати назви локальних" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_empty_sync_guard_with_early_return_before_raise(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
