@@ -2119,5 +2119,141 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await worker_b.close()
 
 
+    async def test_renewal_rejects_lease_that_expires_during_row_lock_wait(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        worker = await asyncpg.connect(DATABASE_URL)
+        monitor = await asyncpg.connect(DATABASE_URL)
+        task = None
+        try:
+            async with self.connection.transaction():
+                await self.connection.fetchrow(
+                    "SELECT order_id FROM public.grox_orders WHERE order_id = $1 FOR UPDATE",
+                    self.order_id,
+                )
+                await self.connection.execute(
+                    """
+                    UPDATE public.grox_orders
+                    SET lease_expires_at = clock_timestamp() + INTERVAL '400 milliseconds'
+                    WHERE order_id = $1
+                    """,
+                    self.order_id,
+                )
+                worker_pid = await worker.fetchval("SELECT pg_backend_pid()")
+                task = asyncio.create_task(
+                    renew_order_lease(
+                        worker,
+                        order_id=self.order_id,
+                        owner_id=self.owner_a,
+                        generation=generation,
+                    )
+                )
+                waiting_for_lock = False
+                for _ in range(200):
+                    waiting_for_lock = await monitor.fetchval(
+                        """
+                        SELECT wait_event_type = 'Lock'
+                        FROM pg_stat_activity
+                        WHERE pid = $1
+                        """,
+                        worker_pid,
+                    ) or False
+                    if waiting_for_lock:
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(waiting_for_lock, "renewal query did not reach the row-lock wait")
+                await asyncio.sleep(0.5)
+
+            self.assertFalse(await asyncio.wait_for(task, timeout=5))
+            row = await monitor.fetchrow(
+                "SELECT lease_expires_at <= clock_timestamp() AS expired FROM public.grox_orders WHERE order_id = $1",
+                self.order_id,
+            )
+            self.assertTrue(row["expired"])
+        finally:
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await worker.close()
+            await monitor.close()
+
+
+    async def test_provider_authorization_rejects_lease_that_expires_during_row_lock_wait(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        operation_key = "render_create:lock-wait-expiry"
+        await ensure_operation_planned(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=operation_key,
+            provider="render",
+            operation_kind="create_service",
+            provider_identity={"service_name": "grox-lock-wait-expiry"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:lock-wait-expiry",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        worker = await asyncpg.connect(DATABASE_URL)
+        monitor = await asyncpg.connect(DATABASE_URL)
+        task = None
+        try:
+            async with self.connection.transaction():
+                await self.connection.fetchrow(
+                    "SELECT order_id FROM public.grox_orders WHERE order_id = $1 FOR UPDATE",
+                    self.order_id,
+                )
+                await self.connection.execute(
+                    """
+                    UPDATE public.grox_orders
+                    SET lease_expires_at = clock_timestamp() + INTERVAL '400 milliseconds'
+                    WHERE order_id = $1
+                    """,
+                    self.order_id,
+                )
+                worker_pid = await worker.fetchval("SELECT pg_backend_pid()")
+                task = asyncio.create_task(
+                    authorize_operation_submission(
+                        worker,
+                        order_id=self.order_id,
+                        operation_key=operation_key,
+                        owner_id=self.owner_a,
+                        generation=generation,
+                    )
+                )
+                waiting_for_lock = False
+                for _ in range(200):
+                    waiting_for_lock = await monitor.fetchval(
+                        """
+                        SELECT wait_event_type = 'Lock'
+                        FROM pg_stat_activity
+                        WHERE pid = $1
+                        """,
+                        worker_pid,
+                    ) or False
+                    if waiting_for_lock:
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertTrue(waiting_for_lock, "authorization query did not reach the row-lock wait")
+                await asyncio.sleep(0.5)
+
+            with self.assertRaises(OperationLeaseLost):
+                await asyncio.wait_for(task, timeout=5)
+            state = await monitor.fetchval(
+                "SELECT state FROM public.grox_order_operations WHERE order_id = $1 AND operation_key = $2",
+                self.order_id,
+                operation_key,
+            )
+            self.assertEqual(state, "PLANNED")
+        finally:
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await worker.close()
+            await monitor.close()
+
+
 if __name__ == "__main__":
     unittest.main()
