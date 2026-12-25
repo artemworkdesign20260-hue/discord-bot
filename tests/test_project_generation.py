@@ -186,6 +186,11 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         async def fake_groq_review(**kwargs):
             return {"approved": True, "issues": []}
 
+        persisted = []
+
+        async def persist_verified_output(files):
+            persisted.append(dict(files))
+
         files = await generate_discord_project(
             client_task="Створи простого Discord-бота.",
             groq_request=fake_groq_request,
@@ -196,8 +201,10 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
             bot2=False,
             special_requirements="",
             max_task_length=12000,
+            on_project_ready=persist_verified_output,
         )
 
+        self.assertEqual(persisted, [files])
         self.assertEqual(len(calls), 2)
         self.assertIn("Створи простого Discord-бота.", calls[1])
         self.assertIn("Build command handler", calls[1])
