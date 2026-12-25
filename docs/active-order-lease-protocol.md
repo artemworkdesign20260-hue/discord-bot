@@ -62,7 +62,7 @@ or transaction. A read followed by a separate write is not safe.
   newer generation.
 - Release is conditional on the same owner and generation; it must not clear a
   lease acquired by a successor.
-- Lease expiry is based on PostgreSQL `NOW()`, not worker clocks.
+- Lease expiry checks and deadline calculations use PostgreSQL `clock_timestamp()`, not transaction-start `NOW()` or worker clocks. This matters when a statement waits on a row lock: transaction-start time can be stale by the time PostgreSQL rechecks the row.
 
 ## External side effects
 

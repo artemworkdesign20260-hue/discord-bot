@@ -3,11 +3,90 @@
 ## Status and hard boundary
 
 This is a proposed operational sequence, not an executable runbook yet.
-The branch now contains a tested maintenance/admission gate for new Discord
-orders, but it does not provide a verified multi-instance drain procedure or
-lease-aware runtime integration. Do not apply the lease migration, remove
-startup interruption, deploy lease code, or allow automatic takeover based on
-this document alone.
+The current feature branch now contains lease-aware Discord order-worker
+integration and a durable provider-operation ledger for GitHub publication,
+Render service creation, and Discord completion notices. Those are branch
+changes with unit and disposable-PostgreSQL coverage; they are not evidence
+that the live production database or Render workers have been migrated.
+
+A fresh read-only verification on 2026-12-25 reconfirmed the production
+schema and clarified the existing runtime-role boundary:
+- `grox_orders` contains only the six legacy columns; all three lease
+  columns are absent.
+- None of `grox_order_operations`, `grox_order_operation_attempts`, or
+  `grox_order_operation_observations` exists.
+- `grox_discord_token_reservations` has no unique index on `order_id`.
+- The `grox_runtime` role exists, can log in, is not a superuser, and has no
+  CREATEDB or CREATEROLE privilege. Its current table grants are confirmed:
+  `grox_orders` has SELECT/INSERT/UPDATE/DELETE, while the reservation
+  table has SELECT/INSERT/DELETE.
+- The reservation table contains one row, with zero duplicate order IDs and
+  zero orphan rows.
+
+This was catalog/schema inspection plus aggregate SELECT queries only. No
+production rows, schema, grants, or Render settings were changed. The ledger
+migration's future grants remain unverified in Production because its tables
+do not yet exist.
+
+A further read-only production data preflight on 2026-12-25 found:
+- `grox_orders.order_id` has a maximum of 1049 and the backing sequence is
+  also at 1049 with `is_called = true`; there are no non-positive order IDs.
+- There are 49 order rows across `COMPLETED` (3), `ERROR` (43),
+  `INTERRUPTED` (1), and `QA_FAILED` (2). There are zero
+  `WAITING_TZ`/`IN_PROGRESS` rows at the time of this check.
+- Every inspected order has a positive Discord message/client identity,
+  object-shaped JSON payload, and a payload status matching its row status.
+- The single token reservation belongs to completed order 1049; the linked
+  order has a Render service ID and the reservation has a Discord `bot_id`.
+  It is not an orphan reservation and must not be cleaned up as stale state.
+
+These are aggregate/read-only SELECT checks. The production sequence, order
+rows, and token reservation were not modified.
+
+A second read-only catalog query on 2026-12-25 refined the token-reservation
+preflight:
+- The `bot_id` column and its partial unique index are present; the earlier
+  application-identity migration is already reflected in Production.
+- The named unique index `grox_discord_token_reservations_order_id_key` is absent.
+  A grouped read-only check still finds zero duplicate `order_id` values, so
+  the owner-run uniqueness migration's data precondition currently passes.
+- The runtime role has `USAGE` and `CREATE` on schema `public`. The
+  existing base migration explicitly grants both because startup executes
+  `CREATE TABLE IF NOT EXISTS` for the two legacy tables. This broader schema
+  privilege is an existing design choice to review; it was not changed.
+- `grox_runtime` has the required current table DML grants on both legacy
+  tables. Lease columns and operation-ledger objects are still absent, so
+  their effective production privileges cannot yet be verified.
+
+A read-only audit of the live Neon production branch on 2026-12-24 found:
+- Only `grox_orders` and `grox_discord_token_reservations` exist.
+- `grox_orders` does not yet contain `lease_owner`, `lease_generation`, or
+  `lease_expires_at`.
+- The three provider-operation ledger tables do not exist.
+- The unique reservation-by-order index does not exist.
+- There is one token reservation, no duplicate reservation order IDs, and no
+  orphaned reservation rows.
+- The `grox_runtime` role exists and is login-capable. Read-only catalog checks
+  confirm table-level `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on
+  `grox_orders`, plus `SELECT`, `INSERT`, and `DELETE` on
+  `grox_discord_token_reservations`. Because the order-table grants are
+  table-level (not limited to individual columns), the three new lease columns
+  will inherit those existing privileges when added.
+- The provider-operation ledger tables do not exist yet, so their effective
+  runtime grants cannot be checked in Production. The owner-run ledger
+  migration explicitly grants `SELECT/INSERT/UPDATE` on
+  `grox_order_operations` and `INSERT` on the append-only attempts and
+  observations tables. Disposable-PostgreSQL CI executes this migration with
+  a `grox_runtime` role present; startup also checks the actual connection
+  role's required ledger privileges before enabling the bot. After any future
+  migration, verify the Render connection's actual database role and its
+  effective privileges before opening admission.
+
+The owner-run SQL migrations exist in the feature branch but have not been
+applied. The feature branch's startup schema check is fail-closed, so deploying
+it before the required schema migration would prevent the bot from starting.
+Do not apply migrations, remove startup interruption, deploy lease code, or
+allow automatic takeover based on this document alone.
 
 The goal is to prevent any interval in which a legacy worker and a lease-aware
 worker can both process the same order.
@@ -90,17 +169,34 @@ Do not start a new worker generation while a legacy process may still run.
 
 1. With admission still closed and all legacy workers confirmed stopped, take
    the normal database backup/snapshot required by the operator's policy.
-2. Apply the owner-run migration adding `lease_owner`,
-   `lease_generation`, and `lease_expires_at` exactly once.
-3. Verify the three columns, types, nullability/defaults, and runtime role
-   privileges using read-only catalog queries.
-4. Do not manually clear leases or alter generations to make rows claimable.
-5. Classify pre-existing `WAITING_TZ`/`IN_PROGRESS` rows using the recorded
+2. Verify the already-applied base schema and Discord application-identity
+   migration: `grox_orders`, `grox_discord_token_reservations`, the
+   `bot_id` column, and its partial unique index must exist. Do not assume
+   that a migration filename in Git means it has been applied.
+3. Apply the owner-run migration
+   `migrations/2026-12-21-token-reservation-order-uniqueness.sql`. Its
+   duplicate-order preflight must pass; it aborts rather than deleting
+   conflicting rows. The latest read-only preflight found zero duplicate
+   order IDs, but re-run that check immediately before the owner applies it.
+4. Apply `migrations/2026-12-21-active-order-leases.sql` as the database
+   owner to add `lease_owner`, `lease_generation`, and
+   `lease_expires_at`.
+5. Apply `migrations/2026-12-22-order-operation-ledger.sql` as the database
+   owner. It creates the durable operation, attempt, and observation tables,
+   their constraints/triggers, and the explicit runtime grants.
+6. Verify all columns, types, nullability/defaults, named unique indexes,
+   ledger constraints/triggers, and effective privileges for the exact
+   database role used by Render. In particular, verify SELECT/INSERT/UPDATE
+   on the operation table and INSERT-only access to attempt/observation rows.
+7. Do not manually clear leases or alter generations to make rows claimable.
+8. Classify pre-existing `WAITING_TZ`/`IN_PROGRESS` rows using the recorded
    drain evidence and provider reconciliation. Unknown/ambiguous rows remain
    paused for manual review; do not blindly mark them interrupted or claim
    them.
 
-No migration should be run by application startup.
+The migration files are tested in disposable PostgreSQL CI, but that is not
+authorization to apply them to Production. No migration should be run by
+application startup.
 
 ## Phase 3 — deploy lease-aware runtime while still closed
 
@@ -156,15 +252,34 @@ A rollout is **NO-GO** unless every item is evidenced:
 - [ ] All deployed instances run the same lease-aware commit.
 - [ ] Controlled order passes end-to-end verification with one terminal CAS.
 
-## Current repository status
+## Current repository status — refreshed 2026-12-25
 
-The lease SQL helpers and context are tested independently but are not
-called from `main.py`. A branch-only maintenance/admission gate is implemented
-and its parser has focused unit tests; it is not enabled in the live Render
-environment by this code change. The blanket startup interruption remains
-active, and no verified multi-instance drain procedure exists. Therefore this
-runbook is currently **NO-GO** and must not be treated as permission to perform
-a live migration or deployment.
+The current feature branch now wires the lease context into the Discord order
+worker: it claims a lease before follow-up work, starts heartbeat supervision,
+and routes active snapshots and terminal transitions through
+`OrderLeaseWriter`. The provider-operation wrapper is used for GitHub
+publication and Render service creation; the Discord completion-notice runtime
+also uses the same durable operation protocol. Ambiguous provider outcomes
+are reconciled by exact identity and are not automatically resubmitted.
+
+These are feature-branch capabilities, not live-production capabilities.
+The live Neon production branch still lacks all three lease columns and all
+three provider-operation ledger tables. The `bot_id` column and its partial
+unique index are present, but the unique token-reservation-by-order index is
+absent. A read-only preflight found one reservation, zero duplicate order IDs,
+and zero orphan reservations; this makes the unique-index migration's data
+precondition currently pass, but does not apply or authorize the migration.
+The existing `grox_runtime` role and its current grants on the two legacy
+tables were re-verified read-only on 2026-12-25. The ledger grants remain
+unverified until the owner-run migration creates those tables.
+
+The branch-only maintenance/admission gate has focused parser and handler
+tests, but the live Render maintenance setting and a complete multi-instance
+drain have not been evidenced. The required SQL migrations remain owner-run;
+no startup migration is performed. The live rollout is therefore **NO-GO**:
+do not deploy the lease-aware branch or allow automatic takeover until the
+database schema, runtime grants, multi-instance drain, provider reconciliation,
+and rollback barriers are all verified.
 
 
 ## Implemented maintenance admission gate (branch-only)
@@ -186,3 +301,46 @@ it does not drain existing workers, prove all Render instances stopped, or
 make startup recovery lease-aware. It is not enabled in the live Render
 environment by this code change and must not be treated as a completed
 maintenance/drain procedure.
+
+## Discord token reservation fencing — branch-only verification (2026-12-24)
+
+The current feature branch now requires an `OrderLeaseWriter` for every new
+Discord token reservation. The raw token is hashed with SHA-256 before the
+database boundary; the token-related reservation fields are its fingerprint,
+order ID, and Discord application ID (the row also has a reservation timestamp). The writer rejects a mismatched order or a finalized worker. The
+lease context additionally requires an active heartbeat and serializes the
+operation with its write lock. PostgreSQL then locks the exact order row and
+checks the active status, owner UUID, lease generation, and unexpired lease
+inside the same transaction that inserts the reservation.
+
+The reservation table's uniqueness constraints prevent reuse of a token
+fingerprint, Discord application ID, or order slot by another reservation.
+An exact repeat by the same order (same fingerprint and application ID) is
+idempotently accepted; a changed identity or a conflict owned by another order
+is rejected. The owner-run migrations are:
+- `2026-12-17-discord-application-identity.sql` — adds `bot_id` and its
+  partial unique index.
+- `2026-12-21-token-reservation-order-uniqueness.sql` — checks for duplicate
+  order IDs and aborts without deleting legacy rows before creating the
+  unique order index.
+
+Reservation release uses the same active lease fence. Runtime call sites only
+release before Render submission or after a provider response that proves
+there was no effect. Unknown GitHub/Render outcomes retain the reservation;
+automatic orphan cleanup remains disabled.
+
+Disposable-PostgreSQL integration now exercises concurrent inserts for
+same-token, same-order, and same-application conflicts, exact same-order reuse,
+and a stale worker attempting to reserve after a successor takes over. The
+latest exact branch head `7f85851935b4e434496d8318bf541f7eab95298d` passed:
+- Generated-project validation: **1,033 tests** on Python 3.12 and
+  **1,033 tests** on Python 3.14.
+- PostgreSQL lease/operation-ledger integration: **39 tests**.
+- Python syntax/dependency consistency and compile-all checks on Python 3.12
+  and Python 3.14.
+- BuildKit validation, synthetic restricted sandbox self-test, and actual
+  `order_1049` Bot 1 offline self-test.
+
+This is branch CI evidence only. Production Neon was not changed and none of
+the owner-run migrations was applied. Production still lacks the lease and
+operation-ledger schema described above; the live rollout remains **NO-GO**.

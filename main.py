@@ -26,16 +26,20 @@ from github_atomic_publish import (
     reconcile_published_project_overlay_at_commit,
 )
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
-from project_generation import generate_discord_project
+from project_generation import generate_discord_project, MAX_GEMINI_REQUESTS_PER_PROJECT
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
+from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, render_service_url_matches_name, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
 from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
+from discord_command_sync import (
+    sync_application_commands_with_retry,
+    validate_application_command_sync,
+)
 from env_config import normalize_groq_tpm_settings, parse_int_setting
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
 from order_snapshot_persistence import (
@@ -83,6 +87,22 @@ from discord.http import Route
 from discord import app_commands
 from discord.ext import commands
 from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
+from discord_thread_recovery import (
+    create_or_recover_order_thread,
+    fetch_existing_order_thread,
+)
+from discord_intake_state import (
+    is_intake_resume_candidate,
+    is_ready_deployment_handoff,
+    new_intake_state,
+    record_client_message,
+    advance_intake_seen_cursor,
+    validate_intake_state,
+)
+from discord_intake_recovery import (
+    DiscordIntakeRecoveryUnresolved,
+    wait_for_next_client_message,
+)
 
 from playwright.async_api import async_playwright
 
@@ -384,6 +404,22 @@ async def provide_bot_token(interaction: discord.Interaction, order_id: int):
     await interaction.response.send_modal(GeneratedDiscordBotTokenModal(order_id))
 
 
+def resume_order_can_reenter_discord_token(
+    status: str,
+    payload: object,
+    operation_count: int,
+) -> bool:
+    """Allow a fresh token prompt only before any provider operation exists."""
+    return (
+        status == "INTERRUPTED"
+        and isinstance(payload, dict)
+        and payload.get("error_stage") == "discord_token_input"
+        and isinstance(operation_count, int)
+        and not isinstance(operation_count, bool)
+        and operation_count == 0
+    )
+
+
 @bot.tree.command(
     name="resume-order",
     description="Безпечно відновити перерване замовлення Grox",
@@ -410,9 +446,16 @@ async def resume_order_command(
     async with db_pool.acquire() as connection:
         row = await connection.fetchrow(
             """
-            SELECT status, payload
-            FROM public.grox_orders
-            WHERE order_id = $1
+            SELECT
+                orders.status,
+                orders.payload,
+                (
+                    SELECT COUNT(*)
+                    FROM public.grox_order_operations AS operations
+                    WHERE operations.order_id = orders.order_id
+                ) AS operation_count
+            FROM public.grox_orders AS orders
+            WHERE orders.order_id = $1
             """,
             order_id,
         )
@@ -438,14 +481,6 @@ async def resume_order_command(
             ephemeral=True,
         )
         return
-    if not unresolved_count:
-        await interaction.followup.send(
-            "ℹ️ Для цього замовлення немає невирішеної зовнішньої операції. "
-            "Автоматичне відновлення не запускаю.",
-            ephemeral=True,
-        )
-        return
-
     payload = row["payload"]
     if isinstance(payload, str):
         try:
@@ -455,6 +490,48 @@ async def resume_order_command(
     if not isinstance(payload, dict):
         await interaction.followup.send(
             "⚠️ Збережені дані замовлення пошкоджені. Відновлення зупинено.",
+            ephemeral=True,
+        )
+        return
+
+    intake_resume_candidate = is_intake_resume_candidate(
+        row["status"],
+        payload,
+    )
+    ready_deployment_handoff = is_ready_deployment_handoff(
+        row["status"],
+        payload,
+    )
+
+    # Once an intake snapshot exists, deployment recovery is allowed only
+    # after its exact READY final_task has been durably handed off. Provider
+    # ledger rows alone must never promote an incomplete or malformed intake.
+    if (
+        payload.get("intake_state") is not None
+        and not intake_resume_candidate
+        and not ready_deployment_handoff
+    ):
+        await interaction.followup.send(
+            "⚠️ Збережений стан уточнень не підтверджує передачу фінального ТЗ. "
+            "До deploy worker не переходжу.",
+            ephemeral=True,
+        )
+        return
+
+    safe_token_reentry = resume_order_can_reenter_discord_token(
+        row["status"],
+        payload,
+        row["operation_count"],
+    )
+    if (
+        not unresolved_count
+        and not safe_token_reentry
+        and not intake_resume_candidate
+        and not ready_deployment_handoff
+    ):
+        await interaction.followup.send(
+            "ℹ️ Для цього замовлення немає безпечної невирішеної операції. "
+            "Автоматичне відновлення не запускаю.",
             ephemeral=True,
         )
         return
@@ -473,8 +550,15 @@ async def resume_order_command(
     if (
         order.order_id != order_id
         or order.client_id != interaction.user.id
+        or isinstance(order.discord_message_id, bool)
+        or not isinstance(order.discord_message_id, int)
         or order.discord_message_id <= 0
-        or order.thread_id <= 0
+        or isinstance(order.source_channel_id, bool)
+        or not isinstance(order.source_channel_id, int)
+        or order.source_channel_id <= 0
+        or isinstance(order.thread_id, bool)
+        or not isinstance(order.thread_id, int)
+        or order.thread_id < 0
     ):
         await interaction.followup.send(
             "⚠️ Збережена ідентичність замовлення не пройшла перевірку.",
@@ -482,18 +566,64 @@ async def resume_order_command(
         )
         return
 
-    thread = bot.get_channel(order.thread_id)
-    if thread is None:
+    if intake_resume_candidate:
         try:
-            thread = await bot.fetch_channel(order.thread_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            thread = None
-    if not isinstance(thread, discord.Thread):
-        await interaction.followup.send(
-            "⚠️ Початковий Discord thread недоступний. Замовлення не змінено.",
-            ephemeral=True,
+            order.intake_state = validate_intake_state(order.intake_state)
+        except (TypeError, ValueError):
+            await interaction.followup.send(
+                "⚠️ Збережений стан уточнень не пройшов перевірку. "
+                "Відновлення зупинено без змін.",
+                ephemeral=True,
+            )
+            return
+        if order.intake_state["phase"] not in {
+            "AWAITING_INITIAL", "PROCESSING", "QUESTION_PENDING",
+            "AWAITING_ANSWER", "READY"
+        }:
+            await interaction.followup.send(
+                "ℹ️ Стан уточнень не потребує відновлення.",
+                ephemeral=True,
+            )
+            return
+
+    thread = None
+    if order.thread_id > 0:
+        thread = bot.get_channel(order.thread_id)
+        if thread is None:
+            try:
+                thread = await bot.fetch_channel(order.thread_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                thread = None
+        if (
+            not isinstance(thread, discord.Thread)
+            or thread.id != order.thread_id
+            or thread.id != order.discord_message_id
+            or thread.parent_id != order.source_channel_id
+        ):
+            await interaction.followup.send(
+                "⚠️ Збережена ідентичність Discord thread не пройшла перевірку. "
+                "Замовлення не змінено.",
+                ephemeral=True,
+            )
+            return
+    else:
+        # The thread operation may have been confirmed before its thread_id
+        # snapshot was saved. Recover only the thread attached to the exact
+        # persisted starter message; this path never creates a new thread.
+        lookup = await fetch_existing_order_thread(
+            bot,
+            source_channel_id=order.source_channel_id,
+            source_message_id=order.discord_message_id,
         )
-        return
+        if lookup.status != "found":
+            await interaction.followup.send(
+                "⚠️ Не вдалося однозначно відновити початковий Discord thread. "
+                "Замовлення не змінено.",
+                ephemeral=True,
+            )
+            return
+        thread = lookup.thread
+        order.thread_id = thread.id
 
     reservation = reserve_order_slot(
         order.discord_message_id,
@@ -509,11 +639,73 @@ async def resume_order_command(
         )
         return
 
-    lease_context = await OrderLeaseContext.claim_resumable(
-        db_pool,
-        order_id=order.order_id,
-        owner_id=uuid.uuid4(),
-    )
+    async def claim_resume_lease():
+        try:
+            return await OrderLeaseContext.claim_resumable(
+                db_pool,
+                order_id=order.order_id,
+                owner_id=uuid.uuid4(),
+                expected_status=row["status"],
+            )
+        except BaseException:
+            # The process-local slot was reserved before the database claim.
+            # Release it even if the claim is cancelled or the DB call fails.
+            release_order_slot(
+                order.discord_message_id,
+                order.client_id,
+                active_orders,
+                active_clients,
+            )
+            raise
+
+    if intake_resume_candidate:
+        lease_context = await claim_resume_lease()
+        if lease_context is None:
+            release_order_slot(
+                order.discord_message_id,
+                order.client_id,
+                active_orders,
+                active_clients,
+            )
+            await interaction.followup.send(
+                "⌛ Інший процес уже володіє замовленням або його стан змінився. "
+                "Повторне відновлення не виконано.",
+                ephemeral=True,
+            )
+            return
+        task = asyncio.create_task(
+            resume_interrupted_intake(order, thread, lease_context=lease_context),
+            name=f"grox-intake-resume-{order.order_id}",
+        )
+        order_tasks.add(task)
+        task.add_done_callback(order_tasks.discard)
+        await interaction.followup.send(
+            f"♻️ Відновлення уточнень замовлення **#{order.order_id}** запущено. "
+            "Grox продовжить із збереженого курсора Discord.",
+            ephemeral=True,
+        )
+        return
+
+    # Deployment recovery is deliberately separate from intake recovery.
+    if (
+        order.project_type != "IT-проєкт"
+        or not isinstance(order.task, str)
+        or not order.task.strip()
+    ):
+        release_order_slot(
+            order.discord_message_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
+        await interaction.followup.send(
+            "ℹ️ Уточнення технічного завдання ще не завершено. "
+            "Збережений стан не передаватиму до deploy worker.",
+            ephemeral=True,
+        )
+        return
+
+    lease_context = await claim_resume_lease()
     if lease_context is None:
         release_order_slot(
             order.discord_message_id,
@@ -574,6 +766,9 @@ class Order:
     client_id: int
     client_name: str
 
+    # Original parent channel for exact recovery of the initial message thread.
+    source_channel_id: int = 0
+
     budget: int = 0
 
     thread_id: int = 0
@@ -607,6 +802,8 @@ class Order:
     sandbox_diagnostic_truncated: bool = False
     # Durable bounded-repair state; defaults preserve compatibility with old JSONB payloads.
     sandbox_repair_attempt: int = 0
+    # Durable shared Gemini API-attempt budget; None means legacy state, never reset.
+    gemini_request_budget_remaining: int | None = None
     sandbox_repair_operation_key: str | None = None
     # Canonical bounded JSON of the exact Gemini repair files; never regenerate on recovery.
     sandbox_repair_files_json: str | None = None
@@ -633,6 +830,9 @@ class Order:
     # Persist only safe error classifications, never provider exception messages.
     error_type: str | None = None
     error_stage: str | None = None
+
+    # Durable Discord intake snapshot; None keeps legacy orders readable and fail-closed.
+    intake_state: dict | None = None
 
     # Used to prevent stale/duplicate approval handling.
     approval_message_id: int = 0
@@ -982,7 +1182,7 @@ async def initialize_database():
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
               AND (
                   (lease_owner IS NULL AND lease_expires_at IS NULL)
-                  OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
+                  OR (lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())
               )
             """
         )
@@ -1345,7 +1545,9 @@ LIMIT 100
                             """,
                             row["order_id"],
                             json.dumps(render_recovery_payload_updates(
-                                recovered_service_id, recovered.get("url")
+                                recovered_service_id,
+                                recovered.get("url"),
+                                service_name=identity["service_name"],
                             )),
                             persisted_service_id,
                             identity["service_name"],
@@ -1507,8 +1709,9 @@ async def verify_recovered_render_orders():
                         or not str(thread_id or "").isdigit()
                         or not isinstance(service_id, str)
                         or not service_id.strip()
-                        or not isinstance(service_url, str)
-                        or not service_url.startswith("https://")
+                        or not render_service_url_matches_name(
+                            service_url, order_data.get("render_service_name")
+                        )
                     ):
                         print(
                             f"[RENDER RECOVERY VERIFY] Order #{order_id} is missing "
@@ -1516,16 +1719,38 @@ async def verify_recovered_render_orders():
                         )
                         continue
 
-                    expected_commit_sha = order_data.get("project_commit_sha")
-                    if (
-                        not isinstance(expected_commit_sha, str)
-                        or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
-                    ):
-                        print(
-                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has no valid "
-                            "published Git commit SHA; left incomplete."
-                        )
-                        continue
+                    expected_image_ref = order_data.get("container_image_ref")
+                    expected_image_digest = order_data.get("container_image_digest")
+                    if expected_image_ref is not None or expected_image_digest is not None:
+                        if (
+                            not isinstance(expected_image_ref, str)
+                            or not isinstance(expected_image_digest, str)
+                            or not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_image_digest)
+                            or not expected_image_ref.endswith("@" + expected_image_digest)
+                        ):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has invalid "
+                                "immutable image evidence; left incomplete."
+                            )
+                            continue
+                        readiness_evidence = {
+                            "expected_image_ref": expected_image_ref,
+                            "expected_image_digest": expected_image_digest,
+                        }
+                    else:
+                        expected_commit_sha = order_data.get("project_commit_sha")
+                        if (
+                            not isinstance(expected_commit_sha, str)
+                            or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
+                        ):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has no valid "
+                                "published Git commit SHA; left incomplete."
+                            )
+                            continue
+                        readiness_evidence = {
+                            "expected_commit_sha": expected_commit_sha,
+                        }
 
                     order = Order(**order_data)
                     try:
@@ -1551,7 +1776,7 @@ async def verify_recovered_render_orders():
                         require_discord_ready=True,
                         health_path="/health" if is_bot2_project(order.task) else "/",
                         expected_bot_id=bot_id,
-                        expected_commit_sha=expected_commit_sha,
+                        **readiness_evidence,
                     )
                     if not ready:
                         print(
@@ -1601,6 +1826,7 @@ async def verify_recovered_render_orders():
                                 db_pool,
                                 order_id=order_id,
                                 owner_id=uuid.uuid4(),
+                                expected_status="DEPLOYMENT_RECOVERED",
                             )
                             if lease_context is None:
                                 print(
@@ -1819,51 +2045,29 @@ async def cleanup_runtime_resources(bot_close_task, health_runner):
                     )
 
 
-async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str) -> tuple[bool, str]:
-    """Reserve both token fingerprint and Discord bot identity without storing the token."""
-    if db_pool is None:
-        raise RuntimeError("Grox database is not initialized.")
+async def reserve_generated_discord_token(
+    order_id: int,
+    token: str,
+    bot_id: str,
+    order_writer: OrderLeaseWriter,
+) -> tuple[bool, str]:
+    """Reserve both token fingerprint and Discord identity under the active order lease."""
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
     if not isinstance(token, str) or len(token) < 30:
         raise RuntimeError("Токен нового Discord-бота відсутній або має неправильний формат.")
     if not isinstance(bot_id, str) or not bot_id.isdigit() or not 17 <= len(bot_id) <= 20:
         raise RuntimeError("Discord application ID відсутній або має неправильний формат.")
+    if order_writer is None:
+        raise RuntimeError("A fenced order writer is required for token reservation.")
 
     fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    async with db_pool.acquire() as connection:
-        inserted = await connection.fetchval(
-            """
-            INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id, bot_id)
-            VALUES ($1, $2, $3)
-            ON CONFLICT DO NOTHING
-            RETURNING token_fingerprint
-            """,
-            fingerprint,
-            order_id,
-            bot_id,
-        )
-        if inserted:
-            return True, fingerprint
-
-        # A retry may reuse the exact same token only for the same order and
-        # Discord application. The durable Render operation ledger prevents a
-        # second service create; the unique fingerprint/order constraints
-        # continue to reject cross-order or changed-token reuse.
-        existing = await connection.fetchrow(
-            """
-            SELECT token_fingerprint, bot_id
-            FROM grox_discord_token_reservations
-            WHERE order_id = $1
-            FOR UPDATE
-            """,
-            order_id,
-        )
-        if (
-            existing is not None
-            and existing["token_fingerprint"] == fingerprint
-            and existing["bot_id"] == bot_id
-        ):
-            return True, fingerprint
-        return False, fingerprint
+    reserved = await order_writer.reserve_pre_render_token_reservation(
+        order_id=order_id,
+        token_fingerprint=fingerprint,
+        bot_id=bot_id,
+    )
+    return reserved, fingerprint
 
 
 async def get_generated_discord_token_reservation(order_id: int) -> tuple[str, str] | None:
@@ -1990,8 +2194,10 @@ async def create_order(message: discord.Message):
     order = Order(
         order_id=order_id,
         discord_message_id=message.id,
+        source_channel_id=message.channel.id,
         client_id=message.author.id,
         client_name=message.author.name,
+        gemini_request_budget_remaining=MAX_GEMINI_REQUESTS_PER_PROJECT,
     )
     payload = json.dumps(asdict(order), ensure_ascii=False)
     async with db_pool.acquire() as connection:
@@ -2912,147 +3118,389 @@ async def discover_requirements(
     first_message: str,
     order_writer: OrderLeaseWriter,
 ):
-    conversation = (
-        f"Клієнт: {first_message.strip()}"
-    )
-    order.task = conversation
-    await order_writer.save(order)
-
-    await retry_discord_request(thread.send,
-        "🧠 **Добре, спочатку розберімося із завданням.**\n\n"
-        "Я поставлю кілька коротких уточнень, якщо вони будуть потрібні. "
-        "Після цього сформую фінальне ТЗ і перевірю, чи достатньо даних для виконання."
-    )
-
-    for round_number in range(1, MAX_REQUIREMENT_ROUNDS + 1):
-        analysis = await analyze_requirements(
-            conversation
+    # The snapshot is the authoritative cursor and transition state. Legacy
+    # orders without it cannot safely resume a clarification conversation.
+    if order.intake_state is None:
+        raise DiscordIntakeRecoveryUnresolved(
+            "legacy_order_has_no_durable_intake_snapshot"
         )
+    state = validate_intake_state(order.intake_state)
+    if state["phase"] not in {
+        "AWAITING_INITIAL", "PROCESSING", "QUESTION_PENDING",
+        "AWAITING_ANSWER", "READY"
+    }:
+        raise DiscordIntakeRecoveryUnresolved("intake_snapshot_not_ready_for_discovery")
 
+    conversation = (order.task or "").strip()
+    if state["phase"] == "AWAITING_INITIAL":
+        lookup = await wait_for_next_client_message(
+            bot,
+            thread,
+            expected_thread_id=thread.id,
+            expected_parent_channel_id=order.source_channel_id,
+            client_id=order.client_id,
+            after_message_id=state["last_seen_message_id"],
+            timeout=CLIENT_TIMEOUT,
+        )
+        if lookup.status == "unresolved":
+            raise DiscordIntakeRecoveryUnresolved(lookup.reason)
+        if lookup.status == "timeout":
+            order.status = "EXPIRED"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                "⏰ Час очікування першого ТЗ минув. "
+                "Якщо захочете продовжити — створіть нове замовлення.",
+            )
+            return None
+        if lookup.status != "found" or lookup.message is None:
+            raise DiscordIntakeRecoveryUnresolved("initial_client_message_not_found")
+        initial_content = getattr(lookup.message, "content", None)
+        if not isinstance(initial_content, str) or not initial_content.strip():
+            order.status = "ERROR"
+            order.error_type = "EmptyTask"
+            order.error_stage = "validate_initial_task"
+            await order_writer.save(order)
+            await retry_discord_request(thread.send, "❌ ТЗ не може бути порожнім.")
+            return None
+        initial_content = initial_content.strip()
+        if len(initial_content) > MAX_TASK_LENGTH:
+            order.status = "ERROR"
+            order.error_type = "InitialTaskTooLong"
+            order.error_stage = "validate_initial_task"
+            await order_writer.save(order)
+            await retry_discord_request(
+                thread.send,
+                f"❌ ТЗ занадто велике. Максимум: {MAX_TASK_LENGTH} символів.",
+            )
+            return None
+        state, intake_result = record_client_message(
+            state,
+            message_id=lookup.message.id,
+            content=initial_content,
+            max_length=MAX_TASK_LENGTH,
+        )
+        if intake_result != "accepted":
+            raise DiscordIntakeRecoveryUnresolved("initial_client_message_was_not_newly_accepted")
+        order.intake_state = state
+        conversation = f"Клієнт: {initial_content}"
+        order.task = conversation
+        await order_writer.save(order)
+    elif not conversation:
+        conversation = f"Клієнт: {first_message.strip()}"
+        order.task = conversation
+        await order_writer.save(order)
+
+    def without_last_client_answer(value: str, answer: str) -> str | None:
+        # Older persisted transcripts contain literal backslash-n separators;
+        # newer/fixture transcripts may contain actual newline characters.
+        suffixes = (
+            f"\n\nКлієнт: {answer}",
+            f"\\n\\nКлієнт: {answer}",
+        )
+        for suffix in suffixes:
+            if value.endswith(suffix):
+                return value[:-len(suffix)].rstrip()
+        return None
+
+    # A process can stop after the accepted answer snapshot is saved but
+    # before its owner control command is applied. Reconcile that exact last
+    # answer before asking the model to interpret the transcript again.
+    if state["phase"] == "PROCESSING" and len(state["conversation"]) > 1:
+        last_answer = state["conversation"][-1]["content"]
+        pending_action = requirement_control_action(last_answer)
+        if pending_action is not None:
+            transcript_without_command = without_last_client_answer(
+                conversation, last_answer
+            )
+            if pending_action == "unknown":
+                if transcript_without_command is not None:
+                    # Idempotently finish a previous recovery that persisted
+                    # the filtered transcript but stopped before its notice.
+                    conversation = transcript_without_command
+                    order.task = conversation
+                    await order_writer.save(order)
+                    await retry_discord_request(
+                        thread.send,
+                        "⚙️ Це схоже на команду, а не на відповідь. "
+                        "Доступні команди: !cancel — зупинити замовлення; "
+                        "!skip — продовжити без наступних уточнень.",
+                    )
+                elif last_answer in conversation:
+                    raise DiscordIntakeRecoveryUnresolved(
+                        "saved_control_command_not_at_conversation_tail"
+                    )
+                # If the suffix is already absent, the filtering save
+                # succeeded before a prior process stopped; do not repeat it.
+            else:
+                if transcript_without_command is None:
+                    raise DiscordIntakeRecoveryUnresolved(
+                        "saved_control_command_not_at_conversation_tail"
+                    )
+                if pending_action == "cancel":
+                    order.task = transcript_without_command
+                    order.status = "CANCELLED"
+                    await order_writer.save(order)
+                    await retry_discord_request(
+                        thread.send,
+                        "🛑 **Уточнення зупинено.** Замовлення скасовано.",
+                    )
+                    return None
+                if pending_action == "skip":
+                    compacted = await compact_final_requirements(
+                        transcript_without_command,
+                        transcript_without_command,
+                        bot2=is_bot2_project(transcript_without_command),
+                    )
+                    order.intake_state = mark_intake_ready(
+                        state,
+                        final_task=compacted,
+                    )
+                    await order_writer.save(order)
+                    return compacted
+
+    async def persist_answer(message):
+        nonlocal state, conversation
+        answer = message.content.strip()
+        if not answer:
+            raise DiscordIntakeRecoveryUnresolved("empty_client_message_cannot_advance_intake")
+        if len(answer) > MAX_TASK_LENGTH:
+            raise DiscordIntakeRecoveryUnresolved("client_message_exceeds_intake_limit")
+        updated_state, result = record_client_message(
+            state,
+            message_id=message.id,
+            content=answer,
+            max_length=MAX_TASK_LENGTH,
+        )
+        if result == "duplicate":
+            state = updated_state
+            order.intake_state = state
+            return answer
+        if result != "accepted":
+            raise DiscordIntakeRecoveryUnresolved("client_message_was_not_accepted")
+        updated_conversation = (
+            conversation
+            + f"\\n\\nGrox: {state.get('pending_question') or ''}"
+            + f"\\n\\nКлієнт: {answer}"
+        )
+        if len(updated_conversation) > MAX_TASK_LENGTH:
+            raise DiscordIntakeRecoveryUnresolved("conversation_exceeds_intake_limit")
+        state = updated_state
+        conversation = updated_conversation
+        order.intake_state = state
+        order.task = conversation
+        await order_writer.save(order)
+        return answer
+
+    async def send_question_once(question: str, question_key: str):
+        content = (
+            f"🤖 **Уточнення {state['round']}/{MAX_REQUIREMENT_ROUNDS}:**\\n\\n"
+            f"{question}"
+        )
+        if len(content) > 1900:
+            raise DiscordIntakeRecoveryUnresolved("clarification_question_exceeds_discord_limit")
+        nonce = question_key[:25]
+        content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        identity = {
+            "order_id": order.order_id,
+            "thread_id": thread.id,
+            "client_id": order.client_id,
+            "question_key": question_key,
+            "content_sha256": content_sha256,
+            "nonce": nonce,
+        }
+        fingerprint = "sha256:" + hashlib.sha256(
+            json.dumps(
+                identity,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        async def submit():
+            return await discord_rest_send_once(
+                bot.http, Route, thread, content, nonce
+            )
+
+        async def reconcile():
+            async for existing in thread.history(limit=None, oldest_first=True):
+                author = getattr(existing, "author", None)
+                if (
+                    getattr(author, "id", None) == bot.user.id
+                    and getattr(existing, "content", None) == content
+                    and getattr(existing, "channel", None) is not None
+                    and getattr(existing.channel, "id", None) == thread.id
+                ):
+                    message_id = getattr(existing, "id", None)
+                    if isinstance(message_id, int) and not isinstance(message_id, bool) and message_id > 0:
+                        return {"message_id": str(message_id), "channel_id": str(thread.id)}
+            return None
+
+        evidence = await execute_fenced_provider_operation(
+            order_writer,
+            order_id=order.order_id,
+            operation_key=f"discord_intake_question:{thread.id}:{question_key}",
+            provider="discord",
+            operation_kind="send_intake_question",
+            provider_identity=identity,
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint=fingerprint,
+            submit=submit,
+            reconcile=reconcile,
+            definitive_no_effect=discord_notification_definitive_no_effect,
+        )
+        message_id = evidence.get("message_id") if isinstance(evidence, dict) else None
+        if not isinstance(message_id, str) or not message_id.isdigit():
+            raise DiscordIntakeRecoveryUnresolved("question_send_has_no_exact_message_id")
+        return int(message_id)
+
+    while True:
+        if state["phase"] == "READY":
+            return state["final_task"]
+
+        if state["phase"] == "QUESTION_PENDING":
+            question = state["pending_question"]
+            question_key = state["pending_question_key"]
+            question_message_id = await send_question_once(question, question_key)
+            state = confirm_question_sent(
+                state,
+                question_key=question_key,
+                message_id=question_message_id,
+            )
+            order.intake_state = state
+            await order_writer.save(order)
+
+        if state["phase"] == "AWAITING_ANSWER":
+            lookup = await wait_for_next_client_message(
+                bot,
+                thread,
+                expected_thread_id=thread.id,
+                expected_parent_channel_id=order.source_channel_id,
+                client_id=order.client_id,
+                after_message_id=max(
+                    state["last_seen_message_id"],
+                    state["pending_question_message_id"],
+                ),
+                timeout=CLIENT_TIMEOUT,
+            )
+            if lookup.status == "unresolved":
+                raise DiscordIntakeRecoveryUnresolved(lookup.reason)
+            if lookup.status == "timeout":
+                order.status = "EXPIRED"
+                await order_writer.save(order)
+                await retry_discord_request(
+                    thread.send,
+                    "⏰ Час очікування відповіді минув.\\n\\n"
+                    "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове.",
+                )
+                return None
+            if lookup.status != "found" or lookup.message is None:
+                raise DiscordIntakeRecoveryUnresolved("client_answer_not_found")
+            raw_answer = getattr(lookup.message, "content", None)
+            if (
+                not isinstance(raw_answer, str)
+                or not raw_answer.strip()
+                or len(raw_answer.strip()) > MAX_TASK_LENGTH
+            ):
+                state = advance_intake_seen_cursor(
+                    state,
+                    message_id=lookup.message.id,
+                )
+                order.intake_state = state
+                await order_writer.save(order)
+                await retry_discord_request(
+                    thread.send,
+                    "⚠️ Повідомлення порожнє або перевищує допустимий розмір. "
+                    f"Надішліть відповідь до {MAX_TASK_LENGTH} символів.",
+                )
+                continue
+            answer = await persist_answer(lookup.message)
+            control_action = requirement_control_action(answer)
+            if control_action == "cancel":
+                order.status = "CANCELLED"
+                await order_writer.save(order)
+                await retry_discord_request(
+                    thread.send,
+                    "🛑 **Уточнення зупинено.** Замовлення скасовано.",
+                )
+                return None
+            if control_action == "skip":
+                compacted = await compact_final_requirements(
+                    conversation,
+                    conversation,
+                    bot2=is_bot2_project(conversation),
+                )
+                order.intake_state = mark_intake_ready(
+                    state,
+                    final_task=compacted,
+                )
+                await order_writer.save(order)
+                return compacted
+            if control_action == "unknown":
+                transcript_without_command = without_last_client_answer(
+                    conversation, answer
+                )
+                if transcript_without_command is None:
+                    raise DiscordIntakeRecoveryUnresolved(
+                        "control_command_not_at_conversation_tail"
+                    )
+                conversation = transcript_without_command
+                order.task = conversation
+                await order_writer.save(order)
+                await retry_discord_request(
+                    thread.send,
+                    "⚙️ Це схоже на команду, а не на відповідь. "
+                    "Доступні команди: !cancel — зупинити замовлення; "
+                    "!skip — продовжити без наступних уточнень.",
+                )
+                continue
+            await retry_discord_request(thread.send, "✅ **Зрозумів.**")
+
+        analysis = await analyze_requirements(conversation)
         if analysis["ready"] and analysis["final_tz"]:
-            return await compact_final_requirements(
+            compacted = await compact_final_requirements(
                 conversation,
                 analysis["final_tz"],
                 bot2=is_bot2_project(conversation),
             )
-
-        question = analysis["question"]
-
-        if not question:
-            question = (
-                "Що саме має робити цей проєкт і який результат "
-                "ви хочете отримати?"
+            order.intake_state = mark_intake_ready(
+                state,
+                final_task=compacted,
             )
-
-        await send_chunks(
-            thread,
-            f"🤖 **Уточнення {round_number}/{MAX_REQUIREMENT_ROUNDS}:**\n\n"
-            f"{question}"
-        )
-
-        def check(msg: discord.Message):
-            return (
-                msg.author.id == order.client_id
-                and msg.channel.id == order.thread_id
-                and not msg.author.bot
-            )
-
-        try:
-            reply = await bot.wait_for(
-                "message",
-                check=check,
-                timeout=CLIENT_TIMEOUT
-            )
-        except asyncio.TimeoutError:
-            order.status = "EXPIRED"
             await order_writer.save(order)
-            await retry_discord_request(thread.send,
-                "⏰ Час очікування відповіді минув.\n\n"
-                "Замовлення позначено як прострочене. Якщо захочете продовжити — створіть нове."
-            )
-            return None
+            return compacted
 
-        answer = reply.content.strip()
+        if state["round"] >= MAX_REQUIREMENT_ROUNDS:
+            break
 
-        control_action = requirement_control_action(answer)
-        if control_action == "cancel":
-            order.status = "CANCELLED"
-            await order_writer.save(order)
-            await retry_discord_request(thread.send,
-                "🛑 **Уточнення зупинено.** Замовлення скасовано; "
-                "це повідомлення не було додане до технічного завдання."
-            )
-            return None
-
-        if control_action == "skip":
-            await retry_discord_request(thread.send,
-                "⏭️ **Уточнення пропущено.** Продовжую роботу "
-                "з інформацією, яку ви вже надали."
-            )
-            return await compact_final_requirements(
-                conversation,
-                conversation,
-                bot2=is_bot2_project(conversation),
-            )
-
-        if control_action == "unknown":
-            await retry_discord_request(thread.send,
-                "⚙️ Це схоже на команду, а не на відповідь. "
-                "Доступні команди: !cancel — зупинити замовлення; "
-                "!skip — продовжити без наступних уточнень."
-            )
-            continue
-
-        if not answer:
-            await retry_discord_request(thread.send,
-                "❌ Будь ласка, напишіть відповідь текстом."
-            )
-            continue
-
-        if len(answer) > MAX_TASK_LENGTH:
-            await retry_discord_request(thread.send,
-                "❌ Повідомлення занадто велике.\n"
-                f"Максимум: {MAX_TASK_LENGTH} символів."
-            )
-            continue
-
-        updated_conversation = (
-            conversation
-            + f"\n\nGrox: {question}"
-            + f"\n\nКлієнт: {answer}"
+        question = analysis["question"] or (
+            "Що саме має робити цей проєкт і який результат ви хочете отримати?"
         )
-        if len(updated_conversation) > MAX_TASK_LENGTH:
-            await retry_discord_request(thread.send,
-                "❌ Загальний обсяг ТЗ разом з уточненнями перевищив ліміт "
-                f"{MAX_TASK_LENGTH} символів. Скороти відповідь і надішли її ще раз."
-            )
-            continue
-
-        conversation = updated_conversation
-        order.task = conversation
+        state, question_key = prepare_question(state, question)
+        order.intake_state = state
         await order_writer.save(order)
 
-        await retry_discord_request(thread.send,
-            "✅ **Зрозумів.**"
-        )
-
-    # The clarification budget is deliberately small. If Groq still asks
-    # for optional details, build from the information already supplied.
-    final_analysis = await analyze_requirements(
-        conversation
-    )
-
+    final_analysis = analysis
     if final_analysis["ready"] and final_analysis["final_tz"]:
-        return await compact_final_requirements(
+        compacted = await compact_final_requirements(
             conversation,
             final_analysis["final_tz"],
             bot2=is_bot2_project(conversation),
         )
+        order.intake_state = mark_intake_ready(
+            state,
+            final_task=compacted,
+        )
+        await order_writer.save(order)
+        return compacted
 
-    await retry_discord_request(thread.send,
+    await retry_discord_request(
+        thread.send,
         "⚠️ Не вдалося сформувати достатньо повне технічне завдання "
-        "після всіх уточнень. Я не починатиму створення навмання.\n\n"
-        "Будь ласка, створіть нове замовлення та опишіть бажаний результат детальніше."
+        "після всіх уточнень. Я не починатиму створення навмання.\\n\\n"
+        "Будь ласка, створіть нове замовлення та опишіть бажаний результат детальніше.",
     )
     return None
 
@@ -4348,7 +4796,10 @@ def validate_generated_project(
         re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
         re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}", re.IGNORECASE),
         re.compile(r"gsk_[A-Za-z0-9]{20,}", re.IGNORECASE),
-        re.compile(r"sk-[A-Za-z0-9]{20,}", re.IGNORECASE),
+        re.compile(r"sk-[A-Za-z0-9_-]{20,}", re.IGNORECASE),
+        re.compile(r"sk_(?:live|test)_[A-Za-z0-9_-]{16,}", re.IGNORECASE),
+        re.compile(r"rk_(?:live|test)_[A-Za-z0-9_-]{16,}", re.IGNORECASE),
+        re.compile(r"whsec_[A-Za-z0-9_-]{16,}", re.IGNORECASE),
         re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}", re.IGNORECASE),
         re.compile(r"AKIA[0-9A-Z]{16}"),
         re.compile(r"AIza[0-9A-Za-z_-]{35}"),
@@ -5770,6 +6221,253 @@ def validate_generated_project(
                         "і виконувати await bot.tree.sync(guild=guild)."
                     )
 
+                # A successful HTTP sync can still return an empty command list.
+                # Treat that as not-ready so a bot with no usable slash commands
+                # cannot pass the deployment readiness gate.
+                guild_sync_contract_valid = False
+                for helper in guild_sync_helpers:
+                    # Inspect nested try/loop blocks too, but require the sync,
+                    # empty-result guard, and count return to share one exact
+                    # statement list. This accepts legitimate retry helpers
+                    # without allowing unrelated branches to satisfy the check.
+                    statement_blocks = {}
+                    for owner in ast.walk(helper):
+                        for field_name, field_value in ast.iter_fields(owner):
+                            if isinstance(field_value, list):
+                                for child in field_value:
+                                    if isinstance(child, ast.stmt):
+                                        statement_blocks[child] = (owner, field_name)
+
+                    sync_assignments = {}
+                    empty_guards = {}
+                    count_returns = {}
+                    for statement in ast.walk(helper):
+                        block_key = statement_blocks.get(statement)
+                        if block_key is None:
+                            continue
+                        if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                            value = statement.value
+                            if (
+                                isinstance(value, ast.Await)
+                                and isinstance(value.value, ast.Call)
+                                and isinstance(value.value.func, ast.Attribute)
+                                and value.value.func.attr == "sync"
+                                and any(keyword.arg == "guild" for keyword in value.value.keywords)
+                            ):
+                                targets = (
+                                    statement.targets
+                                    if isinstance(statement, ast.Assign)
+                                    else [statement.target]
+                                )
+                                for target in targets:
+                                    if isinstance(target, ast.Name):
+                                        sync_assignments.setdefault(target.id, []).append(
+                                            (statement, block_key)
+                                        )
+                        if (
+                            isinstance(statement, ast.If)
+                            and isinstance(statement.test, ast.UnaryOp)
+                            and isinstance(statement.test.op, ast.Not)
+                            and isinstance(statement.test.operand, ast.Name)
+                            # The first branch statement must raise; no return
+                            # or side effect may bypass the empty-result failure.
+                            and bool(statement.body)
+                            and isinstance(statement.body[0], ast.Raise)
+                        ):
+                            empty_guards.setdefault(
+                                statement.test.operand.id, []
+                            ).append((statement, block_key))
+                        if (
+                            isinstance(statement, ast.Return)
+                            and isinstance(statement.value, ast.Call)
+                            and isinstance(statement.value.func, ast.Name)
+                            and statement.value.func.id == "len"
+                            and statement.value.args
+                            and isinstance(statement.value.args[0], ast.Name)
+                        ):
+                            count_returns.setdefault(
+                                statement.value.args[0].id, []
+                            ).append((statement, block_key))
+
+                    for result_name, sync_nodes in sync_assignments.items():
+                        guards = empty_guards.get(result_name, [])
+                        returns = count_returns.get(result_name, [])
+                        if any(
+                            sync_node.lineno < guard_node.lineno < return_node.lineno
+                            and sync_block == guard_block == return_block
+                            for sync_node, sync_block in sync_nodes
+                            for guard_node, guard_block in guards
+                            for return_node, return_block in returns
+                        ):
+                            guild_sync_contract_valid = True
+                            break
+                    if guild_sync_contract_valid:
+                        break
+                if not guild_sync_contract_valid:
+                    errors.append(
+                        "sync_guild_commands() має відхиляти порожній результат "
+                        "tree.sync(guild=guild) через raise і повертати len() "
+                        "фактично синхронізованого списку команд."
+                    )
+
+                # The sync response is Discord's read-only command metadata.
+                # Require the local guild command names to match the names
+                # actually returned by Discord before declaring sync complete.
+                guild_sync_metadata_contract_valid = False
+                for helper in guild_sync_helpers:
+                    statement_blocks = {}
+                    for owner in ast.walk(helper):
+                        for field_name, field_value in ast.iter_fields(owner):
+                            if isinstance(field_value, list):
+                                for child in field_value:
+                                    if isinstance(child, ast.stmt):
+                                        statement_blocks[child] = (owner, field_name)
+
+                    sync_nodes = {}
+                    empty_guard_nodes = {}
+                    expected_name_sets = {}
+                    synced_name_sets = {}
+                    mismatch_guards = {}
+                    count_return_nodes = {}
+                    for statement in ast.walk(helper):
+                        block_key = statement_blocks.get(statement)
+                        if block_key is None:
+                            continue
+                        if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                            targets = (
+                                statement.targets
+                                if isinstance(statement, ast.Assign)
+                                else [statement.target]
+                            )
+                            target_names = [
+                                target.id for target in targets if isinstance(target, ast.Name)
+                            ]
+                            value = statement.value
+                            if (
+                                isinstance(value, ast.Await)
+                                and isinstance(value.value, ast.Call)
+                                and isinstance(value.value.func, ast.Attribute)
+                                and value.value.func.attr == "sync"
+                                and any(keyword.arg == "guild" for keyword in value.value.keywords)
+                            ):
+                                for target_name in target_names:
+                                    sync_nodes.setdefault(target_name, []).append(
+                                        (statement, block_key)
+                                    )
+                            if isinstance(value, ast.SetComp) and len(value.generators) == 1:
+                                generator = value.generators[0]
+                                target = generator.target
+                                element = value.elt
+                                if (
+                                    isinstance(target, ast.Name)
+                                    and isinstance(element, ast.Attribute)
+                                    and element.attr == "name"
+                                    and isinstance(element.value, ast.Name)
+                                    and element.value.id == target.id
+                                ):
+                                    iterator = generator.iter
+                                    if (
+                                        isinstance(iterator, ast.Call)
+                                        and isinstance(iterator.func, ast.Attribute)
+                                        and iterator.func.attr == "get_commands"
+                                        and isinstance(iterator.func.value, ast.Attribute)
+                                        and iterator.func.value.attr == "tree"
+                                        and isinstance(iterator.func.value.value, ast.Name)
+                                        and iterator.func.value.value.id == "bot"
+                                        and any(
+                                            keyword.arg == "guild"
+                                            and isinstance(keyword.value, ast.Name)
+                                            and keyword.value.id == "guild"
+                                            for keyword in iterator.keywords
+                                        )
+                                    ):
+                                        for target_name in target_names:
+                                            expected_name_sets[target_name] = (
+                                                statement, block_key
+                                            )
+                                    elif isinstance(iterator, ast.Name):
+                                        for target_name in target_names:
+                                            synced_name_sets[target_name] = (
+                                                statement, block_key, iterator.id
+                                            )
+                        if (
+                            isinstance(statement, ast.If)
+                            and isinstance(statement.test, ast.UnaryOp)
+                            and isinstance(statement.test.op, ast.Not)
+                            and isinstance(statement.test.operand, ast.Name)
+                            and bool(statement.body)
+                            and isinstance(statement.body[0], ast.Raise)
+                        ):
+                            empty_guard_nodes.setdefault(
+                                statement.test.operand.id, []
+                            ).append((statement, block_key))
+                        if (
+                            isinstance(statement, ast.If)
+                            and isinstance(statement.test, ast.Compare)
+                            and len(statement.test.ops) == 1
+                            and isinstance(statement.test.ops[0], ast.NotEq)
+                            and len(statement.test.comparators) == 1
+                            and isinstance(statement.test.left, ast.Name)
+                            and isinstance(statement.test.comparators[0], ast.Name)
+                            and bool(statement.body)
+                            and isinstance(statement.body[0], ast.Raise)
+                        ):
+                            mismatch_guards.setdefault(
+                                (statement.test.left.id, statement.test.comparators[0].id), []
+                            ).append((statement, block_key))
+                        if (
+                            isinstance(statement, ast.Return)
+                            and isinstance(statement.value, ast.Call)
+                            and isinstance(statement.value.func, ast.Name)
+                            and statement.value.func.id == "len"
+                            and statement.value.args
+                            and isinstance(statement.value.args[0], ast.Name)
+                        ):
+                            count_return_nodes.setdefault(
+                                statement.value.args[0].id, []
+                            ).append((statement, block_key))
+
+                    for result_name, sync_entries in sync_nodes.items():
+                        guards = empty_guard_nodes.get(result_name, [])
+                        returns = count_return_nodes.get(result_name, [])
+                        for expected_name, (expected_node, expected_block) in expected_name_sets.items():
+                            for synced_name, (synced_node, synced_block, synced_source) in synced_name_sets.items():
+                                if synced_source != result_name:
+                                    continue
+                                for pair in (
+                                    (expected_name, synced_name),
+                                    (synced_name, expected_name),
+                                ):
+                                    for mismatch_node, mismatch_block in mismatch_guards.get(pair, []):
+                                        if any(
+                                            sync_node.lineno < empty_node.lineno
+                                            < expected_node.lineno < synced_node.lineno
+                                            < mismatch_node.lineno < return_node.lineno
+                                            and sync_block == empty_block == expected_block
+                                            == synced_block == mismatch_block == return_block
+                                            for sync_node, sync_block in sync_entries
+                                            for empty_node, empty_block in guards
+                                            for return_node, return_block in returns
+                                        ):
+                                            guild_sync_metadata_contract_valid = True
+                                            break
+                                    if guild_sync_metadata_contract_valid:
+                                        break
+                                if guild_sync_metadata_contract_valid:
+                                    break
+                            if guild_sync_metadata_contract_valid:
+                                break
+                        if guild_sync_metadata_contract_valid:
+                            break
+                    if guild_sync_metadata_contract_valid:
+                        break
+                if not guild_sync_metadata_contract_valid:
+                    errors.append(
+                        "sync_guild_commands() має порівнювати назви локальних "
+                        "tree.get_commands(guild=guild) із фактично синхронізованими "
+                        "назвами з tree.sync(guild=guild) та відхиляти будь-яку розбіжність."
+                    )
+
                 # Global sync bulk-overwrites the application-wide command set.
                 # Generated projects may share an Application ID accidentally,
                 # so require guild-scoped sync only.
@@ -5797,9 +6495,10 @@ def validate_generated_project(
                     and isinstance(node.iter, ast.Attribute)
                     and node.iter.attr == "guilds"
                     and any(
-                        isinstance(child, ast.Call)
-                        and isinstance(child.func, ast.Name)
-                        and child.func.id == "sync_guild_commands"
+                        isinstance(child, ast.Await)
+                        and isinstance(child.value, ast.Call)
+                        and isinstance(child.value.func, ast.Name)
+                        and child.value.func.id == "sync_guild_commands"
                         for child in ast.walk(node)
                     )
                     for handler in ready_handlers_for_sync
@@ -5824,6 +6523,59 @@ def validate_generated_project(
                     for handler in guild_join_handlers
                     for node in ast.walk(handler)
                 )
+                swallowed_guild_join_sync_errors = []
+                for handler in guild_join_handlers:
+                    for try_node in ast.walk(handler):
+                        if not isinstance(try_node, ast.Try):
+                            continue
+                        try_contains_guild_sync = any(
+                            isinstance(node, ast.Await)
+                            and isinstance(node.value, ast.Call)
+                            and isinstance(node.value.func, ast.Name)
+                            and node.value.func.id == "sync_guild_commands"
+                            for node in ast.walk(try_node)
+                        )
+                        if not try_contains_guild_sync:
+                            continue
+                        for except_handler in try_node.handlers:
+                            if not any(
+                                isinstance(statement, ast.Raise)
+                                for statement in except_handler.body
+                            ):
+                                swallowed_guild_join_sync_errors.append(except_handler)
+                if swallowed_guild_join_sync_errors:
+                    errors.append(
+                        "on_guild_join() не має придушувати помилки sync_guild_commands(): "
+                        "невдала синхронізація повинна залишатися видимою як помилка."
+                    )
+                # A helper can correctly reject an empty sync result, but
+                # on_ready must not swallow that exception and mark the bot ready.
+                swallowed_guild_sync_errors = []
+                for handler in ready_handlers_for_sync:
+                    for try_node in ast.walk(handler):
+                        if not isinstance(try_node, ast.Try):
+                            continue
+                        try_contains_guild_sync = any(
+                            isinstance(node, ast.Await)
+                            and isinstance(node.value, ast.Call)
+                            and isinstance(node.value.func, ast.Name)
+                            and node.value.func.id == "sync_guild_commands"
+                            for node in ast.walk(try_node)
+                        )
+                        if not try_contains_guild_sync:
+                            continue
+                        for except_handler in try_node.handlers:
+                            if not any(
+                                isinstance(statement, ast.Raise)
+                                for statement in except_handler.body
+                            ):
+                                swallowed_guild_sync_errors.append(except_handler)
+                if swallowed_guild_sync_errors:
+                    errors.append(
+                        "on_ready() не має придушувати помилки sync_guild_commands(): "
+                        "кожен except навколо синхронізації повинен повторно піднімати помилку."
+                    )
+
                 if not ready_syncs_guilds:
                     errors.append(
                         "on_ready() має синхронізувати slash-команди для кожного "
@@ -5837,9 +6589,10 @@ def validate_generated_project(
                             and isinstance(node.iter, ast.Attribute)
                             and node.iter.attr == "guilds"
                             and any(
-                                isinstance(child, ast.Call)
-                                and isinstance(child.func, ast.Name)
-                                and child.func.id == "sync_guild_commands"
+                                isinstance(child, ast.Await)
+                                and isinstance(child.value, ast.Call)
+                                and isinstance(child.value.func, ast.Name)
+                                and child.value.func.id == "sync_guild_commands"
                                 for child in ast.walk(node)
                             )
                         ]
@@ -9288,6 +10041,31 @@ def validate_generated_project(
                         continue
                     yield node
                     pending.extend(ast.iter_child_nodes(node))
+
+            def _reachable_function_body_nodes(function_node):
+                """Walk executable statements, pruning statically unreachable branches."""
+                pending = list(reversed(function_node.body))
+                while pending:
+                    node = pending.pop()
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    yield node
+                    if isinstance(node, ast.If):
+                        # The condition itself is always evaluated, even when
+                        # one branch can be pruned as statically unreachable.
+                        pending.append(node.test)
+                        if isinstance(node.test, ast.Constant) and node.test.value is True:
+                            pending.extend(reversed(node.body))
+                        elif isinstance(node.test, ast.Constant) and node.test.value is False:
+                            pending.extend(reversed(node.orelse))
+                        else:
+                            pending.extend(reversed(node.orelse))
+                            pending.extend(reversed(node.body))
+                        continue
+                    if isinstance(node, ast.While) and isinstance(node.test, ast.Constant) and node.test.value is False:
+                        pending.extend(reversed(node.orelse))
+                        continue
+                    pending.extend(reversed(list(ast.iter_child_nodes(node))))
             test_functions = {
                 name: node for name, node in functions.items()
                 if name.startswith("test_")
@@ -9482,36 +10260,393 @@ def validate_generated_project(
                         break
 
             reachable_functions = set()
+            callable_parameter_aliases = {}
+            callable_parameters = {
+                name: {
+                    arg.arg
+                    for arg in (
+                        list(node.args.posonlyargs)
+                        + list(node.args.args)
+                        + list(node.args.kwonlyargs)
+                    )
+                }
+                for name, node in functions.items()
+            }
+            processed_callable_bindings = {}
             pending_functions = list(discord_entrypoints)
             while pending_functions:
                 function_name = pending_functions.pop()
-                if function_name in reachable_functions:
-                    continue
-                reachable_functions.add(function_name)
                 function_node = functions.get(function_name)
                 if function_node is None:
                     continue
-                for node in _function_body_nodes(function_node):
-                    if (
-                        isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                        and node.func.id in functions
-                        and not node.func.id.startswith("test_")
-                        and node.func.id != "run_self_tests"
-                        and node.func.id not in reachable_functions
-                    ):
-                        pending_functions.append(node.func.id)
+                # A helper can be reached before callers supply callbacks; revisit
+                # it whenever any callback binding is added.
+                current_callable_bindings = frozenset(
+                    (parameter, target_name)
+                    for (owner, parameter), target_names in callable_parameter_aliases.items()
+                    if owner == function_name
+                    for target_name in target_names
+                )
+                if processed_callable_bindings.get(function_name) == current_callable_bindings:
+                    continue
+                processed_callable_bindings[function_name] = current_callable_bindings
+                reachable_functions.add(function_name)
+                for node in _reachable_function_body_nodes(function_node):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    target_functions = []
+                    if isinstance(node.func, ast.Name):
+                        callable_name = node.func.id
+                        if callable_name in callable_parameters.get(function_name, set()):
+                            target_names = callable_parameter_aliases.get(
+                                (function_name, callable_name), set()
+                            )
+                            target_functions = [
+                                functions[name] for name in target_names if name in functions
+                            ]
+                        else:
+                            target_function = local_function_aliases.get(callable_name)
+                            if target_function is not None:
+                                target_functions = [target_function]
+                    for target_function in target_functions:
+                        target_name = target_function.name
+                        if (
+                            target_name not in functions
+                            or target_name.startswith("test_")
+                            or target_name == "run_self_tests"
+                        ):
+                            continue
+                        if target_name not in reachable_functions:
+                            pending_functions.append(target_name)
+                        positional_parameters = (
+                            list(target_function.args.posonlyargs)
+                            + list(target_function.args.args)
+                        )
+                        for position, argument in enumerate(node.args):
+                            if (
+                                position < len(positional_parameters)
+                                and isinstance(argument, ast.Name)
+                                and argument.id in local_function_aliases
+                            ):
+                                parameter = positional_parameters[position].arg
+                                key = (target_name, parameter)
+                                callback_targets = callable_parameter_aliases.setdefault(key, set())
+                                callback_target = local_function_aliases[argument.id].name
+                                if callback_target not in callback_targets:
+                                    callback_targets.add(callback_target)
+                                    if target_name in reachable_functions:
+                                        pending_functions.append(target_name)
+                        parameter_names = {
+                            arg.arg
+                            for arg in (
+                                positional_parameters
+                                + list(target_function.args.kwonlyargs)
+                            )
+                        }
+                        for keyword in node.keywords:
+                            if (
+                                keyword.arg in parameter_names
+                                and isinstance(keyword.value, ast.Name)
+                                and keyword.value.id in local_function_aliases
+                            ):
+                                key = (target_name, keyword.arg)
+                                callback_targets = callable_parameter_aliases.setdefault(key, set())
+                                callback_target = local_function_aliases[keyword.value.id].name
+                                if callback_target not in callback_targets:
+                                    callback_targets.add(callback_target)
+                                    if target_name in reachable_functions:
+                                        pending_functions.append(target_name)
 
-            production_logic_calls = {
-                node.func.id
-                for function_name in reachable_functions
-                for node in _function_body_nodes(functions[function_name])
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id in functions
-                and not node.func.id.startswith("test_")
-                and node.func.id != "run_self_tests"
-            }
+            production_logic_calls = set()
+            for function_name in reachable_functions:
+                function_node = functions[function_name]
+                for node in _reachable_function_body_nodes(function_node):
+                    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                        continue
+                    callable_name = node.func.id
+                    if callable_name in callable_parameters.get(function_name, set()):
+                        target_names = callable_parameter_aliases.get(
+                            (function_name, callable_name), set()
+                        )
+                    else:
+                        target = local_function_aliases.get(callable_name)
+                        target_names = {target.name} if target is not None else set()
+                    production_logic_calls.update(
+                        target_name
+                        for target_name in target_names
+                        if (
+                            target_name in functions
+                            and not target_name.startswith("test_")
+                            and target_name != "run_self_tests"
+                        )
+                    )
+            # Module-level app_commands.command objects need explicit tree
+            # registration. Cog methods are registered by discord.py when the
+            # Cog is added, so accept them only when main() awaits bot.add_cog.
+            registered_app_command_names = set()
+            for top_level_node in main_tree.body:
+                if not isinstance(top_level_node, ast.Expr):
+                    continue
+                for registration_call in ast.walk(top_level_node):
+                    if not isinstance(registration_call, ast.Call):
+                        continue
+                    registration_target = registration_call.func
+                    if not (
+                        isinstance(registration_target, ast.Attribute)
+                        and registration_target.attr == "add_command"
+                        and isinstance(registration_target.value, ast.Attribute)
+                        and registration_target.value.attr == "tree"
+                        and isinstance(registration_target.value.value, ast.Name)
+                        and registration_target.value.value.id == "bot"
+                    ):
+                        continue
+                    registered_app_command_names.update(
+                        argument.id
+                        for argument in registration_call.args
+                        if isinstance(argument, ast.Name)
+                    )
+
+            registered_cog_class_names = set()
+            main_function = functions.get("main")
+            if main_function is not None:
+                for main_node in _reachable_function_body_nodes(main_function):
+                    if not (
+                        isinstance(main_node, ast.Await)
+                        and isinstance(main_node.value, ast.Call)
+                    ):
+                        continue
+                    add_cog_call = main_node.value
+                    add_cog_target = add_cog_call.func
+                    if not (
+                        isinstance(add_cog_target, ast.Attribute)
+                        and add_cog_target.attr == "add_cog"
+                        and isinstance(add_cog_target.value, ast.Name)
+                        and add_cog_target.value.id == "bot"
+                    ):
+                        continue
+                    if add_cog_call.args and isinstance(add_cog_call.args[0], ast.Call):
+                        cog_factory = add_cog_call.args[0].func
+                        if isinstance(cog_factory, ast.Name):
+                            registered_cog_class_names.add(cog_factory.id)
+
+            cog_class_names = set()
+            for class_node in main_tree.body:
+                if not isinstance(class_node, ast.ClassDef):
+                    continue
+                for base in class_node.bases:
+                    parts = []
+                    current = base
+                    while isinstance(current, ast.Attribute):
+                        parts.append(current.attr)
+                        current = current.value
+                    if isinstance(current, ast.Name):
+                        parts.append(current.id)
+                    base_path = ".".join(reversed(parts))
+                    if base_path.endswith(("commands.Cog", "commands.GroupCog")):
+                        cog_class_names.add(class_node.name)
+                        break
+
+            slash_command_handlers = {}
+            for function_name, function_node in functions.items():
+                for decorator in function_node.decorator_list:
+                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if not isinstance(target, ast.Attribute):
+                        continue
+                    dotted_parts = [target.attr]
+                    dotted_node = target.value
+                    while isinstance(dotted_node, ast.Attribute):
+                        dotted_parts.append(dotted_node.attr)
+                        dotted_node = dotted_node.value
+                    if isinstance(dotted_node, ast.Name):
+                        dotted_parts.append(dotted_node.id)
+                    decorator_path = ".".join(reversed(dotted_parts))
+                    is_tree_slash_command = (
+                        target.attr == "command"
+                        and isinstance(target.value, ast.Attribute)
+                        and target.value.attr == "tree"
+                        and isinstance(target.value.value, ast.Name)
+                        and target.value.value.id == "bot"
+                    )
+                    is_unowned_tree_command = (
+                        target.attr == "command"
+                        and isinstance(target.value, ast.Attribute)
+                        and target.value.attr == "tree"
+                        and not (
+                            isinstance(target.value.value, ast.Name)
+                            and target.value.value.id == "bot"
+                        )
+                    )
+                    is_app_commands_decorator = (
+                        target.attr == "command"
+                        and decorator_path in {
+                            "app_commands.command",
+                            "discord.app_commands.command",
+                        }
+                    )
+                    is_unowned_app_commands_decorator = (
+                        target.attr == "command"
+                        and decorator_path.endswith("app_commands.command")
+                        and not is_app_commands_decorator
+                    )
+                    if is_unowned_app_commands_decorator:
+                        errors.append(
+                            f"Slash-команда {function_name}() використовує чужий "
+                            f"app_commands namespace ({decorator_path}); дозволено лише "
+                            "@app_commands.command або @discord.app_commands.command."
+                        )
+                    is_hybrid_command = (
+                        target.attr == "hybrid_command"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "bot"
+                    )
+                    is_unowned_hybrid_command = (
+                        target.attr == "hybrid_command" and not is_hybrid_command
+                    )
+                    if is_unowned_tree_command or is_unowned_hybrid_command:
+                        errors.append(
+                            f"Slash-команда {function_name}() має бути зареєстрована "
+                            "саме на bot: використовуй @bot.tree.command або "
+                            "@bot.hybrid_command, а не інший command tree/client."
+                        )
+                    if (
+                        is_app_commands_decorator
+                        and function_name not in registered_app_command_names
+                    ):
+                        errors.append(
+                            f"app_commands.command {function_name}() не має "
+                            "реєстрації, яку цей validator може підтвердити: "
+                            "module-level команда потребує top-level "
+                            "bot.tree.add_command(...)."
+                        )
+                    if (
+                        is_tree_slash_command
+                        or is_app_commands_decorator
+                        or is_hybrid_command
+                    ):
+                        slash_command_handlers[function_name] = function_node
+                        break
+
+            for class_node in main_tree.body:
+                if not isinstance(class_node, ast.ClassDef):
+                    continue
+                for method_node in class_node.body:
+                    if not isinstance(method_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    for decorator in method_node.decorator_list:
+                        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                        if not isinstance(target, ast.Attribute) or target.attr != "command":
+                            continue
+                        dotted_parts = [target.attr]
+                        dotted_node = target.value
+                        while isinstance(dotted_node, ast.Attribute):
+                            dotted_parts.append(dotted_node.attr)
+                            dotted_node = dotted_node.value
+                        if isinstance(dotted_node, ast.Name):
+                            dotted_parts.append(dotted_node.id)
+                        decorator_path = ".".join(reversed(dotted_parts))
+                        if not decorator_path.endswith("app_commands.command"):
+                            continue
+                        if decorator_path not in {
+                            "app_commands.command",
+                            "discord.app_commands.command",
+                        }:
+                            errors.append(
+                                f"app_commands.command {class_node.name}.{method_node.name}() "
+                                f"використовує чужий namespace ({decorator_path}); дозволено лише "
+                                "@app_commands.command або @discord.app_commands.command."
+                            )
+                            continue
+                        if class_node.name not in cog_class_names:
+                            errors.append(
+                                f"app_commands.command {class_node.name}.{method_node.name}() "
+                                "має бути методом класу commands.Cog або commands.GroupCog, "
+                                "інакше Discord не зареєструє цю команду як Cog command."
+                            )
+                            continue
+                        if class_node.name not in registered_cog_class_names:
+                            errors.append(
+                                f"app_commands.command {class_node.name}.{method_node.name}() "
+                                "не має підтвердженої реєстрації Cog: main() має "
+                                f"виконати await bot.add_cog({class_node.name}(...))."
+                            )
+                        else:
+                            if method_node.name in slash_command_handlers:
+                                errors.append(
+                                    f"Slash-handler {method_node.name}() має неунікальне "
+                                    "ім'я в module-level функціях або Cog-класах. "
+                                    "Кожна slash-команда повинна мати окреме ім'я handler-а "
+                                    "та власний test_<ім'я>()."
+                                )
+                            else:
+                                slash_command_handlers[method_node.name] = method_node
+
+            for handler_name, handler_node in slash_command_handlers.items():
+                handler_logic_calls = set()
+                # Track helpers called directly by the command handler separately
+                # from helpers reached transitively through those helpers.
+                handler_entry_logic_calls = set()
+                pending_handler_functions = [handler_node]
+                seen_handler_function_ids = set()
+                while pending_handler_functions:
+                    current_handler = pending_handler_functions.pop()
+                    if id(current_handler) in seen_handler_function_ids:
+                        continue
+                    seen_handler_function_ids.add(id(current_handler))
+                    for call_node in _reachable_function_body_nodes(current_handler):
+                        if not (
+                            isinstance(call_node, ast.Call)
+                            and isinstance(call_node.func, ast.Name)
+                        ):
+                            continue
+                        local_target = local_function_aliases.get(call_node.func.id)
+                        if local_target is None:
+                            continue
+                        target_name = local_target.name
+                        if target_name.startswith("test_") or target_name == "run_self_tests":
+                            continue
+                        handler_logic_calls.add(target_name)
+                        if current_handler is handler_node:
+                            handler_entry_logic_calls.add(target_name)
+                        pending_handler_functions.append(local_target)
+
+                # Every slash command must expose a local, deterministic
+                # business-logic helper so its behavior can be tested offline.
+                if not handler_logic_calls:
+                    errors.append(
+                        f"Slash-команда {handler_name}() має винести перевірювану "
+                        "бізнес-логіку в локальну helper-функцію та мати окремий self-test."
+                    )
+                    continue
+                expected_test_name = f"test_{handler_name}"
+                command_test = test_functions.get(expected_test_name)
+                if command_test is None:
+                    errors.append(
+                        f"Slash-команда {handler_name}() має власний self-test "
+                        f"{expected_test_name}(), який перевіряє її production helper."
+                    )
+                    continue
+                # Count only helpers exercised inside assertions. A discarded
+                # helper call elsewhere in the test must not satisfy coverage.
+                command_test_asserted_logic_calls = {
+                    node.func.id
+                    for assertion in command_test.body
+                    if isinstance(assertion, ast.Assert)
+                    for node in ast.walk(assertion.test)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in handler_entry_logic_calls
+                }
+                missing_command_helpers = (
+                    handler_entry_logic_calls - command_test_asserted_logic_calls
+                )
+                if missing_command_helpers:
+                    errors.append(
+                        f"Self-test {expected_test_name}() має через assert перевіряти "
+                        f"кожен production helper, який безпосередньо викликає "
+                        f"slash-команда {handler_name}(): "
+                        + ", ".join(sorted(missing_command_helpers)) + "."
+                    )
+
             if not test_functions:
                 errors.append(
                     "Discord-проєкт має містити self-test функції test_*() "
@@ -9523,9 +10658,48 @@ def validate_generated_project(
                         f"Self-test {test_name}() має бути синхронною функцією, "
                         "щоб assert-перевірки виконувалися без event loop."
                     )
-                if not any(isinstance(node, ast.Assert) for node in _function_body_nodes(test_node)):
+                direct_assertions = [
+                    statement for statement in test_node.body
+                    if isinstance(statement, ast.Assert)
+                ]
+                all_test_assertions = [
+                    node for node in _function_body_nodes(test_node)
+                    if isinstance(node, ast.Assert)
+                ]
+                if not direct_assertions:
                     errors.append(
-                        f"Self-test {test_name}() має містити assert-перевірки."
+                        f"Self-test {test_name}() має містити assert-перевірки "
+                        "на верхньому рівні функції, щоб вони гарантовано виконувалися."
+                    )
+                if len(direct_assertions) != len(all_test_assertions):
+                    errors.append(
+                        f"Self-test {test_name}() не може ховати assert-перевірки "
+                        "в умовах, циклах або інших вкладених блоках."
+                    )
+                first_assert_index = next(
+                    (
+                        index for index, statement in enumerate(test_node.body)
+                        if isinstance(statement, ast.Assert)
+                    ),
+                    None,
+                )
+                first_termination_index = next(
+                    (
+                        index for index, statement in enumerate(test_node.body)
+                        if isinstance(statement, (ast.Return, ast.Raise))
+                    ),
+                    None,
+                )
+                if (
+                    first_termination_index is not None
+                    and (
+                        first_assert_index is None
+                        or first_termination_index < first_assert_index
+                    )
+                ):
+                    errors.append(
+                        f"Self-test {test_name}() не може завершуватися через return "
+                        "або raise до виконання assert-перевірок."
                     )
                 unsafe_test_calls = set()
                 # Follow local helper calls made by each test. Otherwise a
@@ -9602,16 +10776,17 @@ def validate_generated_project(
                     and not node.func.id.startswith("test_")
                     and node.func.id not in {"run_self_tests"}
                 }
-                for assertion in (
-                    node for node in _function_body_nodes(test_node)
-                    if isinstance(node, ast.Assert)
-                ):
+                for assertion in direct_assertions:
+                    # Every assertion must exercise a helper that is reachable
+                    # from a real Discord entrypoint. A test must not satisfy
+                    # the production-coverage check with a discarded call to
+                    # one production helper and assert an unrelated helper.
                     direct_truthy_call = (
                         isinstance(assertion.test, ast.Call)
                         and isinstance(assertion.test.func, ast.Name)
-                        and assertion.test.func.id in project_logic_calls
+                        and assertion.test.func.id in production_logic_calls
                     )
-                    project_call_operands = (
+                    production_call_operands = (
                         [
                             operand
                             for operand in (
@@ -9619,23 +10794,34 @@ def validate_generated_project(
                             )
                             if isinstance(operand, ast.Call)
                             and isinstance(operand.func, ast.Name)
-                            and operand.func.id in project_logic_calls
+                            and operand.func.id in production_logic_calls
                         ]
                         if isinstance(assertion.test, ast.Compare)
                         else []
                     )
-                    direct_project_call = direct_truthy_call or (
-                        len(project_call_operands) == 1
-                        and not any(
-                            isinstance(node, ast.BoolOp)
-                            for node in ast.walk(assertion.test)
+                    has_conditional_expression = any(
+                        isinstance(node, (ast.IfExp, ast.NamedExpr))
+                        for node in ast.walk(assertion.test)
+                    )
+                    direct_production_call = (
+                        not has_conditional_expression
+                        and (
+                            direct_truthy_call
+                            or (
+                                len(production_call_operands) == 1
+                                and not any(
+                                    isinstance(node, ast.BoolOp)
+                                    for node in ast.walk(assertion.test)
+                                )
+                            )
                         )
                     )
-                    if not direct_project_call:
+                    if not direct_production_call:
                         errors.append(
                             f"Кожен assert у self-test {test_name}() має безпосередньо "
-                            "порівнювати результат виклику реальної функції проєкту; "
-                            "логічні обхідні вирази та вкладені виклики заборонені."
+                            "порівнювати результат функції, яка використовується робочою "
+                            "логікою Discord-бота; логічні обхідні вирази, сторонні "
+                            "helper-и та вкладені виклики заборонені."
                         )
                         break
                 calls_project_logic = bool(project_logic_calls)
@@ -10126,7 +11312,13 @@ def validate_generated_project(
     return errors
 
 
-async def generate_software_project(client_task: str, *, repair_context=None):
+async def generate_software_project(
+    client_task: str,
+    *,
+    repair_context=None,
+    gemini_request_budget=None,
+    on_gemini_request=None,
+):
     bot2 = is_bot2_project(client_task)
     if is_website_project(client_task):
         raise RuntimeError("Grox створює лише Discord-ботів; запит на сайт або вебзастосунок відхилено.")
@@ -10134,6 +11326,8 @@ async def generate_software_project(client_task: str, *, repair_context=None):
     if platform != "Discord":
         raise RuntimeError("Grox зараз підтримує автоматичне створення лише Discord-ботів.")
     special_requirements = bot2_project_spec() if bot2 else ""
+    if gemini_request_budget is None:
+        gemini_request_budget = {"remaining": MAX_GEMINI_REQUESTS_PER_PROJECT}
 
     async def gemini_code_request(prompt, max_output_tokens, return_metadata=False):
         return await generate_gemini_text(
@@ -10144,6 +11338,8 @@ async def generate_software_project(client_task: str, *, repair_context=None):
             retries=GEMINI_RETRIES,
             timeout_seconds=GEMINI_API_TIMEOUT_SECONDS,
             return_metadata=return_metadata,
+            request_budget=gemini_request_budget,
+            on_request=on_gemini_request,
         )
 
     async def groq_code_review(**review_args):
@@ -10173,11 +11369,27 @@ async def wait_for_generated_service_ready(
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
     *,
-    expected_commit_sha: str,
+    expected_commit_sha: str | None = None,
+    expected_image_ref: str | None = None,
+    expected_image_digest: str | None = None,
 ) -> bool:
-    """Require the exact published commit, a live deploy, and healthy application."""
-    if not isinstance(expected_commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha):
+    """Require the exact Git commit or immutable image, a live deploy, and a healthy application."""
+    git_mode = expected_commit_sha is not None
+    image_mode = expected_image_ref is not None or expected_image_digest is not None
+    if git_mode == image_mode:
+        raise ValueError("Provide exactly one expected Git commit or immutable image identity.")
+    if git_mode and (
+        not isinstance(expected_commit_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", expected_commit_sha)
+    ):
         raise ValueError("A valid published Git commit SHA is required.")
+    if image_mode and (
+        not isinstance(expected_image_ref, str)
+        or not isinstance(expected_image_digest, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_image_digest)
+        or not expected_image_ref.endswith("@" + expected_image_digest)
+    ):
+        raise ValueError("A valid immutable image reference and digest are required.")
     if health_path not in {"/", "/health"}:
         raise ValueError("Unsupported generated-service health path.")
     if not service_url or not service_id or not RENDER_API_KEY:
@@ -10220,6 +11432,11 @@ async def wait_for_generated_service_ready(
                     else:
                         deploy = {}
                     deploy_status = deploy.get("status") if isinstance(deploy, dict) else None
+                    verified_deploy_id = deploy.get("id") if isinstance(deploy, dict) else None
+                    if not isinstance(verified_deploy_id, str) or not verified_deploy_id.strip():
+                        last_problem = "Render не повернув ідентифікатор перевіреного деплою."
+                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                        continue
                     if deploy_status in terminal_failures:
                         await notify_order_progress(thread,
                             "❌ **Render повідомив про невдалий деплой.**\n\n"
@@ -10227,17 +11444,36 @@ async def wait_for_generated_service_ready(
                             "я не позначаю бота як готового. Сервіс автоматично не видаляю."
                         )
                         return False
-                    deploy_commit = deploy.get("commit") if isinstance(deploy, dict) else None
-                    actual_commit_sha = (
-                        deploy_commit.get("id") if isinstance(deploy_commit, dict) else None
-                    )
-                    if expected_commit_sha is not None and actual_commit_sha != expected_commit_sha:
-                        last_problem = (
-                            "Render ще не підтвердив точний Git commit Grox; "
-                            "готовність не підтверджена."
+                    if expected_commit_sha is not None:
+                        deploy_commit = deploy.get("commit") if isinstance(deploy, dict) else None
+                        actual_commit_sha = (
+                            deploy_commit.get("id") if isinstance(deploy_commit, dict) else None
                         )
-                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
-                        continue
+                        if actual_commit_sha != expected_commit_sha:
+                            last_problem = (
+                                "Render ще не підтвердив точний Git commit Grox; "
+                                "готовність не підтверджена."
+                            )
+                            await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                            continue
+                    else:
+                        deploy_image = deploy.get("image") if isinstance(deploy, dict) else None
+                        actual_image_ref = (
+                            deploy_image.get("ref") if isinstance(deploy_image, dict) else None
+                        )
+                        actual_image_digest = (
+                            deploy_image.get("sha") if isinstance(deploy_image, dict) else None
+                        )
+                        if (
+                            actual_image_ref != expected_image_ref
+                            or actual_image_digest != expected_image_digest
+                        ):
+                            last_problem = (
+                                "Render ще не підтвердив точний незмінний Docker-образ Grox; "
+                                "готовність не підтверджена."
+                            )
+                            await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                            continue
                     if deploy_status != "live":
                         last_problem = (
                             f"Render deploy status: {deploy_status or 'невідомий'}."
@@ -10250,7 +11486,7 @@ async def wait_for_generated_service_ready(
                 continue
 
             try:
-                async with session.get(health_url) as response:
+                async with session.get(health_url, allow_redirects=False) as response:
                     body = await response.text()
                     if response.status == 200:
                         try:
@@ -10307,6 +11543,61 @@ async def wait_for_generated_service_ready(
                                     invite_prompt_sent = True
                                 last_problem = "Бот ще не доданий на Discord-сервер (guild_count=0)."
                             else:
+                                # Re-read the deployment after the health request. A new
+                                # deploy may have started while the application health
+                                # endpoint was responding; readiness belongs only to the
+                                # exact deployment observed both before and after health.
+                                async with session.get(deploys_url, headers=render_headers) as confirm_response:
+                                    if confirm_response.status != 200:
+                                        last_problem = (
+                                            "Render Deploy API не підтвердив той самий деплой "
+                                            "після health check."
+                                        )
+                                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                                        continue
+                                    confirm_data = await confirm_response.json(content_type=None)
+                                    if isinstance(confirm_data, list) and confirm_data:
+                                        confirm_first = confirm_data[0]
+                                        confirmed_deploy = (
+                                            confirm_first.get("deploy", confirm_first)
+                                            if isinstance(confirm_first, dict) else {}
+                                        )
+                                    elif isinstance(confirm_data, dict):
+                                        confirmed_deploy = confirm_data.get("deploy", confirm_data)
+                                    else:
+                                        confirmed_deploy = {}
+                                    confirmed_id = (
+                                        confirmed_deploy.get("id")
+                                        if isinstance(confirmed_deploy, dict) else None
+                                    )
+                                    confirmed_status = (
+                                        confirmed_deploy.get("status")
+                                        if isinstance(confirmed_deploy, dict) else None
+                                    )
+                                    identity_matches = (
+                                        confirmed_deploy.get("commit", {}).get("id")
+                                        == expected_commit_sha
+                                        if expected_commit_sha is not None
+                                        and isinstance(confirmed_deploy, dict)
+                                        and isinstance(confirmed_deploy.get("commit"), dict)
+                                        else (
+                                            isinstance(confirmed_deploy, dict)
+                                            and isinstance(confirmed_deploy.get("image"), dict)
+                                            and confirmed_deploy["image"].get("ref") == expected_image_ref
+                                            and confirmed_deploy["image"].get("sha") == expected_image_digest
+                                        )
+                                    )
+                                    if (
+                                        confirmed_id != verified_deploy_id
+                                        or confirmed_status != "live"
+                                        or not identity_matches
+                                    ):
+                                        last_problem = (
+                                            "Render deploy змінився під час health check; "
+                                            "готовність цього запуску не підтверджена."
+                                        )
+                                        await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
+                                        continue
                                 await notify_order_progress(thread,
                                     "✅ **Render deploy live, Discord Gateway готовий, "
                                     "ідентичність бота підтверджена, бот є щонайменше на одному сервері.**"
@@ -10316,7 +11607,7 @@ async def wait_for_generated_service_ready(
                             last_problem = "Деплой live, але health endpoint або Discord ще не готовий."
                     else:
                         last_problem = f"Health endpoint повернув HTTP {response.status}."
-            except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError) as error:
                 last_problem = f"Очікування health endpoint: {type(error).__name__}."
 
             await asyncio.sleep(max(3, BOT2_HEALTH_POLL_INTERVAL))
@@ -11050,6 +12341,39 @@ async def build_and_deploy_software_bot(
     # environment value in Discord messages.
     repo = validate_github_repo(GITHUB_REPO)
 
+    # All production Gemini calls for this order share one durable budget.
+    # Legacy orders without this field fail closed instead of silently resetting it.
+    gemini_request_budget = {"remaining": order.gemini_request_budget_remaining}
+
+    async def persist_gemini_request_debit(remaining):
+        if (
+            isinstance(remaining, bool)
+            or not isinstance(remaining, int)
+            or not 0 <= remaining < MAX_GEMINI_REQUESTS_PER_PROJECT
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "Gemini request budget debit is invalid"
+            )
+        order.gemini_request_budget_remaining = remaining
+        await order_writer.save(order)
+
+    async def generate_order_project(*, repair_context=None):
+        remaining = gemini_request_budget["remaining"]
+        if (
+            isinstance(remaining, bool)
+            or not isinstance(remaining, int)
+            or not 0 <= remaining <= MAX_GEMINI_REQUESTS_PER_PROJECT
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "order has no valid durable Gemini request budget; refusing to reset it"
+            )
+        return await generate_software_project(
+            order.task,
+            repair_context=repair_context,
+            gemini_request_budget=gemini_request_budget,
+            on_gemini_request=persist_gemini_request_debit,
+        )
+
     if not RENDER_API_KEY:
         await retry_discord_request(thread.send,
             "⚠️ **Не можу створити сервіс у Render.**\n\n"
@@ -11166,8 +12490,7 @@ async def build_and_deploy_software_bot(
                 original_publish_operation=source_publish_operation,
                 source_commit_message=source_commit_message,
                 fetch_source_files=fetch_exact_repair_source,
-                generate_project=lambda repair_context: generate_software_project(
-                    order.task,
+                generate_project=lambda repair_context: generate_order_project(
                     repair_context=repair_context,
                 ),
                 save_order=lambda: order_writer.save(order),
@@ -11549,7 +12872,7 @@ async def build_and_deploy_software_bot(
     # avoiding a new model generation and a changed request fingerprint.
     try:
         if files is None:
-            files = await generate_software_project(order.task)
+            files = await generate_order_project()
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "project_generation"
@@ -11700,7 +13023,7 @@ async def build_and_deploy_software_bot(
     # in memory here. Reserve its fingerprint before publishing or deploying.
     if not render_operation_recovery:
         token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-            order.order_id, generated_discord_token, generated_bot_id
+            order.order_id, generated_discord_token, generated_bot_id, order_writer
         )
         if not token_reserved:
             await retry_discord_request(thread.send,
@@ -12504,6 +13827,15 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_render_identity"
         raise
 
+    render_readiness_evidence = (
+        {"expected_commit_sha": published_commit_sha}
+        if legacy_render_recovery
+        else {
+            "expected_image_ref": image_ref,
+            "expected_image_digest": image_digest,
+        }
+    )
+
     if bot2:
         # Use the same Render deploy-state check as every other generated bot;
         # Bot 2 exposes its health payload at /health rather than /.
@@ -12515,7 +13847,7 @@ async def build_and_deploy_software_bot(
             health_path="/health",
             invite_permissions=infer_invite_permissions(files),
             expected_bot_id=generated_bot_id,
-            expected_commit_sha=published_commit_sha,
+            **render_readiness_evidence,
         )
         if not ready:
             order.error_type = "RenderReadinessFailed"
@@ -12536,7 +13868,7 @@ async def build_and_deploy_software_bot(
         require_discord_ready=(generated_platform == "Discord"),
         invite_permissions=infer_invite_permissions(files),
         expected_bot_id=generated_bot_id,
-        expected_commit_sha=published_commit_sha,
+        **render_readiness_evidence,
     )
     if not ready:
         order.error_type = "RenderReadinessFailed"
@@ -12580,27 +13912,234 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             await asyncio.sleep(delay)
 
 
+async def resume_interrupted_intake(
+    order: Order,
+    thread: discord.Thread,
+    *,
+    lease_context,
+):
+    """Resume durable requirement discovery under a newly claimed order lease."""
+    if lease_context is None:
+        raise RuntimeError("a preclaimed, status-fenced intake lease is required")
+    order_writer = None
+    try:
+        worker_task = asyncio.current_task()
+        if worker_task is None:
+            raise RuntimeError("intake recovery worker task is unavailable")
+        lease_context.start_heartbeat(worker_task)
+        order_writer = OrderLeaseWriter(lease_context)
+
+        order.status = "IN_PROGRESS"
+        order.error_type = None
+        order.error_stage = None
+        order.intake_state = validate_intake_state(order.intake_state)
+        await order_writer.save(order)
+
+        if order.intake_state["phase"] == "AWAITING_INITIAL":
+            initial_lookup = await wait_for_next_client_message(
+                bot,
+                thread,
+                expected_thread_id=thread.id,
+                expected_parent_channel_id=order.source_channel_id,
+                client_id=order.client_id,
+                after_message_id=order.intake_state["last_message_id"],
+                timeout=CLIENT_TIMEOUT,
+            )
+            if initial_lookup.status == "unresolved":
+                raise DiscordIntakeRecoveryUnresolved(initial_lookup.reason)
+            if initial_lookup.status == "timeout":
+                await notify_order_progress(
+                    thread,
+                    "⏰ Час очікування початкового ТЗ минув. Замовлення закрито.",
+                )
+                order.status = "EXPIRED"
+                await order_writer.save(order)
+                return
+            if initial_lookup.status != "found" or initial_lookup.message is None:
+                raise DiscordIntakeRecoveryUnresolved("initial_client_message_not_found")
+
+            initial_content = getattr(initial_lookup.message, "content", None)
+            if not isinstance(initial_content, str):
+                raise DiscordIntakeRecoveryUnresolved(
+                    "initial_client_message_content_unavailable"
+                )
+            first_message = initial_content.strip()
+            if not first_message:
+                await notify_order_progress(thread, "❌ ТЗ не може бути порожнім.")
+                order.status = "ERROR"
+                order.error_type = "EmptyTask"
+                order.error_stage = "validate_initial_task"
+                await order_writer.save(order)
+                return
+            if len(first_message) > MAX_TASK_LENGTH:
+                await notify_order_progress(
+                    thread,
+                    f"❌ ТЗ занадто велике. Максимум: {MAX_TASK_LENGTH} символів.",
+                )
+                order.status = "ERROR"
+                order.error_type = "InitialTaskTooLong"
+                order.error_stage = "validate_initial_task"
+                await order_writer.save(order)
+                return
+
+            order.intake_state, intake_result = record_client_message(
+                order.intake_state,
+                message_id=initial_lookup.message.id,
+                content=first_message,
+                max_length=MAX_TASK_LENGTH,
+            )
+            if intake_result != "accepted":
+                raise DiscordIntakeRecoveryUnresolved("initial_task_not_newly_accepted")
+            await order_writer.save(order)
+        else:
+            saved_conversation = order.intake_state["conversation"]
+            if not saved_conversation:
+                raise DiscordIntakeRecoveryUnresolved("saved_intake_conversation_missing")
+            first_message = saved_conversation[0]["content"]
+
+        final_task = await discover_requirements(
+            order,
+            thread,
+            first_message,
+            order_writer=order_writer,
+        )
+        if not final_task:
+            if order.status not in {"CANCELLED", "EXPIRED"}:
+                order.status = "ERROR"
+                order.error_type = order.error_type or "RequirementsNotCompleted"
+                order.error_stage = order.error_stage or "discover_requirements"
+            await order_writer.save(order)
+            return
+
+        if len(final_task) > MAX_TASK_LENGTH:
+            order.status = "ERROR"
+            order.error_type = "FinalTaskTooLong"
+            order.error_stage = "validate_final_task"
+            await order_writer.save(order)
+            return
+
+        order.task = final_task
+        order.project_type = "IT-проєкт"
+        order.client_budget = extract_budget(final_task)
+        order.complexity = "Не оцінюється"
+        order.price_reason = ""
+        order.budget = 0
+        order.client_approved_price = True
+        await order_writer.save(order)
+
+        if not is_software_bot_project(final_task) or detect_bot_platform(final_task) != "Discord":
+            await retry_discord_request(
+                thread.send,
+                "ℹ️ Уточнення завершено, але цей запит не визначено як Discord-бот. "
+                "Автоматичне розгортання не запускатиму.",
+            )
+            order.status = "UNSUPPORTED"
+            await order_writer.save(order)
+            return
+
+        await retry_discord_request(
+            thread.send,
+            "📋 **Фінальне ТЗ відновлено.**\n\n"
+            "🧠 Продовжую створення Discord-бота зі збереженого стану.",
+        )
+        current_stage = "software_bot_build_and_deploy"
+        success = await build_and_deploy_software_bot(
+            order,
+            thread,
+            order_writer=order_writer,
+        )
+        if not success:
+            if detect_bot_platform(order.task) != "Discord":
+                order.status = "UNSUPPORTED"
+            elif order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES:
+                order.status = "INTERRUPTED"
+                order.error_type = order.error_type or "DeploymentEvidencePending"
+            else:
+                order.status = "ERROR"
+                order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
+                order.error_stage = order.error_stage or current_stage
+            await order_writer.save(order)
+            return
+
+        async def submit_completion_notice(content: str, nonce: str):
+            return await send_discord_message_once(thread, content, nonce)
+
+        await send_order_completion_notice(
+            order_writer,
+            order_id=order.order_id,
+            channel=thread,
+            bot_user_id=bot.user.id,
+            content=completed_message(order),
+            send_once=submit_completion_notice,
+            definitive_no_effect=discord_notification_definitive_no_effect,
+            history_limit=None,
+            reconcile_planned=True,
+        )
+        order.status = "COMPLETED"
+        await order_writer.save(order)
+        try:
+            await post_delivery_conversation(order, thread)
+        except Exception as error:
+            print(
+                f"[POST-DELIVERY CONVERSATION ERROR] order_id={order.order_id}; "
+                f"{safe_exception(error)}."
+            )
+
+    except OrderLeaseOwnershipLost as error:
+        print(
+            f"[INTAKE RESUME LEASE LOST] order_id={order.order_id}; "
+            f"{type(error).__name__}; no shared cleanup attempted."
+        )
+    except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
+        if order_writer is not None and order_writer.terminal_status is None:
+            order.status = "INTERRUPTED"
+            order.error_type = order.error_type or type(error).__name__
+            order.error_stage = order.error_stage or "provider_recovery"
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    except Exception as error:
+        print(
+            f"[INTAKE RESUME ERROR] order_id={order.order_id}; "
+            f"{safe_exception(error)}."
+        )
+        if order_writer is not None and order_writer.terminal_status is None:
+            order.status = "INTERRUPTED"
+            order.error_type = order.error_type or type(error).__name__
+            order.error_stage = order.error_stage or "intake_recovery"
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    finally:
+        if lease_context is not None:
+            try:
+                await lease_context.stop_heartbeat()
+            except Exception as error:
+                print(
+                    f"[INTAKE RESUME HEARTBEAT STOP ERROR] "
+                    f"{safe_exception(error)}."
+                )
+        release_order_slot(
+            order.discord_message_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
+
+
 async def resume_interrupted_deployment(
     order: Order,
     thread: discord.Thread,
     *,
-    lease_context=None,
+    lease_context,
 ):
-    """Resume only the persisted build/deploy stage under a fresh order lease."""
+    """Resume under the already-claimed, status-fenced order lease."""
+    if lease_context is None:
+        raise RuntimeError("a preclaimed, status-fenced order lease is required")
     order_writer = None
     try:
-        if lease_context is None:
-            lease_context = await OrderLeaseContext.claim_resumable(
-                db_pool,
-                order_id=order.order_id,
-                owner_id=uuid.uuid4(),
-            )
-        if lease_context is None:
-            print(
-                f"[ORDER RESUME] Order #{order.order_id} was claimed by another worker."
-            )
-            return
-
         worker_task = asyncio.current_task()
         if worker_task is None:
             raise RuntimeError("resume worker task is unavailable")
@@ -12778,13 +14317,46 @@ async def process_order(
         order_writer = OrderLeaseWriter(lease_context)
         await order_writer.save(order)
 
-        # ====================================================
+        # Save the source-message cursor before thread creation. If Discord
+        # accepts the request but its response is lost, the owner can recover
+        # the exact thread and continue waiting for the first client message.
+        if order.intake_state is None:
+            order.intake_state = new_intake_state(message.id)
+        else:
+            order.intake_state = validate_intake_state(order.intake_state)
+        await order_writer.save(order)
+
         # CREATE THREAD
         # ====================================================
 
         current_stage = "create_thread"
         try:
-            thread = await create_order_thread_with_retry(message, order)
+            thread = await create_or_recover_order_thread(
+                bot,
+                message,
+                order,
+                order_writer=order_writer,
+                create_thread=lambda: create_order_thread_with_retry(message, order),
+            )
+
+        except OrderLeaseOwnershipLost:
+            # Never send a fallback notice or mutate the order after losing
+            # the database fence. The outer worker handler owns this outcome.
+            raise
+
+        except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
+            # Discord may have accepted thread creation even when Grox did not
+            # receive the response. Preserve the durable operation for exact
+            # /resume-order reconciliation instead of making the order terminal.
+            print(
+                f"[THREAD RECOVERY REQUIRED] order_id={order.order_id}; "
+                f"{type(error).__name__}; exact thread reconciliation is required."
+            )
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
+            await order_writer.save(order)
+            return
 
         except discord.Forbidden as error:
             await retry_discord_request(message.channel.send,
@@ -12846,22 +14418,24 @@ async def process_order(
         # INITIAL CLIENT MESSAGE
         # ====================================================
 
-        def check_initial_task(
-            msg: discord.Message
-        ):
-            return (
-                msg.author.id == order.client_id
-                and msg.channel.id == thread.id
-                and not msg.author.bot
-            )
-
         current_stage = "wait_initial_task"
         try:
-            initial_message = await bot.wait_for(
-                "message",
-                check=check_initial_task,
-                timeout=CLIENT_TIMEOUT
+            intake_lookup = await wait_for_next_client_message(
+                bot,
+                thread,
+                expected_thread_id=thread.id,
+                expected_parent_channel_id=order.source_channel_id,
+                client_id=order.client_id,
+                after_message_id=order.intake_state["last_message_id"],
+                timeout=CLIENT_TIMEOUT,
             )
+            if intake_lookup.status == "unresolved":
+                raise DiscordIntakeRecoveryUnresolved(intake_lookup.reason)
+            if intake_lookup.status == "timeout":
+                raise asyncio.TimeoutError
+            if intake_lookup.status != "found" or intake_lookup.message is None:
+                raise DiscordIntakeRecoveryUnresolved("initial_client_message_not_found")
+            initial_message = intake_lookup.message
         except asyncio.TimeoutError:
             await retry_discord_request(thread.send,
                 "⏰ Час очікування ТЗ минув.\n\n"
@@ -12896,6 +14470,18 @@ async def process_order(
             order.error_stage = "validate_initial_task"
             await order_writer.save(order)
             return
+
+        # Persist the exact initial client message under the active lease
+        # before any model call or conversational requirement discovery.
+        order.intake_state, intake_result = record_client_message(
+            order.intake_state,
+            message_id=initial_message.id,
+            content=first_task,
+            max_length=MAX_TASK_LENGTH,
+        )
+        if intake_result != "accepted":
+            raise RuntimeError("initial intake message was not newly accepted")
+        await order_writer.save(order)
 
         # ====================================================
         # CONVERSATIONAL REQUIREMENT DISCOVERY
@@ -13146,8 +14732,23 @@ async def process_order(
             "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED",
             "UNSUPPORTED", "INTERRUPTED",
         }:
-            order.status = "ERROR"
-        if "order" in locals() and order.status == "ERROR":
+            intake_state = getattr(order, "intake_state", None)
+            intake_phase = (
+                intake_state.get("phase")
+                if isinstance(intake_state, dict)
+                else None
+            )
+            if (
+                current_stage == "discover_requirements"
+                and intake_phase in {"PROCESSING", "QUESTION_PENDING", "AWAITING_ANSWER"}
+            ):
+                # A failed clarification pass has an exact durable cursor and
+                # pending-question identity. Preserve it for a fenced intake
+                # recovery worker instead of terminalizing it as ERROR.
+                order.status = "INTERRUPTED"
+            else:
+                order.status = "ERROR"
+        if "order" in locals() and order.status in {"ERROR", "INTERRUPTED"}:
             order.error_type = order.error_type or type(error).__name__
             order.error_stage = order.error_stage or current_stage
 
@@ -13233,20 +14834,32 @@ async def on_ready():
     discord_ready = False
     if not application_commands_synced:
         try:
-            synced_commands = await bot.tree.sync()
-            print(f"[DISCORD] Synced {len(synced_commands)} application commands.")
+            synced_commands = await sync_application_commands_with_retry(bot.tree.sync)
+            synced_count = validate_application_command_sync(
+                bot.tree.get_commands(),
+                synced_commands,
+                tree=bot.tree,
+            )
+            print(f"[DISCORD] Synced {synced_count} application commands.")
             application_commands_synced = True
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
             print(f"[DISCORD] Application command sync failed: {type(error).__name__}")
     discord_ready = application_commands_synced
-    schedule_recovered_order_verification()
+    if discord_ready:
+        schedule_recovered_order_verification()
     print(
         "========================================"
     )
 
-    print(
-        f"🤖 Grox ONLINE: {bot.user}"
-    )
+    if discord_ready:
+        print(f"🤖 Grox ONLINE: {bot.user}")
+    else:
+        print(
+            f"🤖 Grox connected but NOT READY: {bot.user}; "
+            "application commands are not synchronized."
+        )
 
     print(
         f"🆔 Bot ID: {bot.user.id}"
@@ -13286,11 +14899,27 @@ async def on_disconnect():
 
 @bot.event
 async def on_resumed():
-    global discord_ready
-    # A resumed Gateway session is ready only if app commands were synced earlier.
+    global discord_ready, application_commands_synced
+    # A resumed session does not emit on_ready again. If the earlier command
+    # sync failed, retry here so readiness can recover without a process restart.
+    discord_ready = False
+    if not application_commands_synced:
+        try:
+            synced_commands = await sync_application_commands_with_retry(bot.tree.sync)
+            synced_count = validate_application_command_sync(
+                bot.tree.get_commands(),
+                synced_commands,
+                tree=bot.tree,
+            )
+            print(f"[DISCORD] Synced {synced_count} application commands after resume.")
+            application_commands_synced = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            print(f"[DISCORD] Application command sync after resume failed: {type(error).__name__}")
     discord_ready = application_commands_synced
     if discord_ready:
-        print("[DISCORD] Gateway session resumed.")
+        print("[DISCORD] Gateway session resumed; application commands are synchronized.")
         schedule_recovered_order_verification()
     else:
         print("[DISCORD] Gateway session resumed; application command sync is still pending.")

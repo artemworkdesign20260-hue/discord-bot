@@ -6,6 +6,8 @@ from pathlib import Path
 import unittest
 import uuid
 
+from render_deploy import render_service_url_matches_name
+
 
 @dataclass
 class FakeOrder:
@@ -15,6 +17,7 @@ class FakeOrder:
     client_name: str
     thread_id: int = 0
     render_service_id: str | None = None
+    render_service_name: str | None = None
     deployment_url: str | None = None
     project_commit_sha: str | None = None
     task: str = "Create a Discord bot"
@@ -72,12 +75,13 @@ class FakeTransaction:
 class FakeConnection:
     def __init__(self, rows, execute_result="UPDATE 1",
                  advisory_claim=True, current_status="DEPLOYMENT_RECOVERED",
-                 notification_state=None):
+                 notification_state=None, status_on_claim=None):
         self.rows = rows
         self.execute_result = execute_result
         self.advisory_claim = advisory_claim
         self.current_status = current_status
         self.notification_state = notification_state
+        self.status_on_claim = status_on_claim
         self.executed = []
         self.fetch_calls = []
         self.fetchval_calls = []
@@ -114,9 +118,10 @@ class FakeConnection:
 class FakePool:
     def __init__(self, rows, execute_result="UPDATE 1",
                  advisory_claim=True, current_status="DEPLOYMENT_RECOVERED",
-                 notification_state=None):
+                 notification_state=None, status_on_claim=None):
         self.connection = FakeConnection(
-            rows, execute_result, advisory_claim, current_status, notification_state
+            rows, execute_result, advisory_claim, current_status, notification_state,
+            status_on_claim,
         )
 
     def acquire(self):
@@ -198,7 +203,8 @@ def valid_row(**overrides):
         "client_name": "owner",
         "thread_id": 6001,
         "render_service_id": "srv_generated_1",
-        "deployment_url": "https://generated.example.onrender.com",
+        "render_service_name": "grox-order-3001-abcdef",
+        "deployment_url": "https://grox-order-3001-abcdef.onrender.com",
         "project_commit_sha": "a" * 40,
         "task": "Create a Discord bot",
         "status": "DEPLOYMENT_RECOVERED",
@@ -212,8 +218,11 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
     def make_namespace(self, rows, *, ready=True, channel=None, fetch_error=None,
                        readiness=True, execute_result="UPDATE 1",
                        advisory_claim=True, current_status="DEPLOYMENT_RECOVERED",
-                       notification_state=None):
-        pool = FakePool(rows, execute_result, advisory_claim, current_status, notification_state)
+                       notification_state=None, status_on_claim=None):
+        pool = FakePool(
+            rows, execute_result, advisory_claim, current_status,
+            notification_state, status_on_claim,
+        )
         bot = FakeBot(channel, fetch_error)
         readiness_calls = []
         notifications = []
@@ -235,7 +244,16 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             return {"message_id": "987654321", "channel_id": str(thread.id)}
 
 
-        async def claim_resumable_order_lease_context(pool, *, order_id, owner_id):
+        async def claim_resumable_order_lease_context(
+            pool, *, order_id, owner_id, expected_status=None
+        ):
+            if pool.connection.status_on_claim is not None:
+                pool.connection.current_status = pool.connection.status_on_claim
+            if (
+                expected_status is not None
+                and pool.connection.current_status != expected_status
+            ):
+                return None
             return FakeLeaseContext(pool.connection)
 
         async def fenced_completion_notice(
@@ -274,6 +292,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "uuid": uuid,
             "json": json,
             "re": __import__("re"),
+            "render_service_url_matches_name": render_service_url_matches_name,
             "Order": FakeOrder,
             "discord": FakeDiscord,
             "db_pool": pool,
@@ -322,6 +341,19 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
 
+    async def test_mismatched_render_url_fails_closed_before_health_check(self):
+        row = valid_row(payload={
+            **valid_row()["payload"],
+            "deployment_url": "https://attacker.example",
+        })
+        function, pool, bot, calls, _notifications = self.make_namespace([row])
+
+        await function()
+
+        self.assertEqual(bot.fetched, [])
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.executed, [])
+
     async def test_missing_discord_thread_does_not_complete_order(self):
         function, pool, bot, calls, _notifications = self.make_namespace(
             [valid_row()], fetch_error=FakeDiscord.NotFound()
@@ -363,7 +395,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         await function()
 
         self.assertEqual(bot.fetched, [6001])
-        self.assertEqual(calls[0][0], "https://generated.example.onrender.com")
+        self.assertEqual(calls[0][0], "https://grox-order-3001-abcdef.onrender.com")
         self.assertTrue(calls[0][1]["require_discord_ready"])
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
         self.assertEqual(calls[0][1]["expected_commit_sha"], "a" * 40)
@@ -462,6 +494,20 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(pool.connection.unlock_calls), 1)
         self.assertEqual(notifications, [])
 
+
+    async def test_recovery_claim_rejects_status_change_after_preflight_check(self):
+        function, pool, bot, calls, notifications = self.make_namespace(
+            [valid_row()],
+            status_on_claim="IN_PROGRESS",
+        )
+
+        await function()
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "https://grox-order-3001-abcdef.onrender.com")
+        self.assertEqual(notifications, [])
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(pool.connection.unlock_calls[0][1], 3001)
 
     async def test_second_grox_instance_skips_order_when_advisory_lock_is_held(self):
         function, pool, _bot, calls, notifications = self.make_namespace(

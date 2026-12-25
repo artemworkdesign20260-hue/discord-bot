@@ -198,7 +198,32 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         tail,
     )
     safe_tail = re.sub(
-        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
+        r"(?i)(authorization\s*[:=]\s*basic\s+)\S+",
+        r"\1[REDACTED]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)(authorization\s*[:=]\s*[A-Za-z][A-Za-z0-9_-]*\s+)\S+",
+        r"\1[REDACTED]",
+        safe_tail,
+    )
+    # Redact complete PEM/PGP private-key blocks and unfinished blocks at
+    # the end of a diagnostic tail; a missing END marker must not leak key data.
+    safe_tail = re.sub(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)",
+        "[REDACTED_PRIVATE_KEY]",
+        safe_tail,
+        flags=re.IGNORECASE,
+    )
+    # Standalone JWTs are common in auth diagnostics and may not have a
+    # recognizable provider prefix or an assignment such as access_token=.
+    safe_tail = re.sub(
+        r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])",
+        "[REDACTED_JWT]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9_-]{16,}|rk_(?:live|test)_[A-Za-z0-9_-]{16,}|whsec_[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
         "[REDACTED]",
         safe_tail,
     )
@@ -208,12 +233,24 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         safe_tail,
     )
     safe_tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", safe_tail)
+    def _replace_secret_assignment(match):
+        if match.group(2) is not None:
+            return f'{match.group(1)}"[REDACTED]"'
+        if match.group(3) is not None:
+            return f"{match.group(1)}'[REDACTED]'"
+        return f"{match.group(1)}[REDACTED]"
+
     safe_tail = re.sub(
-        r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
-        r"\1\2[REDACTED]",
+        r"""(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\s,;}]+))""",
+        _replace_secret_assignment,
         safe_tail,
     )
-    return re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[REDACTED]@", safe_tail)
+    safe_tail = re.sub(
+        r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@",
+        r"\1[REDACTED]@",
+        safe_tail,
+    )
+    return safe_tail
 
 
 def build_sandbox_repair_context(

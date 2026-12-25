@@ -153,26 +153,65 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         gemini_key = "AIza" + "H" * 35
         render_key = "rnd_" + "I" * 35
         aws_key = "AKIA" + "F" * 16
+        stripe_secret = "sk_live_" + "J" * 32
+        stripe_restricted = "rk_test_" + "K" * 32
+        stripe_webhook = "whsec_" + "L" * 32
         raw = " ".join((
             "Authorization: Bearer bearersecret",
+            "Authorization: Token authschemesecret",
             "token=plainsecret",
             "https://user:pass@example.com",
+            "postgresql://dbuser:dbpassword@db.example:5432/grox",
+            "redis://cacheuser:cachepassword@cache.example:6379/0",
+            "PRIVATE_KEY=inline-private-material",
+            "AWS_SECRET_ACCESS_KEY=inline-aws-secret",
             discord_token,
             mfa_token,
             slack_token,
             groq_key,
             gemini_key,
             render_key,
-            aws_key,
+            aws_key, stripe_secret, stripe_restricted, stripe_webhook,
         ))
         safe = sanitize_sandbox_diagnostic_tail(raw)
         for secret in (
-            "bearersecret", "plainsecret", "user:pass",
+            "bearersecret", "authschemesecret", "plainsecret", "user:pass",
+            "dbuser:dbpassword", "cacheuser:cachepassword",
+            "inline-private-material", "inline-aws-secret",
             discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
+            stripe_secret, stripe_restricted, stripe_webhook,
         ):
             self.assertNotIn(secret, safe)
         self.assertIn("[REDACTED_DISCORD_TOKEN]", safe)
         self.assertIn("[REDACTED_AWS_KEY]", safe)
+
+    def test_sanitizes_basic_auth_and_pem_private_keys(self):
+        private_key = (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+            "super-secret-private-key-material\n"
+            "-----END OPENSSH PRIVATE KEY-----"
+        )
+        raw = (
+            "Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==\n"
+            + private_key
+        )
+        safe = sanitize_sandbox_diagnostic_tail(raw)
+        self.assertNotIn("dXNlcjpzdXBlcnNlY3JldA==", safe)
+        self.assertNotIn("super-secret-private-key-material", safe)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", safe)
+        self.assertIn("Authorization: Basic [REDACTED]", safe)
+
+    def test_sanitizes_standalone_jwt_and_unterminated_private_key_block(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signaturematerial123456"
+        unfinished_key = (
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+            "private-key-material-that-must-not-leak"
+        )
+        safe = sanitize_sandbox_diagnostic_tail("token follows: " + jwt + "\n" + unfinished_key)
+        self.assertNotIn(jwt, safe)
+        self.assertNotIn("private-key-material-that-must-not-leak", safe)
+        self.assertIn("[REDACTED_JWT]", safe)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", safe)
 
     def test_diagnostic_tail_sanitizer_rejects_oversized_or_control_data(self):
         for raw in ("x" * 65_537, "bad\x00log"):
@@ -891,6 +930,32 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no exact durable output snapshot"):
             validate_sandbox_repair_order_state(order, repository="owner/projects")
 
+
+
+    def test_sanitizes_json_and_environment_style_secret_assignments(self):
+        raw = (
+            '{"api_key": "generic-api,secret", '
+            '"AWS_SECRET_ACCESS_KEY": "generic-aws-secret", '
+            '"GEMINI_API_KEY": "generic-gemini-secret"} '
+            'GROQ_API_KEY=generic-groq-secret'
+            + r', "escaped_quote_api_key": "prefix\"escaped-quote-secret"'
+            + r', "escaped_path_secret": "prefix\\escaped-backslash-secret"'
+            + r", 'escaped_single_api_key': 'prefix\'escaped-single-quote-secret'"
+        )
+        safe = sanitize_sandbox_diagnostic_tail(raw)
+        for secret in (
+            "generic-api,secret",
+            "generic-aws-secret",
+            "generic-gemini-secret",
+            "generic-groq-secret",
+            "escaped-quote-secret",
+            "escaped-single-quote-secret",
+            "escaped-backslash-secret",
+        ):
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, safe)
+        self.assertIn('"api_key": "[REDACTED]"', safe)
+        self.assertIn('"AWS_SECRET_ACCESS_KEY": "[REDACTED]"', safe)
 
 
 if __name__ == "__main__":

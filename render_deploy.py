@@ -165,6 +165,31 @@ def build_render_service_payload(
     }
 
 
+def render_service_url_matches_name(url: str, service_name: str) -> bool:
+    """Accept only the canonical HTTPS hostname assigned to this generated Render service."""
+    if (
+        not isinstance(url, str)
+        or not isinstance(service_name, str)
+        or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", service_name)
+    ):
+        return False
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == f"{service_name}.onrender.com"
+        and port in (None, 443)
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path in ("", "/")
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
 def normalize_render_service_response(data, service_name: str) -> dict:
     """Normalize documented/observed Render response wrappers without guessing IDs."""
     if isinstance(data, list):
@@ -181,6 +206,7 @@ def normalize_render_service_response(data, service_name: str) -> dict:
     service_id = service.get("id")
     if not isinstance(service_id, str) or not service_id.strip():
         raise RuntimeError("Render створив відповідь без ID сервісу; результат потрібно перевірити в Dashboard.")
+    service_id = service_id.strip()
 
     returned_name = service.get("name")
     if returned_name is not None and returned_name != service_name:
@@ -192,16 +218,15 @@ def normalize_render_service_response(data, service_name: str) -> dict:
     if not isinstance(details, dict):
         details = {}
     url = service.get("url") or details.get("url")
-    if url is not None and (
-        not isinstance(url, str)
-        or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?", url.rstrip("/"))
-    ):
-        raise RuntimeError("Render повернув некоректний URL сервісу.")
+    if url is not None and not render_service_url_matches_name(url, service_name):
+        raise RuntimeError(
+            "Render повернув URL, що не відповідає канонічному домену цього сервісу."
+        )
 
     return {
         "id": service_id,
         "url": url.rstrip("/") if isinstance(url, str) else None,
-        "name": service.get("name", service_name),
+        "name": returned_name if returned_name is not None else service_name,
     }
 
 
@@ -226,7 +251,9 @@ def select_render_service_candidate(listed, service_name: str) -> dict | None:
     return matches[0]
 
 
-def render_recovery_payload_updates(service_id: str, service_url: str | None) -> dict:
+def render_recovery_payload_updates(
+    service_id: str, service_url: str | None, *, service_name: str
+) -> dict:
     """Build only valid recovery fields; never pass SQL NULL into jsonb_set."""
     if not isinstance(service_id, str) or not service_id.strip():
         raise ValueError("A recovered Render service ID is required.")
@@ -237,7 +264,10 @@ def render_recovery_payload_updates(service_id: str, service_url: str | None) ->
         "status": "DEPLOYMENT_RECOVERED",
     }
     if isinstance(service_url, str) and service_url.strip():
-        updates["deployment_url"] = service_url.strip().rstrip("/")
+        normalized_url = service_url.strip().rstrip("/")
+        if not render_service_url_matches_name(normalized_url, service_name):
+            raise ValueError("Recovered Render URL does not match the exact service name.")
+        updates["deployment_url"] = normalized_url
     return updates
 
 

@@ -131,20 +131,22 @@ class TokenReservationReleaseTests(unittest.TestCase):
 
 
 
-class FakeReservationConnection:
-    def __init__(self, result="INSERT 0 1", existing_row=None):
+class FakeReservationWriter:
+    def __init__(self, result=True):
         self.result = result
-        self.existing_row = existing_row
         self.calls = []
-        self.fetchrow_calls = []
 
-    async def fetchval(self, query, fingerprint, order_id, bot_id):
-        self.calls.append((query, fingerprint, order_id, bot_id))
-        return fingerprint if self.result else None
-
-    async def fetchrow(self, query, order_id):
-        self.fetchrow_calls.append((query, order_id))
-        return self.existing_row
+    async def reserve_pre_render_token_reservation(
+        self, *, order_id, token_fingerprint, bot_id
+    ):
+        self.calls.append(
+            {
+                "order_id": order_id,
+                "token_fingerprint": token_fingerprint,
+                "bot_id": bot_id,
+            }
+        )
+        return self.result
 
 
 def load_reserve_function():
@@ -156,86 +158,73 @@ def load_reserve_function():
         and node.name == "reserve_generated_discord_token"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    namespace = {"hashlib": hashlib, "db_pool": None}
+    namespace = {"hashlib": hashlib, "OrderLeaseWriter": object}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace
 
 
 class TokenApplicationIdentityReservationTests(unittest.TestCase):
-    def test_reservation_stores_fingerprint_and_discord_bot_id(self):
+    def test_reservation_passes_only_fingerprint_and_discord_bot_id_to_fenced_writer(self):
         namespace = load_reserve_function()
-        connection = FakeReservationConnection()
-        namespace["db_pool"] = FakePool(connection)
+        writer = FakeReservationWriter()
         token = "x" * 40
         bot_id = "123456789012345678"
 
         reserved, fingerprint = asyncio.run(
-            namespace["reserve_generated_discord_token"](1234, token, bot_id)
+            namespace["reserve_generated_discord_token"](1234, token, bot_id, writer)
         )
 
         self.assertTrue(reserved)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
-        query, stored_fingerprint, order_id, stored_bot_id = connection.calls[0]
-        self.assertIn("token_fingerprint, order_id, bot_id", query)
-        self.assertIn("ON CONFLICT DO NOTHING", query)
-        self.assertEqual(stored_fingerprint, fingerprint)
-        self.assertNotEqual(stored_fingerprint, token)
-        self.assertEqual(order_id, 1234)
-        self.assertEqual(stored_bot_id, bot_id)
+        self.assertNotEqual(writer.calls[0]["token_fingerprint"], token)
+        self.assertEqual(
+            writer.calls,
+            [{
+                "order_id": 1234,
+                "token_fingerprint": fingerprint,
+                "bot_id": bot_id,
+            }],
+        )
 
-    def test_duplicate_application_identity_is_rejected_by_conflict(self):
+    def test_duplicate_application_identity_is_rejected_by_fenced_writer(self):
         namespace = load_reserve_function()
-        connection = FakeReservationConnection(result=None)
-        namespace["db_pool"] = FakePool(connection)
+        writer = FakeReservationWriter(result=False)
 
         reserved, _ = asyncio.run(
             namespace["reserve_generated_discord_token"](
-                1235, "y" * 40, "123456789012345678"
+                1235, "y" * 40, "123456789012345678", writer
             )
         )
 
         self.assertFalse(reserved)
+        self.assertEqual(len(writer.calls), 1)
 
     def test_same_order_can_reuse_exact_reserved_token_and_application(self):
         token = "x" * 40
         bot_id = "123456789012345678"
         fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
         namespace = load_reserve_function()
-        connection = FakeReservationConnection(
-            result=None,
-            existing_row={"token_fingerprint": fingerprint, "bot_id": bot_id},
-        )
-        namespace["db_pool"] = FakePool(connection)
+        writer = FakeReservationWriter(result=True)
 
         reserved, returned_fingerprint = asyncio.run(
-            namespace["reserve_generated_discord_token"](1234, token, bot_id)
+            namespace["reserve_generated_discord_token"](1234, token, bot_id, writer)
         )
 
         self.assertTrue(reserved)
         self.assertEqual(returned_fingerprint, fingerprint)
-        self.assertEqual(connection.fetchrow_calls[0][1], 1234)
+        self.assertEqual(writer.calls[0]["order_id"], 1234)
 
-    def test_duplicate_order_reservation_is_rejected_by_conflict(self):
+    def test_duplicate_order_reservation_is_rejected_by_fenced_writer(self):
         namespace = load_reserve_function()
-        connection = FakeReservationConnection(
-            result=None,
-            existing_row={
-                "token_fingerprint": "old-fingerprint",
-                "bot_id": "123456789012345678",
-            },
-        )
-        namespace["db_pool"] = FakePool(connection)
+        writer = FakeReservationWriter(result=False)
 
         reserved, _ = asyncio.run(
             namespace["reserve_generated_discord_token"](
-                1234, "different-token-value-" * 3, "123456789012345679"
+                1234, "different-token-value-" * 3, "123456789012345679", writer
             )
         )
 
         self.assertFalse(reserved)
-        query, _, order_id, _ = connection.calls[0]
-        self.assertIn("ON CONFLICT DO NOTHING", query)
-        self.assertEqual(order_id, 1234)
 
     def test_migration_enforces_unique_order_id_without_deleting_legacy_rows(self):
         migration_path = (
@@ -255,16 +244,18 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
         self.assertNotIn("DELETE FROM", migration)
         self.assertNotIn("DROP TABLE", migration)
 
-    def test_reservation_rejects_malformed_application_id(self):
+    def test_reservation_rejects_malformed_application_id_before_writer_call(self):
         namespace = load_reserve_function()
-        namespace["db_pool"] = FakePool(FakeReservationConnection())
+        writer = FakeReservationWriter()
 
         with self.assertRaises(RuntimeError):
             asyncio.run(
                 namespace["reserve_generated_discord_token"](
-                    1236, "z" * 40, "not-a-discord-id"
+                    1236, "z" * 40, "not-a-discord-id", writer
                 )
             )
+
+        self.assertEqual(writer.calls, [])
 
 
 if __name__ == "__main__":

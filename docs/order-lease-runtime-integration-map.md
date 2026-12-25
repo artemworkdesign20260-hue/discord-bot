@@ -1244,13 +1244,15 @@ Render mutation/deployment, secret change, or PR merge was performed.
 
 
 The recovered-Render finalizer also checks the durable completion-notice
-operation state while holding its PostgreSQL advisory lock. If the operation is
-already SUBMISSION_POSSIBLE, OUTCOME_UNKNOWN, or REJECTED_NO_EFFECT and no exact
-bot-authored notice is found in thread history, it leaves the order
-DEPLOYMENT_RECOVERED and does not send again. A history match is sufficient to
-finish the order without another Discord request. Backfilling that recovered
-history evidence into the operation-observation table remains a follow-up
-cleanup; the order cannot be re-sent once it is finalized.
+operation state while holding its PostgreSQL advisory lock. It now routes the
+notice through `send_order_completion_notice()` with `reconcile_planned=True`,
+using the same lease-fenced operation protocol as the normal worker. An exact
+bot-authored history match is recorded as durable `CONFIRMED` evidence: a
+`PLANNED` operation first consumes its single submission authorization, while
+`SUBMISSION_POSSIBLE` or `OUTCOME_UNKNOWN` advances directly through the
+observation API. If history has no exact match, or history cannot be read, the
+operation remains unresolved and no second Discord send is authorized. The
+recovered order is finalized only after the operation is confirmed.
 
 
 ## Interrupted GitHub project restoration — 2026-12-22 (Draft follow-up)
@@ -1313,3 +1315,374 @@ Discord completion-notice operation remains unresolved. It reclaims the order
 under a fresh lease and repeats only read-only provider reconciliation; if
 Discord history still cannot prove delivery, the operation remains blocked
 rather than issuing a duplicate message.
+
+## Initial Discord thread creation recovery gap — 2026-12-24
+
+A focused audit of the current `main.py` worker and recovery paths found an
+uncovered crash window before the first durable provider operation:
+
+1. `process_order()` inserts the order and claims its lease.
+2. It calls `create_order_thread_with_retry()`, which issues Discord
+   `message.create_thread()`.
+3. Only after Discord returns does the worker persist `order.thread_id`.
+
+If Discord accepts the thread creation but the process exits before step 3,
+the order remains interrupted with no persisted thread ID. The current
+owner-only `/resume-order` command reconstructs the order from its payload
+but rejects any order whose `thread_id` is not positive, then requires a
+fetched `discord.Thread`. Its eligibility check also requires a durable
+provider operation (except the narrow same-token re-entry case). The startup
+recovery query is specifically for confirmed Render service operations and
+does not discover initial Discord threads.
+
+Consequently, this initial-thread crash window has no complete automatic or
+owner-command recovery path today. This is distinct from the already
+ledger-protected final completion notice and must not be described as covered
+by that protocol.
+
+### Safe remediation requirements (not implemented here)
+
+- Persist an explicit pre-thread stage/intent under the active order lease
+  before calling Discord.
+- On recovery, retrieve the original source message using its persisted
+  channel/message identity and reconcile the thread using Discord's
+  authoritative thread identity; verify the exact parent channel and starter
+  message before attaching it to the order.
+- If reconciliation proves an existing thread, persist its ID under the
+  current lease before resuming.
+- If the provider lookup is unavailable or identity is ambiguous, leave the
+  order interrupted. Do not create another thread based only on a negative,
+  incomplete, or failed lookup.
+- If no thread exists and a create is considered, define a durable submission
+  fence and an explicit policy for ambiguous create responses before allowing
+  another POST. A PostgreSQL lease alone cannot prevent a late Discord request
+  from an old worker.
+- Extend `/resume-order` eligibility narrowly for this pre-provider stage;
+  do not weaken the existing requirement for unresolved durable operations
+  on GitHub/Render/Discord deployment work.
+
+Required regression tests include: crash after Discord accepts thread but
+before the order snapshot save; exact existing-thread recovery; wrong-parent
+and wrong-starter rejection; unavailable lookup fail-closed; create timeout
+with later exact reconciliation; two-worker takeover/late-sender barrier; and
+proof that no second thread-create request is issued when the outcome is
+ambiguous.
+
+This is a source-inspection finding, not a live Discord API test. No runtime
+code, production Discord state, Neon schema, Render service, or deployment was
+changed by this audit.
+
+### discord.py 2.7.1 identity semantics verified against upstream source
+
+The pinned dependency is `discord.py==2.7.1`. Its upstream implementation
+confirms the following facts:
+
+- `Message.thread` is only a guild-cache lookup by the source message ID.
+  It does not retrieve archived threads; a cache miss is not proof that no
+  thread exists.
+- `Message.fetch_thread()` performs an API fetch for the public thread attached
+  to that exact source message. The library documents `NotFound` when no
+  thread is attached, and separately documents `Forbidden` and
+  `HTTPException` for inaccessible or failed lookups.
+- `Thread.id` is explicitly documented as the same ID as the thread starter
+  message ID. `Thread.parent_id` identifies the parent channel, and
+  `Thread.owner_id` identifies its creator.
+
+This gives recovery a much stronger identity proof than searching by thread
+name: fetch the original source message from its persisted parent channel,
+call `fetch_thread()`, and require the returned thread ID to equal the
+persisted source message ID and its parent ID to equal the persisted channel
+ID. The exact starter-message identity is therefore inherent in the API
+lookup; the parent check is still required.
+
+The current `Order` dataclass and `create_order()` now persist
+`source_channel_id` for newly created orders. This closes the missing-identity
+prerequisite for new payloads, but it does not yet implement reconciliation:
+`/resume-order` still requires `thread_id > 0` and does not use
+`source_channel_id` to fetch the original source message or call
+`Message.fetch_thread()`. Older payloads without `source_channel_id` must remain
+fail-closed; the recovery code must not infer a parent channel from a thread
+name or scan unrelated channels.
+
+A successful `fetch_thread()` can reconcile a thread that already exists,
+including one no longer in the local cache. A `NotFound` response is the only
+documented negative result suitable for considering the thread absent;
+Forbidden, other HTTP failures, timeouts, or malformed identity remain
+unresolved. Even after NotFound, automatic creation must not be enabled until
+a durable submission fence and late-worker exclusion protocol are designed.
+The initial intake stage also needs its own resume path: the existing
+deployment-resume worker cannot safely replace the greeting and initial-TZ
+collection stage.
+
+The current generic exception handler around initial thread creation also marks
+the order `ERROR` after an HTTP timeout or other caught exception. Since the
+owner resume command does not accept `ERROR`, a lost create response can strand
+the order even when the process remains alive long enough to record the error.
+This reinforces the requirement to classify ambiguous create outcomes as
+`INTERRUPTED` only after a durable pre-create intent is added; simply changing
+the status today would still be unsafe because there is no thread reconciliation
+path or persisted source channel identity.
+
+No runtime change is made by this clarification. Upstream source reviewed:
+`Rapptz/discord.py` tag `v2.7.1`, `discord/message.py` and
+`discord/threads.py`.
+
+### Read-only exact Discord thread lookup helper
+
+The branch now contains `discord_thread_recovery.fetch_existing_order_thread()`.
+It is intentionally a read-only primitive: it resolves the persisted parent
+channel, fetches only the exact persisted starter message, calls that message's
+`fetch_thread()`, and validates the fetched parent-channel object ID, the
+starter-message ID, and the returned thread's parent channel ID. It returns `found`, `absent`, or `unresolved`; only
+`Message.fetch_thread()` returning `discord.NotFound` is classified as
+`absent`. A missing source message, inaccessible channel, Forbidden, HTTP
+failure, timeout, malformed identity, or unexpected response remains
+`unresolved`.
+
+The helper never calls `create_thread()`, never changes order state, and is
+not yet wired into `/resume-order`. This is deliberate: an existing thread
+can be safely discovered with exact identity, but the initial-intake recovery
+worker, durable create-intent/late-worker barrier, greeting idempotency, and
+production schema rollout are still prerequisites before recovery can mutate
+the order or resume intake. Focused mocked tests cover exact match, uncached
+parent fetch, missing starter message, NotFound, Forbidden/HTTP failures,
+wrong starter, wrong parent-channel object, inaccessible/non-messageable channels,
+unexpected response types, and invalid IDs. These tests do not claim a live
+Discord integration test.
+
+### Durable fence for initial Discord thread creation — branch-only
+
+The thread recovery module now has a second layer,
+`create_or_recover_order_thread()`, built on
+`execute_fenced_provider_operation()`. Its logical operation key is derived
+from the exact source message ID; immutable provider identity includes the
+source channel ID, source message ID, deterministic thread name, and archive
+duration. A canonical SHA-256 request fingerprint is stored without secrets.
+
+The behavior is deliberately asymmetric:
+- For `PLANNED`, the worker first checks the exact starter message. If its
+  thread already exists, it adopts that thread under the durable authorization
+  transition and records the exact identity. If it is absent, only the worker
+  that wins the fenced authorization may call Discord create.
+- For `SUBMISSION_POSSIBLE` or `OUTCOME_UNKNOWN`, a successor performs only
+  exact reconciliation. A found thread is confirmed; a negative lookup remains
+  unresolved and never authorizes a second create.
+- An inaccessible channel, missing starter message, wrong parent, unexpected
+  response, or transport failure is not treated as absence.
+- The caller may retry explicit Discord 429 responses inside the same
+  authorized submission callback. Timeouts and other ambiguous errors must
+  propagate into the durable unknown-outcome path.
+
+A deterministic barrier test pauses worker A after its durable submission
+authorization, lets worker B take over and observe a negative exact lookup,
+then resumes A. B is required not to submit; A may finish its already-authorized
+request and confirm the exact thread. This is the late-sender case that a
+database lease alone cannot prevent.
+
+This is a tested branch-only primitive, not a live runtime integration. It is
+not yet called from `process_order()` or `/resume-order`. The production Neon
+schema still lacks the operation ledger and lease columns, so wiring this into
+the running bot would break order processing. Do not deploy, migrate, or enable
+this path until the owner-run schema migration, runtime grants, multi-instance
+drain, initial-intake resume worker, and greeting idempotency are complete.
+
+### Initial client-message recovery — read-only branch primitive
+
+`discord_intake_recovery.py` adds `find_first_client_task()` and
+`find_next_client_message()`. Both scan the exact thread's complete history
+in chronological order and accept only messages authored by the exact client,
+not bots, in that exact thread, with a snowflake greater than the persisted
+cursor. The helper validates the thread ID and parent channel ID before
+reading history.
+
+The result is tri-state:
+- `found`: an exact client message is available after the cursor;
+- `absent`: the complete history scan succeeded and no matching message
+  exists after the cursor;
+- `unresolved`: identity is invalid, history is unavailable, or the history
+  scan failed. This must never be treated as an empty conversation.
+
+The initial cursor is the persisted source-message ID. After a client message
+is accepted, its message ID and the updated conversation must be saved in the
+same lease-fenced order snapshot. A successor can then scan after that cursor
+to recover a message received just before a process crash without appending it
+twice. `wait_for_next_client_message()` closes the event race: it registers
+`bot.wait_for()` first, then scans history, so a client message arriving
+during the scan is not lost. It cancels the listener when history already
+contains the message and distinguishes a live wait timeout from an exhaustive
+history result. The helpers do not send a greeting or mutate the order.
+
+The current `discover_requirements()` still keeps its pending question and
+conversation loop in local variables and uses `bot.wait_for()`. Therefore
+this helper is not yet a complete intake-resume worker and is not wired into
+`process_order()` or `/resume-order`. Before that integration, persist the
+intake phase, pending question, round number, last accepted message ID, and
+stable greeting/question message evidence. Every bot message must have a
+durable idempotency key and exact history reconciliation; a negative history
+lookup after an authorized send must not trigger a second send.
+
+### Durable intake conversation state — branch-only transition model
+
+`discord_intake_state.py` adds pure transitions for the initial task and
+follow-up questions. The snapshot contains a version, phase, exact source
+message ID, monotonic client-message cursor, first-task message ID, ordered
+client conversation, question round, deterministic pending-question key,
+confirmed Discord question-message ID, and final task.
+
+The transition rules are intentionally strict:
+- A client message is accepted only while waiting for initial input or a
+  confirmed question answer. Replayed IDs at or behind the durable cursor are
+  idempotent duplicates; new IDs must be strictly increasing.
+- A prepared question gets a deterministic SHA-256 identity from the source
+  message, round, and exact question text. Retrying the same unresolved intent
+  returns the same key; trying to replace it is rejected.
+- A question becomes answerable only after its exact Discord message ID is
+  confirmed. A client answer must follow that message in Discord snowflake
+  order.
+- The final task can be committed only from the processing phase and must be
+  non-empty. Corrupt phases, cursors, first-task identity, and conversation
+  ordering fail closed.
+
+The module is deliberately pure: it does not persist data, call Discord, or
+send/re-send questions. The caller must save each returned snapshot using the
+active lease-fenced order writer. If a send outcome is ambiguous, the pending
+question key remains unresolved; a successor must reconcile the exact
+outbound message before it may confirm the message ID. It must not issue a
+second send merely because a lookup is temporarily empty.
+
+This state model is not yet integrated into `discover_requirements()` or
+`process_order()`. The existing worker still keeps the conversation and
+pending question in local variables. Production integration remains blocked
+on durable schema rollout, owner-approved migration, outbound-message
+reconciliation, and a recovery worker that can resume the same intake phase.
+
+
+## 2026-12-24 intake runtime integration checkpoint
+
+This checkpoint supersedes any earlier statement in this document that
+`create_or_recover_order_thread()` is not called by the normal worker. The
+current `main.py` `process_order()` path now calls it with the active
+`OrderLeaseWriter` and a narrowly scoped thread-create callback. After it
+returns, the worker persists the exact `thread_id` through that writer.
+This is the initial-thread creation fence; it is distinct from intake
+conversation recovery.
+
+### Confirmed current call path
+
+1. `process_order()` inserts the order, claims and supervises the active
+   lease, and creates or recovers the exact starter thread through
+   `create_or_recover_order_thread()`.
+2. The worker persists `thread_id` under the active order writer.
+3. The greeting is still sent with `retry_discord_request(thread.send, ...)`.
+   It has no durable intake-specific idempotency key or exact outbound
+   message evidence.
+4. The first client task is still collected with a direct
+   `bot.wait_for("message", ...)`. The message's content is passed to
+   `discover_requirements()`, but its Discord message ID is not included in
+   a durable intake snapshot.
+5. `discover_requirements()` persists the growing conversation as
+   `order.task`, but keeps the current round, exact pending question,
+   pending question message ID, and local conversation state in local
+   variables. Clarification questions are sent through `send_chunks()`,
+   which does not return durable message identity to this workflow.
+6. `/resume-order` is a deployment-resume entry point. Its
+   `project_type == "IT-проєкт"` and non-empty task guard intentionally
+   rejects intake-only orders before reserving a slot or starting the
+   deployment worker. There is no separate intake-resume command/worker yet.
+
+### Intake recovery status
+
+The pure `discord_intake_state.py` transitions and read-only
+`discord_intake_recovery.py` history/listener helpers are implemented and
+have focused unit tests. They are not yet wired into the production order
+dataclass, `process_order()`, or `discover_requirements()`. Passing those
+module tests does not establish end-to-end intake recovery.
+
+The remaining integration must persist the state snapshot inside the
+lease-fenced order payload and include the exact source/client/question
+message IDs. Greeting and clarification-question sends need deterministic
+idempotency keys plus exact outbound history reconciliation. The worker must
+persist a client reply and the updated cursor/conversation in one fenced
+snapshot before continuing model analysis. A dedicated intake-resume worker
+must claim a fresh lease and resume the persisted phase; it must never call
+the deployment-resume worker for an intake-only order.
+
+### Required crash and fencing tests before enabling intake resume
+
+- Initial client message found after restart from the exact starter-thread
+  cursor and accepted once.
+- Crash after durable greeting intent but before Discord send.
+- Crash after greeting accepted by Discord but before its message ID is saved;
+  exact history reconciliation must adopt it without sending another greeting.
+- Crash after question intent but before send.
+- Crash after question accepted but before its message ID is saved; an
+  incomplete/negative history lookup must not authorize a duplicate question.
+- Crash after client reply but before the updated snapshot is saved; history
+  reconciliation must recover the reply exactly once.
+- History scan failure and unavailable thread identity remain unresolved,
+  never equivalent to absence.
+- A stale worker paused before/after a Discord send cannot persist state or
+  start another send after a successor takes the lease.
+- The intake-resume claim is status-fenced and uses a separate worker; the
+  deployment worker remains unreachable for intake phases.
+
+This is a source-verified implementation checkpoint and design record, not a
+runtime integration. No production Neon migration, Render deployment,
+Discord API action, or PR merge was performed.
+
+## 2026-12-25 current runtime integration checkpoint — supersedes older prototype notes
+
+The earlier sections above are historical audit snapshots. Their statements
+that the lease context, intake state, and provider ledger are not wired into
+`main.py` describe earlier commits and must not be read as the current branch
+state. Source inspection at the current feature head confirms the following:
+
+### Active Discord order worker
+
+- `process_order()` inserts the order, claims `OrderLeaseContext` before
+  follow-up processing, starts heartbeat supervision, and creates an
+  `OrderLeaseWriter`. It does not call legacy `save_order()` for its active
+  lifecycle.
+- `discover_requirements()` persists the intake cursor, accepted client
+  messages, pending question identity, confirmed question message ID, and
+  final ready task through the fenced writer.
+- Clarification questions use the durable provider-operation wrapper and
+  exact Discord history reconciliation. A negative lookup does not authorize
+  another send.
+- `/resume-order` distinguishes intake recovery from deployment recovery.
+  Intake recovery uses a status-fenced resumable lease and a dedicated
+  `resume_interrupted_intake()` worker; incomplete intake state is not handed
+  to the deployment worker.
+- `build_and_deploy_software_bot()` receives the same writer. GitHub
+  publication and Render service creation use durable provider-operation
+  records; token reservations are fenced; Render readiness checks verify the
+  expected immutable image digest or published commit identity.
+- Discord completion notices use the durable operation ledger and exact
+  history reconciliation before terminal completion.
+- `OrderLeaseWriter` serializes active snapshots, provider operations, and a
+  single terminal compare-and-set. The worker stops heartbeat supervision
+  before optional post-delivery conversation.
+
+### Remaining rollout and proof boundaries
+
+- Startup still marks eligible legacy `WAITING_TZ`/`IN_PROGRESS` rows
+  `INTERRUPTED` when they have no lease or an expired lease. Do not remove
+  this behavior or enable automatic takeover independently of the coordinated
+  legacy-worker drain and recovery plan.
+- The production Neon branch still lacks the lease columns, the reservation
+  unique index by order, and all provider-operation ledger tables. Startup
+  intentionally fails closed until owner-run migrations and privilege checks
+  are complete.
+- The maintenance gate is implemented in the branch but is not enabled in the
+  live Render environment. A complete multi-instance drain has not been
+  evidenced.
+- The current CI run for the latest source/doc head is pending/queued; no
+  passing result for the latest `clock_timestamp()` regression tests is
+  claimed here.
+- There is still no verified practical E2E run that creates a new Discord bot,
+  connects it to the Discord Gateway, synchronizes commands, and passes its
+  real readiness check.
+
+This checkpoint is source inspection only. No production Neon schema/data,
+Render configuration or deployment, Discord API, PR merge, or branch
+promotion was changed.

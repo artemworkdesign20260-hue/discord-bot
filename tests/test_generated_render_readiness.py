@@ -126,10 +126,16 @@ def load_readiness_function(responses):
     return namespace, fake_aiohttp, notifications
 
 
-def deploy_response(status="live", http_status=200, commit_sha="a" * 40, include_commit=True):
-    deploy = {"status": status}
+def deploy_response(
+    status="live", http_status=200, commit_sha="a" * 40,
+    include_commit=True, image_ref=None, image_digest=None,
+    deploy_id="dep_expected",
+):
+    deploy = {"id": deploy_id, "status": status}
     if include_commit and commit_sha is not None:
         deploy["commit"] = {"id": commit_sha}
+    if image_ref is not None or image_digest is not None:
+        deploy["image"] = {"ref": image_ref, "sha": image_digest}
     return FakeResponse(
         status=http_status,
         payload=[{"deploy": deploy}],
@@ -141,7 +147,28 @@ def health_response(payload, http_status=200):
 
 
 class GeneratedRenderReadinessTests(unittest.TestCase):
-    def run_readiness(self, responses, expected_bot_id=None, expected_commit_sha="a" * 40):
+    def run_readiness(
+        self, responses, expected_bot_id=None, expected_commit_sha="a" * 40,
+        expected_image_ref=None, expected_image_digest=None,
+    ):
+        responses = list(responses)
+        if responses and isinstance(responses[-1], FakeResponse):
+            final_payload = responses[-1].payload
+            if (
+                isinstance(final_payload, dict)
+                and final_payload.get("status") == "ok"
+                and final_payload.get("discord_ready") is True
+                and final_payload.get("bot_id") == 123456789012345678
+                and isinstance(final_payload.get("guild_count"), int)
+                and final_payload.get("guild_count") > 0
+            ):
+                if expected_commit_sha is not None:
+                    responses.append(deploy_response("live", commit_sha=expected_commit_sha))
+                else:
+                    responses.append(deploy_response(
+                        "live", include_commit=False,
+                        image_ref=expected_image_ref, image_digest=expected_image_digest,
+                    ))
         namespace, aiohttp, notifications = load_readiness_function(responses)
         result = __import__("asyncio").run(
             namespace["wait_for_generated_service_ready"](
@@ -151,6 +178,8 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
                 require_discord_ready=True,
                 expected_bot_id=expected_bot_id,
                 expected_commit_sha=expected_commit_sha,
+                expected_image_ref=expected_image_ref,
+                expected_image_digest=expected_image_digest,
             )
         )
         return result, aiohttp.session.calls, notifications
@@ -167,8 +196,99 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         ])
 
         self.assertTrue(result)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("Gateway готовий", notifications[-1])
+
+    def test_health_endpoint_redirect_is_not_followed_or_accepted(self):
+        healthy_payload = {
+            "status": "ok",
+            "discord_ready": True,
+            "bot_id": 123456789012345678,
+            "guild_count": 1,
+        }
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live"),
+            health_response(healthy_payload, http_status=302),
+        ])
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 2)
+        self.assertIs(calls[1][1].get("allow_redirects"), False)
+        self.assertNotIn("Gateway готовий", notifications[-1])
+
+    def test_accepts_image_backed_deploy_with_exact_ref_and_digest(self):
+        image_ref = "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64
+        image_digest = "sha256:" + "b" * 64
+        result, calls, notifications = self.run_readiness([
+            deploy_response(
+                "live", include_commit=False,
+                image_ref=image_ref, image_digest=image_digest,
+            ),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+        ], expected_commit_sha=None, expected_image_ref=image_ref,
+           expected_image_digest=image_digest)
+
+        self.assertTrue(result)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("Gateway готовий", notifications[-1])
+
+    def test_rejects_image_backed_deploy_with_wrong_digest_before_health_check(self):
+        image_ref = "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64
+        expected_digest = "sha256:" + "b" * 64
+        result, calls, notifications = self.run_readiness([
+            deploy_response(
+                "live", include_commit=False,
+                image_ref=image_ref, image_digest="sha256:" + "c" * 64,
+            ),
+        ], expected_commit_sha=None, expected_image_ref=image_ref,
+           expected_image_digest=expected_digest)
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("точний незмінний Docker-образ", notifications[-1])
+
+    def test_rejects_image_backed_deploy_without_image_evidence(self):
+        image_ref = "ghcr.io/owner/grox-generated-projects@sha256:" + "b" * 64
+        image_digest = "sha256:" + "b" * 64
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live", include_commit=False),
+        ], expected_commit_sha=None, expected_image_ref=image_ref,
+           expected_image_digest=image_digest)
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("точний незмінний Docker-образ", notifications[-1])
+
+    def test_rejects_malformed_expected_image_identity_before_network_access(self):
+        namespace, aiohttp, _notifications = load_readiness_function([])
+        with self.assertRaisesRegex(ValueError, "immutable image reference and digest"):
+            __import__("asyncio").run(
+                namespace["wait_for_generated_service_ready"](
+                    "https://generated.example.onrender.com",
+                    object(),
+                    service_id="srv_test_123",
+                    expected_image_ref="ghcr.io/owner/image:latest",
+                    expected_image_digest="not-a-digest",
+                )
+            )
+        self.assertEqual(aiohttp.session.calls, [])
+
+    def test_rejects_ambiguous_missing_deployment_identity_mode(self):
+        namespace, aiohttp, _notifications = load_readiness_function([])
+        with self.assertRaisesRegex(ValueError, "exactly one expected Git commit"):
+            __import__("asyncio").run(
+                namespace["wait_for_generated_service_ready"](
+                    "https://generated.example.onrender.com",
+                    object(),
+                    service_id="srv_test_123",
+                )
+            )
+        self.assertEqual(aiohttp.session.calls, [])
 
     def test_rejects_malformed_expected_commit_sha_before_network_access(self):
         namespace, aiohttp, _notifications = load_readiness_function([])
@@ -193,6 +313,40 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("точний Git commit", notifications[-1])
 
+    def test_rejects_deploy_change_during_health_check(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live", commit_sha="a" * 40),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+            deploy_response("live", commit_sha="a" * 40, deploy_id="dep_restarted"),
+        ])
+
+        # Same commit is insufficient: a different Render deploy ID means
+        # the health response may have come from a different process generation.
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("змінився під час health check", notifications[-1].lower())
+
+    def test_malformed_post_health_deploy_confirmation_fails_closed(self):
+        result, calls, notifications = self.run_readiness([
+            deploy_response("live", commit_sha="a" * 40),
+            health_response({
+                "status": "ok",
+                "discord_ready": True,
+                "bot_id": 123456789012345678,
+                "guild_count": 1,
+            }),
+            FakeResponse(payload=json.JSONDecodeError("bad json", "{", 0)),
+        ])
+
+        self.assertFalse(result)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("JSONDecodeError", notifications[-1])
+
     def test_accepts_health_only_after_expected_render_commit_is_live(self):
         expected = "a" * 40
         result, calls, notifications = self.run_readiness([
@@ -206,7 +360,7 @@ class GeneratedRenderReadinessTests(unittest.TestCase):
         ], expected_commit_sha=expected)
 
         self.assertTrue(result)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("Gateway готовий", notifications[-1])
 
     def test_missing_render_commit_sha_fails_closed_when_expected(self):

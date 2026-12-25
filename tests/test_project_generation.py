@@ -360,11 +360,33 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("читай токен лише всередині main()", captured["prompt"])
         self.assertIn('if "--self-test" in sys.argv:', captured["prompt"])
         self.assertIn("run_self_tests()", captured["prompt"])
+        self.assertIn("if not synced:", captured["prompt"])
+        self.assertIn('raise RuntimeError("No slash commands were synchronized")', captured["prompt"])
+        self.assertIn("bot.tree.get_commands(guild=guild)", captured["prompt"])
+        self.assertIn("expected_names != synced_names", captured["prompt"])
+        self.assertIn('raise RuntimeError("Discord slash command registration mismatch")', captured["prompt"])
+        self.assertIn("порожнім списком команд", captured["prompt"])
+        self.assertIn("ЄДИНЕ місце повторів Discord API", captured["prompt"])
+        self.assertIn("максимум 3 спроби лише для тимчасових", captured["prompt"])
+        self.assertIn("on_ready НЕ повинен мати власного retry loop", captured["prompt"])
         self.assertNotIn('DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")', captured["prompt"])
         self.assertIn("interaction.guild.fetch_ban(user_id)", captured["prompt"])
         self.assertIn("у тому самому послідовному блоці", captured["prompt"])
         self.assertIn("робочою логікою Discord-бота", captured["prompt"])
         self.assertIn("не створюй окремі тестові helper-и", captured["prompt"])
+        self.assertIn("Для КОЖНОЇ slash-команди окремо забезпеч офлайн-перевірку її власної логіки", captured["prompt"])
+        self.assertIn("test_<ім'я_handler>()", captured["prompt"])
+        self.assertIn("@app_commands.command", captured["prompt"])
+        self.assertIn("commands.Cog або commands.GroupCog", captured["prompt"])
+        self.assertIn("Ніколи не оголошуй app_commands.command як метод звичайного класу", captured["prompt"])
+        self.assertIn("не сторонні об'єкти на кшталт other.app_commands", captured["prompt"])
+        self.assertIn("await bot.add_cog(НазваCog(...))", captured["prompt"])
+        self.assertIn("@discord.app_commands.command", captured["prompt"])
+        self.assertIn("@bot.hybrid_command", captured["prompt"])
+        self.assertIn("верхньорівневу", captured["prompt"])
+        self.assertIn("handler викликає безпосередньо", captured["prompt"])
+        self.assertIn("батьківського helper-а", captured["prompt"])
+        self.assertIn("Не виконуй справжні kick/ban/unban/delete", captured["prompt"])
         self.assertNotIn("через fetch_ban або bans", captured["prompt"])
 
     async def test_oversized_special_requirements_fail_instead_of_truncating(self):
@@ -686,6 +708,16 @@ class GroqTechnicalPlanCompletenessTests(unittest.TestCase):
         parsed = _parse_technical_plan(json.dumps(plan))
         self.assertIn("Welcome new members", parsed)
 
+    def test_rejects_duplicate_plan_fields_that_override_required_criteria(self):
+        payload = (
+            '{"summary":"Discord bot","features":["Safe feature"],'
+            '"features":[],"commands":[],"data_and_state":[],"integrations":[],'
+            '"constraints":[],"implementation_steps":["Build"],'
+            '"acceptance_criteria":["Command works"]}'
+        )
+        with self.assertRaisesRegex(ValueError, "повторний JSON-ключ"):
+            _parse_technical_plan(payload)
+
 
 class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
     async def test_truncated_but_valid_json_plan_is_rejected_before_gemini(self):
@@ -725,6 +757,43 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    def test_repair_context_redacts_basic_auth_and_private_keys(self):
+        context = {
+            "commit_sha": "b" * 40,
+            "files": {
+                "main.py": "import discord\n",
+                "requirements.txt": "discord.py==2.7.1\n",
+            },
+            "diagnostic": {
+                "artifact_id": 790,
+                "source_commit_sha": "b" * 40,
+                "truncated": False,
+                "exit_code": 1,
+                "workflow_run_id": 124,
+                "run_attempt": 1,
+                "diagnostic_tail": (
+                    "Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==\n"
+                    "Authorization: Token authschemesecret\n"
+                    "postgresql://dbuser:dbpassword@db.example:5432/grox\n"
+                    "PRIVATE_KEY=inline-private-material\n"
+                    "AWS_SECRET_ACCESS_KEY=inline-aws-secret\n"
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+                    "super-secret-private-key-material\n"
+                    "-----END OPENSSH PRIVATE KEY-----"
+                ),
+            },
+        }
+        safe_tail = _normalize_repair_context(context)["diagnostic"]["diagnostic_tail"]
+        self.assertNotIn("dXNlcjpzdXBlcnNlY3JldA==", safe_tail)
+        self.assertNotIn("authschemesecret", safe_tail)
+        self.assertNotIn("dbuser:dbpassword", safe_tail)
+        self.assertNotIn("inline-private-material", safe_tail)
+        self.assertNotIn("inline-aws-secret", safe_tail)
+        self.assertNotIn("super-secret-private-key-material", safe_tail)
+        self.assertIn("Authorization: Basic [REDACTED]", safe_tail)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", safe_tail)
+
+
     def test_repair_context_redacts_secrets_and_rejects_malformed_identity(self):
         context = {
             "commit_sha": "a" * 40,
@@ -754,15 +823,30 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         mfa_token = "mfa." + "D" * 84
         slack_token = "xoxb-" + "E" * 30
         aws_key = "AKIA" + "F" * 16
+        groq_key = "gsk_" + "G" * 30
+        gemini_key = "AIza" + "H" * 35
+        render_key = "rnd_" + "I" * 30
+        stripe_secret = "sk_live_" + "J" * 32
+        stripe_test_secret = "sk_test_" + "K" * 32
+        stripe_restricted = "rk_test_" + "L" * 32
+        stripe_webhook = "whsec_" + "M" * 32
         extended = dict(context)
         extended["diagnostic"] = dict(
             context["diagnostic"],
             diagnostic_tail=" ".join(
-                (discord_token, mfa_token, slack_token, aws_key)
+                (
+                    discord_token, mfa_token, slack_token, aws_key,
+                    groq_key, gemini_key, render_key,
+                    stripe_secret, stripe_test_secret, stripe_restricted, stripe_webhook,
+                )
             ),
         )
         extended_tail = _normalize_repair_context(extended)["diagnostic"]["diagnostic_tail"]
-        for secret in (discord_token, mfa_token, slack_token, aws_key):
+        for secret in (
+            discord_token, mfa_token, slack_token, aws_key,
+            groq_key, gemini_key, render_key,
+            stripe_secret, stripe_test_secret, stripe_restricted, stripe_webhook,
+        ):
             self.assertNotIn(secret, extended_tail)
         self.assertIn("[REDACTED_DISCORD_OR_SLACK_TOKEN]", extended_tail)
         self.assertIn("[REDACTED_AWS_KEY]", extended_tail)
@@ -878,6 +962,77 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
         self.assertEqual(calls, [])
+
+
+    def test_normalize_repair_context_redacts_quoted_json_secret_fields(self):
+        sha = "a" * 40
+        tail = (
+            '{"api_key": "generic-api,secret", '
+            '"AWS_SECRET_ACCESS_KEY": "generic-aws-secret", '
+            '"GEMINI_API_KEY": "generic-gemini-secret"} '
+            'GROQ_API_KEY=generic-groq-secret'
+            + r', "escaped_quote_api_key": "prefix\"escaped-quote-secret"'
+            + r', "escaped_path_secret": "prefix\\escaped-backslash-secret"'
+            + r", 'escaped_single_api_key': 'prefix\'escaped-single-quote-secret'"
+        )
+        context = _normalize_repair_context({
+            "commit_sha": sha,
+            "files": {"main.py": "print('safe')", "requirements.txt": ""},
+            "diagnostic": {
+                "artifact_id": 17,
+                "source_commit_sha": sha,
+                "workflow_run_id": 23,
+                "run_attempt": 1,
+                "exit_code": 1,
+                "truncated": False,
+                "diagnostic_tail": tail,
+            },
+        })
+        safe = context["diagnostic"]["diagnostic_tail"]
+        for secret in (
+            "generic-api,secret",
+            "generic-aws-secret",
+            "generic-gemini-secret",
+            "generic-groq-secret",
+            "escaped-quote-secret",
+            "escaped-single-quote-secret",
+            "escaped-backslash-secret",
+        ):
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, safe)
+
+
+    def test_normalize_repair_context_redacts_incomplete_private_key_and_generic_jwt(self):
+        sha = "a" * 40
+        private_key_material = "PRIVATE-KEY-MATERIAL-NOT-A-REAL-KEY"
+        jwt = (
+            "eyJhbGciOiJIUzI1NiJ9."
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+            "signature-material-that-must-not-leak"
+        )
+        tail = (
+            jwt
+            + "\n-----BEGIN RSA PRIVATE KEY-----\n"
+            + private_key_material
+        )
+        context = _normalize_repair_context({
+            "commit_sha": sha,
+            "files": {"main.py": "print('safe')", "requirements.txt": ""},
+            "diagnostic": {
+                "artifact_id": 17,
+                "source_commit_sha": sha,
+                "workflow_run_id": 23,
+                "run_attempt": 1,
+                "exit_code": 1,
+                "truncated": False,
+                "diagnostic_tail": tail,
+            },
+        })
+        safe = context["diagnostic"]["diagnostic_tail"]
+        self.assertNotIn(private_key_material, safe)
+        self.assertNotIn(jwt, safe)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", safe)
+        self.assertIn("[REDACTED_JWT]", safe)
 
 
 if __name__ == "__main__":

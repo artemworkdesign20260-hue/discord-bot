@@ -92,6 +92,8 @@ def load_deploy_function(state, reconciliation_result=None, reconciliation_error
             raise reconciliation_error
         return reconciliation_result
 
+    from render_deploy import normalize_render_service_response
+
     namespace = {
         "aiohttp": state["aiohttp"],
         "asyncio": asyncio,
@@ -114,9 +116,7 @@ def load_deploy_function(state, reconciliation_result=None, reconciliation_error
         "render_creation_outcome_uncertain": lambda status: status in (408, 409, 429, 500, 502, 503),
         "RenderServiceCreationError": FakeCreationError,
         "reconcile_render_service": reconcile,
-        "normalize_render_service_response": lambda data, name: {
-            "id": data["id"], "url": data["url"], "name": name
-        },
+        "normalize_render_service_response": normalize_render_service_response,
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
     return namespace["deploy_project_to_render"]
@@ -310,6 +310,85 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(raised.exception.creation_uncertain)
         self.assertEqual(len(state["session"].post_calls), 1)
         self.assertEqual(state["reconcile_calls"], [])
+
+
+    async def test_successful_create_response_returns_exact_service_without_reconciliation(self):
+        state = self.make_state(FakeResponse(
+            status=201,
+            body={
+                "id": "srv_created",
+                "url": "https://grox-order-2001-ab12cd.onrender.com",
+            },
+        ))
+        function = load_deploy_function(state)
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "id": "srv_created",
+                "url": "https://grox-order-2001-ab12cd.onrender.com",
+                "name": "grox-order-2001-ab12cd",
+            },
+        )
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(state["reconcile_calls"], [])
+        self.assertEqual(
+            state["session"].post_calls[0][0],
+            "https://api.render.com/v1/services",
+        )
+
+
+    async def test_success_status_with_wrong_service_url_reconciles_without_second_post(self):
+        state = self.make_state(FakeResponse(
+            status=201,
+            body={
+                "id": "srv_untrusted_response",
+                "name": "grox-order-2001-ab12cd",
+                "url": "https://attacker.example",
+            },
+        ))
+        function = load_deploy_function(state, reconciliation_result=self.service())
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+        )
+
+        self.assertEqual(result, self.service())
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(len(state["reconcile_calls"]), 1)
+
+
+    async def test_success_status_with_malformed_json_reconciles_without_second_post(self):
+        state = self.make_state(FakeResponse(
+            status=201,
+            text_body='{"id":',
+        ))
+        function = load_deploy_function(state, reconciliation_result=self.service())
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+        )
+
+        self.assertEqual(result, self.service())
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(len(state["reconcile_calls"]), 1)
+        self.assertEqual(
+            state["reconcile_calls"][0]["service_name"],
+            "grox-order-2001-ab12cd",
+        )
 
 
 if __name__ == "__main__":
