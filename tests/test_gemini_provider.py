@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -193,6 +194,59 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["content"], "print('ok')")
         self.assertEqual(observed, [(1, 0)])
         self.assertEqual(client.aio.models.calls, 1)
+
+    async def test_transient_budget_persistence_failure_is_not_retried_or_double_debited(self):
+        client = FakeClient(SimpleNamespace(
+            text="print('must not run')",
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            usage_metadata=None,
+        ))
+        budget = {"remaining": 3}
+        persisted_values = []
+
+        async def persist(remaining):
+            persisted_values.append(remaining)
+            raise asyncio.TimeoutError("database save timeout")
+
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            with self.assertRaisesRegex(asyncio.TimeoutError, "database save timeout"):
+                await generate_gemini_text(
+                    client, "gemini-3.8-flash", "write code", 100,
+                    retries=3, request_budget=budget, on_request=persist,
+                )
+
+        self.assertEqual(persisted_values, [2])
+        self.assertEqual(budget["remaining"], 2)
+        self.assertEqual(client.aio.models.calls, 0)
+        sleep.assert_not_awaited()
+
+    async def test_provider_retry_persists_one_debit_for_each_actual_attempt(self):
+        valid = SimpleNamespace(
+            text="print('ok')",
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            usage_metadata=None,
+        )
+        models = FakeModels([RuntimeError("HTTP 503 Service Unavailable"), valid])
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        budget = {"remaining": 2}
+        persisted_values = []
+
+        async def persist(remaining):
+            persisted_values.append((remaining, models.calls))
+
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep, \\
+             patch("gemini_provider.random.uniform", return_value=0.25):
+            result = await generate_gemini_text(
+                client, "gemini-3.8-flash", "write code", 100,
+                retries=2, request_budget=budget, on_request=persist,
+                return_metadata=True,
+            )
+
+        self.assertEqual(result["content"], "print('ok')")
+        self.assertEqual(persisted_values, [(1, 0), (0, 1)])
+        self.assertEqual(models.calls, 2)
+        self.assertEqual(budget["remaining"], 0)
+        sleep.assert_awaited_once()
 
     async def test_failed_budget_persistence_prevents_provider_call(self):
         client = FakeClient(SimpleNamespace(
