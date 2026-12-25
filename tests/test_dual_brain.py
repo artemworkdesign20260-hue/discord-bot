@@ -213,6 +213,12 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             "@other.app_commands.command()\n"
             "async def foreign_status(interaction):\n"
             "    return status_helper()\n"
+            "@bot.hybrid_command()\n"
+            "async def hybrid_ping(ctx):\n"
+            "    return ping_helper()\n"
+            "@other.hybrid_command()\n"
+            "async def foreign_hybrid_ping(ctx):\n"
+            "    return ping_helper()\n"
             "class StatusGroup(commands.GroupCog):\n"
             "    @discord.app_commands.command()\n"
             "    async def group_status(self, interaction):\n"
@@ -238,6 +244,8 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Discord handler foreign/rejected foreign_ping decorator=other.tree.command", context)
         self.assertIn("Discord handler accepted status decorator=app_commands.command", context)
         self.assertIn("Discord handler foreign/rejected foreign_status decorator=other.app_commands.command", context)
+        self.assertIn("Discord handler accepted hybrid_ping decorator=bot.hybrid_command", context)
+        self.assertIn("Discord handler foreign/rejected foreign_hybrid_ping decorator=other.hybrid_command", context)
         self.assertIn("Discord handler accepted group_status decorator=discord.app_commands.command", context)
         self.assertIn("Discord tree registration module-level: bot.tree.add_command(status)", context)
         self.assertIn("Discord Cog registration main(): bot.add_cog(StatusGroup(...))", context)
