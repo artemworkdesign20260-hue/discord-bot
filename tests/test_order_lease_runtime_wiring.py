@@ -1068,7 +1068,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             source[:token_prompt_at],
         )
         reserve_at = source.index("reserve_generated_discord_token(")
-        publish_at = source.index("publish_files_atomically(")
+        publish_at = source.index("publish_files_atomically(", token_prompt_at)
         self.assertLess(token_prompt_at, reserve_at)
         self.assertLess(reserve_at, publish_at)
 
