@@ -485,7 +485,6 @@ async def resume_order_command(
             WHERE order_id = $1
               AND provider = 'github'
               AND state IN (
-                  'PLANNED',
                   'SUBMISSION_POSSIBLE',
                   'OUTCOME_UNKNOWN',
                   'CONFIRMED'
