@@ -234,7 +234,7 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         async def persist(remaining):
             persisted_values.append((remaining, models.calls))
 
-        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep, \\
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep, \
              patch("gemini_provider.random.uniform", return_value=0.25):
             result = await generate_gemini_text(
                 client, "gemini-3.8-flash", "write code", 100,
