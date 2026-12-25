@@ -240,19 +240,19 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                         handler_class_names.add(parent.name)
                         break
 
-    priority_names = set(handler_names)
-    priority_names.update(
-        node.name for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and (node.name.startswith("test_") or node.name == "run_self_tests")
+    expected_test_names = {f"test_{name}" for name in handler_names}
+    priority_names = (
+        set(handler_names)
+        | expected_test_names
+        | handler_class_names
+        | {"run_self_tests"}
     )
-    priority_names.update(handler_class_names)
     for candidate in ast.walk(tree):
         if (
             isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef))
             and (
                 candidate.name in handler_names
-                or candidate.name.startswith("test_")
+                or candidate.name in expected_test_names
                 or candidate.name == "run_self_tests"
             )
         ):
@@ -344,7 +344,10 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
         if (
             any(f"def {name}(" in header or f"async def {name}(" in header
                 for name in priority_names)
-            or any(f"class {name}" in header for name in handler_class_names)
+            or any(
+                f"class {name}(" in header or f"class {name}:" in header
+                for name in handler_class_names
+            )
         ):
             priority_groups.append(group)
         else:
