@@ -221,6 +221,12 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             "    await bot.add_cog(StatusGroup(bot))\n"
             "async def misplaced_registration():\n"
             "    await bot.add_cog(StatusGroup(bot))\n"
+            "def ping_helper():\n"
+            "    return True\n"
+            "def test_ping():\n"
+            "    assert ping_helper() is True\n"
+            "def run_self_tests():\n"
+            "    test_ping()\n"
         )
         context = _python_structure_context(source)
         self.assertIn("Discord handler ping decorator=bot.tree.command", context)
@@ -232,6 +238,8 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Discord Cog registration main(): bot.add_cog(StatusGroup(...))", context)
         self.assertIn("Discord tree registration поза module-level: bot.tree.add_command(status)", context)
         self.assertIn("Discord Cog registration поза підтвердженим main(): bot.add_cog(StatusGroup(...))", context)
+        self.assertIn("self-test assertions test_ping: count=1; helpers=ping_helper", context)
+        self.assertIn("залежності-виклики run_self_tests -> test_ping", context)
 
     async def test_truncated_but_valid_json_review_is_rejected(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
