@@ -1,6 +1,7 @@
 import ast
 import asyncio
 import math
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -40,7 +41,7 @@ def load_retry_delay_function():
         and node.name == "discord_retry_delay"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    namespace = {"math": __import__("math")}
+    namespace = {"math": __import__("math"), "Decimal": Decimal, "InvalidOperation": __import__("decimal").InvalidOperation}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["discord_retry_delay"]
 
@@ -85,17 +86,22 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
     def test_retry_after_rejects_non_finite_values(self):
         delay = load_retry_delay_function()
-        for value in ("inf", "-inf", "nan", "1e309", "not-a-number"):
+        for value in ("inf", "-inf", "nan", "Infinity", "not-a-number"):
             with self.subTest(retry_after=value):
                 seconds, _ = delay(FakeHTTPException(429, retry_after=value), 1)
                 self.assertEqual(seconds, 60)
 
-    def test_retry_after_preserves_large_finite_values(self):
+    def test_retry_after_preserves_large_finite_values_exactly(self):
         delay = load_retry_delay_function()
-        for value in ("5000.25", "999999999999999999999", "1e100"):
+        for value in ("5000.25", "9007199254740993", "999999999999999999999", "1e309"):
             with self.subTest(retry_after=value):
                 seconds, _ = delay(FakeHTTPException(429, retry_after=value), 1)
-                self.assertEqual(seconds, math.ceil(float(value)))
+                self.assertEqual(seconds, math.ceil(Decimal(value)))
+
+    def test_pathological_retry_after_fails_closed_instead_of_retrying_early(self):
+        delay = load_retry_delay_function()
+        with self.assertRaisesRegex(ValueError, "refusing an early retry"):
+            delay(FakeHTTPException(429, retry_after="1e1001"), 1)
 
     def test_cloudflare_retry_after_is_never_shortened(self):
         delay = load_retry_delay_function()
