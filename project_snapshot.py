@@ -72,7 +72,11 @@ def decode_initial_project_snapshot(
     """Restore a snapshot only when version, order, task and content digest match."""
     if not isinstance(serialized, str) or not serialized:
         raise ValueError("initial project snapshot is missing")
-    if len(serialized.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
+    try:
+        serialized_size = len(serialized.encode("utf-8"))
+    except UnicodeEncodeError as error:
+        raise ValueError("initial project snapshot is not valid UTF-8") from error
+    if serialized_size > MAX_SNAPSHOT_BYTES:
         raise ValueError("initial project snapshot exceeds its byte limit")
 
     def unique_object(pairs):
@@ -85,7 +89,7 @@ def decode_initial_project_snapshot(
 
     try:
         envelope = json.loads(serialized, object_pairs_hook=unique_object)
-    except (TypeError, json.JSONDecodeError) as error:
+    except (TypeError, json.JSONDecodeError, RecursionError) as error:
         raise ValueError("initial project snapshot is not valid JSON") from error
     if not isinstance(envelope, dict) or set(envelope) != {
         "version", "order_id", "task_sha256", "files_sha256", "files"
@@ -113,7 +117,10 @@ def decode_initial_project_snapshot(
     for name, content in files.items():
         if name not in _ALLOWED_FILES or not isinstance(content, str) or not content:
             raise ValueError("initial project snapshot contains invalid file data")
-        file_size = len(content.encode("utf-8"))
+        try:
+            file_size = len(content.encode("utf-8"))
+        except UnicodeEncodeError as error:
+            raise ValueError("initial project snapshot file is not valid UTF-8") from error
         if file_size > MAX_FILE_BYTES:
             raise ValueError("initial project snapshot file exceeds its byte limit")
         total_file_bytes += file_size
