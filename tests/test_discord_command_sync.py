@@ -108,34 +108,98 @@ class DiscordCommandSyncRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
 
 
-class DiscordApplicationCommandValidationTests(unittest.TestCase):
-    def test_exact_nonempty_command_set_is_accepted(self):
-        expected = [SimpleNamespace(name="ping"), SimpleNamespace(name="help")]
-        synced = [SimpleNamespace(name="help"), SimpleNamespace(name="ping")]
+class FakeLocalCommand:
+    def __init__(self, payload):
+        self.payload = payload
 
-        self.assertEqual(validate_application_command_sync(expected, synced), 2)
+    def to_dict(self, tree):
+        return self.payload
+
+
+class FakeSyncedCommand:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def to_dict(self):
+        return self.payload
+
+
+class DiscordApplicationCommandValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.tree = object()
+        self.command = {
+            "name": "ping",
+            "description": "Check bot status",
+            "type": 1,
+            "options": [
+                {"name": "target", "description": "Target user", "type": 6, "required": False}
+            ],
+            "contexts": [0, 1, 2],
+            "integration_types": [0, 1],
+            "nsfw": False,
+            "default_member_permissions": None,
+        }
+
+    def validate(self, expected, synced):
+        return validate_application_command_sync(expected, synced, tree=self.tree)
+
+    def test_exact_full_command_metadata_is_accepted(self):
+        expected = [FakeLocalCommand(self.command)]
+        synced = [FakeSyncedCommand({
+            key: value for key, value in self.command.items()
+            if key not in {"nsfw", "default_member_permissions"}
+        })]
+        self.assertEqual(self.validate(expected, synced), 1)
 
     def test_empty_local_command_set_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "No valid local"):
-            validate_application_command_sync([], [])
+            self.validate([], [])
 
     def test_empty_discord_response_is_rejected(self):
-        expected = [SimpleNamespace(name="ping")]
-        with self.assertRaisesRegex(RuntimeError, "registration mismatch"):
-            validate_application_command_sync(expected, [])
+        with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+            self.validate([FakeLocalCommand(self.command)], [])
 
-    def test_partial_or_unexpected_command_set_is_rejected(self):
-        expected = [SimpleNamespace(name="ping"), SimpleNamespace(name="help")]
-        with self.assertRaisesRegex(RuntimeError, "registration mismatch"):
-            validate_application_command_sync(expected, [SimpleNamespace(name="ping")])
-        with self.assertRaisesRegex(RuntimeError, "registration mismatch"):
-            validate_application_command_sync(expected, [SimpleNamespace(name="ping"), SimpleNamespace(name="other")])
+    def test_description_mismatch_is_rejected(self):
+        synced = dict(self.command)
+        synced["description"] = "Different description"
+        with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+            self.validate([FakeLocalCommand(self.command)], [FakeSyncedCommand(synced)])
 
-    def test_invalid_command_names_are_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, "No valid local"):
-            validate_application_command_sync([SimpleNamespace(name="")], [])
-        with self.assertRaisesRegex(RuntimeError, "invalid application command list"):
-            validate_application_command_sync([SimpleNamespace(name="ping")], [SimpleNamespace(name=None)])
+    def test_option_schema_mismatch_is_rejected(self):
+        synced = dict(self.command)
+        synced["options"] = [{"name": "other", "description": "Other", "type": 3, "required": True}]
+        with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+            self.validate([FakeLocalCommand(self.command)], [FakeSyncedCommand(synced)])
+
+    def test_context_or_installation_mismatch_is_rejected(self):
+        synced = dict(self.command)
+        synced["contexts"] = [0]
+        with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+            self.validate([FakeLocalCommand(self.command)], [FakeSyncedCommand(synced)])
+        synced = dict(self.command)
+        synced["integration_types"] = [0]
+        with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+            self.validate([FakeLocalCommand(self.command)], [FakeSyncedCommand(synced)])
+
+    def test_duplicate_names_with_different_types_are_not_collapsed(self):
+        local = [
+            FakeLocalCommand({**self.command, "type": 1}),
+            FakeLocalCommand({**self.command, "type": 2, "options": []}),
+        ]
+        synced = [
+            FakeSyncedCommand({**self.command, "type": 1}),
+            FakeSyncedCommand({**self.command, "type": 2, "options": []}),
+        ]
+        self.assertEqual(self.validate(local, synced), 2)
+
+    def test_invalid_command_metadata_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "invalid type"):
+            self.validate(
+                [FakeLocalCommand({**self.command, "type": "slash"})],
+                [FakeSyncedCommand(self.command)],
+            )
+        with self.assertRaisesRegex(RuntimeError, "serializable metadata"):
+            self.validate([object()], [FakeSyncedCommand(self.command)])
 
 
 if __name__ == "__main__":
