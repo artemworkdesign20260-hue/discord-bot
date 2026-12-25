@@ -162,6 +162,11 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ВМІСТ ФАЙЛУ helper.py", prompts[1])
         self.assertIn("ВМІСТ ФАЙЛУ nested/worker.py", prompts[2])
         self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
+        self.assertIn("ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД", prompts[0])
+        self.assertFalse(any(
+            "ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД" in prompt
+            for prompt in prompts[1:]
+        ))
         self.assertFalse(any("README.md" in prompt for prompt in prompts))
 
     async def test_structure_map_includes_calls_between_class_methods(self):
