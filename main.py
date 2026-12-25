@@ -36,7 +36,10 @@ from order_admission import maintenance_mode_blocks_orders
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
-from discord_command_sync import sync_application_commands_with_retry
+from discord_command_sync import (
+    sync_application_commands_with_retry,
+    validate_application_command_sync,
+)
 from env_config import normalize_groq_tpm_settings, parse_int_setting
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
 from order_snapshot_persistence import (
@@ -14562,7 +14565,11 @@ async def on_ready():
     if not application_commands_synced:
         try:
             synced_commands = await sync_application_commands_with_retry(bot.tree.sync)
-            print(f"[DISCORD] Synced {len(synced_commands)} application commands.")
+            synced_count = validate_application_command_sync(
+                bot.tree.get_commands(),
+                synced_commands,
+            )
+            print(f"[DISCORD] Synced {synced_count} application commands.")
             application_commands_synced = True
         except asyncio.CancelledError:
             raise
@@ -14628,7 +14635,11 @@ async def on_resumed():
     if not application_commands_synced:
         try:
             synced_commands = await sync_application_commands_with_retry(bot.tree.sync)
-            print(f"[DISCORD] Synced {len(synced_commands)} application commands after resume.")
+            synced_count = validate_application_command_sync(
+                bot.tree.get_commands(),
+                synced_commands,
+            )
+            print(f"[DISCORD] Synced {synced_count} application commands after resume.")
             application_commands_synced = True
         except asyncio.CancelledError:
             raise
