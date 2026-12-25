@@ -36,7 +36,7 @@ from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
 from discord_invite_permissions import infer_invite_permissions
-from shutdown_control import sleep_in_chunks, wait_or_shutdown
+from shutdown_control import sleep_in_chunks, wait_or_shutdown, wait_for_shutdown_request
 from discord_session import close_http_session
 from discord_command_sync import (
     sync_application_commands_with_retry,
@@ -15288,7 +15288,7 @@ async def main():
                         "Автоматичне перепідключення призупинено до ручного "
                         "перезапуску або сигналу завершення."
                     )
-                    await shutdown_event.wait()
+                    await wait_for_shutdown_request(shutdown_event)
                     break
                 # Do not dump Cloudflare's full HTML challenge page into logs.
                 print(
