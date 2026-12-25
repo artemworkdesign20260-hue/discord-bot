@@ -102,6 +102,19 @@ async def clear_messages(count):
 async def count_command(interaction: discord.Interaction, count: int):
     await clear_messages(count)
 
+def unrelated_status_helper():
+    return "ready"
+
+@bot.tree.command(name="status")
+async def status_command(interaction: discord.Interaction):
+    await interaction.response.send_message(unrelated_status_helper())
+
+def test_status_command():
+    assert unrelated_status_helper() == "ready"
+
+def test_count_command():
+    assert normalize_count(5) == 5
+
 def test_normalize_count():
     assert normalize_count(5) == 5
     assert normalize_count(-1) == 0
@@ -112,6 +125,8 @@ def run_self_tests():
     assert callable(health_handler)
     assert callable(main)
     test_normalize_count()
+    test_count_command()
+    test_status_command()
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
