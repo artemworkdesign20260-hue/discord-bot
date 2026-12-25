@@ -165,32 +165,15 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     client_id,
                 )
 
-                # A concurrent startup recovery cannot see an uncommitted
-                # order, so it cannot mark the insert INTERRUPTED before the
-                # creator has claimed its first lease.
-                recovered = await recovery.execute(
-                    """
-                    UPDATE public.grox_orders
-                    SET status = 'INTERRUPTED',
-                        payload = jsonb_set(
-                            payload, '{status}', to_jsonb('INTERRUPTED'::text), true
-                        ),
-                        lease_owner = NULL,
-                        lease_expires_at = NULL,
-                        updated_at = clock_timestamp()
-                    WHERE order_id = $1
-                      AND status IN ('WAITING_TZ', 'IN_PROGRESS')
-                      AND (
-                          (lease_owner IS NULL AND lease_expires_at IS NULL)
-                          OR (
-                              lease_owner IS NOT NULL
-                              AND lease_expires_at <= clock_timestamp()
-                          )
-                      )
-                    """,
+                # A plain MVCC read from another connection must not see
+                # the uncommitted insert. Do not issue UPDATE here: PostgreSQL
+                # would wait on the creator's row lock while this test waits
+                # for recovery, creating an application-level deadlock.
+                visible_before_commit = await recovery.fetchval(
+                    "SELECT COUNT(*) FROM public.grox_orders WHERE order_id = $1",
                     order_id,
                 )
-                self.assertEqual(recovered, "UPDATE 0")
+                self.assertEqual(visible_before_commit, 0)
 
                 generation = await claim_order_lease(
                     self.connection,
@@ -198,6 +181,32 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     owner_id=owner,
                 )
                 self.assertEqual(generation, 1)
+
+            # After the creator commits, startup recovery can see the row,
+            # but its live lease must make the recovery UPDATE a no-op.
+            recovered = await recovery.execute(
+                """
+                UPDATE public.grox_orders
+                SET status = 'INTERRUPTED',
+                    payload = jsonb_set(
+                        payload, '{status}', to_jsonb('INTERRUPTED'::text), true
+                    ),
+                    lease_owner = NULL,
+                    lease_expires_at = NULL,
+                    updated_at = clock_timestamp()
+                WHERE order_id = $1
+                  AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+                  AND (
+                      (lease_owner IS NULL AND lease_expires_at IS NULL)
+                      OR (
+                          lease_owner IS NOT NULL
+                          AND lease_expires_at <= clock_timestamp()
+                      )
+                  )
+                """,
+                order_id,
+            )
+            self.assertEqual(recovered, "UPDATE 0")
 
             row = await recovery.fetchrow(
                 """
