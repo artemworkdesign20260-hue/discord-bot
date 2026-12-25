@@ -1074,6 +1074,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertLess(validation_at, gate_at)
         self.assertLess(gate_at, claim_at)
         self.assertIn('payload.get("project_type") != "IT-проєкт"', source)
+        self.assertIn('payload.get("initial_project_snapshot_json") is None', source)
         self.assertIn("initial_snapshot_value", source)
         self.assertIn("Повторну генерацію не запускаю", source)
 
