@@ -14621,11 +14621,22 @@ async def on_disconnect():
 
 @bot.event
 async def on_resumed():
-    global discord_ready
-    # A resumed Gateway session is ready only if app commands were synced earlier.
+    global discord_ready, application_commands_synced
+    # A resumed session does not emit on_ready again. If the earlier command
+    # sync failed, retry here so readiness can recover without a process restart.
+    discord_ready = False
+    if not application_commands_synced:
+        try:
+            synced_commands = await sync_application_commands_with_retry(bot.tree.sync)
+            print(f"[DISCORD] Synced {len(synced_commands)} application commands after resume.")
+            application_commands_synced = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            print(f"[DISCORD] Application command sync after resume failed: {type(error).__name__}")
     discord_ready = application_commands_synced
     if discord_ready:
-        print("[DISCORD] Gateway session resumed.")
+        print("[DISCORD] Gateway session resumed; application commands are synchronized.")
         schedule_recovered_order_verification()
     else:
         print("[DISCORD] Gateway session resumed; application command sync is still pending.")
