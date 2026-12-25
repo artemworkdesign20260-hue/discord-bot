@@ -4471,6 +4471,25 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
             for error in errors
         ), errors)
 
+    def test_slash_decorators_must_target_generated_bot(self):
+        cases = (
+            ('@bot.tree.command(name="count")', '@other.tree.command(name="count")'),
+            ('@bot.hybrid_command(name="hybrid-status")', '@other.hybrid_command(name="hybrid-status")'),
+        )
+        for original, replacement in cases:
+            with self.subTest(replacement=replacement):
+                source = VALID_DISCORD_MAIN.replace(original, replacement, 1)
+                files = {
+                    "main.py": source,
+                    "requirements.txt": "discord.py\\naiohttp\\n",
+                    "README.md": "# Test bot\\n",
+                }
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "має бути зареєстрована саме на bot" in error
+                    for error in errors
+                ), errors)
+
     def test_registered_app_commands_cog_method_is_accepted(self):
         source = VALID_DISCORD_MAIN.replace(
             "async def main():\n",
