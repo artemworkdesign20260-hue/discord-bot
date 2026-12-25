@@ -296,7 +296,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "test_count_command() не перевіряє production helper" in error
+            "має через assert перевіряти кожен production helper" in error
             and "count_command()" in error
             for error in errors
         ))
@@ -324,7 +324,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "test_count_command() не перевіряє production helper" in error
+            "має через assert перевіряти кожен production helper" in error
             and "count_command()" in error
             for error in errors
         ))
