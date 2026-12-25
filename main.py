@@ -10429,16 +10429,18 @@ def validate_generated_project(
                         f"{expected_test_name}(), який перевіряє її production helper."
                     )
                     continue
-                command_test_logic_calls = {
+                # Count only helpers exercised inside assertions. A discarded
+                # helper call elsewhere in the test must not satisfy coverage.
+                command_test_asserted_logic_calls = {
                     node.func.id
-                    for node in _function_body_nodes(command_test)
+                    for assertion in command_test.body
+                    if isinstance(assertion, ast.Assert)
+                    for node in ast.walk(assertion.test)
                     if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
-                    and node.func.id in functions
-                    and not node.func.id.startswith("test_")
-                    and node.func.id != "run_self_tests"
+                    and node.func.id in handler_logic_calls
                 }
-                if not (handler_logic_calls & command_test_logic_calls):
+                if not (handler_logic_calls & command_test_asserted_logic_calls):
                     errors.append(
                         f"Self-test {expected_test_name}() не перевіряє production helper, "
                         f"який використовує slash-команда {handler_name}()."
