@@ -339,7 +339,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             for index in range(100)
         )
         source += "".join(
-            f"bot.tree.add_command(dynamic_{index})\\n"
+            f"bot.tree.add_command(dynamic_{index})\n"
             for index in range(140)
         )
         source += (
