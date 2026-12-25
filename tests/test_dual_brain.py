@@ -364,7 +364,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             calls += 1
             return {"content": '{"approved": true, "issues": []}'}
 
-        oversized = {"main.py": "x" * 200_001}
+        oversized = {"main.py": "x" * 300_001}
         with self.assertRaisesRegex(ValueError, "ліміт обсягу"):
             await review_generated_project(
                 client_task="Create a Discord bot.",
