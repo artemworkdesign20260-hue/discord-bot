@@ -92,7 +92,7 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
     def test_retry_after_rejects_non_finite_values(self):
         delay = load_retry_delay_function()
-        for value in ("inf", "-inf", "nan", "1e309", "not-a-number"):
+        for value in ("inf", "-inf", "nan", "not-a-number"):
             with self.subTest(retry_after=value):
                 seconds, _ = delay(FakeHTTPException(429, retry_after=value), 1)
                 self.assertEqual(seconds, 60)
@@ -111,6 +111,11 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         delay = load_retry_delay_function()
         seconds, _ = delay(FakeHTTPException(429, retry_after="1e400"), 1)
         self.assertEqual(seconds, 10**400)
+
+    def test_retry_after_preserves_exponent_values_beyond_float_range(self):
+        delay = load_retry_delay_function()
+        seconds, _ = delay(FakeHTTPException(429, retry_after="1e309"), 1)
+        self.assertEqual(seconds, 10**309)
 
     def test_retry_after_rounds_fractional_seconds_up(self):
         delay = load_retry_delay_function()
