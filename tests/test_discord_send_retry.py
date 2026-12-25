@@ -140,6 +140,37 @@ def load_resume_intake_rejected_no_effect_handler():
     )
 
 
+def load_process_order_completion_notice_stage():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "process_order"
+    )
+    stage_lines = [
+        node.lineno
+        for node in ast.walk(function)
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "current_stage"
+            for target in node.targets
+        )
+        and isinstance(node.value, ast.Constant)
+        and node.value.value == "discord_completion_notice"
+    ]
+    send_lines = [
+        node.lineno
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "send_order_completion_notice"
+    ]
+    if not stage_lines or not send_lines:
+        return False
+    return min(stage_lines) < min(send_lines)
+
+
 def load_process_order_discord_retry_handler():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -431,6 +462,9 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(has_save)
         self.assertTrue(has_error_stage)
         self.assertTrue(has_stage_fallback)
+
+    def test_process_order_records_completion_notice_stage_before_send(self):
+        self.assertTrue(load_process_order_completion_notice_stage())
 
     def test_process_order_handles_discord_retry_without_fallback_send(self):
         handler_types, calls = load_process_order_discord_retry_handler()
