@@ -1005,10 +1005,9 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
             "signature-material-that-must-not-leak"
         )
         tail = (
-            "-----BEGIN RSA PRIVATE KEY-----\n"
+            jwt
+            + "\n-----BEGIN RSA PRIVATE KEY-----\n"
             + private_key_material
-            + "\n"
-            + jwt
         )
         context = _normalize_repair_context({
             "commit_sha": sha,
