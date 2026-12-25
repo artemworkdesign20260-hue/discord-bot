@@ -51,5 +51,18 @@ class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await waiter
 
+    async def test_extreme_finite_delay_parks_without_retrying_early(self):
+        event = asyncio.Event()
+        waiter = asyncio.create_task(wait_or_shutdown(event, "1e1000000"))
+        await asyncio.sleep(0)
+        self.assertFalse(waiter.done())
+        waiter.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiter
+
+    async def test_non_finite_delay_is_rejected(self):
+        with self.assertRaises(ValueError):
+            await wait_for_retry_delay("Infinity")
+
 if __name__ == "__main__":
     unittest.main()
