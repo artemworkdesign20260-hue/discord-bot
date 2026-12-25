@@ -113,6 +113,7 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
         None,
     )
     valid_cog_registration_ids = set()
+    valid_cog_class_names = set()
     if main_function is not None:
         pending = list(reversed(main_function.body))
         while pending:
@@ -128,7 +129,62 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                 and current_node.value.func.value.id == "bot"
             ):
                 valid_cog_registration_ids.add(id(current_node.value))
+                if current_node.value.args and isinstance(current_node.value.args[0], ast.Call):
+                    cog_factory = current_node.value.args[0].func
+                    if isinstance(cog_factory, ast.Name):
+                        valid_cog_class_names.add(cog_factory.id)
             pending.extend(ast.iter_child_nodes(current_node))
+
+    valid_tree_handler_names = set()
+    for top_level_node in tree.body:
+        if not isinstance(top_level_node, ast.Expr):
+            continue
+        for registration in ast.walk(top_level_node):
+            if (
+                isinstance(registration, ast.Call)
+                and isinstance(registration.func, ast.Attribute)
+                and registration.func.attr == "add_command"
+                and isinstance(registration.func.value, ast.Attribute)
+                and registration.func.value.attr == "tree"
+                and isinstance(registration.func.value.value, ast.Name)
+                and registration.func.value.value.id == "bot"
+            ):
+                valid_tree_handler_names.update(
+                    arg.id for arg in registration.args if isinstance(arg, ast.Name)
+                )
+
+    def _class_for_method(method):
+        return next(
+            (
+                parent for parent in ast.walk(tree)
+                if isinstance(parent, ast.ClassDef) and method in parent.body
+            ),
+            None,
+        )
+
+    def _is_registered_app_command(method):
+        parent = _class_for_method(method)
+        if parent is None:
+            return method.name in valid_tree_handler_names
+        if parent.name not in valid_cog_class_names:
+            return False
+        accepted_bases = {
+            "commands.Cog",
+            "commands.GroupCog",
+            "discord.ext.commands.Cog",
+            "discord.ext.commands.GroupCog",
+        }
+        for base in parent.bases:
+            parts = []
+            current = base
+            while isinstance(current, ast.Attribute):
+                parts.append(current.attr)
+                current = current.value
+            if isinstance(current, ast.Name):
+                parts.append(current.id)
+            if ".".join(reversed(parts)) in accepted_bases:
+                return True
+        return False
 
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -161,8 +217,8 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                 ):
                     accepted = (
                         is_owned_tree_command
-                        or is_owned_app_command
                         or is_owned_hybrid_command
+                        or (is_owned_app_command and _is_registered_app_command(node))
                     )
                     registration_entries.append(
                         f"Discord handler {'accepted' if accepted else 'foreign/rejected'} "
@@ -246,8 +302,8 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             is_owned_hybrid_command = decorator_path == "bot.hybrid_command"
             if (
                 is_owned_tree_command
-                or is_owned_app_command
                 or is_owned_hybrid_command
+                or (is_owned_app_command and _is_registered_app_command(candidate))
             ):
                 handler_names.add(candidate.name)
                 for parent in ast.walk(tree):
