@@ -69,6 +69,32 @@ def load_retry_function_with_real_delay():
     return namespace["retry_discord_request"], namespace["DiscordRetryAfterUnrepresentable"]
 
 
+def load_process_order_discord_retry_handler():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "process_order"
+    )
+    outer_try = next(node for node in function.body if isinstance(node, ast.Try))
+    handler = next(
+        node for node in outer_try.handlers
+        if isinstance(node.type, ast.Name)
+        and node.type.id == "DiscordRetryAfterUnrepresentable"
+    )
+    handler_types = [
+        node.type.id if isinstance(node.type, ast.Name) else None
+        for node in outer_try.handlers
+    ]
+    calls = [
+        node.func.id
+        for node in ast.walk(handler)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    ]
+    return handler_types, calls
+
+
 def load_resume_deployment_exception_types():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -311,6 +337,16 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(order.status, "INTERRUPTED")
         self.assertTrue(is_ready_deployment_handoff(order.status, payload))
+
+    def test_process_order_handles_discord_retry_without_fallback_send(self):
+        handler_types, calls = load_process_order_discord_retry_handler()
+        self.assertIn("DiscordRetryAfterUnrepresentable", handler_types)
+        self.assertLess(
+            handler_types.index("DiscordRetryAfterUnrepresentable"),
+            handler_types.index("Exception"),
+        )
+        self.assertIn("mark_order_interrupted_for_discord_retry", calls)
+        self.assertNotIn("retry_discord_request", calls)
 
     def test_resume_deployment_catches_discord_retry_before_generic_error(self):
         handler_types = load_resume_deployment_exception_types()
