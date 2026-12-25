@@ -226,7 +226,7 @@ def normalize_render_service_response(data, service_name: str) -> dict:
     return {
         "id": service_id,
         "url": url.rstrip("/") if isinstance(url, str) else None,
-        "name": service.get("name", service_name),
+        "name": returned_name if returned_name is not None else service_name,
     }
 
 
