@@ -94,10 +94,30 @@ def create_gemini_client(api_key: str | None, *, client_factory):
 
 
 def _is_transient_error(error: Exception) -> bool:
+    # Google GenAI APIError exposes the authoritative HTTP status as .code.
+    # Do not let incidental words in a permanent 4xx message trigger retries.
+    status = getattr(error, "code", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status in {408, 425, 429, 500, 502, 503, 504}
+
     message = str(error).lower()
-    return bool(_TRANSIENT_STATUS_PATTERN.search(message)) or any(
-        marker in message for marker in _TRANSIENT_MARKERS
-    ) or isinstance(error, (asyncio.TimeoutError, OSError))
+    if (
+        _TRANSIENT_STATUS_PATTERN.search(message)
+        or any(marker in message for marker in _TRANSIENT_MARKERS)
+        or isinstance(error, (asyncio.TimeoutError, OSError))
+    ):
+        return True
+
+    module = type(error).__module__
+    mro_names = {base.__name__ for base in type(error).__mro__}
+    return module.startswith(("httpx", "httpcore")) and bool(
+        mro_names
+        & {
+            "ConnectError", "ConnectTimeout", "ReadTimeout", "WriteTimeout",
+            "PoolTimeout", "TimeoutException", "NetworkError",
+            "RemoteProtocolError",
+        }
+    )
 
 
 def _response_metadata(response):
