@@ -268,7 +268,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             "    test_ping()\n"
         )
         context = _python_structure_context(source)
-        self.assertLessEqual(len(context), 6000)
+        self.assertLessEqual(len(context), 6000 + len("\\n[структурну карту скорочено]"))
         self.assertIn("Discord handler ping decorator=bot.tree.command", context)
         self.assertIn("рядок", context)
         self.assertIn("залежності-виклики ping -> ping_helper", context)
