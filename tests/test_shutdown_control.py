@@ -1,11 +1,48 @@
+import ast
 import asyncio
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from shutdown_control import sleep_in_chunks, wait_or_shutdown, wait_for_shutdown_request
 
 
 class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
+    def test_discord_supervisor_pauses_safely_on_unbounded_retry_after(self):
+        main_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(main_path.read_text(encoding="utf-8"))
+        main_function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "main"
+        )
+        http_handler = next(
+            handler
+            for node in ast.walk(main_function)
+            if isinstance(node, ast.Try)
+            for handler in node.handlers
+            if isinstance(handler.type, ast.Attribute)
+            and handler.type.attr == "HTTPException"
+            and isinstance(handler.type.value, ast.Name)
+            and handler.type.value.id == "discord"
+        )
+        nested_value_error = next(
+            handler
+            for node in ast.walk(http_handler)
+            if isinstance(node, ast.Try)
+            for handler in node.handlers
+            if isinstance(handler.type, ast.Name)
+            and handler.type.id == "ValueError"
+        )
+        wait_calls = [
+            node for node in ast.walk(nested_value_error)
+            if isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "wait_for_shutdown_request"
+        ]
+        self.assertTrue(wait_calls)
+
+
     async def test_returns_true_when_shutdown_was_already_requested(self):
         event = asyncio.Event()
         event.set()
