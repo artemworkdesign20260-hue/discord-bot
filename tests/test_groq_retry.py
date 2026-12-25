@@ -2,7 +2,7 @@ import ast
 from pathlib import Path
 import unittest
 
-from groq_retry import compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_delay_seconds
+from groq_retry import compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_after_header, parse_retry_delay_seconds
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
@@ -25,6 +25,24 @@ class GroqRetryHelpersTests(unittest.TestCase):
         self.assertIsNone(parse_retry_delay_seconds(""))
         self.assertIsNone(parse_retry_delay_seconds("soon"))
         self.assertIsNone(parse_retry_delay_seconds("1s30x"))
+
+    def test_retry_after_http_date_is_parsed_against_an_explicit_clock(self):
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            parse_retry_after_header(
+                "Fri, 25 Dec 2026 12:05:00 GMT", now=now
+            ),
+            300,
+        )
+        self.assertEqual(
+            parse_retry_after_header(
+                "Fri, 25 Dec 2026 11:59:00 GMT", now=now
+            ),
+            0,
+        )
+        self.assertIsNone(parse_retry_after_header("not a date"))
 
     def test_standard_retry_after_header_is_honored_for_generic_429_and_503(self):
         self.assertEqual(
