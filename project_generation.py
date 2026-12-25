@@ -566,7 +566,7 @@ os.getenv("DISCORD_TOKEN").
   відсутній токен під час імпорту; читай токен лише всередині main(),
   після вибору звичайного режиму запуску.
 Для slash-команд дотримуйся таких правил:
-- Не використовуй @app_commands.command або @discord.app_commands.command усередині Cog-класів: поточний validator не може підтвердити їхній життєвий цикл реєстрації. Використовуй @bot.tree.command для slash-команд або module-level @app_commands.command із явним top-level bot.tree.add_command(handler).
+- Для app_commands.command усередині класу commands.Cog обов'язково зареєструй Cog через await bot.add_cog(НазваCog(...)) безпосередньо всередині main(); кожен такий метод має власний test_<ім'я>() і перевірювану module-level helper-функцію. Не реєструй Cog лише в невикликаній функції або поза main(). Module-level @app_commands.command реєструй через top-level bot.tree.add_command(handler).
 Для КОЖНОЇ slash-команди окремо забезпеч офлайн-перевірку її власної логіки:
 - Вважай slash-командами handler-и, оголошені через @bot.tree.command,
   @app_commands.command, @discord.app_commands.command або @bot.hybrid_command.
