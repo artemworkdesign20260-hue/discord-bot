@@ -1,3 +1,5 @@
+import ast
+from pathlib import Path
 import unittest
 
 from groq_retry import compute_groq_retry_delay, is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_delay_seconds
@@ -55,6 +57,34 @@ class GroqRetryHelpersTests(unittest.TestCase):
                 compute_groq_retry_delay(value)
         with self.assertRaises(ValueError):
             compute_groq_retry_delay(1, retry_delay_hint=True)
+
+    def test_groq_request_uses_full_delay_and_chunked_wait(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_groq_request_unlocked"
+        )
+        calls = [
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        ]
+        self.assertTrue(any(node.func.id == "compute_groq_retry_delay" for node in calls))
+        self.assertTrue(any(node.func.id == "sleep_in_chunks" for node in calls))
+        self.assertFalse(any(
+            node.func.id == "min"
+            and len(node.args) == 2
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "delay"
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value == 120
+            for node in calls
+        ))
+
+    def test_retry_delay_handles_large_exact_integer_hints(self):
+        huge = 10 ** 1000
+        self.assertEqual(compute_groq_retry_delay(1, retry_delay_hint=huge), huge)
 
     def test_detects_only_explicit_tpm_rate_limit_errors(self):
         self.assertTrue(is_groq_tpm_limit_error(413, "tokens per minute limit exceeded"))
