@@ -259,27 +259,27 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         from dual_brain import _python_structure_context
 
         source = (
-            "from discord.ext import commands\\n"
-            "from discord import app_commands\\n"
-            "class PlainClass:\\n"
-            "    @app_commands.command()\\n"
-            "    async def plain_method(self, interaction):\\n"
-            "        return True\\n"
-            "class UnregisteredCog(commands.Cog):\\n"
-            "    @app_commands.command()\\n"
-            "    async def unregistered_method(self, interaction):\\n"
-            "        return True\\n"
-            "class RegisteredCog(commands.Cog):\\n"
-            "    @app_commands.command()\\n"
-            "    async def registered_method(self, interaction):\\n"
-            "        return True\\n"
-            "class RegisteredGroup(commands.GroupCog):\\n"
-            "    @app_commands.command()\\n"
-            "    async def group_method(self, interaction):\\n"
-            "        return True\\n"
-            "async def main():\\n"
-            "    await bot.add_cog(RegisteredCog())\\n"
-            "    await bot.add_cog(RegisteredGroup())\\n"
+            "from discord.ext import commands\n"
+            "from discord import app_commands\n"
+            "class PlainClass:\n"
+            "    @app_commands.command()\n"
+            "    async def plain_method(self, interaction):\n"
+            "        return True\n"
+            "class UnregisteredCog(commands.Cog):\n"
+            "    @app_commands.command()\n"
+            "    async def unregistered_method(self, interaction):\n"
+            "        return True\n"
+            "class RegisteredCog(commands.Cog):\n"
+            "    @app_commands.command()\n"
+            "    async def registered_method(self, interaction):\n"
+            "        return True\n"
+            "class RegisteredGroup(commands.GroupCog):\n"
+            "    @app_commands.command()\n"
+            "    async def group_method(self, interaction):\n"
+            "        return True\n"
+            "async def main():\n"
+            "    await bot.add_cog(RegisteredCog())\n"
+            "    await bot.add_cog(RegisteredGroup())\n"
         )
         context = _python_structure_context(source)
         self.assertIn(
@@ -305,14 +305,14 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         from dual_brain import _python_structure_context
 
         source = (
-            "from discord import app_commands\\n"
-            "@app_commands.command()\\n"
-            "async def registered(interaction):\\n"
-            "    return True\\n"
-            "@app_commands.command()\\n"
-            "async def missing_registration(interaction):\\n"
-            "    return True\\n"
-            "bot.tree.add_command(registered)\\n"
+            "from discord import app_commands\n"
+            "@app_commands.command()\n"
+            "async def registered(interaction):\n"
+            "    return True\n"
+            "@app_commands.command()\n"
+            "async def missing_registration(interaction):\n"
+            "    return True\n"
+            "bot.tree.add_command(registered)\n"
         )
         context = _python_structure_context(source)
         self.assertIn(
@@ -362,7 +362,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "обрізав відповідь"):
             await review_generated_project(
                 client_task="Create a Discord bot.",
-                files={"main.py": "import discord\\n"},
+                files={"main.py": "import discord\n"},
                 bot2=False,
                 special_requirements="",
                 groq_request=fake_groq,
