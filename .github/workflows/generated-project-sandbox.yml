@@ -300,7 +300,12 @@ jobs:
           raw = log_path.read_bytes() if log_path.exists() else b""
           limit = 65536
           truncated = len(raw) > limit
-          tail = raw[-limit:].decode("utf-8", errors="replace")
+          # A byte-limit cut can split a credential token; never publish partial raw tails.
+          tail = (
+              "Diagnostic output exceeded the safe capture limit; raw tail omitted."
+              if truncated
+              else raw.decode("utf-8", errors="replace")
+          )
           # Never publish raw generated-code output to public workflow artifacts.
           # Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.
           tail = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", tail)
@@ -319,14 +324,20 @@ jobs:
               r"\1[REDACTED]",
               tail,
           )
+          # Match the application sanitizer, including incomplete private-key tails.
           tail = re.sub(
-              r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+              r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)",
               "[REDACTED_PRIVATE_KEY]",
               tail,
               flags=re.IGNORECASE,
           )
           tail = re.sub(
-              r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
+              r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])",
+              "[REDACTED_JWT]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9_-]{16,}|rk_(?:live|test)_[A-Za-z0-9_-]{16,}|whsec_[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
               "[REDACTED]",
               tail,
           )
@@ -336,9 +347,16 @@ jobs:
               tail,
           )
           tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", tail)
+          def _replace_secret_assignment(match):
+              if match.group(2) is not None:
+                  return f'{match.group(1)}"[REDACTED]"'
+              if match.group(3) is not None:
+                  return f"{match.group(1)}'[REDACTED]'"
+              return f"{match.group(1)}[REDACTED]"
+
           tail = re.sub(
-              r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
-              r"\1\2[REDACTED]",
+              r"""(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\s,;}]+))""",
+              _replace_secret_assignment,
               tail,
           )
           tail = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", r"\1[REDACTED]@", tail)
