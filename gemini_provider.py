@@ -4,6 +4,7 @@ import math
 import random
 import re
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from email.utils import parsedate_to_datetime
 
 from google.genai import types
@@ -24,51 +25,51 @@ def _retry_after_seconds(error: Exception, *, now: datetime | None = None) -> in
     """Read Google GenAI's original HTTP retry hints without shortening them."""
     response = getattr(error, "response", None)
     headers = getattr(response, "headers", None)
-    if headers is None:
-        return None
-
     getter = getattr(headers, "get", None)
     if not callable(getter):
         return None
 
+    def _bounded_decimal_seconds(value, *, milliseconds=False):
+        try:
+            number = Decimal(str(value).strip())
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        if not number.is_finite() or number < 0:
+            return None
+        if milliseconds:
+            number /= Decimal(1000)
+        seconds = int(number.to_integral_value(rounding=ROUND_CEILING))
+        if seconds > _MAX_RETRY_AFTER_SECONDS:
+            raise ValueError(
+                "Gemini Retry-After exceeds the supported 24-hour wait; refusing an early retry."
+            )
+        return seconds
+
     retry_after_ms = getter("retry-after-ms")
     if retry_after_ms is not None:
-        try:
-            milliseconds = float(retry_after_ms)
-            if not math.isfinite(milliseconds) or milliseconds < 0:
-                milliseconds = None
-        except (TypeError, ValueError, OverflowError):
-            milliseconds = None
+        milliseconds = _bounded_decimal_seconds(retry_after_ms, milliseconds=True)
         if milliseconds is not None:
-            seconds = math.ceil(milliseconds / 1000)
-            if seconds > _MAX_RETRY_AFTER_SECONDS:
-                raise ValueError(
-                    "Gemini Retry-After exceeds the supported 24-hour wait; refusing an early retry."
-                )
-            return seconds
+            return milliseconds
 
     value = getter("retry-after")
     if not isinstance(value, str) or not value.strip():
         return None
+    seconds = _bounded_decimal_seconds(value)
+    if seconds is not None:
+        return seconds
     try:
-        seconds_value = float(value)
-        if not math.isfinite(seconds_value) or seconds_value < 0:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        reference = now or datetime.now(timezone.utc)
+        if reference.tzinfo is None:
+            reference = reference.replace(tzinfo=timezone.utc)
+        remaining = (retry_at - reference).total_seconds()
+        if not math.isfinite(remaining):
             return None
-        seconds = math.ceil(seconds_value)
+        seconds = max(0, math.ceil(remaining))
     except (TypeError, ValueError, OverflowError):
-        try:
-            retry_at = parsedate_to_datetime(value)
-            if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=timezone.utc)
-            reference = now or datetime.now(timezone.utc)
-            if reference.tzinfo is None:
-                reference = reference.replace(tzinfo=timezone.utc)
-            remaining = (retry_at - reference).total_seconds()
-            if not math.isfinite(remaining):
-                return None
-            seconds = max(0, math.ceil(remaining))
-        except (TypeError, ValueError, OverflowError):
-            return None
+        return None
 
     if seconds > _MAX_RETRY_AFTER_SECONDS:
         raise ValueError(
