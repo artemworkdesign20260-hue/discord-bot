@@ -798,6 +798,8 @@ class Order:
     sandbox_diagnostic_truncated: bool = False
     # Durable bounded-repair state; defaults preserve compatibility with old JSONB payloads.
     sandbox_repair_attempt: int = 0
+    # Durable shared Gemini API-attempt budget; None means legacy state, never reset.
+    gemini_request_budget_remaining: int | None = None
     sandbox_repair_operation_key: str | None = None
     # Canonical bounded JSON of the exact Gemini repair files; never regenerate on recovery.
     sandbox_repair_files_json: str | None = None
@@ -1315,6 +1317,39 @@ LIMIT 100
     }
     api_url = "https://api.render.com/v1"
     repo = validate_github_repo(GITHUB_REPO)
+
+    # All production Gemini calls for this order share one durable budget.
+    # Legacy orders without this field fail closed instead of silently resetting it.
+    gemini_request_budget = {"remaining": order.gemini_request_budget_remaining}
+
+    async def persist_gemini_request_debit(remaining):
+        if (
+            isinstance(remaining, bool)
+            or not isinstance(remaining, int)
+            or not 0 <= remaining < MAX_GEMINI_REQUESTS_PER_PROJECT
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "Gemini request budget debit is invalid"
+            )
+        order.gemini_request_budget_remaining = remaining
+        await order_writer.save(order)
+
+    async def generate_order_project(*, repair_context=None):
+        remaining = gemini_request_budget["remaining"]
+        if (
+            isinstance(remaining, bool)
+            or not isinstance(remaining, int)
+            or not 0 <= remaining <= MAX_GEMINI_REQUESTS_PER_PROJECT
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "order has no valid durable Gemini request budget; refusing to reset it"
+            )
+        return await generate_software_project(
+            order.task,
+            repair_context=repair_context,
+            gemini_request_budget=gemini_request_budget,
+            on_gemini_request=persist_gemini_request_debit,
+        )
     timeout = aiohttp.ClientTimeout(total=30)
     recovered_count = 0
 
@@ -2191,6 +2226,7 @@ async def create_order(message: discord.Message):
         source_channel_id=message.channel.id,
         client_id=message.author.id,
         client_name=message.author.name,
+        gemini_request_budget_remaining=MAX_GEMINI_REQUESTS_PER_PROJECT,
     )
     payload = json.dumps(asdict(order), ensure_ascii=False)
     async with db_pool.acquire() as connection:
@@ -11035,7 +11071,13 @@ def validate_generated_project(
     return errors
 
 
-async def generate_software_project(client_task: str, *, repair_context=None):
+async def generate_software_project(
+    client_task: str,
+    *,
+    repair_context=None,
+    gemini_request_budget=None,
+    on_gemini_request=None,
+):
     bot2 = is_bot2_project(client_task)
     if is_website_project(client_task):
         raise RuntimeError("Grox створює лише Discord-ботів; запит на сайт або вебзастосунок відхилено.")
@@ -11043,7 +11085,8 @@ async def generate_software_project(client_task: str, *, repair_context=None):
     if platform != "Discord":
         raise RuntimeError("Grox зараз підтримує автоматичне створення лише Discord-ботів.")
     special_requirements = bot2_project_spec() if bot2 else ""
-    gemini_request_budget = {"remaining": MAX_GEMINI_REQUESTS_PER_PROJECT}
+    if gemini_request_budget is None:
+        gemini_request_budget = {"remaining": MAX_GEMINI_REQUESTS_PER_PROJECT}
 
     async def gemini_code_request(prompt, max_output_tokens, return_metadata=False):
         return await generate_gemini_text(
@@ -11055,6 +11098,7 @@ async def generate_software_project(client_task: str, *, repair_context=None):
             timeout_seconds=GEMINI_API_TIMEOUT_SECONDS,
             return_metadata=return_metadata,
             request_budget=gemini_request_budget,
+            on_request=on_gemini_request,
         )
 
     async def groq_code_review(**review_args):
@@ -12172,8 +12216,7 @@ async def build_and_deploy_software_bot(
                 original_publish_operation=source_publish_operation,
                 source_commit_message=source_commit_message,
                 fetch_source_files=fetch_exact_repair_source,
-                generate_project=lambda repair_context: generate_software_project(
-                    order.task,
+                generate_project=lambda repair_context: generate_order_project(
                     repair_context=repair_context,
                 ),
                 save_order=lambda: order_writer.save(order),
@@ -12555,7 +12598,7 @@ async def build_and_deploy_software_bot(
     # avoiding a new model generation and a changed request fingerprint.
     try:
         if files is None:
-            files = await generate_software_project(order.task)
+            files = await generate_order_project()
     except Exception as error:
         order.error_type = type(error).__name__
         order.error_stage = "project_generation"
