@@ -4570,7 +4570,6 @@ class AdminCog(commands.Cog):
             "requirements.txt": "discord.py\naiohttp\n",
             "README.md": "# Test bot\n",
         }
-        }
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
             "Slash-handler status() має неунікальне ім'я" in error
