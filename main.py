@@ -14123,6 +14123,8 @@ async def resume_interrupted_intake(
             await order_writer.save(order)
             return
 
+        current_stage = "discord_completion_notice"
+
         async def submit_completion_notice(content: str, nonce: str):
             return await send_discord_message_once(thread, content, nonce)
 
@@ -14157,6 +14159,22 @@ async def resume_interrupted_intake(
             order.status = "INTERRUPTED"
             order.error_type = order.error_type or type(error).__name__
             order.error_stage = order.error_stage or "provider_recovery"
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+    except ProviderOperationRejectedNoEffect as error:
+        # The provider proved that the operation had no effect. Keep this
+        # terminal, matching the normal and deployment-resume paths; the
+        # ledger intentionally forbids retrying the same rejected operation.
+        print(
+            f"[INTAKE RESUME PROVIDER REJECTED] order_id={order.order_id}; "
+            f"{safe_exception(error)}."
+        )
+        if order_writer is not None and order_writer.terminal_status is None:
+            order.status = "ERROR"
+            order.error_type = order.error_type or type(error).__name__
+            order.error_stage = order.error_stage or current_stage
             try:
                 await order_writer.save(order)
             except OrderLeaseOwnershipLost:
