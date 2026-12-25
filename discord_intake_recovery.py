@@ -180,3 +180,43 @@ async def wait_for_next_client_message(
         await asyncio.gather(waiter, return_exceptions=True)
         raise
 
+async def find_bot_message_after_cursor(
+    thread,
+    *,
+    expected_thread_id: int,
+    bot_id: int,
+    after_message_id: int,
+    content: str,
+) -> IntakeMessageLookup:
+    """Find an exact bot-authored message strictly after the durable intake cursor."""
+    for name, value in (
+        ("expected_thread_id", expected_thread_id),
+        ("bot_id", bot_id),
+        ("after_message_id", after_message_id),
+    ):
+        if not _positive_snowflake(value):
+            return IntakeMessageLookup(None, "unresolved", f"invalid_{name}")
+    if not isinstance(content, str) or not content:
+        return IntakeMessageLookup(None, "unresolved", "invalid_content")
+    if getattr(thread, "id", None) != expected_thread_id:
+        return IntakeMessageLookup(None, "unresolved", "thread_identity_mismatch")
+    history = getattr(thread, "history", None)
+    if not callable(history):
+        return IntakeMessageLookup(None, "unresolved", "thread_history_unavailable")
+    try:
+        async for message in history(limit=None, oldest_first=True):
+            message_id = getattr(message, "id", None)
+            author = getattr(message, "author", None)
+            channel = getattr(message, "channel", None)
+            if not _positive_snowflake(message_id) or message_id <= after_message_id:
+                continue
+            if getattr(channel, "id", None) != expected_thread_id:
+                continue
+            if getattr(author, "id", None) != bot_id:
+                continue
+            if getattr(message, "content", None) == content:
+                return IntakeMessageLookup(message, "found", "exact_bot_message_after_cursor")
+    except Exception as error:
+        raise DiscordIntakeRecoveryUnresolved("thread_history_scan_failed") from error
+    return IntakeMessageLookup(None, "absent", "history_scanned_no_exact_bot_message")
+
