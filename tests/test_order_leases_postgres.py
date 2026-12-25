@@ -1385,7 +1385,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                   AND lease_owner IS NOT NULL
                   AND lease_generation >= 1
                   AND lease_expires_at IS NOT NULL
-                  AND lease_expires_at <= NOW()
+                  AND lease_expires_at <= clock_timestamp()
                 """
             )
             self.assertEqual(result, "UPDATE 1")
