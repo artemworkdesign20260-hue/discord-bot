@@ -667,5 +667,32 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [stable_nonce, stable_nonce])
 
 
+    def test_resume_intake_initializes_error_stage_before_try(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "resume_interrupted_intake"
+        )
+        try_index = next(
+            index for index, node in enumerate(function.body)
+            if isinstance(node, ast.Try)
+        )
+        stage_initializations = [
+            index
+            for index, node in enumerate(function.body)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "current_stage"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Constant)
+            and node.value.value == "intake_recovery"
+        ]
+        self.assertTrue(stage_initializations)
+        self.assertLess(stage_initializations[0], try_index)
+
+
 if __name__ == "__main__":
     unittest.main()
