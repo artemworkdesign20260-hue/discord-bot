@@ -86,6 +86,58 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
         return "Структурну карту не вдалося побудувати: синтаксис перевіряється окремо."
 
     lines = source.splitlines()
+    # Keep Discord registration facts visible even when the relevant statements
+    # land in different review chunks.
+    registration_entries = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for decorator in node.decorator_list:
+                target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if not isinstance(target, ast.Attribute):
+                    continue
+                parts = [target.attr]
+                current = target.value
+                while isinstance(current, ast.Attribute):
+                    parts.append(current.attr)
+                    current = current.value
+                if isinstance(current, ast.Name):
+                    parts.append(current.id)
+                decorator_path = ".".join(reversed(parts))
+                if (
+                    decorator_path.endswith("bot.tree.command")
+                    or decorator_path.endswith("bot.hybrid_command")
+                    or decorator_path.endswith("app_commands.command")
+                ):
+                    registration_entries.append(
+                        f"Discord handler {node.name} decorator={decorator_path} line={node.lineno}"
+                    )
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        target = node.func
+        if (
+            target.attr == "add_cog"
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "bot"
+            and node.args
+            and isinstance(node.args[0], ast.Call)
+            and isinstance(node.args[0].func, ast.Name)
+        ):
+            registration_entries.append(
+                f"Discord Cog registration bot.add_cog({node.args[0].func.id}(...)) line={node.lineno}"
+            )
+        elif (
+            target.attr == "add_command"
+            and isinstance(target.value, ast.Attribute)
+            and target.value.attr == "tree"
+            and isinstance(target.value.value, ast.Name)
+            and target.value.value.id == "bot"
+        ):
+            names = [arg.id for arg in node.args if isinstance(arg, ast.Name)]
+            registration_entries.append(
+                f"Discord tree registration bot.tree.add_command({', '.join(names) or 'dynamic'}) line={node.lineno}"
+            )
+    registration_entries = list(dict.fromkeys(registration_entries))
+
     top_level_names = set()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -147,7 +199,7 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             if names:
                 entries.append(f"рядок {node.lineno}: оголошено {', '.join(names)}")
 
-    context = "\n".join(entries)
+    context = "\n".join(registration_entries + entries)
     if len(context) > limit:
         context = context[:limit] + "\n[структурну карту скорочено]"
     return context
