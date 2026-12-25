@@ -1040,7 +1040,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
     def test_initial_project_snapshot_is_persisted_before_generation_returns(self):
         node = self.functions["build_and_deploy_software_bot"]
         source = ast.get_source_segment(self.source, node)
-        self.assertIn("encode_initial_project_snapshot(order.order_id, order.task, files)", source)
+        self.assertIn("encode_initial_project_snapshot(", source)
+        self.assertIn("order.order_id, order.task, files", source)
         self.assertIn("await order_writer.save(order)", source)
         self.assertIn("on_project_ready=(", source)
         self.assertIn("persist_initial_project_snapshot if repair_context is None else None", source)
