@@ -155,6 +155,12 @@ class OrderLeaseContext:
         in the same transaction prevents startup recovery from observing an
         unclaimed, committed WAITING_TZ row between the two operations.
         """
+        is_in_transaction = getattr(connection, "is_in_transaction", None)
+        if not callable(is_in_transaction) or not is_in_transaction():
+            raise RuntimeError(
+                "claim_in_transaction requires an active caller-owned database transaction"
+            )
+
         context = cls(
             pool,
             order_id=order_id,
