@@ -1099,22 +1099,27 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('if files is None and order.initial_project_snapshot_json is not None:', source)
         self.assertIn('if files is None:', source[snapshot_restore_at:generation_at])
 
-    def test_owner_resume_defers_corrupt_snapshot_rejection_when_provider_work_is_unresolved(self):
+    def test_owner_resume_defers_corrupt_snapshot_rejection_only_for_recoverable_github_publish(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
         validation_at = source.index("decode_initial_project_snapshot(")
-        unresolved_guard_at = source.index("if not unresolved_count:", validation_at)
-        rejection_at = source.index("Повторну генерацію не запускаю", unresolved_guard_at)
+        github_guard_at = source.index("if not github_recovery_count:", validation_at)
+        rejection_at = source.index("Повторну генерацію не запускаю", github_guard_at)
         candidate_gate_at = source.index("and not initial_snapshot_candidate")
         claim_at = source.index("await claim_resume_lease()")
-        self.assertLess(validation_at, unresolved_guard_at)
-        self.assertLess(unresolved_guard_at, rejection_at)
+        self.assertLess(validation_at, github_guard_at)
+        self.assertLess(github_guard_at, rejection_at)
         self.assertLess(rejection_at, candidate_gate_at)
         self.assertLess(candidate_gate_at, claim_at)
+        self.assertIn("provider = 'github'", source)
+        self.assertIn("'SUBMISSION_POSSIBLE'", source)
+        self.assertIn("'OUTCOME_UNKNOWN'", source)
+        self.assertIn("'CONFIRMED'", source)
+        self.assertIn("unresolved_count", source)
         self.assertIn('payload.get("project_type") != "IT-проєкт"', source)
         self.assertIn('payload.get("intake_state") is not None', source)
         self.assertIn("initial_snapshot_value", source)
-        self.assertIn("if not unresolved_count:", source)
+        self.assertIn("if not github_recovery_count:", source)
         self.assertIn("initial_snapshot_candidate = True", source)
 
     def test_order_model_snapshot_field_is_legacy_compatible(self):
