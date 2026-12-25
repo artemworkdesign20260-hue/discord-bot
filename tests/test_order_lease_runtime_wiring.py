@@ -1103,7 +1103,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
         validation_at = source.index("decode_initial_project_snapshot(")
-        unresolved_guard_at = source.index("if not unresolved_count:", validation_at)
+        unresolved_guard_at = source.index("if not github_recovery_count:", validation_at)
         rejection_at = source.index("Повторну генерацію не запускаю", unresolved_guard_at)
         candidate_gate_at = source.index("and not initial_snapshot_candidate")
         claim_at = source.index("await claim_resume_lease()")
