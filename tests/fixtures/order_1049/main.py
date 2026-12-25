@@ -790,6 +790,26 @@ def test_trim_chat_history() -> None:
     assert trim_chat_history([{"role": "user", "content": 42}]) is None
 
 
+def test_clear() -> None:
+    assert is_valid_clear_count(10) is True
+    assert is_valid_clear_count(101) is False
+
+
+def test_kick() -> None:
+    assert is_valid_moderation_reason("valid reason") is True
+    assert is_valid_moderation_reason("x" * 451) is False
+
+
+def test_ban() -> None:
+    assert is_valid_moderation_reason("valid reason") is True
+    assert is_valid_moderation_reason("x" * 451) is False
+
+
+def test_unban() -> None:
+    assert is_valid_discord_user_id("12345678901234567") is True
+    assert is_valid_discord_user_id("invalid") is False
+
+
 def run_self_tests() -> None:
     """Run only deterministic local assertions; never start external services."""
     assert is_valid_clear_count(1) is True
@@ -797,6 +817,10 @@ def run_self_tests() -> None:
     test_is_valid_moderation_reason()
     test_is_valid_discord_user_id()
     test_trim_chat_history()
+    test_clear()
+    test_kick()
+    test_ban()
+    test_unban()
 
 
 async def main() -> None:
