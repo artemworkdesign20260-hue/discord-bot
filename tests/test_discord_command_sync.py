@@ -146,11 +146,14 @@ class DiscordApplicationCommandValidationTests(unittest.TestCase):
 
     def test_exact_full_command_metadata_is_accepted(self):
         expected = [FakeLocalCommand(self.command)]
-        synced = [FakeSyncedCommand({
+        remote_command = FakeSyncedCommand({
             key: value for key, value in self.command.items()
-            if key not in {"nsfw", "default_member_permissions"}
-        })]
-        self.assertEqual(self.validate(expected, synced), 1)
+            if key not in {"nsfw", "default_member_permissions", "dm_permission"}
+        })
+        remote_command.nsfw = False
+        remote_command.dm_permission = True
+        remote_command.default_member_permissions = None
+        self.assertEqual(self.validate(expected, [remote_command]), 1)
 
     def test_empty_local_command_set_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "No valid local"):
