@@ -242,12 +242,12 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    test_normalize_count()",
         )
         files["main.py"] = files["main.py"].replace(
-            "    test_status_command()\\n",
-            "    test_status_command()\\n"
-            "    test_lead_classification()\\n"
-            "    test_deduplication()\\n"
-            "    test_minimum_member_filter()\\n"
-            "    test_moderator_authorization()\\n",
+            "    test_status_command()\n",
+            "    test_status_command()\n"
+            "    test_lead_classification()\n"
+            "    test_deduplication()\n"
+            "    test_minimum_member_filter()\n"
+            "    test_moderator_authorization()\n",
         )
         return files
 
@@ -257,8 +257,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_command_test_that_only_covers_another_command(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_count_command():\\n    assert normalize_count(5) == 5",
-            "def test_count_command():\\n    assert unrelated_status_helper() == 'ready'",
+            "def test_count_command():\n    assert normalize_count(5) == 5",
+            "def test_count_command():\n    assert unrelated_status_helper() == 'ready'",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -270,10 +270,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_missing_command_specific_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_count_command():\\n    assert normalize_count(5) == 5\\n\\n",
+            "def test_count_command():\n    assert normalize_count(5) == 5\n\n",
             "",
         ).replace(
-            "    test_count_command()\\n",
+            "    test_count_command()\n",
             "",
         )
         errors = validate_generated_project(files, require_discord=True)
