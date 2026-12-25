@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest import mock
 
 from shutdown_control import wait_or_shutdown
 
@@ -27,6 +28,21 @@ class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
         event.set()
         self.assertTrue(await wait_or_shutdown(event, 0))
 
+
+    async def test_huge_delay_uses_bounded_cancellable_wait_chunks(self):
+        event = asyncio.Event()
+        observed_timeouts = []
+
+        async def fake_wait_for(awaitable, timeout):
+            awaitable.close()
+            observed_timeouts.append(timeout)
+            event.set()
+            raise asyncio.TimeoutError
+
+        with mock.patch("shutdown_control.asyncio.wait_for", fake_wait_for):
+            self.assertTrue(await wait_or_shutdown(event, 10**400))
+
+        self.assertEqual(observed_timeouts, [300])
 
 if __name__ == "__main__":
     unittest.main()
