@@ -52,6 +52,25 @@ async def sync_application_commands_with_retry(
     raise RuntimeError("unreachable command synchronization retry state")
 
 
+def _normalize_command_value(value, *, key=None):
+    """Remove discord.py's serialization-only empty/default option fields."""
+    if isinstance(value, dict):
+        normalized = {}
+        for child_key, child_value in value.items():
+            if child_value is None or child_value == []:
+                continue
+            if child_key == "autocomplete" and child_value is False:
+                continue
+            normalized[child_key] = _normalize_command_value(
+                child_value,
+                key=child_key,
+            )
+        return normalized
+    if isinstance(value, list):
+        return [_normalize_command_value(item) for item in value]
+    return value
+
+
 def _command_sync_payload(command, *, tree=None) -> str:
     """Serialize stable command fields shared by local and Discord models."""
     to_dict = getattr(command, "to_dict", None)
@@ -65,7 +84,9 @@ def _command_sync_payload(command, *, tree=None) -> str:
         "contexts", "integration_types", "nsfw",
         "default_member_permissions", "dm_permission",
     )
-    normalized = {key: payload[key] for key in stable_fields if key in payload}
+    normalized = _normalize_command_value({
+        key: payload[key] for key in stable_fields if key in payload
+    })
     # discord.py's remote AppCommand.to_dict() omits several attributes that
     # are still present on the model; include them so permission/safety drift
     # cannot be hidden by that serialization difference.
