@@ -214,6 +214,17 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertNotIn("GEMINI_API_KEY", self.source)
 
 
+    def test_oversized_failure_diagnostics_omit_raw_tail(self):
+        self.assertIn("truncated = len(raw) > limit", self.source)
+        self.assertIn("Diagnostic output exceeded the safe capture limit; raw tail omitted.", self.source)
+        self.assertIn("if truncated", self.source)
+
+    def test_failure_diagnostics_redact_standalone_jwt_and_incomplete_private_keys(self):
+        self.assertIn("PRIVATE KEY(?: BLOCK)?", self.source)
+        self.assertIn("REDACTED_PRIVATE_KEY", self.source)
+        self.assertIn("REDACTED_JWT", self.source)
+        self.assertIn("Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.", self.source)
+
     def test_self_test_output_is_not_streamed_to_public_workflow_logs(self):
         self.assertIn(
             'grox-generated-smoke python main.py --self-test > "$RUNNER_TEMP/grox-self-test.log" 2>&1',
@@ -234,11 +245,16 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
             r"BEGIN [A-Z0-9 ]*PRIVATE KEY",
             "REDACTED_PRIVATE_KEY",
             "gsk_",
+            "sk_(?:live|test)_",
+            "rk_(?:live|test)_",
+            "whsec_",
             "AIza",
             "rnd_",
             r"mfa\.",
             "AKIA",
             r"api[_-]?key",
+            r"private[_-]?key",
+            r"access[_-]?key",
             "A-Za-z0-9+.-]*://",
             "[REDACTED]",
         ):
