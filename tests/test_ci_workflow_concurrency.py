@@ -16,12 +16,12 @@ class CIWorkflowConcurrencyTests(unittest.TestCase):
             with self.subTest(workflow=workflow_path):
                 source = Path(workflow_path).read_text(encoding="utf-8")
                 match = re.search(
-                    r"(?ms)^concurrency:\\s*\\n(?P<body>(?:^[ \\t].*\\n?)*)",
+                    r"(?ms)^concurrency:\n(?P<body>(?:^[ \t]+.*\n?)*)",
                     source,
                 )
                 self.assertIsNotNone(match, "workflow must define concurrency")
                 body = match.group("body")
-                group = re.search(r"(?m)^\\s+group:\\s*(.+)$", body)
+                group = re.search(r"(?m)^\s+group:\s*(.+)$", body)
                 self.assertIsNotNone(group, "workflow must define a concurrency group")
                 self.assertIn(
                     "github.event_name",
@@ -30,7 +30,7 @@ class CIWorkflowConcurrencyTests(unittest.TestCase):
                 )
                 self.assertRegex(
                     body,
-                    r"(?m)^\\s+cancel-in-progress:\\s*true\\s*$",
+                    r"(?m)^\s+cancel-in-progress:\s*true\s*$",
                 )
 
 
