@@ -169,17 +169,34 @@ Do not start a new worker generation while a legacy process may still run.
 
 1. With admission still closed and all legacy workers confirmed stopped, take
    the normal database backup/snapshot required by the operator's policy.
-2. Apply the owner-run migration adding `lease_owner`,
-   `lease_generation`, and `lease_expires_at` exactly once.
-3. Verify the three columns, types, nullability/defaults, and runtime role
-   privileges using read-only catalog queries.
-4. Do not manually clear leases or alter generations to make rows claimable.
-5. Classify pre-existing `WAITING_TZ`/`IN_PROGRESS` rows using the recorded
+2. Verify the already-applied base schema and Discord application-identity
+   migration: `grox_orders`, `grox_discord_token_reservations`, the
+   `bot_id` column, and its partial unique index must exist. Do not assume
+   that a migration filename in Git means it has been applied.
+3. Apply the owner-run migration
+   `migrations/2026-12-21-token-reservation-order-uniqueness.sql`. Its
+   duplicate-order preflight must pass; it aborts rather than deleting
+   conflicting rows. The latest read-only preflight found zero duplicate
+   order IDs, but re-run that check immediately before the owner applies it.
+4. Apply `migrations/2026-12-21-active-order-leases.sql` as the database
+   owner to add `lease_owner`, `lease_generation`, and
+   `lease_expires_at`.
+5. Apply `migrations/2026-12-22-order-operation-ledger.sql` as the database
+   owner. It creates the durable operation, attempt, and observation tables,
+   their constraints/triggers, and the explicit runtime grants.
+6. Verify all columns, types, nullability/defaults, named unique indexes,
+   ledger constraints/triggers, and effective privileges for the exact
+   database role used by Render. In particular, verify SELECT/INSERT/UPDATE
+   on the operation table and INSERT-only access to attempt/observation rows.
+7. Do not manually clear leases or alter generations to make rows claimable.
+8. Classify pre-existing `WAITING_TZ`/`IN_PROGRESS` rows using the recorded
    drain evidence and provider reconciliation. Unknown/ambiguous rows remain
    paused for manual review; do not blindly mark them interrupted or claim
    them.
 
-No migration should be run by application startup.
+The migration files are tested in disposable PostgreSQL CI, but that is not
+authorization to apply them to Production. No migration should be run by
+application startup.
 
 ## Phase 3 — deploy lease-aware runtime while still closed
 
