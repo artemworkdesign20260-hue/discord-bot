@@ -10417,9 +10417,13 @@ def validate_generated_project(
                         handler_logic_calls.add(target_name)
                         pending_handler_functions.append(local_target)
 
-                # Commands with no local business-logic helper are reviewed by
-                # Groq, but this AST contract can only prove helper-backed paths.
+                # Every slash command must expose a local, deterministic
+                # business-logic helper so its behavior can be tested offline.
                 if not handler_logic_calls:
+                    errors.append(
+                        f"Slash-команда {handler_name}() має винести перевірювану "
+                        "бізнес-логіку в локальну helper-функцію та мати окремий self-test."
+                    )
                     continue
                 expected_test_name = f"test_{handler_name}"
                 command_test = test_functions.get(expected_test_name)
