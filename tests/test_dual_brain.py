@@ -210,8 +210,8 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             "    @discord.app_commands.command()\n"
             "    async def group_status(self, interaction):\n"
             "        return status_helper()\n"
+            "bot.tree.add_command(status)\n"
             "async def main():\n"
-            "    bot.tree.add_command(status)\n"
             "    await bot.add_cog(StatusGroup(bot))\n"
         )
         context = _python_structure_context(source)
@@ -219,8 +219,10 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Discord handler foreign_ping decorator=other.tree.command", context)
         self.assertIn("Discord handler status decorator=app_commands.command", context)
         self.assertIn("Discord handler group_status decorator=discord.app_commands.command", context)
-        self.assertIn("Discord tree registration bot.tree.add_command(status)", context)
-        self.assertIn("Discord Cog registration bot.add_cog(StatusGroup(...))", context)
+        self.assertIn("Discord tree registration module-level: bot.tree.add_command(status)", context)
+        self.assertIn("Discord Cog registration main(): bot.add_cog(StatusGroup(...))", context)
+        self.assertNotIn("поза module-level", context)
+        self.assertNotIn("поза підтвердженим main()", context)
 
     async def test_truncated_but_valid_json_review_is_rejected(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
