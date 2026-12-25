@@ -19,9 +19,17 @@ class FakeOrder:
     task: str = "build a bot"
 
 
+class FakeConnection:
+    def __init__(self, *, in_transaction=False):
+        self.in_transaction = in_transaction
+
+    def is_in_transaction(self):
+        return self.in_transaction
+
+
 class FakePool:
     def __init__(self):
-        self.connection = object()
+        self.connection = FakeConnection(in_transaction=True)
         self.acquisitions = 0
 
     @asynccontextmanager
@@ -70,6 +78,23 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             owner_id=self.owner,
             lease_seconds=90,
         )
+
+    async def test_claim_in_transaction_rejects_connection_without_active_transaction(self):
+        connection = FakeConnection(in_transaction=False)
+        with patch.object(
+            order_lease_context,
+            "claim_order_lease",
+            new=AsyncMock(return_value=13),
+        ) as claim:
+            with self.assertRaisesRegex(RuntimeError, "requires an active caller-owned"):
+                await OrderLeaseContext.claim_in_transaction(
+                    self.pool,
+                    connection,
+                    order_id=41,
+                    owner_id=self.owner,
+                )
+        claim.assert_not_awaited()
+        self.assertEqual(self.pool.acquisitions, 0)
 
     async def test_claim_resumable_uses_atomic_recovery_claim(self):
         with patch.object(
