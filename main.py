@@ -10384,11 +10384,30 @@ def validate_generated_project(
             for function_name, function_node in functions.items():
                 for decorator in function_node.decorator_list:
                     target = decorator.func if isinstance(decorator, ast.Call) else decorator
-                    if (
-                        isinstance(target, ast.Attribute)
-                        and target.attr == "command"
+                    if not isinstance(target, ast.Attribute):
+                        continue
+                    dotted_parts = [target.attr]
+                    dotted_node = target.value
+                    while isinstance(dotted_node, ast.Attribute):
+                        dotted_parts.append(dotted_node.attr)
+                        dotted_node = dotted_node.value
+                    if isinstance(dotted_node, ast.Name):
+                        dotted_parts.append(dotted_node.id)
+                    decorator_path = ".".join(reversed(dotted_parts))
+                    is_tree_slash_command = (
+                        target.attr == "command"
                         and isinstance(target.value, ast.Attribute)
                         and target.value.attr == "tree"
+                    )
+                    is_app_commands_decorator = (
+                        target.attr == "command"
+                        and decorator_path.endswith("app_commands.command")
+                    )
+                    is_hybrid_command = target.attr == "hybrid_command"
+                    if (
+                        is_tree_slash_command
+                        or is_app_commands_decorator
+                        or is_hybrid_command
                     ):
                         slash_command_handlers[function_name] = function_node
                         break
