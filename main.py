@@ -10430,10 +10430,14 @@ def validate_generated_project(
                         and decorator_path.endswith("app_commands.command")
                     )
                     is_hybrid_command = target.attr == "hybrid_command"
-                    if is_app_commands_decorator and function_name not in registered_app_command_names:
+                    if (
+                        is_app_commands_decorator
+                        and function_name not in registered_app_command_names
+                    ):
                         errors.append(
                             f"app_commands.command {function_name}() створює команду, "
-                            "але не реєструє її через bot.tree.add_command(...) на рівні модуля."
+                            "але не реєструє її через CommandTree.add_command(...) "
+                            "на рівні модуля."
                         )
                     if (
                         is_tree_slash_command
