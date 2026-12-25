@@ -247,6 +247,34 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("залежності-виклики run_self_tests -> test_ping", context)
         self.assertNotIn("залежності-виклики misleading_runner -> test_ping", context)
 
+    def test_structure_map_prioritizes_command_coverage_beyond_map_limit(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "@bot.tree.command()\\n"
+            "async def ping(interaction):\\n"
+            "    return ping_helper()\\n"
+            "def ping_helper():\\n"
+            "    return 'pong'\\n"
+        )
+        source += "".join(
+            f"def filler_{index}():\\n    return '{'x' * 120}'\\n"
+            for index in range(100)
+        )
+        source += (
+            "def test_ping():\\n"
+            "    assert ping_helper() == 'pong'\\n"
+            "def run_self_tests():\\n"
+            "    test_ping()\\n"
+        )
+        context = _python_structure_context(source)
+        self.assertLessEqual(len(context), 6000)
+        self.assertIn("Discord handler ping decorator=bot.tree.command", context)
+        self.assertIn("рядок", context)
+        self.assertIn("залежності-виклики ping -> ping_helper", context)
+        self.assertIn("self-test assertions test_ping: count=1; helpers=ping_helper", context)
+        self.assertIn("залежності-виклики run_self_tests -> test_ping", context)
+
     async def test_truncated_but_valid_json_review_is_rejected(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {
