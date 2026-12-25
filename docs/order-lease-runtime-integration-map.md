@@ -1629,3 +1629,60 @@ the deployment-resume worker for an intake-only order.
 This is a source-verified implementation checkpoint and design record, not a
 runtime integration. No production Neon migration, Render deployment,
 Discord API action, or PR merge was performed.
+
+## 2026-12-25 current runtime integration checkpoint — supersedes older prototype notes
+
+The earlier sections above are historical audit snapshots. Their statements
+that the lease context, intake state, and provider ledger are not wired into
+`main.py` describe earlier commits and must not be read as the current branch
+state. Source inspection at the current feature head confirms the following:
+
+### Active Discord order worker
+
+- `process_order()` inserts the order, claims `OrderLeaseContext` before
+  follow-up processing, starts heartbeat supervision, and creates an
+  `OrderLeaseWriter`. It does not call legacy `save_order()` for its active
+  lifecycle.
+- `discover_requirements()` persists the intake cursor, accepted client
+  messages, pending question identity, confirmed question message ID, and
+  final ready task through the fenced writer.
+- Clarification questions use the durable provider-operation wrapper and
+  exact Discord history reconciliation. A negative lookup does not authorize
+  another send.
+- `/resume-order` distinguishes intake recovery from deployment recovery.
+  Intake recovery uses a status-fenced resumable lease and a dedicated
+  `resume_interrupted_intake()` worker; incomplete intake state is not handed
+  to the deployment worker.
+- `build_and_deploy_software_bot()` receives the same writer. GitHub
+  publication and Render service creation use durable provider-operation
+  records; token reservations are fenced; Render readiness checks verify the
+  expected immutable image digest or published commit identity.
+- Discord completion notices use the durable operation ledger and exact
+  history reconciliation before terminal completion.
+- `OrderLeaseWriter` serializes active snapshots, provider operations, and a
+  single terminal compare-and-set. The worker stops heartbeat supervision
+  before optional post-delivery conversation.
+
+### Remaining rollout and proof boundaries
+
+- Startup still marks eligible legacy `WAITING_TZ`/`IN_PROGRESS` rows
+  `INTERRUPTED` when they have no lease or an expired lease. Do not remove
+  this behavior or enable automatic takeover independently of the coordinated
+  legacy-worker drain and recovery plan.
+- The production Neon branch still lacks the lease columns, the reservation
+  unique index by order, and all provider-operation ledger tables. Startup
+  intentionally fails closed until owner-run migrations and privilege checks
+  are complete.
+- The maintenance gate is implemented in the branch but is not enabled in the
+  live Render environment. A complete multi-instance drain has not been
+  evidenced.
+- The current CI run for the latest source/doc head is pending/queued; no
+  passing result for the latest `clock_timestamp()` regression tests is
+  claimed here.
+- There is still no verified practical E2E run that creates a new Discord bot,
+  connects it to the Discord Gateway, synchronizes commands, and passes its
+  real readiness check.
+
+This checkpoint is source inspection only. No production Neon schema/data,
+Render configuration or deployment, Discord API, PR merge, or branch
+promotion was changed.
