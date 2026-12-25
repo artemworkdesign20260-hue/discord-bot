@@ -1,6 +1,8 @@
 """Helpers for interpreting Groq rate-limit reset hints."""
 import math
 import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 
 _MAX_RETRY_DELAY_SECONDS = 2_147_483_647
@@ -103,6 +105,28 @@ def compute_groq_retry_delay(
 
 
 
+def parse_retry_after_header(value, *, now: datetime | None = None) -> int | None:
+    """Parse Retry-After delay-seconds, compound seconds, or an HTTP date."""
+    seconds = parse_retry_delay_seconds(value)
+    if seconds is not None:
+        return seconds
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        reference = now or datetime.now(timezone.utc)
+        if reference.tzinfo is None:
+            reference = reference.replace(tzinfo=timezone.utc)
+        remaining = (retry_at - reference).total_seconds()
+        if not math.isfinite(remaining):
+            return None
+        return max(0, math.ceil(remaining))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def groq_retry_delay_hint(status: int, headers, error_message: str) -> int | None:
     """Extract Retry-After for standard throttling and token-reset hints for TPM."""
     if not isinstance(status, int) or isinstance(status, bool):
@@ -129,7 +153,7 @@ def groq_retry_delay_hint(status: int, headers, error_message: str) -> int | Non
                 return value
         return None
 
-    retry_after = parse_retry_delay_seconds(header("retry-after", "Retry-After"))
+    retry_after = parse_retry_after_header(header("retry-after", "Retry-After"))
     if status in {429, 503} and retry_after is not None:
         return retry_after
     if is_groq_tpm_limit_error(status, error_message):
