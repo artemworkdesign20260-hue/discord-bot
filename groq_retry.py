@@ -86,7 +86,7 @@ def compute_groq_retry_delay(
 
     delay = max(base_delay, retry_delay_hint or 0)
     match = re.search(
-        r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s",
+        r"(?:try again in|retry after)\s*((?:[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h))+|[0-9]+(?:\.[0-9]+)?)",
         error_message,
         re.IGNORECASE,
     )
