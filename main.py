@@ -15138,7 +15138,7 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
     try:
         header_seconds = float(retry_after) if retry_after else 0.0
         if math.isfinite(header_seconds):
-            header_delay = min(3600, max(0, math.ceil(header_seconds)))
+            header_delay = max(0, math.ceil(header_seconds))
         else:
             header_delay = 0
     except (TypeError, ValueError, OverflowError):
