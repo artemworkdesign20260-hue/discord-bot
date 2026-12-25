@@ -512,6 +512,22 @@ async def resume_order_command(
         )
         return
 
+    if github_recovery_count:
+        persisted_root = payload.get("project_repo_path")
+        persisted_branch = payload.get("project_branch")
+        if (
+            not isinstance(persisted_root, str)
+            or not persisted_root.strip()
+            or not isinstance(persisted_branch, str)
+            or not persisted_branch.strip()
+        ):
+            await interaction.followup.send(
+                "⚠️ Є збережена операція GitHub, але ідентичність проєкту неповна. "
+                "Повторну генерацію не запускаю.",
+                ephemeral=True,
+            )
+            return
+
     intake_resume_candidate = is_intake_resume_candidate(
         row["status"],
         payload,
