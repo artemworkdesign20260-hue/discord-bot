@@ -947,6 +947,8 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             "generic-aws-secret",
             "generic-gemini-secret",
             "generic-groq-secret",
+            "escaped-quote-secret",
+            "escaped-backslash-secret",
         ):
             with self.subTest(secret=secret):
                 self.assertNotIn(secret, safe)
