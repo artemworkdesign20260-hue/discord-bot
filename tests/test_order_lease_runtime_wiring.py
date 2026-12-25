@@ -1146,7 +1146,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("isinstance(generated_discord_token, str)", helper)
         self.assertIn("if provider_confirmed_no_effect and isinstance(recovered_token_fingerprint, str):", helper)
         self.assertIn("order_writer.release_pre_render_token_reservation(", helper)
-        self.assertNotIn("release_generated_discord_token(", source)
+        self.assertEqual(source.count("release_generated_discord_token("), 1)
+        self.assertLess(source.index("release_generated_discord_token("), helper_end)
         no_effect_at = source.index("except ProviderOperationRejectedNoEffect as error:")
         fingerprint_release_at = source.index(
             "release_order_token_reservation_if_safe(provider_confirmed_no_effect=True)",
