@@ -31,6 +31,11 @@ async def sleep_in_chunks(delay: float) -> None:
         remaining -= chunk
 
 
+async def wait_for_shutdown_request(event: asyncio.Event) -> None:
+    """Pause indefinitely until an operator requests shutdown or restart."""
+    await event.wait()
+
+
 async def wait_or_shutdown(event: asyncio.Event, delay: float) -> bool:
     """Wait for the full delay, returning True immediately on shutdown."""
     if event.is_set():
