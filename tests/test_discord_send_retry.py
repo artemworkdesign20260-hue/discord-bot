@@ -159,7 +159,12 @@ def load_process_order_deployment_error_stage_preservation():
             and child.func.id == "safe_error_detail"
             for child in ast.walk(node)
         )
-        if not has_safe_error:
+        has_software_bot_marker = any(
+            isinstance(child, ast.Constant)
+            and child.value == "[SOFTWARE BOT PROCESS ERROR]"
+            for child in ast.walk(node)
+        )
+        if not has_safe_error or not has_software_bot_marker:
             continue
         for child in ast.walk(node):
             if (
