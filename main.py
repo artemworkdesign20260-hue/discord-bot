@@ -10461,12 +10461,36 @@ def validate_generated_project(
                         target.attr == "command"
                         and isinstance(target.value, ast.Attribute)
                         and target.value.attr == "tree"
+                        and isinstance(target.value.value, ast.Name)
+                        and target.value.value.id == "bot"
+                    )
+                    is_unowned_tree_command = (
+                        target.attr == "command"
+                        and isinstance(target.value, ast.Attribute)
+                        and target.value.attr == "tree"
+                        and not (
+                            isinstance(target.value.value, ast.Name)
+                            and target.value.value.id == "bot"
+                        )
                     )
                     is_app_commands_decorator = (
                         target.attr == "command"
                         and decorator_path.endswith("app_commands.command")
                     )
-                    is_hybrid_command = target.attr == "hybrid_command"
+                    is_hybrid_command = (
+                        target.attr == "hybrid_command"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "bot"
+                    )
+                    is_unowned_hybrid_command = (
+                        target.attr == "hybrid_command" and not is_hybrid_command
+                    )
+                    if is_unowned_tree_command or is_unowned_hybrid_command:
+                        errors.append(
+                            f"Slash-команда {function_name}() має бути зареєстрована "
+                            "саме на bot: використовуй @bot.tree.command або "
+                            "@bot.hybrid_command, а не інший command tree/client."
+                        )
                     if (
                         is_app_commands_decorator
                         and function_name not in registered_app_command_names
