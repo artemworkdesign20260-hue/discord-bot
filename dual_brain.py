@@ -5,6 +5,9 @@ import json
 
 REVIEW_CHUNK_SIZE = 5000
 REVIEW_CHUNK_OVERLAP = 300
+MAX_REVIEW_TARGETS = 32
+MAX_REVIEW_TOTAL_CHARS = 200_000
+MAX_REVIEW_CHUNKS = 48
 
 
 def _unique_json_object(pairs):
@@ -458,9 +461,23 @@ async def review_generated_project(
     if not review_targets:
         raise ValueError("Немає файлів для незалежної перевірки Groq.")
 
+    if len(review_targets) > MAX_REVIEW_TARGETS:
+        raise ValueError(
+            f"Перевищено ліміт файлів незалежної перевірки Groq ({MAX_REVIEW_TARGETS})."
+        )
+    total_chars = sum(len(value) for _, value in review_targets)
+    if total_chars > MAX_REVIEW_TOTAL_CHARS:
+        raise ValueError(
+            f"Перевищено ліміт обсягу незалежної перевірки Groq ({MAX_REVIEW_TOTAL_CHARS} символів)."
+        )
+    total_chunks = sum(len(_text_chunks(value)) for _, value in review_targets)
+    if total_chunks > MAX_REVIEW_CHUNKS:
+        raise ValueError(
+            f"Перевищено ліміт фрагментів незалежної перевірки Groq ({MAX_REVIEW_CHUNKS})."
+        )
+
     all_issues = []
     reviewed_chunks = 0
-    total_chunks = sum(len(_text_chunks(value)) for _, value in review_targets)
 
     for filename, value in review_targets:
         chunks = _text_chunks(value)
