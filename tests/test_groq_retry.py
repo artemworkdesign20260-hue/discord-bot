@@ -1,6 +1,6 @@
 import unittest
 
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_delay_seconds
+from groq_retry import compute_groq_retry_delay, is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_delay_seconds
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
@@ -23,6 +23,38 @@ class GroqRetryHelpersTests(unittest.TestCase):
         self.assertIsNone(parse_retry_delay_seconds(""))
         self.assertIsNone(parse_retry_delay_seconds("soon"))
         self.assertIsNone(parse_retry_delay_seconds("1s30x"))
+
+    def test_retry_delay_never_shortens_long_provider_hints(self):
+        self.assertEqual(compute_groq_retry_delay(3, retry_delay_hint=300), 300)
+        self.assertEqual(compute_groq_retry_delay(3, retry_delay_hint=7200), 7200)
+        self.assertEqual(
+            compute_groq_retry_delay(3, retry_delay_hint=2_147_483_647),
+            2_147_483_647,
+        )
+
+    def test_retry_delay_respects_long_body_hints_and_only_adds_positive_jitter(self):
+        self.assertEqual(
+            compute_groq_retry_delay(
+                3, error_message="Please try again in 300s", jitter=0.5
+            ),
+            300.5,
+        )
+        self.assertEqual(
+            compute_groq_retry_delay(
+                3,
+                retry_delay_hint=300,
+                error_message="retry after 30s",
+                jitter=0.5,
+            ),
+            300,
+        )
+
+    def test_retry_delay_rejects_non_finite_or_boolean_inputs(self):
+        for value in (True, float("inf"), float("nan"), -1):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                compute_groq_retry_delay(value)
+        with self.assertRaises(ValueError):
+            compute_groq_retry_delay(1, retry_delay_hint=True)
 
     def test_detects_only_explicit_tpm_rate_limit_errors(self):
         self.assertTrue(is_groq_tpm_limit_error(413, "tokens per minute limit exceeded"))
