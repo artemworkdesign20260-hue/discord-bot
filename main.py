@@ -10435,9 +10435,12 @@ def validate_generated_project(
                         and function_name not in registered_app_command_names
                     ):
                         errors.append(
-                            f"app_commands.command {function_name}() створює команду, "
-                            "але не реєструє її через CommandTree.add_command(...) "
-                            "на рівні модуля."
+                            f"app_commands.command {function_name}() не має "
+                            "реєстрації, яку цей validator може підтвердити. "
+                            "Для module-level команд потрібен top-level "
+                            "CommandTree.add_command(...); app_commands.command "
+                            "методи Cog наразі не підтримуються — використовуй "
+                            "@bot.tree.command або явну module-level реєстрацію."
                         )
                     if (
                         is_tree_slash_command
