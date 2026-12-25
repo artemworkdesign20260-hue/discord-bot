@@ -338,6 +338,10 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             f"def filler_{index}():\n    return '{'x' * 120}'\n"
             for index in range(100)
         )
+        source += "".join(
+            f"bot.tree.add_command(dynamic_{index})\\n"
+            for index in range(140)
+        )
         source += (
             "def test_ping():\n"
             "    assert ping_helper() == 'pong'\n"
