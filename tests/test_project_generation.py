@@ -996,5 +996,39 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(secret, safe)
 
 
+    def test_normalize_repair_context_redacts_incomplete_private_key_and_generic_jwt(self):
+        sha = "a" * 40
+        private_key_material = "PRIVATE-KEY-MATERIAL-NOT-A-REAL-KEY"
+        jwt = (
+            "eyJhbGciOiJIUzI1NiJ9."
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+            "signature-material-that-must-not-leak"
+        )
+        tail = (
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            + private_key_material
+            + "\n"
+            + jwt
+        )
+        context = _normalize_repair_context({
+            "commit_sha": sha,
+            "files": {"main.py": "print('safe')", "requirements.txt": ""},
+            "diagnostic": {
+                "artifact_id": 17,
+                "source_commit_sha": sha,
+                "workflow_run_id": 23,
+                "run_attempt": 1,
+                "exit_code": 1,
+                "truncated": False,
+                "diagnostic_tail": tail,
+            },
+        })
+        safe = context["diagnostic"]["diagnostic_tail"]
+        self.assertNotIn(private_key_material, safe)
+        self.assertNotIn(jwt, safe)
+        self.assertIn("[REDACTED_PRIVATE_KEY]", safe)
+        self.assertIn("[REDACTED_JWT]", safe)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -81,11 +81,18 @@ def _normalize_repair_context(repair_context):
         r"\1[REDACTED]",
         safe_tail,
     )
+    # Match the sandbox and repair sanitizers: incomplete private-key blocks
+    # and generic JWTs must be redacted even if an artifact bypasses workflow filtering.
     safe_tail = re.sub(
-        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)",
         "[REDACTED_PRIVATE_KEY]",
         safe_tail,
         flags=re.IGNORECASE,
+    )
+    safe_tail = re.sub(
+        r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])",
+        "[REDACTED_JWT]",
+        safe_tail,
     )
     safe_tail = re.sub(
         r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9_-]{16,}|rk_(?:live|test)_[A-Za-z0-9_-]{16,}|whsec_[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,})\b",
