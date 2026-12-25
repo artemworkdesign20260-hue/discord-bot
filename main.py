@@ -13984,6 +13984,9 @@ async def resume_interrupted_intake(
     if lease_context is None:
         raise RuntimeError("a preclaimed, status-fenced intake lease is required")
     order_writer = None
+    # The rejection handler may run before requirement discovery or deployment.
+    # Initialize the stage before entering the try so every failure is recordable.
+    current_stage = "intake_recovery"
     try:
         worker_task = asyncio.current_task()
         if worker_task is None:
