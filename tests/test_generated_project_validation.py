@@ -301,6 +301,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_command_test_that_skips_one_of_multiple_direct_helpers(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    await clear_messages(count)",
+            "    await clear_messages(count)\\n    unrelated_status_helper()",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "test_count_command()" in error
+            and "unrelated_status_helper" in error
+            for error in errors
+        ))
+
     def test_rejects_discarded_command_helper_call_outside_assert(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
