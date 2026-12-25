@@ -4497,12 +4497,12 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
             1,
         )
         cog_source = VALID_DISCORD_MAIN.replace(
-            "async def main():\\n",
-            "async def main():\\n    await bot.add_cog(StatusCog(bot))\\n",
+            "async def main():\n",
+            "async def main():\n    await bot.add_cog(StatusCog(bot))\n",
             1,
         )
         cog_source = cog_source.replace(
-            "async def main():\\n",
+            "async def main():\n",
             """class StatusCog(commands.Cog):
     @other.app_commands.command(name="foreign-cog-status")
     async def foreign_cog_status(self, interaction):
@@ -4516,8 +4516,8 @@ async def main():
             with self.subTest(source=source[-300:]):
                 files = {
                     "main.py": source,
-                    "requirements.txt": "discord.py\\naiohttp\\n",
-                    "README.md": "# Test bot\\n",
+                    "requirements.txt": "discord.py\naiohttp\n",
+                    "README.md": "# Test bot\n",
                 }
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
