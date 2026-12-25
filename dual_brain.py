@@ -86,9 +86,50 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
         return "Структурну карту не вдалося побудувати: синтаксис перевіряється окремо."
 
     lines = source.splitlines()
-    # Keep Discord registration facts visible even when the relevant statements
-    # land in different review chunks.
+    # Keep Discord registration facts visible across chunks, while
+    # distinguishing registrations in scopes accepted by the validator.
     registration_entries = []
+    valid_tree_registration_ids = set()
+    for top_level_node in tree.body:
+        if not isinstance(top_level_node, ast.Expr):
+            continue
+        valid_tree_registration_ids.update(
+            id(node) for node in ast.walk(top_level_node)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_command"
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "tree"
+            and isinstance(node.func.value.value, ast.Name)
+            and node.func.value.value.id == "bot"
+        )
+
+    main_function = next(
+        (
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "main"
+        ),
+        None,
+    )
+    valid_cog_registration_ids = set()
+    if main_function is not None:
+        pending = list(reversed(main_function.body))
+        while pending:
+            current_node = pending.pop()
+            if isinstance(current_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            if (
+                isinstance(current_node, ast.Await)
+                and isinstance(current_node.value, ast.Call)
+                and isinstance(current_node.value.func, ast.Attribute)
+                and current_node.value.func.attr == "add_cog"
+                and isinstance(current_node.value.func.value, ast.Name)
+                and current_node.value.func.value.id == "bot"
+            ):
+                valid_cog_registration_ids.add(id(current_node.value))
+            pending.extend(ast.iter_child_nodes(current_node))
+
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             for decorator in node.decorator_list:
@@ -127,8 +168,9 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             and isinstance(node.args[0], ast.Call)
             and isinstance(node.args[0].func, ast.Name)
         ):
+            scope = "main()" if id(node) in valid_cog_registration_ids else "поза підтвердженим main()"
             registration_entries.append(
-                f"Discord Cog registration bot.add_cog({node.args[0].func.id}(...)) line={node.lineno}"
+                f"Discord Cog registration {scope}: bot.add_cog({node.args[0].func.id}(...)) line={node.lineno}"
             )
         elif (
             target.attr == "add_command"
@@ -138,8 +180,9 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             and target.value.value.id == "bot"
         ):
             names = [arg.id for arg in node.args if isinstance(arg, ast.Name)]
+            scope = "module-level" if id(node) in valid_tree_registration_ids else "поза module-level"
             registration_entries.append(
-                f"Discord tree registration bot.tree.add_command({', '.join(names) or 'dynamic'}) line={node.lineno}"
+                f"Discord tree registration {scope}: bot.tree.add_command({', '.join(names) or 'dynamic'}) line={node.lineno}"
             )
     registration_entries = list(dict.fromkeys(registration_entries))
 
