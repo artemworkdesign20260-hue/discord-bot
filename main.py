@@ -14144,6 +14144,20 @@ async def resume_interrupted_intake(
         )
         order.status = "COMPLETED"
         await order_writer.save(order)
+        # Terminal completion frees capacity before the optional follow-up chat.
+        try:
+            await lease_context.stop_heartbeat()
+        except Exception as heartbeat_error:
+            print(
+                f"[INTAKE RESUME HEARTBEAT STOP ERROR] "
+                f"{safe_exception(heartbeat_error)}."
+            )
+        release_order_slot(
+            order.discord_message_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
         try:
             await post_delivery_conversation(order, thread)
         except Exception as error:
@@ -14276,6 +14290,20 @@ async def resume_interrupted_deployment(
 
         order.status = "COMPLETED"
         await order_writer.save(order)
+        # Terminal completion frees capacity before the optional follow-up chat.
+        try:
+            await lease_context.stop_heartbeat()
+        except Exception as heartbeat_error:
+            print(
+                f"[ORDER RESUME HEARTBEAT STOP ERROR] "
+                f"{safe_exception(heartbeat_error)}."
+            )
+        release_order_slot(
+            order.discord_message_id,
+            order.client_id,
+            active_orders,
+            active_clients,
+        )
         try:
             await post_delivery_conversation(order, thread)
         except Exception as error:
