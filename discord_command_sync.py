@@ -49,3 +49,22 @@ async def sync_application_commands_with_retry(
             await sleep(_retry_delay(error, attempt))
 
     raise RuntimeError("unreachable command synchronization retry state")
+
+
+def validate_application_command_sync(expected_commands, synced_commands) -> int:
+    """Fail closed unless Discord confirms every locally registered command."""
+    expected_names = {
+        getattr(command, "name", None)
+        for command in expected_commands
+    }
+    synced_names = {
+        getattr(command, "name", None)
+        for command in synced_commands
+    }
+    if not expected_names or any(not isinstance(name, str) or not name for name in expected_names):
+        raise RuntimeError("No valid local application commands are registered")
+    if any(not isinstance(name, str) or not name for name in synced_names):
+        raise RuntimeError("Discord returned an invalid application command list")
+    if expected_names != synced_names:
+        raise RuntimeError("Discord application command registration mismatch")
+    return len(synced_names)
