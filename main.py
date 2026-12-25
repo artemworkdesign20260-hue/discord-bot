@@ -35,7 +35,7 @@ from grox_platform import detect_bot_platform, is_website_project
 from order_limits import reserve_order_slot, release_order_slot
 from order_admission import maintenance_mode_blocks_orders
 from discord_invite_permissions import infer_invite_permissions
-from shutdown_control import wait_or_shutdown
+from shutdown_control import sleep_in_chunks, wait_or_shutdown
 from discord_session import close_http_session
 from discord_command_sync import (
     sync_application_commands_with_retry,
@@ -2272,7 +2272,7 @@ async def retry_discord_request(request, *args, **kwargs):
                 f"[DISCORD SEND RETRY] {reason}; "
                 f"retrying in {delay}s (attempt {attempt}/{max_attempts - 1})."
             )
-            await asyncio.sleep(delay)
+            await sleep_in_chunks(delay)
     raise RuntimeError("Discord send retries exhausted.")
 
 
@@ -13925,7 +13925,7 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             )
             # Keep the saved order and active slot. Do not mark it ERROR or
             # create another order just because Discord temporarily blocks API calls.
-            await asyncio.sleep(delay)
+            await sleep_in_chunks(delay)
 
 
 async def resume_interrupted_intake(
@@ -15138,7 +15138,10 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
     try:
         header_seconds = float(retry_after) if retry_after else 0.0
         if math.isfinite(header_seconds):
-            header_delay = min(3600, max(0, math.ceil(header_seconds)))
+            # Preserve the server's full finite Retry-After value. Callers
+            # split long waits into bounded, cancellable chunks instead of
+            # retrying early after an arbitrary one-hour cap.
+            header_delay = max(0, math.ceil(header_seconds))
         else:
             header_delay = 0
     except (TypeError, ValueError, OverflowError):
