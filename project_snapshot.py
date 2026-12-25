@@ -97,8 +97,10 @@ def decode_initial_project_snapshot(
         raise ValueError("initial project snapshot envelope is malformed")
     if (
         isinstance(envelope["version"], bool)
+        or not isinstance(envelope["version"], int)
         or envelope["version"] != SNAPSHOT_VERSION
         or isinstance(envelope["order_id"], bool)
+        or not isinstance(envelope["order_id"], int)
         or envelope["order_id"] != order_id
         or not isinstance(envelope["task_sha256"], str)
         or not re.fullmatch(r"[0-9a-f]{64}", envelope["task_sha256"])
