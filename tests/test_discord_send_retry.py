@@ -13,7 +13,7 @@ class FakeHTTPException(Exception):
         self.response = SimpleNamespace(headers={"Retry-After": retry_after})
 
 
-def load_retry_function():
+def load_retry_function(waited_delays=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -22,7 +22,8 @@ def load_retry_function():
         and node.name == "retry_discord_request"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    waited_delays = []
+    if waited_delays is None:
+        waited_delays = []
 
     async def wait_for_retry_delay(delay):
         waited_delays.append(delay)
@@ -131,7 +132,8 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 2)
 
     async def test_retry_uses_shutdown_aware_delay_helper(self):
-        retry = load_retry_function()
+        waited_delays = []
+        retry = load_retry_function(waited_delays)
         calls = 0
 
         async def send():
@@ -143,6 +145,7 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await retry(send), "sent")
         self.assertEqual(calls, 2)
+        self.assertEqual(waited_delays, [61])
 
     async def test_retries_cloudflare_1015(self):
         retry = load_retry_function()
