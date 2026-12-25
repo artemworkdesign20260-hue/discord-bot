@@ -10377,10 +10377,9 @@ def validate_generated_project(
                             and target_name != "run_self_tests"
                         )
                     )
-            # A module-level app_commands.command decorator creates a Command
-            # object but does not register it. Accept explicit top-level
-            # CommandTree.add_command calls, and support real discord.py Cogs
-            # only when main() awaits bot.add_cog(TheCog(...)).
+            # Module-level app_commands.command objects need explicit tree
+            # registration. Cog methods are registered by discord.py when the
+            # Cog is added, so accept them only when main() awaits bot.add_cog.
             registered_app_command_names = set()
             for top_level_node in main_tree.body:
                 if not isinstance(top_level_node, ast.Expr):
@@ -10444,9 +10443,6 @@ def validate_generated_project(
                         cog_class_names.add(class_node.name)
                         break
 
-            # Keep command coverage scoped to the exact slash handler.
-            # A test for one command must not satisfy another command merely
-            # because both helpers appear in the project's global call graph.
             slash_command_handlers = {}
             for function_name, function_node in functions.items():
                 for decorator in function_node.decorator_list:
@@ -10516,53 +10512,6 @@ def validate_generated_project(
                             )
                         else:
                             slash_command_handlers[method_node.name] = method_node
-
-            # Keep command coverage scoped to the exact slash handler.
-            # A test for one command must not satisfy another command merely
-            # because both helpers appear in the project's global call graph.
-            slash_command_handlers = {}
-            for function_name, function_node in functions.items():
-                for decorator in function_node.decorator_list:
-                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
-                    if not isinstance(target, ast.Attribute):
-                        continue
-                    dotted_parts = [target.attr]
-                    dotted_node = target.value
-                    while isinstance(dotted_node, ast.Attribute):
-                        dotted_parts.append(dotted_node.attr)
-                        dotted_node = dotted_node.value
-                    if isinstance(dotted_node, ast.Name):
-                        dotted_parts.append(dotted_node.id)
-                    decorator_path = ".".join(reversed(dotted_parts))
-                    is_tree_slash_command = (
-                        target.attr == "command"
-                        and isinstance(target.value, ast.Attribute)
-                        and target.value.attr == "tree"
-                    )
-                    is_app_commands_decorator = (
-                        target.attr == "command"
-                        and decorator_path.endswith("app_commands.command")
-                    )
-                    is_hybrid_command = target.attr == "hybrid_command"
-                    if (
-                        is_app_commands_decorator
-                        and function_name not in registered_app_command_names
-                    ):
-                        errors.append(
-                            f"app_commands.command {function_name}() не має "
-                            "реєстрації, яку цей validator може підтвердити. "
-                            "Для module-level команд потрібен top-level "
-                            "CommandTree.add_command(...); app_commands.command "
-                            "методи Cog наразі не підтримуються — використовуй "
-                            "@bot.tree.command або явну module-level реєстрацію."
-                        )
-                    if (
-                        is_tree_slash_command
-                        or is_app_commands_decorator
-                        or is_hybrid_command
-                    ):
-                        slash_command_handlers[function_name] = function_node
-                        break
 
             for handler_name, handler_node in slash_command_handlers.items():
                 handler_logic_calls = set()
