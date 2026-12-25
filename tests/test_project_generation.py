@@ -826,6 +826,10 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         groq_key = "gsk_" + "G" * 30
         gemini_key = "AIza" + "H" * 35
         render_key = "rnd_" + "I" * 30
+        stripe_secret = "sk_live_" + "J" * 32
+        stripe_test_secret = "sk_test_" + "K" * 32
+        stripe_restricted = "rk_test_" + "L" * 32
+        stripe_webhook = "whsec_" + "M" * 32
         extended = dict(context)
         extended["diagnostic"] = dict(
             context["diagnostic"],
@@ -833,6 +837,7 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
                 (
                     discord_token, mfa_token, slack_token, aws_key,
                     groq_key, gemini_key, render_key,
+                    stripe_secret, stripe_test_secret, stripe_restricted, stripe_webhook,
                 )
             ),
         )
@@ -840,6 +845,7 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         for secret in (
             discord_token, mfa_token, slack_token, aws_key,
             groq_key, gemini_key, render_key,
+            stripe_secret, stripe_test_secret, stripe_restricted, stripe_webhook,
         ):
             self.assertNotIn(secret, extended_tail)
         self.assertIn("[REDACTED_DISCORD_OR_SLACK_TOKEN]", extended_tail)
