@@ -14885,6 +14885,18 @@ async def process_order(
             f"[PROVIDER RECOVERY REQUIRED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
             f"{type(error).__name__}; order retained as INTERRUPTED for read-only reconciliation."
         )
+    except ProviderOperationRejectedNoEffect as error:
+        # A definitive provider rejection cannot be resumed with the same
+        # durable operation key. Terminalize instead of preserving an
+        # INTERRUPTED intake cursor whose ledger operation is unretryable.
+        if "order" in locals() and order is not None and order_writer is not None:
+            order.status = "ERROR"
+            order.error_type = order.error_type or type(error).__name__
+            order.error_stage = order.error_stage or current_stage
+        print(
+            f"[PROVIDER REJECTED NO EFFECT] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            f"{type(error).__name__}; order marked ERROR without retry."
+        )
     except Exception as error:
         # Do not leave a failed order marked WAITING_TZ or IN_PROGRESS.
         # Completed/expired/unsupported orders keep their terminal status.
