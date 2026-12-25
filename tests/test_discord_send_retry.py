@@ -47,7 +47,7 @@ def load_retry_delay_function():
         and node.name == "discord_retry_delay"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    namespace = {"math": __import__("math"), "Decimal": __import__("decimal").Decimal, "InvalidOperation": __import__("decimal").InvalidOperation}
+    namespace = {"math": __import__("math"), "Decimal": __import__("decimal").Decimal, "InvalidOperation": __import__("decimal").InvalidOperation, "ROUND_CEILING": __import__("decimal").ROUND_CEILING}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["discord_retry_delay"]
 
@@ -116,6 +116,11 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         delay = load_retry_delay_function()
         seconds, _ = delay(FakeHTTPException(429, retry_after="1e309"), 1)
         self.assertEqual(seconds, 10**309)
+
+    def test_retry_after_preserves_extreme_decimal_exponent_without_integer_expansion(self):
+        delay = load_retry_delay_function()
+        seconds, _ = delay(FakeHTTPException(429, retry_after="1e1000000"), 1)
+        self.assertEqual(str(seconds), "1E+1000000")
 
     def test_retry_after_rounds_fractional_seconds_up(self):
         delay = load_retry_delay_function()
