@@ -217,7 +217,42 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("__pycache__/\n", files[".gitignore"])
         self.assertTrue(files[".gitignore"].endswith("\n"))
 
+    async def test_project_ready_persistence_failure_prevents_returning_files(self):
+        calls = []
 
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            return {
+                "content": (
+                    "import discord\\n"
+                    "from discord.ext import commands\\n"
+                    "bot = commands.Bot(command_prefix='!', intents=discord.Intents.default())"
+                ),
+                "finish_reason": "stop",
+            }
+
+        async def fake_groq_review(**kwargs):
+            return {"approved": True, "issues": []}
+
+        async def fail_to_persist(files):
+            calls.append(dict(files))
+            raise OSError("durable snapshot write failed")
+
+        with self.assertRaisesRegex(OSError, "durable snapshot write failed"):
+            await generate_discord_project(
+                client_task="Створи простого Discord-бота.",
+                groq_request=lambda *args, **kwargs: None,
+                planning_request=_fake_plan,
+                code_request=fake_gemini,
+                review_request=fake_groq_review,
+                validate_project=lambda files, bot2, require_discord: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=12000,
+                on_project_ready=fail_to_persist,
+            )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(set(calls[0]), {"main.py", "requirements.txt", "README.md", ".gitignore"})
 
     async def test_missing_gemini_provider_fails_closed_without_using_groq(self):
         groq_calls = []
