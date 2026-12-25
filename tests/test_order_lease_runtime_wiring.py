@@ -907,6 +907,43 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertNotIn("await bot.wait_for(", source)
 
 
+
+    def test_recovered_render_completion_rejection_is_terminal_not_resumable(self):
+        node = self.functions["verify_recovered_render_orders"]
+        candidate = None
+        for child in ast.walk(node):
+            if not isinstance(child, ast.Try):
+                continue
+            body_calls = [
+                call for statement in child.body for call in ast.walk(statement)
+                if isinstance(call, ast.Call)
+            ]
+            if any(
+                isinstance(call.func, ast.Name)
+                and call.func.id == "send_order_completion_notice"
+                for call in body_calls
+            ):
+                candidate = child
+                break
+        self.assertIsNotNone(candidate)
+        handlers = candidate.handlers
+        rejected_index = next(
+            index for index, handler in enumerate(handlers)
+            if isinstance(handler.type, ast.Name)
+            and handler.type.id == "ProviderOperationRejectedNoEffect"
+        )
+        generic_index = next(
+            index for index, handler in enumerate(handlers)
+            if isinstance(handler.type, ast.Name)
+            and handler.type.id == "Exception"
+        )
+        self.assertLess(rejected_index, generic_index)
+        rejected_source = ast.get_source_segment(self.source, handlers[rejected_index])
+        self.assertIn('order.status = "ERROR"', rejected_source)
+        self.assertIn('order.error_stage = "discord_completion_notice"', rejected_source)
+        self.assertIn("await lease_writer.save(order)", rejected_source)
+        self.assertNotIn('order.status = "INTERRUPTED"', rejected_source)
+
     def test_resumed_completion_releases_capacity_before_follow_up_chat(self):
         for function_name in (
             "resume_interrupted_intake",
