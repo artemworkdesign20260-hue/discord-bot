@@ -83,8 +83,8 @@ def load_resume_intake_discord_retry_fallback():
         if isinstance(node.type, ast.Name) and node.type.id == "Exception"
     )
     has_interrupt = any(
-        isinstance(node, ast.Attribute)
-        and node.attr == "INTERRUPTED"
+        isinstance(node, ast.Constant)
+        and node.value == "INTERRUPTED"
         for node in ast.walk(handler)
     )
     has_save = any(
