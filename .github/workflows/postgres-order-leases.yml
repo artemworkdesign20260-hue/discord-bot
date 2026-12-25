@@ -37,3 +37,8 @@ jobs:
         run: pip install -r requirements.txt
       - name: Run real PostgreSQL lease tests
         run: python -m unittest discover -s tests -p 'test_order_leases_postgres.py' -v
+
+concurrency:
+  # Push and pull_request events for the same branch share one CI lane.
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true

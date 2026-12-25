@@ -121,3 +121,8 @@ jobs:
             --env HOME=/tmp \
             --env PYTHONDONTWRITEBYTECODE=1 \
             grox-order1049-ci python main.py --self-test
+
+concurrency:
+  # Push and pull_request events for the same branch share one CI lane.
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
