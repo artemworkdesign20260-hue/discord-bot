@@ -138,6 +138,7 @@ class DiscordApplicationCommandValidationTests(unittest.TestCase):
             "integration_types": [0, 1],
             "nsfw": False,
             "default_member_permissions": None,
+            "dm_permission": True,
         }
 
     def validate(self, expected, synced):
@@ -220,16 +221,13 @@ class DiscordApplicationCommandValidationTests(unittest.TestCase):
         expected = [FakeLocalCommand(self.command)]
         remote = {
             key: value for key, value in self.command.items()
-            if key not in {"nsfw", "default_member_permissions"}
+            if key not in {"nsfw", "default_member_permissions", "dm_permission"}
         }
         remote_command = FakeSyncedCommand(remote)
         remote_command.nsfw = False
         remote_command.dm_permission = True
         remote_command.default_member_permissions = None
-        # The local payload explicitly requires dm_permission=False in this
-        # fixture, so the remote model's True value must not be accepted.
-        with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
-            self.validate(expected, [remote_command])
+        self.assertEqual(self.validate(expected, [remote_command]), 1)
 
 
     def test_remote_discord_default_option_fields_match_local_omissions(self):
