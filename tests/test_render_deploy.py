@@ -406,6 +406,17 @@ class RenderResponseTests(unittest.TestCase):
         )
         self.assertEqual(result["url"], "https://fallback-name.onrender.com")
 
+    def test_explicit_null_service_name_uses_expected_name(self):
+        result = normalize_render_service_response(
+            {
+                "id": "srv_123",
+                "name": None,
+                "url": "https://fallback-name.onrender.com",
+            },
+            "fallback-name",
+        )
+        self.assertEqual(result["name"], "fallback-name")
+
     def test_rejects_missing_service_id(self):
         with self.assertRaises(RuntimeError):
             normalize_render_service_response({"url": "https://fallback-name.onrender.com"}, "name")
