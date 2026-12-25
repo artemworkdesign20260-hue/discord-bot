@@ -51,6 +51,20 @@ class GroqRetryHelpersTests(unittest.TestCase):
             300,
         )
 
+    def test_retry_delay_parses_compound_durations_from_error_text(self):
+        self.assertEqual(
+            compute_groq_retry_delay(
+                3, error_message="Please try again in 1m30s"
+            ),
+            90,
+        )
+        self.assertEqual(
+            compute_groq_retry_delay(
+                3, error_message="retry after 2h"
+            ),
+            7200,
+        )
+
     def test_retry_delay_rejects_non_finite_or_boolean_inputs(self):
         for value in (True, float("inf"), float("nan"), -1):
             with self.subTest(value=value), self.assertRaises(ValueError):
