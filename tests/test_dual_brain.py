@@ -108,6 +108,8 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("await bot.add_cog(НазваCog(...))", prompts[0])
         self.assertIn("commands.GroupCog", prompts[0])
         self.assertIn("відхиляй app_commands.command методи в інших класах", prompts[0])
+        self.assertIn("self-test assertions test_...", prompts[0])
+        self.assertIn("залежності-виклики run_self_tests -> ...", prompts[0])
         self.assertIn("сторонньому app_commands namespace", prompts[0])
         self.assertIn("top-level bot.tree.add_command(handler)", prompts[0])
         self.assertIn("approved=false", prompts[0])
