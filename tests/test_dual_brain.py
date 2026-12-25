@@ -200,6 +200,9 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             "@bot.tree.command()\\n"
             "async def ping(interaction):\\n"
             "    return ping_helper()\\n"
+            "@other.tree.command()\\n"
+            "async def foreign_ping(interaction):\\n"
+            "    return ping_helper()\\n"
             "@app_commands.command()\\n"
             "async def status(interaction):\\n"
             "    return status_helper()\\n"
@@ -213,6 +216,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         context = _python_structure_context(source)
         self.assertIn("Discord handler ping decorator=bot.tree.command", context)
+        self.assertIn("Discord handler foreign_ping decorator=other.tree.command", context)
         self.assertIn("Discord handler status decorator=app_commands.command", context)
         self.assertIn("Discord handler group_status decorator=discord.app_commands.command", context)
         self.assertIn("Discord tree registration bot.tree.add_command(status)", context)
