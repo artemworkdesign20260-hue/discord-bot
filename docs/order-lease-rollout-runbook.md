@@ -28,6 +28,21 @@ production rows, schema, grants, or Render settings were changed. The ledger
 migration's future grants remain unverified in Production because its tables
 do not yet exist.
 
+A second read-only catalog query on 2026-12-25 refined the token-reservation
+preflight:
+- The `bot_id` column and its partial unique index are present; the earlier
+  application-identity migration is already reflected in Production.
+- The named unique index `grox_discord_token_reservations_order_id_key` is absent.
+  A grouped read-only check still finds zero duplicate `order_id` values, so
+  the owner-run uniqueness migration's data precondition currently passes.
+- The runtime role has `USAGE` and `CREATE` on schema `public`. The
+  existing base migration explicitly grants both because startup executes
+  `CREATE TABLE IF NOT EXISTS` for the two legacy tables. This broader schema
+  privilege is an existing design choice to review; it was not changed.
+- `grox_runtime` has the required current table DML grants on both legacy
+  tables. Lease columns and operation-ledger objects are still absent, so
+  their effective production privileges cannot yet be verified.
+
 A read-only audit of the live Neon production branch on 2026-12-24 found:
 - Only `grox_orders` and `grox_discord_token_reservations` exist.
 - `grox_orders` does not yet contain `lease_owner`, `lease_generation`, or
@@ -217,10 +232,11 @@ are reconciled by exact identity and are not automatically resubmitted.
 
 These are feature-branch capabilities, not live-production capabilities.
 The live Neon production branch still lacks all three lease columns and all
-three provider-operation ledger tables. The unique token-reservation index is
-also absent. A read-only preflight found one reservation, zero duplicate
-order IDs, and zero orphan reservations; this makes the unique-index
-precondition appear clear, but does not apply or authorize the migration.
+three provider-operation ledger tables. The `bot_id` column and its partial
+unique index are present, but the unique token-reservation-by-order index is
+absent. A read-only preflight found one reservation, zero duplicate order IDs,
+and zero orphan reservations; this makes the unique-index migration's data
+precondition currently pass, but does not apply or authorize the migration.
 The existing `grox_runtime` role and its current grants on the two legacy
 tables were re-verified read-only on 2026-12-25. The ledger grants remain
 unverified until the owner-run migration creates those tables.
