@@ -231,7 +231,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 message_id,
                 client_id,
             )
-            result = await self.connection.execute(
+            result = await self.connection.fetchval(
                 """
                 UPDATE public.grox_orders
                 SET status = 'INTERRUPTED',
@@ -254,7 +254,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """,
                 order_id,
             )
-            self.assertEqual(result, str(order_id))
+            self.assertEqual(result, order_id)
             row = await self.connection.fetchrow(
                 "SELECT status, payload FROM public.grox_orders WHERE order_id = $1",
                 order_id,
