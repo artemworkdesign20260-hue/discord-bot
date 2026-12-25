@@ -202,7 +202,7 @@ async def review_generated_project(
                 "test_<handler> → run_self_tests. Відсутність будь-якої ланки є суттєвою проблемою "
                 "і вимагає approved=false з конкретним ім’ям handler та відсутнім зв’язком. "
                 "Не вимагай викликати сам Discord handler або робити реальні Discord/API/DB side effects "
-                "у self-test; перевіряй чисту бізнес-логіку до побічної дії.\\n"
+                "у self-test; перевіряй чисту бізнес-логіку до побічної дії.\n"
             ) if filename == "main.py" else ""
             prompt = (
                 "Ти — незалежний старший Python/Discord code reviewer для Grox. "
@@ -216,16 +216,16 @@ async def review_generated_project(
                 '{"approved": true, "issues": []}. '
                 "approved=true лише якщо у цьому фрагменті немає видимих суттєвих проблем; "
                 "якщо є суттєва проблема — approved=false та конкретний опис. "
-                "Якщо схвалено, issues має бути [].\\n\\n"
+                "Якщо схвалено, issues має бути [].\n\n"
                 + command_coverage_instructions
-                + f"BOT2: {bool(bot2)}\\n"
+                + f"BOT2: {bool(bot2)}\n"
                 + f"ЧАСТИНА {reviewed_chunks}/{total_chunks}; ФАЙЛ {filename}; "
-                + f"ФРАГМЕНТ {index}/{len(chunks)}\\n"
-                + f"СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ (для зв’язків між фрагментами):\\n{structure_context}\\n"
-                + f"ТЕХНІЧНЕ ЗАВДАННЯ:\\n{client_task}\\n"
-                + f"СПЕЦІАЛЬНІ ВИМОГИ:\\n{special_requirements or ''}\\n"
-                + f"ПЛАН РЕАЛІЗАЦІЇ GROQ (перевір відповідність коду):\\n{technical_plan}\\n"
-                + f"ВМІСТ ФАЙЛУ {filename}:\\n{chunk}"
+                + f"ФРАГМЕНТ {index}/{len(chunks)}\n"
+                + f"СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ (для зв’язків між фрагментами):\n{structure_context}\n"
+                + f"ТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
+                + f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}\n"
+                + f"ПЛАН РЕАЛІЗАЦІЇ GROQ (перевір відповідність коду):\n{technical_plan}\n"
+                + f"ВМІСТ ФАЙЛУ {filename}:\n{chunk}"
             )
             response = await groq_request(
                 prompt, max_output_tokens=900, return_metadata=True
