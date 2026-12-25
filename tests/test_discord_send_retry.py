@@ -122,7 +122,7 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
     def test_retry_after_negative_value_uses_backoff(self):
         delay = load_retry_delay_function()
-        for value in ("-5", "-1e1001"):
+        for value in ("-5", "-1e1001", "-1e100000000"):
             with self.subTest(retry_after=value):
                 seconds, _ = delay(FakeHTTPException(429, retry_after=value), 1)
                 self.assertEqual(seconds, 60)
