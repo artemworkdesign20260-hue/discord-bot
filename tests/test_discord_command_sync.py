@@ -1,7 +1,12 @@
 import asyncio
 import unittest
 
-from discord_command_sync import sync_application_commands_with_retry
+from types import SimpleNamespace
+
+from discord_command_sync import (
+    sync_application_commands_with_retry,
+    validate_application_command_sync,
+)
 
 
 class FakeHTTPError(Exception):
@@ -101,6 +106,36 @@ class DiscordCommandSyncRetryTests(unittest.IsolatedAsyncioTestCase):
             await sync_application_commands_with_retry(sync, max_attempts=0)
 
         self.assertEqual(calls, [])
+
+
+class DiscordApplicationCommandValidationTests(unittest.TestCase):
+    def test_exact_nonempty_command_set_is_accepted(self):
+        expected = [SimpleNamespace(name="ping"), SimpleNamespace(name="help")]
+        synced = [SimpleNamespace(name="help"), SimpleNamespace(name="ping")]
+
+        self.assertEqual(validate_application_command_sync(expected, synced), 2)
+
+    def test_empty_local_command_set_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "No valid local"):
+            validate_application_command_sync([], [])
+
+    def test_empty_discord_response_is_rejected(self):
+        expected = [SimpleNamespace(name="ping")]
+        with self.assertRaisesRegex(RuntimeError, "registration mismatch"):
+            validate_application_command_sync(expected, [])
+
+    def test_partial_or_unexpected_command_set_is_rejected(self):
+        expected = [SimpleNamespace(name="ping"), SimpleNamespace(name="help")]
+        with self.assertRaisesRegex(RuntimeError, "registration mismatch"):
+            validate_application_command_sync(expected, [SimpleNamespace(name="ping")])
+        with self.assertRaisesRegex(RuntimeError, "registration mismatch"):
+            validate_application_command_sync(expected, [SimpleNamespace(name="ping"), SimpleNamespace(name="other")])
+
+    def test_invalid_command_names_are_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "No valid local"):
+            validate_application_command_sync([SimpleNamespace(name="")], [])
+        with self.assertRaisesRegex(RuntimeError, "invalid application command list"):
+            validate_application_command_sync([SimpleNamespace(name="ping")], [SimpleNamespace(name=None)])
 
 
 if __name__ == "__main__":
