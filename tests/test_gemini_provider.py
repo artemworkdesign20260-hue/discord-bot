@@ -156,6 +156,37 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(models.calls, 1)
         sleep.assert_not_awaited()
+
+    async def test_transient_retries_consume_the_shared_project_request_budget(self):
+        models = FakeModels([
+            RuntimeError("HTTP 503 Service Unavailable"),
+            RuntimeError("HTTP 503 Service Unavailable"),
+        ])
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        budget = {"remaining": 1}
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock):
+            with self.assertRaisesRegex(RuntimeError, "ліміт реальних запитів Gemini"):
+                await generate_gemini_text(
+                    client, "gemini-3.8-flash", "write code", 100,
+                    retries=3, request_budget=budget, return_metadata=True,
+                )
+        self.assertEqual(models.calls, 1)
+        self.assertEqual(budget["remaining"], 0)
+
+    async def test_successful_provider_call_consumes_one_shared_budget_unit(self):
+        response = SimpleNamespace(
+            text="print('ok')",
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            usage_metadata=None,
+        )
+        budget = {"remaining": 2}
+        result = await generate_gemini_text(
+            FakeClient(response), "gemini-3.8-flash", "write code", 100,
+            request_budget=budget, return_metadata=True,
+        )
+        self.assertEqual(result["content"], "print('ok')")
+        self.assertEqual(budget["remaining"], 1)
+
     async def test_rejects_empty_response_without_retry(self):
         models = FakeModels(SimpleNamespace(text="  ", candidates=[], usage_metadata=None))
         client = SimpleNamespace(aio=SimpleNamespace(models=models))
