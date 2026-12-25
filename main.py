@@ -27,7 +27,7 @@ from github_atomic_publish import (
     reconcile_published_project_overlay,
     reconcile_published_project_overlay_at_commit,
 )
-from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
+from groq_retry import compute_groq_retry_delay, is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project, MAX_GEMINI_REQUESTS_PER_PROJECT
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
@@ -2882,20 +2882,17 @@ async def _groq_request_unlocked(
                 raise
             if attempt >= total_attempts:
                 break
-            delay = min(60, (2 ** (attempt - 1)) + random.uniform(0.5, 2.0))
-            retry_after_match = re.search(
-                r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s",
-                str(error),
-                re.IGNORECASE,
+            base_delay = min(60, (2 ** (attempt - 1)) + random.uniform(0.5, 2.0))
+            delay = compute_groq_retry_delay(
+                base_delay,
+                retry_delay_hint=retry_delay_hint,
+                error_message=str(error),
+                jitter=random.uniform(0.25, 0.75),
             )
-            if retry_after_match:
-                provider_delay = float(retry_after_match.group(1))
-                delay = max(delay, provider_delay + random.uniform(0.25, 0.75))
-            if retry_delay_hint is not None:
-                delay = max(delay, float(retry_delay_hint))
-            delay = min(120, delay)
             print(f"[GROQ] Тимчасова помилка. Повтор через {delay:.1f}s...")
-            await asyncio.sleep(delay)
+            # Honor the complete provider delay; long waits remain cancellable
+            # and are split into bounded chunks instead of being capped early.
+            await sleep_in_chunks(delay)
 
     last_error_detail = (
         safe_error_detail(last_error)
