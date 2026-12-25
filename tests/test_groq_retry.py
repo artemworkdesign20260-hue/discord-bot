@@ -125,9 +125,17 @@ class GroqRetryHelpersTests(unittest.TestCase):
             for node in calls
         ))
 
-    def test_retry_delay_handles_large_exact_integer_hints(self):
-        huge = 10 ** 1000
-        self.assertEqual(compute_groq_retry_delay(1, retry_delay_hint=huge), huge)
+    def test_retry_delay_fails_closed_for_pathological_waits(self):
+        self.assertEqual(
+            compute_groq_retry_delay(1, retry_delay_hint=86_400),
+            86_400,
+        )
+        with self.assertRaisesRegex(ValueError, "24-hour wait"):
+            compute_groq_retry_delay(1, retry_delay_hint=86_401)
+        with self.assertRaisesRegex(ValueError, "24-hour wait"):
+            compute_groq_retry_delay(
+                1, error_message="Please try again in 100000h"
+            )
 
     def test_detects_only_explicit_tpm_rate_limit_errors(self):
         self.assertTrue(is_groq_tpm_limit_error(413, "tokens per minute limit exceeded"))
