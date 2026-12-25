@@ -169,6 +169,68 @@ class DiscordIntakeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reason, "thread_history_unavailable")
 
 
+    async def test_bot_question_recovery_skips_identical_message_before_cursor(self):
+        old_question = message(CURSOR_ID - 10, 777, bot=True, content="Which commands?")
+        current_question = message(CURSOR_ID + 10, 777, bot=True, content="Which commands?")
+        thread = FakeThread([old_question, current_question])
+        from discord_intake_recovery import find_bot_message_after_cursor
+
+        result = await find_bot_message_after_cursor(
+            thread,
+            expected_thread_id=THREAD_ID,
+            bot_id=777,
+            after_message_id=CURSOR_ID,
+            content="Which commands?",
+        )
+        self.assertEqual(result.status, "found")
+        self.assertIs(result.message, current_question)
+
+    async def test_bot_question_recovery_does_not_adopt_old_duplicate(self):
+        old_question = message(CURSOR_ID - 10, 777, bot=True, content="Which commands?")
+        thread = FakeThread([old_question])
+        from discord_intake_recovery import find_bot_message_after_cursor
+
+        result = await find_bot_message_after_cursor(
+            thread,
+            expected_thread_id=THREAD_ID,
+            bot_id=777,
+            after_message_id=CURSOR_ID,
+            content="Which commands?",
+        )
+        self.assertEqual(result.status, "absent")
+        self.assertIsNone(result.message)
+
+    async def test_bot_question_recovery_requires_exact_author_and_channel(self):
+        wrong_author = message(CURSOR_ID + 1, 778, bot=True, content="Which commands?")
+        wrong_channel = message(CURSOR_ID + 2, 777, bot=True, channel_id=PARENT_ID, content="Which commands?")
+        thread = FakeThread([wrong_author, wrong_channel])
+        from discord_intake_recovery import find_bot_message_after_cursor
+
+        result = await find_bot_message_after_cursor(
+            thread,
+            expected_thread_id=THREAD_ID,
+            bot_id=777,
+            after_message_id=CURSOR_ID,
+            content="Which commands?",
+        )
+        self.assertEqual(result.status, "absent")
+        self.assertIsNone(result.message)
+
+    async def test_bot_question_recovery_history_error_is_unresolved(self):
+        thread = FakeThread(error=TimeoutError("history unavailable"))
+        from discord_intake_recovery import find_bot_message_after_cursor
+
+        with self.assertRaises(DiscordIntakeRecoveryUnresolved):
+            await find_bot_message_after_cursor(
+                thread,
+                expected_thread_id=THREAD_ID,
+                bot_id=777,
+                after_message_id=CURSOR_ID,
+                content="Which commands?",
+            )
+
+
+
 class FakeBot:
     def __init__(self, *, message_result=None, error=None):
         self.message_result = message_result
