@@ -4490,6 +4490,43 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
                     for error in errors
                 ), errors)
 
+    def test_foreign_app_commands_namespace_is_rejected(self):
+        module_source = VALID_DISCORD_MAIN.replace(
+            "@app_commands.command(name=\"app-status\")",
+            "@other.app_commands.command(name=\"app-status\")",
+            1,
+        )
+        cog_source = VALID_DISCORD_MAIN.replace(
+            "async def main():\\n",
+            "async def main():\\n    await bot.add_cog(StatusCog(bot))\\n",
+            1,
+        )
+        cog_source = cog_source.replace(
+            "async def main():\\n",
+            """class StatusCog(commands.Cog):
+    @other.app_commands.command(name="foreign-cog-status")
+    async def foreign_cog_status(self, interaction):
+        await interaction.response.send_message("ready")
+
+async def main():
+""",
+            1,
+        )
+        for source in (module_source, cog_source):
+            with self.subTest(source=source[-300:]):
+                files = {
+                    "main.py": source,
+                    "requirements.txt": "discord.py\\naiohttp\\n",
+                    "README.md": "# Test bot\\n",
+                }
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "використовує чужий" in error
+                    and "app_commands namespace" in error
+                    or "використовує чужий namespace" in error
+                    for error in errors
+                ), errors)
+
     def test_registered_app_commands_cog_method_is_accepted(self):
         source = VALID_DISCORD_MAIN.replace(
             "async def main():\n",
