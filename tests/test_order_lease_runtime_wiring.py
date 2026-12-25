@@ -1114,7 +1114,9 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn('payload.get("project_type") != "IT-проєкт"', source)
         self.assertIn('payload.get("intake_state") is not None', source)
         self.assertIn("initial_snapshot_value", source)
-        self.assertIn("if not unresolved_count:", source)
+        self.assertIn("github_unresolved_count = await connection.fetchval(", source)
+        self.assertIn("provider = 'github'", source)
+        self.assertIn("if not github_unresolved_count:", source)
         self.assertIn("initial_snapshot_candidate = True", source)
 
     def test_order_model_snapshot_field_is_legacy_compatible(self):
