@@ -15276,7 +15276,20 @@ async def main():
             except discord.HTTPException as error:
                 discord_ready = False
                 await close_http_session(bot)
-                delay, reason = discord_retry_delay(error, attempt)
+                # An extreme positive Retry-After is intentionally not
+                # shortened. Keep the supervisor alive but paused until an
+                # operator requests shutdown/restart; do not let the parser's
+                # fail-closed ValueError escape main() and terminate Grox.
+                try:
+                    delay, reason = discord_retry_delay(error, attempt)
+                except ValueError:
+                    print(
+                        "[DISCORD] Retry-After перевищує безпечний діапазон. "
+                        "Автоматичне перепідключення призупинено до ручного "
+                        "перезапуску або сигналу завершення."
+                    )
+                    await shutdown_event.wait()
+                    break
                 # Do not dump Cloudflare's full HTML challenge page into logs.
                 print(
                     f"[DISCORD] HTTP-помилка "
