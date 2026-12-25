@@ -14259,6 +14259,19 @@ async def resume_interrupted_deployment(
             f"[ORDER RESUME LEASE LOST] order_id={order.order_id}; "
             f"{type(error).__name__}; no shared cleanup attempted."
         )
+    except DiscordRetryAfterUnrepresentable as error:
+        mark_order_interrupted_for_discord_retry(
+            order, error, "resume_deployment"
+        )
+        print(
+            f"[ORDER RESUME DISCORD RATE LIMIT] order_id={order.order_id}; "
+            "message rejected; deployment remains resumable."
+        )
+        if order_writer is not None:
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
     except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
         order.status = "INTERRUPTED"
         if not order.error_type:

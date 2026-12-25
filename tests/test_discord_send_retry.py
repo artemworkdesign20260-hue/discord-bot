@@ -69,6 +69,28 @@ def load_retry_function_with_real_delay():
     return namespace["retry_discord_request"], namespace["DiscordRetryAfterUnrepresentable"]
 
 
+def load_resume_deployment_exception_types():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "resume_interrupted_deployment"
+    )
+    try_node = next(node for node in function.body if isinstance(node, ast.Try))
+    result = []
+    for handler in try_node.handlers:
+        if isinstance(handler.type, ast.Name):
+            result.append(handler.type.id)
+        elif isinstance(handler.type, ast.Tuple):
+            result.append(tuple(
+                item.id for item in handler.type.elts if isinstance(item, ast.Name)
+            ))
+        else:
+            result.append(None)
+    return result
+
+
 def load_discord_retry_recovery_helper():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -289,6 +311,14 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(order.status, "INTERRUPTED")
         self.assertTrue(is_ready_deployment_handoff(order.status, payload))
+
+    def test_resume_deployment_catches_discord_retry_before_generic_error(self):
+        handler_types = load_resume_deployment_exception_types()
+        self.assertIn("DiscordRetryAfterUnrepresentable", handler_types)
+        self.assertLess(
+            handler_types.index("DiscordRetryAfterUnrepresentable"),
+            handler_types.index("Exception"),
+        )
 
     def test_discord_retry_interruption_does_not_downgrade_completed_order(self):
         mark_interrupted = load_discord_retry_recovery_helper()
