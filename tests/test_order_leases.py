@@ -35,9 +35,9 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("UPDATE public.grox_orders", query)
         self.assertIn("lease_generation = lease_generation + 1", query)
-        self.assertIn("lease_expires_at <= NOW()", query)
+        self.assertIn("lease_expires_at <= clock_timestamp()", query)
         self.assertIn("(lease_owner IS NULL AND lease_expires_at IS NULL)", query)
-        self.assertIn("(lease_owner IS NOT NULL AND lease_expires_at <= NOW())", query)
+        self.assertIn("(lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())", query)
         self.assertIn("RETURNING lease_generation", query)
         self.assertEqual(args, (1040, self.owner, 90))
 
@@ -80,7 +80,7 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("lease_owner = $2", query)
         self.assertIn("lease_generation = $3", query)
-        self.assertIn("lease_expires_at > NOW()", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertEqual(args, (1040, self.owner, 4, 90))
 
     async def test_expired_or_superseded_owner_cannot_renew(self):
@@ -124,7 +124,7 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("lease_owner = $6", query)
         self.assertIn("lease_generation = $7", query)
-        self.assertIn("lease_expires_at > NOW()", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertEqual(args[-2:], (self.owner, 4))
 
     async def test_active_snapshot_fails_closed_after_lease_loss(self):
@@ -174,7 +174,7 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("lease_owner = $4", query)
         self.assertIn("lease_generation = $5", query)
-        self.assertIn("lease_expires_at > NOW()", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertIn("status IN ('WAITING_TZ', 'IN_PROGRESS')", query)
         self.assertIn("lease_owner = NULL", query)
         self.assertIn("lease_expires_at = NULL", query)
