@@ -26,11 +26,15 @@ def load_retry_function():
     async def sleep_in_chunks(delay):
         return None
 
+    class DiscordRetryAfterUnrepresentable(asyncio.CancelledError):
+        pass
+
     namespace = {
         "asyncio": asyncio,
         "discord": SimpleNamespace(HTTPException=FakeHTTPException),
-        "discord_retry_delay": lambda error, attempt: (0, "test retry"),
+        "discord_retry_delay": load_retry_delay_function(),
         "sleep_in_chunks": sleep_in_chunks,
+        "DiscordRetryAfterUnrepresentable": DiscordRetryAfterUnrepresentable,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["retry_discord_request"]
@@ -94,7 +98,14 @@ def load_progress_notification_function():
     module = ast.Module(body=[function], type_ignores=[])
     async def retry(request, *args, **kwargs):
         return await request(*args, **kwargs)
-    namespace = {"asyncio": asyncio, "retry_discord_request": retry}
+    class DiscordRetryAfterUnrepresentable(asyncio.CancelledError):
+        pass
+
+    namespace = {
+        "asyncio": asyncio,
+        "retry_discord_request": retry,
+        "DiscordRetryAfterUnrepresentable": DiscordRetryAfterUnrepresentable,
+    }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["notify_order_progress"]
 
@@ -108,6 +119,22 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("Discord unavailable")
 
         await notify(BrokenChannel(), "progress")
+
+
+    async def test_progress_notification_skips_unrepresentable_rate_limit_without_aborting(self):
+        notify = load_progress_notification_function()
+
+        class CancelledDeadline(asyncio.CancelledError):
+            pass
+
+        async def retry(request, *args, **kwargs):
+            raise CancelledDeadline("no safe deadline")
+
+        notify = load_progress_notification_function()
+        # Replace the extracted function's global retry helper with the
+        # cancellation-shaped deadline exception used by production.
+        notify.__globals__["retry_discord_request"] = retry
+        await notify(SimpleNamespace(send=AsyncMock()), "progress")
 
 
     async def test_progress_notification_preserves_cancellation(self):
@@ -171,6 +198,22 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
             await retry(Message(), SimpleNamespace(order_id=3001))
 
         self.assertIsInstance(raised.exception.__cause__, ValueError)
+
+
+    async def test_unrepresentable_retry_after_never_causes_an_early_retry(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            raise FakeHTTPException(429, retry_after="1e1001")
+
+        with self.assertRaises(asyncio.CancelledError) as raised:
+            await retry(send)
+
+        self.assertEqual(type(raised.exception).__name__, "DiscordRetryAfterUnrepresentable")
+        self.assertEqual(calls, 1)
 
 
     async def test_retries_global_429_and_sends_once(self):
