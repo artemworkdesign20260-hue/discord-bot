@@ -4549,10 +4549,10 @@ async def register_cog_later():
 
     def test_duplicate_cog_slash_handler_names_are_rejected(self):
         source = VALID_DISCORD_MAIN.replace(
-            "async def main():\\n",
-            "async def main():\\n"
-            "    await bot.add_cog(StatusCog(bot))\\n"
-            "    await bot.add_cog(AdminCog(bot))\\n",
+            "async def main():\n",
+            "async def main():\n"
+            "    await bot.add_cog(StatusCog(bot))\n"
+            "    await bot.add_cog(AdminCog(bot))\n",
             1,
         ) + """
 class StatusCog(commands.Cog):
@@ -4565,8 +4565,8 @@ class AdminCog(commands.Cog):
     async def status(self, interaction):
         await interaction.response.send_message("admin")
 """
-        files = {
-            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
             "requirements.txt": "discord.py\\naiohttp\\n",
             "README.md": "# Test bot\\n",
         }
