@@ -231,5 +231,29 @@ class DiscordApplicationCommandValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
             self.validate(expected, [remote_command])
 
+
+    def test_remote_discord_default_option_fields_match_local_omissions(self):
+        expected = [FakeLocalCommand(self.command)]
+        remote = {
+            key: value for key, value in self.command.items()
+            if key not in {"nsfw", "default_member_permissions"}
+        }
+        remote["options"] = [{
+            **self.command["options"][0],
+            "choices": [],
+            "channel_types": [],
+            "min_value": None,
+            "max_value": None,
+            "min_length": None,
+            "max_length": None,
+            "autocomplete": False,
+            "options": [],
+        }]
+        remote_command = FakeSyncedCommand(remote)
+        remote_command.nsfw = False
+        remote_command.dm_permission = True
+        remote_command.default_member_permissions = None
+        self.assertEqual(self.validate(expected, [remote_command]), 1)
+
 if __name__ == "__main__":
     unittest.main()
