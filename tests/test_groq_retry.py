@@ -2,7 +2,7 @@ import ast
 from pathlib import Path
 import unittest
 
-from groq_retry import compute_groq_retry_delay, is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_delay_seconds
+from groq_retry import compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_delay_seconds
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
@@ -25,6 +25,35 @@ class GroqRetryHelpersTests(unittest.TestCase):
         self.assertIsNone(parse_retry_delay_seconds(""))
         self.assertIsNone(parse_retry_delay_seconds("soon"))
         self.assertIsNone(parse_retry_delay_seconds("1s30x"))
+
+    def test_standard_retry_after_header_is_honored_for_generic_429_and_503(self):
+        self.assertEqual(
+            groq_retry_delay_hint(429, {"Retry-After": "300"}, "rate limit"),
+            300,
+        )
+        self.assertEqual(
+            groq_retry_delay_hint(503, {"retry-after": "1m30s"}, "service unavailable"),
+            90,
+        )
+
+    def test_tpm_token_reset_header_remains_supported(self):
+        self.assertEqual(
+            groq_retry_delay_hint(
+                429,
+                {"x-ratelimit-reset-tokens": "2m"},
+                "organization TPM limit reached",
+            ),
+            120,
+        )
+        self.assertEqual(
+            groq_retry_delay_hint(413, {}, "tokens per minute limit exceeded"),
+            60,
+        )
+
+    def test_non_throttling_errors_do_not_use_retry_after_header(self):
+        self.assertIsNone(
+            groq_retry_delay_hint(400, {"retry-after": "300"}, "bad request")
+        )
 
     def test_retry_delay_never_shortens_long_provider_hints(self):
         self.assertEqual(compute_groq_retry_delay(3, retry_delay_hint=300), 300)
