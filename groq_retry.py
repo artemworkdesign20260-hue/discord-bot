@@ -68,20 +68,18 @@ def compute_groq_retry_delay(
     jitter: float = 0.0,
 ) -> int | float:
     """Never shorten a provider-supplied retry delay."""
+    def valid_delay(value):
+        return (
+            not isinstance(value, bool)
+            and isinstance(value, (int, float))
+            and value >= 0
+            and (not isinstance(value, float) or math.isfinite(value))
+        )
+
     for name, value in (("base_delay", base_delay), ("jitter", jitter)):
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-            or value < 0
-        ):
+        if not valid_delay(value):
             raise ValueError(f"{name} must be a finite non-negative number")
-    if retry_delay_hint is not None and (
-        isinstance(retry_delay_hint, bool)
-        or not isinstance(retry_delay_hint, (int, float))
-        or not math.isfinite(retry_delay_hint)
-        or retry_delay_hint < 0
-    ):
+    if retry_delay_hint is not None and not valid_delay(retry_delay_hint):
         raise ValueError("retry_delay_hint must be a finite non-negative number or None")
     if not isinstance(error_message, str):
         raise TypeError("error_message must be a string")
