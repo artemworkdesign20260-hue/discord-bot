@@ -4471,7 +4471,42 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
             for error in errors
         ), errors)
 
-    def test_app_commands_cog_method_reports_unsupported_registration_pattern(self):
+    def test_registered_app_commands_cog_method_is_accepted(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "async def main():\n",
+            "async def main():\n    await bot.add_cog(StatusCog(bot))\n",
+            1,
+        )
+        cog_source = """
+def cog_status_helper():
+    return "cog-ready"
+
+class StatusCog(commands.Cog):
+    @app_commands.command(name="cog-status")
+    async def cog_status(self, interaction):
+        await interaction.response.send_message(cog_status_helper())
+
+def test_cog_status_command():
+    assert cog_status_helper() == "cog-ready"
+"""
+        source = source.replace(
+            "async def main():\n",
+            cog_source + "\nasync def main():\n",
+            1,
+        )
+        source = source.replace(
+            "    test_normalize_count()\n",
+            "    test_normalize_count()\n    test_cog_status_command()\n",
+            1,
+        )
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_unregistered_app_commands_cog_method_is_rejected(self):
         source = VALID_DISCORD_MAIN + """
 class StatusCog(commands.Cog):
     @app_commands.command(name="cog-status")
@@ -4485,8 +4520,8 @@ class StatusCog(commands.Cog):
         }
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
-            "cog_status()" in error
-            and "методи Cog наразі не підтримуються" in error
+            "StatusCog.cog_status()" in error
+            and "await bot.add_cog(StatusCog(...))" in error
             for error in errors
         ), errors)
 
