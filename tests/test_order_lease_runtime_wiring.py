@@ -1055,6 +1055,23 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("order_id=order.order_id", source[restore_at:generate_at])
         self.assertIn("task=order.task", source[restore_at:generate_at])
 
+    def test_token_prompt_follows_durable_initial_snapshot_restore_or_generation(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, node)
+        token_prompt_at = source.index("request_generated_discord_token(order, thread)")
+        restore_at = source.index("decode_initial_project_snapshot(")
+        generation_at = source.index("files = await generate_order_project()")
+        self.assertLess(restore_at, token_prompt_at)
+        self.assertLess(generation_at, token_prompt_at)
+        self.assertIn(
+            "persist_initial_project_snapshot if repair_context is None else None",
+            source[:token_prompt_at],
+        )
+        reserve_at = source.index("reserve_generated_discord_token(")
+        publish_at = source.index("publish_files_atomically(")
+        self.assertLess(token_prompt_at, reserve_at)
+        self.assertLess(reserve_at, publish_at)
+
     def test_initial_project_snapshot_is_released_only_after_exact_github_commit(self):
         node = self.functions["build_and_deploy_software_bot"]
         source = ast.get_source_segment(self.source, node)
