@@ -15143,13 +15143,17 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
 
     if header_seconds is not None and header_seconds.is_finite():
         # Decimal avoids rounding large integer Retry-After headers down.
-        # Refuse automatic retry for pathological exponents rather than
-        # silently shortening a server-mandated delay.
-        if header_seconds > 0 and header_seconds.adjusted() > 1000:
-            raise ValueError(
-                "Discord Retry-After exceeds the supported finite range; refusing an early retry."
-            )
-        header_delay = max(0, math.ceil(header_seconds))
+        # Negative values are invalid and must not be converted to huge ints.
+        if header_seconds <= 0:
+            header_delay = 0
+        else:
+            # Refuse automatic retry for pathological exponents rather than
+            # silently shortening a server-mandated delay.
+            if header_seconds.adjusted() > 1000:
+                raise ValueError(
+                    "Discord Retry-After exceeds the supported finite range; refusing an early retry."
+                )
+            header_delay = math.ceil(header_seconds)
     else:
         header_delay = 0
 
