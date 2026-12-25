@@ -1,5 +1,6 @@
 import unittest
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from order_leases import (
@@ -12,13 +13,43 @@ from order_leases import (
 )
 
 
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
 class FakeConnection:
-    def __init__(self, result=None):
+    def __init__(self, result=None, *, lease_owner=None, lease_generation=4):
         self.result = result
         self.calls = []
+        self.lease_owner = lease_owner
+        self.lease_generation = lease_generation
+
+    def transaction(self):
+        return FakeTransaction()
+
+    async def fetchrow(self, query, *args):
+        self.calls.append((query, args))
+        if "FROM public.grox_orders" in query and "FOR UPDATE" in query:
+            if self.lease_owner is None:
+                return None
+            return {
+                "lease_owner": self.lease_owner,
+                "lease_generation": self.lease_generation,
+                "lease_expires_at": datetime.now(timezone.utc) + timedelta(hours=1),
+                "status": "WAITING_TZ",
+            }
+        return None
 
     async def fetchval(self, query, *args):
         self.calls.append((query, args))
+        if "SELECT $1::timestamptz > clock_timestamp()" in query:
+            return True
+        if "SELECT EXISTS" in query and "grox_order_operations" in query:
+            return False
         return self.result
 
 
@@ -160,8 +191,8 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
                 FakeConnection(), order_id=1040, owner_id=self.owner, lease_seconds=0
             )
 
-    async def test_terminal_finalize_is_one_fenced_cas_and_clears_lease(self):
-        connection = FakeConnection(1040)
+    async def test_terminal_finalize_checks_lease_and_unresolved_operations_transactionally(self):
+        connection = FakeConnection(1040, lease_owner=self.owner)
         finalized = await finalize_order_lease(
             connection,
             order_id=1040,
@@ -171,14 +202,16 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
             generation=4,
         )
         self.assertTrue(finalized)
-        query, args = connection.calls[0]
-        self.assertIn("lease_owner = $4", query)
-        self.assertIn("lease_generation = $5", query)
-        self.assertIn("lease_expires_at > clock_timestamp()", query)
-        self.assertIn("status IN ('WAITING_TZ', 'IN_PROGRESS')", query)
-        self.assertIn("lease_owner = NULL", query)
-        self.assertIn("lease_expires_at = NULL", query)
-        self.assertEqual(args, (1040, "COMPLETED", '{"status":"COMPLETED"}', self.owner, 4))
+        queries = [query for query, _ in connection.calls]
+        self.assertTrue(any("FOR UPDATE" in query and "public.grox_orders" in query for query in queries))
+        self.assertTrue(any("grox_order_operations" in query and "OUTCOME_UNKNOWN" in query for query in queries))
+        update_query = next(query for query in queries if "UPDATE public.grox_orders" in query)
+        self.assertIn("lease_owner = $4", update_query)
+        self.assertIn("lease_generation = $5", update_query)
+        self.assertIn("lease_expires_at > clock_timestamp()", update_query)
+        self.assertIn("status IN ('WAITING_TZ', 'IN_PROGRESS')", update_query)
+        self.assertIn("lease_owner = NULL", update_query)
+        self.assertIn("lease_expires_at = NULL", update_query)
 
     async def test_terminal_finalize_rejects_recovery_only_state(self):
         with self.assertRaisesRegex(ValueError, "terminal"):
@@ -192,7 +225,9 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_stale_owner_cannot_finalize(self):
-        connection = FakeConnection(None)
+        connection = FakeConnection(
+            1040, lease_owner=self.owner, lease_generation=4
+        )
         finalized = await finalize_order_lease(
             connection,
             order_id=1040,
@@ -202,6 +237,7 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
             generation=3,
         )
         self.assertFalse(finalized)
+        self.assertFalse(any("UPDATE public.grox_orders" in query for query, _ in connection.calls))
 
     def test_migration_adds_lease_columns_without_runtime_ddl(self):
         migration = (
