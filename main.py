@@ -14568,6 +14568,7 @@ async def on_ready():
             synced_count = validate_application_command_sync(
                 bot.tree.get_commands(),
                 synced_commands,
+                tree=bot.tree,
             )
             print(f"[DISCORD] Synced {synced_count} application commands.")
             application_commands_synced = True
@@ -14638,6 +14639,7 @@ async def on_resumed():
             synced_count = validate_application_command_sync(
                 bot.tree.get_commands(),
                 synced_commands,
+                tree=bot.tree,
             )
             print(f"[DISCORD] Synced {synced_count} application commands after resume.")
             application_commands_synced = True
