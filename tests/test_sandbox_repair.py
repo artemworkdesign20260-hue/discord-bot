@@ -940,6 +940,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             'GROQ_API_KEY=generic-groq-secret'
             + r', "escaped_quote_api_key": "prefix\"escaped-quote-secret"'
             + r', "escaped_path_secret": "prefix\\escaped-backslash-secret"'
+            + r", 'escaped_single_api_key': 'prefix\'escaped-single-quote-secret'"
         )
         safe = sanitize_sandbox_diagnostic_tail(raw)
         for secret in (
@@ -948,6 +949,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             "generic-gemini-secret",
             "generic-groq-secret",
             "escaped-quote-secret",
+            "escaped-single-quote-secret",
             "escaped-backslash-secret",
         ):
             with self.subTest(secret=secret):
