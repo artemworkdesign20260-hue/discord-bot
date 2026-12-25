@@ -29,7 +29,11 @@ def _task_fingerprint(order_id: int, task: str) -> str:
     if not isinstance(task, str) or not task.strip() or len(task) > 12_000:
         raise ValueError("task is missing or exceeds the supported limit")
     identity = {"order_id": order_id, "task": task}
-    return hashlib.sha256(_canonical_json(identity)).hexdigest()
+    try:
+        canonical_identity = _canonical_json(identity)
+    except UnicodeEncodeError as error:
+        raise ValueError("task is not valid UTF-8 text") from error
+    return hashlib.sha256(canonical_identity).hexdigest()
 
 
 def encode_initial_project_snapshot(order_id: int, task: str, files: object) -> str:
@@ -44,7 +48,10 @@ def encode_initial_project_snapshot(order_id: int, task: str, files: object) -> 
             raise ValueError("initial project snapshot contains an unsupported filename")
         if not isinstance(content, str) or not content:
             raise ValueError("initial project snapshot contains an empty or non-text file")
-        encoded = content.encode("utf-8")
+        try:
+            encoded = content.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError("initial project snapshot file is not valid UTF-8") from error
         if len(encoded) > MAX_FILE_BYTES:
             raise ValueError("initial project snapshot file exceeds its byte limit")
         total_file_bytes += len(encoded)
