@@ -178,7 +178,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         lease_owner = NULL,
                         lease_expires_at = NULL,
                         updated_at = clock_timestamp()
-                    WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
+                    WHERE order_id = $1
+                      AND status IN ('WAITING_TZ', 'IN_PROGRESS')
                       AND (
                           (lease_owner IS NULL AND lease_expires_at IS NULL)
                           OR (
@@ -186,7 +187,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                               AND lease_expires_at <= clock_timestamp()
                           )
                       )
-                    """
+                    """,
+                    order_id,
                 )
                 self.assertEqual(recovered, "UPDATE 0")
 
