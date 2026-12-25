@@ -4,6 +4,7 @@ import re
 
 
 _MAX_RETRY_DELAY_SECONDS = 2_147_483_647
+MAX_SUPPORTED_GROQ_RETRY_DELAY_SECONDS = 86_400
 
 
 def _ceil_retry_delay(seconds: float) -> int:
@@ -94,6 +95,10 @@ def compute_groq_retry_delay(
         provider_delay = parse_retry_delay_seconds(match.group(1))
         if provider_delay is not None:
             delay = max(delay, provider_delay + jitter)
+    if delay > MAX_SUPPORTED_GROQ_RETRY_DELAY_SECONDS:
+        raise ValueError(
+            "Groq Retry-After exceeds the supported 24-hour wait; refusing an early retry."
+        )
     return delay
 
 
