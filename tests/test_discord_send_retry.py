@@ -23,10 +23,14 @@ def load_retry_function():
         and node.name == "retry_discord_request"
     )
     module = ast.Module(body=[function], type_ignores=[])
+    async def sleep_in_chunks(delay):
+        return None
+
     namespace = {
         "asyncio": asyncio,
         "discord": SimpleNamespace(HTTPException=FakeHTTPException),
         "discord_retry_delay": lambda error, attempt: (0, "test retry"),
+        "sleep_in_chunks": sleep_in_chunks,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["retry_discord_request"]
