@@ -153,6 +153,9 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
         gemini_key = "AIza" + "H" * 35
         render_key = "rnd_" + "I" * 35
         aws_key = "AKIA" + "F" * 16
+        stripe_secret = "sk_live_" + "J" * 32
+        stripe_restricted = "rk_test_" + "K" * 32
+        stripe_webhook = "whsec_" + "L" * 32
         raw = " ".join((
             "Authorization: Bearer bearersecret",
             "Authorization: Token authschemesecret",
@@ -168,7 +171,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             groq_key,
             gemini_key,
             render_key,
-            aws_key,
+            aws_key, stripe_secret, stripe_restricted, stripe_webhook,
         ))
         safe = sanitize_sandbox_diagnostic_tail(raw)
         for secret in (
@@ -176,6 +179,7 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             "dbuser:dbpassword", "cacheuser:cachepassword",
             "inline-private-material", "inline-aws-secret",
             discord_token, mfa_token, slack_token, groq_key, gemini_key, render_key, aws_key,
+            stripe_secret, stripe_restricted, stripe_webhook,
         ):
             self.assertNotIn(secret, safe)
         self.assertIn("[REDACTED_DISCORD_TOKEN]", safe)
