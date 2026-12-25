@@ -36,6 +36,7 @@ from order_admission import maintenance_mode_blocks_orders
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
 from discord_session import close_http_session
+from discord_command_sync import sync_application_commands_with_retry
 from env_config import normalize_groq_tpm_settings, parse_int_setting
 from runtime_coordination import allocate_order_id, insert_order_if_new, validate_order_id_sequence
 from order_snapshot_persistence import (
@@ -14560,20 +14561,27 @@ async def on_ready():
     discord_ready = False
     if not application_commands_synced:
         try:
-            synced_commands = await bot.tree.sync()
+            synced_commands = await sync_application_commands_with_retry(bot.tree.sync)
             print(f"[DISCORD] Synced {len(synced_commands)} application commands.")
             application_commands_synced = True
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
             print(f"[DISCORD] Application command sync failed: {type(error).__name__}")
     discord_ready = application_commands_synced
-    schedule_recovered_order_verification()
+    if discord_ready:
+        schedule_recovered_order_verification()
     print(
         "========================================"
     )
 
-    print(
-        f"🤖 Grox ONLINE: {bot.user}"
-    )
+    if discord_ready:
+        print(f"🤖 Grox ONLINE: {bot.user}")
+    else:
+        print(
+            f"🤖 Grox connected but NOT READY: {bot.user}; "
+            "application commands are not synchronized."
+        )
 
     print(
         f"🆔 Bot ID: {bot.user.id}"
