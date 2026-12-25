@@ -1116,6 +1116,13 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("initial_snapshot_value", source)
         self.assertIn("github_unresolved_count = await connection.fetchval(", source)
         self.assertIn("provider = 'github'", source)
+        github_query_start = source.index("github_unresolved_count = await connection.fetchval(")
+        github_query_end = source.index("\n        )", github_query_start)
+        github_query = source[github_query_start:github_query_end]
+        self.assertIn("'SUBMISSION_POSSIBLE'", github_query)
+        self.assertIn("'OUTCOME_UNKNOWN'", github_query)
+        self.assertIn("'CONFIRMED'", github_query)
+        self.assertNotIn("'PLANNED'", github_query)
         self.assertIn("if not github_unresolved_count:", source)
         self.assertIn("initial_snapshot_candidate = True", source)
 
