@@ -82,6 +82,67 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result["finish_reason"], "length")
 
+    async def test_honors_google_retry_after_header_without_shortening_it(self):
+        valid = SimpleNamespace(
+            text="print('ok')",
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            usage_metadata=None,
+        )
+        error = RuntimeError("429 RESOURCE_EXHAUSTED")
+        error.code = 429
+        error.response = SimpleNamespace(headers={"retry-after": "120"})
+        models = FakeModels([error, valid])
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep, \
+             patch("gemini_provider.random.uniform", return_value=0.25):
+            result = await generate_gemini_text(
+                client, "gemini-3.8-flash", "write code", 100, retries=1,
+                return_metadata=True,
+            )
+        self.assertEqual(result["content"], "print('ok')")
+        self.assertEqual(models.calls, 2)
+        sleep.assert_awaited_once_with(120)
+
+    async def test_honors_google_retry_after_ms_header(self):
+        valid = SimpleNamespace(
+            text="print('ok')",
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(name="STOP"))],
+            usage_metadata=None,
+        )
+        error = RuntimeError("503 UNAVAILABLE")
+        error.code = 503
+        error.response = SimpleNamespace(headers={"retry-after-ms": "2500"})
+        models = FakeModels([error, valid])
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            await generate_gemini_text(
+                client, "gemini-3.8-flash", "write code", 100, retries=1,
+            )
+        sleep.assert_awaited_once_with(3)
+
+    async def test_gemini_retry_after_http_date_uses_server_date(self):
+        from datetime import datetime, timezone
+        from gemini_provider import _retry_after_seconds
+
+        error = RuntimeError("429 RESOURCE_EXHAUSTED")
+        error.response = SimpleNamespace(headers={
+            "retry-after": "Fri, 25 Dec 2026 12:05:00 GMT"
+        })
+        now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(_retry_after_seconds(error, now=now), 300)
+
+    async def test_pathological_gemini_retry_after_fails_closed(self):
+        error = RuntimeError("429 RESOURCE_EXHAUSTED")
+        error.response = SimpleNamespace(headers={"retry-after": "86401"})
+        models = FakeModels([error, RuntimeError("must not retry")])
+        client = SimpleNamespace(aio=SimpleNamespace(models=models))
+        with patch("gemini_provider.asyncio.sleep", new_callable=AsyncMock):
+            with self.assertRaisesRegex(ValueError, "24-hour wait"):
+                await generate_gemini_text(
+                    client, "gemini-3.8-flash", "write code", 100, retries=3,
+                )
+        self.assertEqual(models.calls, 1)
+
     async def test_retries_transient_provider_error_then_succeeds(self):
         valid = SimpleNamespace(
             text="print('ok')",
