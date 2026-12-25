@@ -328,6 +328,38 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await retry(send, nonce=stable_nonce), "sent")
         self.assertEqual(calls, [stable_nonce, stable_nonce])
 
+    def test_order_workers_keep_unrepresentable_retry_deadlines_resumable(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        expected_workers = {
+            "process_order",
+            "resume_interrupted_intake",
+            "resume_interrupted_deployment",
+        }
+        functions = {
+            node.name: node
+            for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name in expected_workers
+        }
+        self.assertEqual(set(functions), expected_workers)
+
+        for name, function in functions.items():
+            with self.subTest(worker=name):
+                handler = next(
+                    (
+                        node for node in ast.walk(function)
+                        if isinstance(node, ast.ExceptHandler)
+                        and isinstance(node.type, ast.Name)
+                        and node.type.id == "DiscordRetryAfterUnrepresentable"
+                    ),
+                    None,
+                )
+                self.assertIsNotNone(handler)
+                handler_source = ast.unparse(handler)
+                self.assertIn('"INTERRUPTED"', handler_source)
+                self.assertIn('"discord_retry_after_unrepresentable"', handler_source)
+
 
 if __name__ == "__main__":
     unittest.main()
