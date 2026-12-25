@@ -4525,6 +4525,28 @@ class StatusCog(commands.Cog):
             for error in errors
         ), errors)
 
+    def test_cog_registration_inside_uninvoked_helper_is_not_accepted(self):
+        source = VALID_DISCORD_MAIN + """
+class StatusCog(commands.Cog):
+    @app_commands.command(name="cog-status")
+    async def cog_status(self, interaction):
+        await interaction.response.send_message("ready")
+
+async def register_cog_later():
+    await bot.add_cog(StatusCog(bot))
+"""
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\\naiohttp\\n",
+            "README.md": "# Test bot\\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "StatusCog.cog_status()" in error
+            and "await bot.add_cog(StatusCog(...))" in error
+            for error in errors
+        ), errors)
+
 
 class GeneratedOrder1049FixtureTests(unittest.TestCase):
     def test_existing_order_1049_project_satisfies_current_generator_contract(self):
