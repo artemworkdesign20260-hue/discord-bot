@@ -276,34 +276,18 @@ async def on_ready() -> None:
             logging.info("Перевірка параметра /userinfo.%s: required=%s", parameter.name, parameter.required)
     if not commands_synced:
         synced_total = 0
-        for attempt in range(1, 4):
-            try:
-                # Синхронізуємо команди безпосередньо з кожним сервером,
-                # щоб вони з'являлися одразу, а не чекали глобального поширення.
-                synced_total = 0
-                for guild in bot.guilds:
-                    synced_total += await sync_guild_commands(guild)
-                # Do not perform application-wide sync: other deployed projects
-                # may share this Discord Application ID. Guild-scoped sync above
-                # is sufficient and cannot overwrite the global command set.
-                commands_synced = True
-                logging.info(
-                    "Локальну синхронізацію завершено. Серверів: %s; команд: %s",
-                    len(bot.guilds), synced_total
-                )
-                break
-            except discord.HTTPException as error:
-                if getattr(error, "status", None) not in (429, 500, 502, 503, 504) or attempt == 3:
-                    logging.exception("Не вдалося синхронізувати slash-команди")
-                    raise
-                delay = float(2 ** (attempt - 1))
-                logging.warning(
-                    "Тимчасова помилка синхронізації команд сервера; повтор %s/3 через %.1fs",
-                    attempt + 1, delay,
-                )
-                await asyncio.sleep(delay)
-        if not commands_synced:
-            return
+        # Retry policy lives only in sync_guild_commands to avoid multiplying
+        # Discord API calls across nested retry loops.
+        for guild in bot.guilds:
+            synced_total += await sync_guild_commands(guild)
+        # Do not perform application-wide sync: other deployed projects
+        # may share this Discord Application ID. Guild-scoped sync above
+        # is sufficient and cannot overwrite the global command set.
+        commands_synced = True
+        logging.info(
+            "Локальну синхронізацію завершено. Серверів: %s; команд: %s",
+            len(bot.guilds), synced_total
+        )
     discord_ready = True
     logging.info(f"Бот готовий: {bot.user} (ID: {bot.user.id})")
 
