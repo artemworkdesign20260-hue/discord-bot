@@ -9,7 +9,7 @@ import json
 import hashlib
 import time
 import math
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 import signal
 import sys
 from dataclasses import asdict, dataclass
@@ -15130,8 +15130,8 @@ async def start_health_server():
     return runner
 
 
-def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
-    """Use cautious delays; Cloudflare 1015 needs a long pause."""
+def discord_retry_delay(error, attempt: int) -> tuple[Decimal, str]:
+    """Use cautious delays; preserve finite Retry-After values without huge ints."""
     response = getattr(error, "response", None)
     headers = getattr(response, "headers", {}) or {}
     retry_after = headers.get("Retry-After") or headers.get("retry-after")
@@ -15139,11 +15139,14 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
     try:
         header_seconds = Decimal(str(retry_after)) if retry_after else Decimal(0)
         if header_seconds.is_finite():
-            header_delay = max(0, math.ceil(header_seconds))
+            header_delay = max(
+                Decimal(0),
+                header_seconds.to_integral_value(rounding=ROUND_CEILING),
+            )
         else:
-            header_delay = 0
+            header_delay = Decimal(0)
     except (TypeError, ValueError, InvalidOperation, OverflowError):
-        header_delay = 0
+        header_delay = Decimal(0)
 
     error_text = str(error).casefold()
     is_cloudflare_1015 = (
