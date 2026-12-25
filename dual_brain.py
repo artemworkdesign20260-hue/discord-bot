@@ -208,6 +208,61 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             yield current_node
             pending.extend(ast.iter_child_nodes(current_node))
 
+    # Keep command/test relationships near the front of the bounded map.
+    # Large generated files often place self-tests far below their handlers.
+    handler_names = set()
+    handler_class_names = set()
+    for candidate in ast.walk(tree):
+        if not isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in candidate.decorator_list:
+            target = decorator.func if isinstance(decorator, ast.Call) else decorator
+            if not isinstance(target, ast.Attribute):
+                continue
+            parts = [target.attr]
+            current = target.value
+            while isinstance(current, ast.Attribute):
+                parts.append(current.attr)
+                current = current.value
+            if isinstance(current, ast.Name):
+                parts.append(current.id)
+            decorator_path = ".".join(reversed(parts))
+            if (
+                (target.attr == "command" and (
+                    "tree.command" in decorator_path
+                    or "app_commands.command" in decorator_path
+                ))
+                or target.attr == "hybrid_command"
+            ):
+                handler_names.add(candidate.name)
+                for parent in ast.walk(tree):
+                    if isinstance(parent, ast.ClassDef) and candidate in parent.body:
+                        handler_class_names.add(parent.name)
+                        break
+
+    priority_names = set(handler_names)
+    priority_names.update(
+        node.name for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and (node.name.startswith("test_") or node.name == "run_self_tests")
+    )
+    priority_names.update(handler_class_names)
+    for candidate in ast.walk(tree):
+        if (
+            isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and (
+                candidate.name in handler_names
+                or candidate.name.startswith("test_")
+                or candidate.name == "run_self_tests"
+            )
+        ):
+            priority_names.update(
+                item.func.id for item in _executable_function_nodes(candidate)
+                if isinstance(item, ast.Call)
+                and isinstance(item.func, ast.Name)
+                and item.func.id in top_level_names
+            )
+
     entries = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -274,7 +329,30 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             if names:
                 entries.append(f"рядок {node.lineno}: оголошено {', '.join(names)}")
 
-    context = "\n".join(registration_entries + entries)
+    # Reorder complete top-level symbol groups, not individual lines, so
+    # handler -> helper -> test -> runner evidence survives the map bound.
+    groups = []
+    for entry in entries:
+        if entry.startswith("рядок "):
+            groups.append([entry])
+        elif groups:
+            groups[-1].append(entry)
+    priority_groups = []
+    regular_groups = []
+    for group in groups:
+        header = group[0]
+        if (
+            any(f"def {name}(" in header or f"async def {name}(" in header
+                for name in priority_names)
+            or any(f"class {name}" in header for name in handler_class_names)
+        ):
+            priority_groups.append(group)
+        else:
+            regular_groups.append(group)
+    prioritized_entries = [
+        line for group in priority_groups + regular_groups for line in group
+    ]
+    context = "\n".join(registration_entries + prioritized_entries)
     if len(context) > limit:
         context = context[:limit] + "\n[структурну карту скорочено]"
     return context
