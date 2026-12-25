@@ -291,7 +291,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_command_test_that_only_covers_another_command(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_count_command():\n    assert normalize_count(5) == 5",
+            "def test_count_command():\n    assert clear_messages(5) == 5",
             "def test_count_command():\n    assert unrelated_status_helper() == 'ready'",
         )
         errors = validate_generated_project(files, require_discord=True)
