@@ -374,6 +374,10 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("у тому самому послідовному блоці", captured["prompt"])
         self.assertIn("робочою логікою Discord-бота", captured["prompt"])
         self.assertIn("не створюй окремі тестові helper-и", captured["prompt"])
+        self.assertIn("Для КОЖНОЇ slash-команди окремо забезпеч офлайн-перевірку її власної логіки", captured["prompt"])
+        self.assertIn("test_<ім'я_handler>()", captured["prompt"])
+        self.assertIn("саме цей handler", captured["prompt"])
+        self.assertIn("Не виконуй справжні kick/ban/unban/delete", captured["prompt"])
         self.assertNotIn("через fetch_ban або bans", captured["prompt"])
 
     async def test_oversized_special_requirements_fail_instead_of_truncating(self):
