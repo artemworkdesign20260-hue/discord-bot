@@ -1317,39 +1317,6 @@ LIMIT 100
     }
     api_url = "https://api.render.com/v1"
     repo = validate_github_repo(GITHUB_REPO)
-
-    # All production Gemini calls for this order share one durable budget.
-    # Legacy orders without this field fail closed instead of silently resetting it.
-    gemini_request_budget = {"remaining": order.gemini_request_budget_remaining}
-
-    async def persist_gemini_request_debit(remaining):
-        if (
-            isinstance(remaining, bool)
-            or not isinstance(remaining, int)
-            or not 0 <= remaining < MAX_GEMINI_REQUESTS_PER_PROJECT
-        ):
-            raise ProviderOperationRecoveryRequired(
-                "Gemini request budget debit is invalid"
-            )
-        order.gemini_request_budget_remaining = remaining
-        await order_writer.save(order)
-
-    async def generate_order_project(*, repair_context=None):
-        remaining = gemini_request_budget["remaining"]
-        if (
-            isinstance(remaining, bool)
-            or not isinstance(remaining, int)
-            or not 0 <= remaining <= MAX_GEMINI_REQUESTS_PER_PROJECT
-        ):
-            raise ProviderOperationRecoveryRequired(
-                "order has no valid durable Gemini request budget; refusing to reset it"
-            )
-        return await generate_software_project(
-            order.task,
-            repair_context=repair_context,
-            gemini_request_budget=gemini_request_budget,
-            on_gemini_request=persist_gemini_request_debit,
-        )
     timeout = aiohttp.ClientTimeout(total=30)
     recovered_count = 0
 
@@ -12099,6 +12066,39 @@ async def build_and_deploy_software_bot(
     # Validate once before generation or publishing. Never echo the raw
     # environment value in Discord messages.
     repo = validate_github_repo(GITHUB_REPO)
+
+    # All production Gemini calls for this order share one durable budget.
+    # Legacy orders without this field fail closed instead of silently resetting it.
+    gemini_request_budget = {"remaining": order.gemini_request_budget_remaining}
+
+    async def persist_gemini_request_debit(remaining):
+        if (
+            isinstance(remaining, bool)
+            or not isinstance(remaining, int)
+            or not 0 <= remaining < MAX_GEMINI_REQUESTS_PER_PROJECT
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "Gemini request budget debit is invalid"
+            )
+        order.gemini_request_budget_remaining = remaining
+        await order_writer.save(order)
+
+    async def generate_order_project(*, repair_context=None):
+        remaining = gemini_request_budget["remaining"]
+        if (
+            isinstance(remaining, bool)
+            or not isinstance(remaining, int)
+            or not 0 <= remaining <= MAX_GEMINI_REQUESTS_PER_PROJECT
+        ):
+            raise ProviderOperationRecoveryRequired(
+                "order has no valid durable Gemini request budget; refusing to reset it"
+            )
+        return await generate_software_project(
+            order.task,
+            repair_context=repair_context,
+            gemini_request_budget=gemini_request_budget,
+            on_gemini_request=persist_gemini_request_debit,
+        )
 
     if not RENDER_API_KEY:
         await retry_discord_request(thread.send,
