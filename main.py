@@ -10378,10 +10378,9 @@ def validate_generated_project(
                         )
                     )
             # A module-level app_commands.command decorator creates a Command
-            # object but does not register it with Discord. Only count these
-            # handlers when an explicit top-level CommandTree.add_command call
-            # registers the exact function object. Calls hidden in uncalled
-            # helpers are deliberately not accepted as registration evidence.
+            # object but does not register it. Accept explicit top-level
+            # CommandTree.add_command calls, and support real discord.py Cogs
+            # only when main() awaits bot.add_cog(TheCog(...)).
             registered_app_command_names = set()
             for top_level_node in main_tree.body:
                 if not isinstance(top_level_node, ast.Expr):
@@ -10404,6 +10403,119 @@ def validate_generated_project(
                         for argument in registration_call.args
                         if isinstance(argument, ast.Name)
                     )
+
+            registered_cog_class_names = set()
+            main_function = functions.get("main")
+            if main_function is not None:
+                for main_node in _reachable_function_body_nodes(main_function):
+                    if not (
+                        isinstance(main_node, ast.Await)
+                        and isinstance(main_node.value, ast.Call)
+                    ):
+                        continue
+                    add_cog_call = main_node.value
+                    add_cog_target = add_cog_call.func
+                    if not (
+                        isinstance(add_cog_target, ast.Attribute)
+                        and add_cog_target.attr == "add_cog"
+                        and isinstance(add_cog_target.value, ast.Name)
+                        and add_cog_target.value.id == "bot"
+                    ):
+                        continue
+                    if add_cog_call.args and isinstance(add_cog_call.args[0], ast.Call):
+                        cog_factory = add_cog_call.args[0].func
+                        if isinstance(cog_factory, ast.Name):
+                            registered_cog_class_names.add(cog_factory.id)
+
+            cog_class_names = set()
+            for class_node in main_tree.body:
+                if not isinstance(class_node, ast.ClassDef):
+                    continue
+                for base in class_node.bases:
+                    parts = []
+                    current = base
+                    while isinstance(current, ast.Attribute):
+                        parts.append(current.attr)
+                        current = current.value
+                    if isinstance(current, ast.Name):
+                        parts.append(current.id)
+                    base_path = ".".join(reversed(parts))
+                    if base_path.endswith(("commands.Cog", "commands.GroupCog")):
+                        cog_class_names.add(class_node.name)
+                        break
+
+            # Keep command coverage scoped to the exact slash handler.
+            # A test for one command must not satisfy another command merely
+            # because both helpers appear in the project's global call graph.
+            slash_command_handlers = {}
+            for function_name, function_node in functions.items():
+                for decorator in function_node.decorator_list:
+                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if not isinstance(target, ast.Attribute):
+                        continue
+                    dotted_parts = [target.attr]
+                    dotted_node = target.value
+                    while isinstance(dotted_node, ast.Attribute):
+                        dotted_parts.append(dotted_node.attr)
+                        dotted_node = dotted_node.value
+                    if isinstance(dotted_node, ast.Name):
+                        dotted_parts.append(dotted_node.id)
+                    decorator_path = ".".join(reversed(dotted_parts))
+                    is_tree_slash_command = (
+                        target.attr == "command"
+                        and isinstance(target.value, ast.Attribute)
+                        and target.value.attr == "tree"
+                    )
+                    is_app_commands_decorator = (
+                        target.attr == "command"
+                        and decorator_path.endswith("app_commands.command")
+                    )
+                    is_hybrid_command = target.attr == "hybrid_command"
+                    if (
+                        is_app_commands_decorator
+                        and function_name not in registered_app_command_names
+                    ):
+                        errors.append(
+                            f"app_commands.command {function_name}() не має "
+                            "підтвердженої реєстрації: module-level команда "
+                            "потребує top-level bot.tree.add_command(...)."
+                        )
+                    if (
+                        is_tree_slash_command
+                        or is_app_commands_decorator
+                        or is_hybrid_command
+                    ):
+                        slash_command_handlers[function_name] = function_node
+                        break
+
+            for class_node in main_tree.body:
+                if not isinstance(class_node, ast.ClassDef) or class_node.name not in cog_class_names:
+                    continue
+                for method_node in class_node.body:
+                    if not isinstance(method_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    for decorator in method_node.decorator_list:
+                        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                        if not isinstance(target, ast.Attribute) or target.attr != "command":
+                            continue
+                        dotted_parts = [target.attr]
+                        dotted_node = target.value
+                        while isinstance(dotted_node, ast.Attribute):
+                            dotted_parts.append(dotted_node.attr)
+                            dotted_node = dotted_node.value
+                        if isinstance(dotted_node, ast.Name):
+                            dotted_parts.append(dotted_node.id)
+                        decorator_path = ".".join(reversed(dotted_parts))
+                        if not decorator_path.endswith("app_commands.command"):
+                            continue
+                        if class_node.name not in registered_cog_class_names:
+                            errors.append(
+                                f"app_commands.command {class_node.name}.{method_node.name}() "
+                                "не має підтвердженої реєстрації Cog: main() має "
+                                f"виконати await bot.add_cog({class_node.name}(...))."
+                            )
+                        else:
+                            slash_command_handlers[method_node.name] = method_node
 
             # Keep command coverage scoped to the exact slash handler.
             # A test for one command must not satisfy another command merely
