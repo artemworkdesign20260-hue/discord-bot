@@ -514,6 +514,7 @@ async def resume_order_command(
         payload.get("intake_state") is not None
         and not intake_resume_candidate
         and not ready_deployment_handoff
+        and payload.get("initial_project_snapshot_json") is None
     ):
         await interaction.followup.send(
             "⚠️ Збережений стан уточнень не підтверджує передачу фінального ТЗ. "
