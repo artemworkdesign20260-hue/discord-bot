@@ -10524,7 +10524,7 @@ def validate_generated_project(
                         break
 
             for class_node in main_tree.body:
-                if not isinstance(class_node, ast.ClassDef) or class_node.name not in cog_class_names:
+                if not isinstance(class_node, ast.ClassDef):
                     continue
                 for method_node in class_node.body:
                     if not isinstance(method_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -10551,6 +10551,13 @@ def validate_generated_project(
                                 f"app_commands.command {class_node.name}.{method_node.name}() "
                                 f"використовує чужий namespace ({decorator_path}); дозволено лише "
                                 "@app_commands.command або @discord.app_commands.command."
+                            )
+                            continue
+                        if class_node.name not in cog_class_names:
+                            errors.append(
+                                f"app_commands.command {class_node.name}.{method_node.name}() "
+                                "має бути методом класу commands.Cog або commands.GroupCog, "
+                                "інакше Discord не зареєструє цю команду як Cog command."
                             )
                             continue
                         if class_node.name not in registered_cog_class_names:
