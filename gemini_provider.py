@@ -59,18 +59,23 @@ async def generate_gemini_text(
     attempts = max(1, int(retries) + 1)
     last_error = None
     for attempt in range(1, attempts + 1):
+        # Budget reservation and its durable persistence are deliberately
+        # outside the provider retry boundary. If the DB callback times out
+        # after committing, retrying it could debit the same intended request
+        # more than once. A failed/ambiguous debit must stop before Gemini I/O.
+        if request_budget is not None:
+            remaining = request_budget.get("remaining") if isinstance(request_budget, dict) else None
+            if isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0:
+                raise ValueError("Лічильник запитів Gemini має некоректний формат.")
+            if remaining == 0:
+                raise RuntimeError("Вичерпано загальний ліміт реальних запитів Gemini для проєкту.")
+            request_budget["remaining"] = remaining - 1
+            if on_request is not None:
+                callback_result = on_request(request_budget["remaining"])
+                if hasattr(callback_result, "__await__"):
+                    await callback_result
+
         try:
-            if request_budget is not None:
-                remaining = request_budget.get("remaining") if isinstance(request_budget, dict) else None
-                if isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0:
-                    raise ValueError("Лічильник запитів Gemini має некоректний формат.")
-                if remaining == 0:
-                    raise RuntimeError("Вичерпано загальний ліміт реальних запитів Gemini для проєкту.")
-                request_budget["remaining"] = remaining - 1
-                if on_request is not None:
-                    callback_result = on_request(request_budget["remaining"])
-                    if hasattr(callback_result, "__await__"):
-                        await callback_result
             response = await asyncio.wait_for(
                 client.aio.models.generate_content(
                     model=model,
