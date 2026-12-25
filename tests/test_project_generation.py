@@ -971,6 +971,8 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
             '"AWS_SECRET_ACCESS_KEY": "generic-aws-secret", '
             '"GEMINI_API_KEY": "generic-gemini-secret"} '
             'GROQ_API_KEY=generic-groq-secret'
+            + r', "escaped_quote_api_key": "prefix\"escaped-quote-secret"'
+            + r', "escaped_path_secret": "prefix\\escaped-backslash-secret"'
         )
         context = _normalize_repair_context({
             "commit_sha": sha,
@@ -991,6 +993,8 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
             "generic-aws-secret",
             "generic-gemini-secret",
             "generic-groq-secret",
+            "escaped-quote-secret",
+            "escaped-backslash-secret",
         ):
             with self.subTest(secret=secret):
                 self.assertNotIn(secret, safe)
