@@ -49,6 +49,28 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             lease_seconds=90,
         )
 
+    async def test_claim_in_transaction_uses_existing_connection_without_pool_acquire(self):
+        with patch.object(
+            order_lease_context,
+            "claim_order_lease",
+            new=AsyncMock(return_value=13),
+        ) as claim:
+            context = await OrderLeaseContext.claim_in_transaction(
+                self.pool,
+                self.pool.connection,
+                order_id=41,
+                owner_id=self.owner,
+            )
+        self.assertIsInstance(context, OrderLeaseContext)
+        self.assertEqual(context.generation, 13)
+        self.assertEqual(self.pool.acquisitions, 0)
+        claim.assert_awaited_once_with(
+            self.pool.connection,
+            order_id=41,
+            owner_id=self.owner,
+            lease_seconds=90,
+        )
+
     async def test_claim_resumable_uses_atomic_recovery_claim(self):
         with patch.object(
             order_lease_context,
