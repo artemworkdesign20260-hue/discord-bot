@@ -29,6 +29,7 @@ from github_atomic_publish import (
 )
 from groq_retry import compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project, MAX_GEMINI_REQUESTS_PER_PROJECT
+from project_snapshot import encode_initial_project_snapshot, decode_initial_project_snapshot
 from gemini_provider import create_gemini_client, generate_gemini_text
 from dual_brain import review_generated_project
 from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, render_service_url_matches_name, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
@@ -807,6 +808,8 @@ class Order:
     sandbox_repair_attempt: int = 0
     # Durable shared Gemini API-attempt budget; None means legacy state, never reset.
     gemini_request_budget_remaining: int | None = None
+    # Bounded initial Gemini output, persisted after Groq approval and before GitHub publication.
+    initial_project_snapshot_json: str | None = None
     sandbox_repair_operation_key: str | None = None
     # Canonical bounded JSON of the exact Gemini repair files; never regenerate on recovery.
     sandbox_repair_files_json: str | None = None
@@ -11378,6 +11381,7 @@ async def generate_software_project(
     repair_context=None,
     gemini_request_budget=None,
     on_gemini_request=None,
+    on_project_ready=None,
 ):
     bot2 = is_bot2_project(client_task)
     if is_website_project(client_task):
@@ -11418,6 +11422,7 @@ async def generate_software_project(
         special_requirements=special_requirements,
         max_task_length=MAX_TASK_LENGTH,
         repair_context=repair_context,
+        on_project_ready=on_project_ready,
     )
 
 async def wait_for_generated_service_ready(
@@ -12417,6 +12422,16 @@ async def build_and_deploy_software_bot(
         order.gemini_request_budget_remaining = remaining
         await order_writer.save(order)
 
+    async def persist_initial_project_snapshot(files):
+        if order.initial_project_snapshot_json is not None:
+            raise ProviderOperationRecoveryRequired(
+                "initial project snapshot already exists; refusing to overwrite it"
+            )
+        order.initial_project_snapshot_json = encode_initial_project_snapshot(
+            order.order_id, order.task, files
+        )
+        await order_writer.save(order)
+
     async def generate_order_project(*, repair_context=None):
         remaining = gemini_request_budget["remaining"]
         if (
@@ -12432,6 +12447,9 @@ async def build_and_deploy_software_bot(
             repair_context=repair_context,
             gemini_request_budget=gemini_request_budget,
             on_gemini_request=persist_gemini_request_debit,
+            on_project_ready=(
+                persist_initial_project_snapshot if repair_context is None else None
+            ),
         )
 
     if not RENDER_API_KEY:
@@ -12931,6 +12949,12 @@ async def build_and_deploy_software_bot(
     # publication with a durable file manifest is restored from GitHub above,
     # avoiding a new model generation and a changed request fingerprint.
     try:
+        if files is None and order.initial_project_snapshot_json is not None:
+            files = decode_initial_project_snapshot(
+                order.initial_project_snapshot_json,
+                order_id=order.order_id,
+                task=order.task,
+            )
         if files is None:
             files = await generate_order_project()
     except Exception as error:
@@ -13300,6 +13324,9 @@ async def build_and_deploy_software_bot(
     )
 
     order.project_commit_sha = published_commit_sha
+    # GitHub now holds the exact committed files; release the temporary
+    # JSONB snapshot in the same fenced write that records the commit SHA.
+    order.initial_project_snapshot_json = None
     # The identity was already persisted before publication. This second
     # snapshot binds it to the exact Git commit before Render is contacted.
     try:
