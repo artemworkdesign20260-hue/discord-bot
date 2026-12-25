@@ -2256,6 +2256,25 @@ def get_order_thread(order: Order):
     return None
 
 
+class DiscordRetryAfterUnrepresentable(RuntimeError):
+    """A definitive Discord rate limit cannot be retried without shortening its delay."""
+
+
+def mark_order_interrupted_for_discord_retry(order, error, current_stage: str) -> bool:
+    """Preserve a resumable order when Discord rejects a message and its wait is unrepresentable."""
+    if order is None or getattr(order, "status", None) in {
+        "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
+        "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
+    }:
+        return False
+    order.status = "INTERRUPTED"
+    if not getattr(order, "error_type", None):
+        order.error_type = type(error).__name__
+    if not getattr(order, "error_stage", None):
+        order.error_stage = current_stage
+    return True
+
+
 async def retry_discord_request(request, *args, **kwargs):
     """Retry Discord message sends after transient global rate limits."""
     max_attempts = 4
@@ -2269,7 +2288,14 @@ async def retry_discord_request(request, *args, **kwargs):
             )
             if not retryable or attempt >= max_attempts:
                 raise
-            delay, reason = discord_retry_delay(error, attempt)
+            try:
+                delay, reason = discord_retry_delay(error, attempt)
+            except ValueError as parse_error:
+                # HTTP 429 proves this message was rejected. Do not retry early,
+                # silently pretend it was sent, or terminalize the whole order.
+                raise DiscordRetryAfterUnrepresentable(
+                    "Discord rate-limited a message and supplied an unrepresentable Retry-After value."
+                ) from parse_error
             print(
                 f"[DISCORD SEND RETRY] {reason}; "
                 f"retrying in {delay}s (attempt {attempt}/{max_attempts - 1})."
@@ -14611,6 +14637,10 @@ async def process_order(
                 # worker no longer owns the order. Never turn that into a
                 # normal failure notice or a terminal write.
                 raise
+            except DiscordRetryAfterUnrepresentable:
+                # The outer order handler persists INTERRUPTED; never convert
+                # a rejected notification into a terminal build failure.
+                raise
             except Exception as error:
                 print(
                     "========================================"
@@ -14738,6 +14768,17 @@ async def process_order(
         print(
             f"[ORDER LEASE LOST] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
             f"{type(error).__name__}; stale worker stopped without shared cleanup or notification."
+        )
+    except DiscordRetryAfterUnrepresentable as error:
+        # A Discord 429 definitively rejected the message, but the supplied
+        # wait cannot be represented safely. Preserve the intake/deployment
+        # snapshot for the existing /resume-order gates; do not send a second
+        # error notice through the same rate-limited API.
+        if "order" in locals() and order is not None:
+            mark_order_interrupted_for_discord_retry(order, error, current_stage)
+        print(
+            f"[DISCORD RETRY RECOVERY REQUIRED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            "message was rejected; order retained as INTERRUPTED without another Discord send."
         )
     except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
         # Keep unresolved external side effects recoverable. The startup

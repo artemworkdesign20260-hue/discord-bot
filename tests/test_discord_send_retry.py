@@ -36,6 +36,53 @@ def load_retry_function():
     return namespace["retry_discord_request"]
 
 
+def load_retry_function_with_real_delay():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    nodes = []
+    for node in tree.body:
+        if (
+            isinstance(node, ast.ClassDef)
+            and node.name == "DiscordRetryAfterUnrepresentable"
+        ) or (
+            isinstance(node, ast.FunctionDef)
+            and node.name == "discord_retry_delay"
+        ) or (
+            isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "retry_discord_request"
+        ):
+            nodes.append(node)
+    module = ast.Module(body=nodes, type_ignores=[])
+
+    async def sleep_in_chunks(delay):
+        return None
+
+    namespace = {
+        "asyncio": asyncio,
+        "math": math,
+        "Decimal": Decimal,
+        "InvalidOperation": __import__("decimal").InvalidOperation,
+        "discord": SimpleNamespace(HTTPException=FakeHTTPException),
+        "sleep_in_chunks": sleep_in_chunks,
+    }
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["retry_discord_request"], namespace["DiscordRetryAfterUnrepresentable"]
+
+
+def load_discord_retry_recovery_helper():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "mark_order_interrupted_for_discord_retry"
+    )
+    module = ast.Module(body=[function], type_ignores=[])
+    namespace = {}
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["mark_order_interrupted_for_discord_retry"]
+
+
 def load_thread_retry_function():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -172,6 +219,88 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsInstance(raised.exception.__cause__, ValueError)
 
+
+    async def test_unrepresentable_retry_after_raises_recoverable_error_without_retry(self):
+        retry, expected_error = load_retry_function_with_real_delay()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            raise FakeHTTPException(429, retry_after="1e1001")
+
+        with self.assertRaises(expected_error) as raised:
+            await retry(send)
+        self.assertIsInstance(raised.exception.__cause__, ValueError)
+        self.assertEqual(calls, 1)
+
+    def test_discord_retry_interruption_preserves_initial_intake_resume_gate(self):
+        from discord_intake_state import is_intake_resume_candidate, new_intake_state
+
+        mark_interrupted = load_discord_retry_recovery_helper()
+        order = SimpleNamespace(
+            status="IN_PROGRESS",
+            error_type=None,
+            error_stage=None,
+        )
+        self.assertTrue(
+            mark_interrupted(order, RuntimeError("rate limit"), "initial_intake")
+        )
+        payload = {
+            "intake_state": new_intake_state(100000000000000001),
+            "task": "",
+            "project_type": None,
+        }
+        self.assertEqual(order.status, "INTERRUPTED")
+        self.assertTrue(is_intake_resume_candidate(order.status, payload))
+        self.assertEqual(order.error_stage, "initial_intake")
+
+    def test_discord_retry_interruption_preserves_ready_deployment_resume_gate(self):
+        from discord_intake_state import (
+            is_ready_deployment_handoff,
+            mark_intake_ready,
+            new_intake_state,
+            record_client_message,
+        )
+
+        mark_interrupted = load_discord_retry_recovery_helper()
+        source_id = 100000000000000001
+        first_id = 100000000000000010
+        final_task = "Build a Discord bot with help and status commands"
+        intake, _ = record_client_message(
+            new_intake_state(source_id),
+            message_id=first_id,
+            content="Build a Discord bot",
+            max_length=100,
+        )
+        ready = mark_intake_ready(intake, final_task=final_task)
+        order = SimpleNamespace(
+            status="IN_PROGRESS",
+            error_type=None,
+            error_stage=None,
+        )
+        self.assertTrue(
+            mark_interrupted(order, RuntimeError("rate limit"), "software_bot_build_and_deploy")
+        )
+        payload = {
+            "intake_state": ready,
+            "task": final_task,
+            "project_type": "IT-проєкт",
+        }
+        self.assertEqual(order.status, "INTERRUPTED")
+        self.assertTrue(is_ready_deployment_handoff(order.status, payload))
+
+    def test_discord_retry_interruption_does_not_downgrade_completed_order(self):
+        mark_interrupted = load_discord_retry_recovery_helper()
+        order = SimpleNamespace(
+            status="COMPLETED",
+            error_type=None,
+            error_stage=None,
+        )
+        self.assertFalse(
+            mark_interrupted(order, RuntimeError("rate limit"), "post_delivery_chat")
+        )
+        self.assertEqual(order.status, "COMPLETED")
 
     async def test_retries_global_429_and_sends_once(self):
         retry = load_retry_function()
