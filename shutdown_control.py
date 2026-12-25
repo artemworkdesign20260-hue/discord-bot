@@ -1,7 +1,6 @@
 """Shutdown-aware waits for long retry delays."""
 
 import asyncio
-import math
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 
 
