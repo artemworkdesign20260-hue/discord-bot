@@ -13120,7 +13120,9 @@ async def build_and_deploy_software_bot(
         # A recovered Render operation has no raw token in memory. Keep its
         # reservation unless Render definitively confirms that creation had no effect.
         if isinstance(generated_discord_token, str):
-            return await release_order_token_reservation_if_safe()
+            return await release_generated_discord_token(
+                order.order_id, generated_discord_token, order_writer
+            )
         if provider_confirmed_no_effect and isinstance(recovered_token_fingerprint, str):
             return await order_writer.release_pre_render_token_reservation(
                 order_id=order.order_id,
