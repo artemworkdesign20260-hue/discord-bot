@@ -14763,6 +14763,9 @@ async def process_order(
             "deployment is ready; confirming the completion notice."
         )
 
+        # Keep terminalization diagnostics tied to the actual provider stage.
+        current_stage = "discord_completion_notice"
+
         async def submit_completion_notice(content: str, nonce: str):
             return await send_discord_message_once(thread, content, nonce)
 
