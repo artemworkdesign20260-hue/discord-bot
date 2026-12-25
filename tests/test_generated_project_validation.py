@@ -246,6 +246,34 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
 
+    def test_rejects_command_test_that_only_covers_another_command(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_count_command():\\n    assert normalize_count(5) == 5",
+            "def test_count_command():\\n    assert unrelated_status_helper() == 'ready'",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "test_count_command() не перевіряє production helper" in error
+            and "count_command()" in error
+            for error in errors
+        ))
+
+    def test_rejects_missing_command_specific_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_count_command():\\n    assert normalize_count(5) == 5\\n\\n",
+            "",
+        ).replace(
+            "    test_count_command()\\n",
+            "",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "count_command()" in error and "test_count_command()" in error
+            for error in errors
+        ))
+
     def test_rejects_discord_token_required_at_module_import(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
