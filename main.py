@@ -1872,6 +1872,21 @@ async def verify_recovered_render_orders():
                                     f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
                                     "after fenced Discord notice confirmation and Render verification."
                                 )
+                            except ProviderOperationRejectedNoEffect as error:
+                                # The Discord provider proved that this notice had no
+                                # effect. The ledger forbids replaying this operation,
+                                # so this recovery-only order must become terminal ERROR,
+                                # not remain INTERRUPTED with an unretryable operation.
+                                if lease_writer.terminal_status is None:
+                                    order.status = "ERROR"
+                                    order.error_type = order.error_type or type(error).__name__
+                                    order.error_stage = "discord_completion_notice"
+                                    await lease_writer.save(order)
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                    "completion notice was definitively rejected; "
+                                    "marked terminal ERROR without retry."
+                                )
                             except Exception as error:
                                 if lease_writer.terminal_status is None:
                                     order.status = "INTERRUPTED"
