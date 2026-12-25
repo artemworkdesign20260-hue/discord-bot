@@ -65,6 +65,13 @@ class InitialProjectSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "file exceeds its byte limit"):
             encode_initial_project_snapshot(42, "Create a bot", files)
 
+    def test_aggregate_file_bytes_are_bounded(self):
+        files = sample_files()
+        files["main.py"] = "x" * 90_000
+        files["README.md"] = "y" * 80_000
+        with self.assertRaisesRegex(ValueError, "total byte limit"):
+            encode_initial_project_snapshot(42, "Create a bot", files)
+
     def test_duplicate_json_keys_are_rejected(self):
         encoded = encode_initial_project_snapshot(42, "Create a bot", sample_files())
         duplicated = encoded.replace('"version":1', '"version":1,"version":1', 1)
