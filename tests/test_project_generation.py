@@ -380,7 +380,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("@discord.app_commands.command", captured["prompt"])
         self.assertIn("@bot.hybrid_command", captured["prompt"])
         self.assertIn("верхньорівневу", captured["prompt"])
-        self.assertIn("саме цей handler", captured["prompt"])
+        self.assertIn("handler викликає безпосередньо", captured["prompt"])
+        self.assertIn("батьківського helper-а", captured["prompt"])
         self.assertIn("Не виконуй справжні kick/ban/unban/delete", captured["prompt"])
         self.assertNotIn("через fetch_ban або bans", captured["prompt"])
 
