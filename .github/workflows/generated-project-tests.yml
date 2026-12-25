@@ -25,3 +25,101 @@ jobs:
         run: pip install "google-genai==1.75.0"
       - name: Run generated-project validation tests
         run: python -m unittest discover -s tests -v
+
+
+  dockerfile-frontend-check:
+    name: Validate sandbox Dockerfile with BuildKit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Extract the exact Dockerfile embedded in the sandbox workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          workflow = Path(".github/workflows/generated-project-sandbox.yml").read_text(encoding="utf-8")
+          marker = "cat > " + chr(34) + "$RUNNER_TEMP/Grox.Dockerfile" + chr(34) + " <<'DOCKER'" + chr(10)
+          start = workflow.index(marker) + len(marker)
+          end = workflow.index(chr(10) + "          DOCKER", start)
+          raw_lines = workflow[start:end].splitlines()
+          if not raw_lines or any(line and not line.startswith("          ") for line in raw_lines):
+              raise SystemExit("Embedded Dockerfile indentation is malformed.")
+          dockerfile = chr(10).join(line[10:] if line else "" for line in raw_lines) + chr(10)
+          if not dockerfile.startswith("# syntax=docker/dockerfile:1" + chr(10)):
+              raise SystemExit("Embedded Dockerfile is missing its BuildKit syntax declaration.")
+          Path("/tmp/Grox.Dockerfile").write_text(dockerfile, encoding="utf-8")
+          PY
+      - name: Check Dockerfile syntax and BuildKit instructions
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx version
+          mkdir -p "$RUNNER_TEMP/grox-docker-context"
+          : > "$RUNNER_TEMP/grox-docker-context/requirements.txt"
+          : > "$RUNNER_TEMP/grox-docker-context/main.py"
+          docker buildx build --check --file /tmp/Grox.Dockerfile "$RUNNER_TEMP/grox-docker-context"
+      - name: Build the exact Dockerfile with a synthetic project
+        shell: bash
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/grox-docker-context"
+          printf '%s\n' 'discord.py==2.7.1' 'aiohttp==3.14.5' > "$context/requirements.txt"
+          cat > "$context/main.py" <<'PY'
+          import argparse
+
+          parser = argparse.ArgumentParser()
+          parser.add_argument("--self-test", action="store_true")
+          args = parser.parse_args()
+          if not args.self_test:
+              raise SystemExit("Synthetic CI fixture requires --self-test.")
+          print("synthetic sandbox self-test passed")
+          PY
+          docker build --pull --platform linux/amd64 --tag grox-sandbox-ci-smoke --file /tmp/Grox.Dockerfile "$context"
+      - name: Run synthetic image self-test under sandbox restrictions
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 120s docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --pids-limit 64 \
+            --memory 512m \
+            --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --user 65532:65532 \
+            --env HOME=/tmp \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            grox-sandbox-ci-smoke python main.py --self-test
+
+      - name: Build actual order 1049 Bot 1 with the exact sandbox Dockerfile
+        if: hashFiles('tests/fixtures/order_1049/main.py') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull --platform linux/amd64 \
+            --tag grox-order1049-ci \
+            --file /tmp/Grox.Dockerfile \
+            tests/fixtures/order_1049
+      - name: Run order 1049 Bot 1 self-test under sandbox restrictions
+        if: hashFiles('tests/fixtures/order_1049/main.py') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 120s docker run --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --pids-limit 64 \
+            --memory 512m \
+            --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --user 65532:65532 \
+            --env HOME=/tmp \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            grox-order1049-ci python main.py --self-test
