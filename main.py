@@ -10377,6 +10377,73 @@ def validate_generated_project(
                             and target_name != "run_self_tests"
                         )
                     )
+            # Keep command coverage scoped to the exact slash handler.
+            # A test for one command must not satisfy another command merely
+            # because both helpers appear in the project's global call graph.
+            slash_command_handlers = {}
+            for function_name, function_node in functions.items():
+                for decorator in function_node.decorator_list:
+                    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                    if (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "command"
+                        and isinstance(target.value, ast.Attribute)
+                        and target.value.attr == "tree"
+                    ):
+                        slash_command_handlers[function_name] = function_node
+                        break
+
+            for handler_name, handler_node in slash_command_handlers.items():
+                handler_logic_calls = set()
+                pending_handler_functions = [handler_node]
+                seen_handler_function_ids = set()
+                while pending_handler_functions:
+                    current_handler = pending_handler_functions.pop()
+                    if id(current_handler) in seen_handler_function_ids:
+                        continue
+                    seen_handler_function_ids.add(id(current_handler))
+                    for call_node in _reachable_function_body_nodes(current_handler):
+                        if not (
+                            isinstance(call_node, ast.Call)
+                            and isinstance(call_node.func, ast.Name)
+                        ):
+                            continue
+                        local_target = local_function_aliases.get(call_node.func.id)
+                        if local_target is None:
+                            continue
+                        target_name = local_target.name
+                        if target_name.startswith("test_") or target_name == "run_self_tests":
+                            continue
+                        handler_logic_calls.add(target_name)
+                        pending_handler_functions.append(local_target)
+
+                # Commands with no local business-logic helper are reviewed by
+                # Groq, but this AST contract can only prove helper-backed paths.
+                if not handler_logic_calls:
+                    continue
+                expected_test_name = f"test_{handler_name}"
+                command_test = test_functions.get(expected_test_name)
+                if command_test is None:
+                    errors.append(
+                        f"Slash-команда {handler_name}() має власний self-test "
+                        f"{expected_test_name}(), який перевіряє її production helper."
+                    )
+                    continue
+                command_test_logic_calls = {
+                    node.func.id
+                    for node in _function_body_nodes(command_test)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in functions
+                    and not node.func.id.startswith("test_")
+                    and node.func.id != "run_self_tests"
+                }
+                if not (handler_logic_calls & command_test_logic_calls):
+                    errors.append(
+                        f"Self-test {expected_test_name}() не перевіряє production helper, "
+                        f"який використовує slash-команда {handler_name}()."
+                    )
+
             if not test_functions:
                 errors.append(
                     "Discord-проєкт має містити self-test функції test_*() "
