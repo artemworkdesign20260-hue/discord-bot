@@ -4453,6 +4453,24 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
             for error in errors
         ), errors)
 
+    def test_registration_on_unrelated_command_tree_is_not_accepted(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "bot.tree.add_command(app_status_command)",
+            "other.tree.add_command(app_status_command)",
+            1,
+        )
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\\naiohttp\\n",
+            "README.md": "# Test bot\\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "app_status_command()" in error
+            and "реєстрації, яку цей validator може підтвердити" in error
+            for error in errors
+        ), errors)
+
     def test_app_commands_cog_method_reports_unsupported_registration_pattern(self):
         source = VALID_DISCORD_MAIN + """
 class StatusCog(commands.Cog):
