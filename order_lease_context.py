@@ -138,6 +138,44 @@ class OrderLeaseContext:
         )
 
     @classmethod
+    async def claim_in_transaction(
+        cls,
+        pool,
+        connection,
+        *,
+        order_id: int,
+        owner_id: uuid.UUID,
+        lease_seconds: int = 90,
+        heartbeat_interval_seconds: float = 25.0,
+        renew_timeout_seconds: float = 10.0,
+    ) -> "OrderLeaseContext | None":
+        """Claim a newly inserted order using its creation transaction.
+
+        The caller owns the transaction. Keeping INSERT and this fenced UPDATE
+        in the same transaction prevents startup recovery from observing an
+        unclaimed, committed WAITING_TZ row between the two operations.
+        """
+        context = cls(
+            pool,
+            order_id=order_id,
+            owner_id=owner_id,
+            generation=1,
+            lease_seconds=lease_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            renew_timeout_seconds=renew_timeout_seconds,
+        )
+        generation = await claim_order_lease(
+            connection,
+            order_id=order_id,
+            owner_id=owner_id,
+            lease_seconds=lease_seconds,
+        )
+        if generation is None:
+            return None
+        context.generation = generation
+        return context
+
+    @classmethod
     async def _claim(
         cls,
         pool,
