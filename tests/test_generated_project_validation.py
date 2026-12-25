@@ -4525,6 +4525,41 @@ def test_cog_status_command():
         }
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
+    def test_registered_discord_app_commands_group_cog_method_is_accepted(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "async def main():\\n",
+            "async def main():\\n    await bot.add_cog(StatusGroup(bot))\\n",
+            1,
+        )
+        cog_source = """
+def group_cog_status_helper():
+    return "group-cog-ready"
+
+class StatusGroup(commands.GroupCog, name="status"):
+    @discord.app_commands.command(name="group-cog-status")
+    async def group_cog_status(self, interaction):
+        await interaction.response.send_message(group_cog_status_helper())
+
+def test_group_cog_status_command():
+    assert group_cog_status_helper() == "group-cog-ready"
+"""
+        source = source.replace(
+            "async def main():\\n",
+            cog_source + "\\nasync def main():\\n",
+            1,
+        )
+        source = source.replace(
+            "    test_normalize_count()\\n",
+            "    test_normalize_count()\\n    test_group_cog_status_command()\\n",
+            1,
+        )
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\\naiohttp\\n",
+            "README.md": "# Test bot\\n",
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
     def test_unregistered_app_commands_cog_method_is_rejected(self):
         source = VALID_DISCORD_MAIN + """
 class StatusCog(commands.Cog):
