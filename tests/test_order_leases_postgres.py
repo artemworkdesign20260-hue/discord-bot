@@ -1106,6 +1106,112 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    async def test_terminal_finalize_blocks_unknown_provider_effect_but_allows_interrupted_recovery(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        operation = await ensure_operation_planned(
+            self.connection,
+            order_id=self.order_id,
+            operation_key="render_create:unresolved-finalize-test",
+            provider="render",
+            operation_kind="create_service",
+            provider_identity={"service_name": "grox-unresolved-finalize-test"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:unresolved-finalize-test",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        authorization = await authorize_operation_submission(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=operation.operation.operation_key,
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertIsNotNone(authorization)
+        await record_operation_observation(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=operation.operation.operation_key,
+            expected_state="SUBMISSION_POSSIBLE",
+            observation_state="OUTCOME_UNKNOWN",
+            evidence={"reason": "provider response timed out"},
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+
+        # A generic ERROR terminalization must not strand an ambiguous
+        # external side effect outside the explicit recovery workflow.
+        finalized_error = await finalize_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            status="ERROR",
+            payload='{"status":"ERROR"}',
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertFalse(finalized_error)
+        row = await self.connection.fetchrow(
+            "SELECT status, lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(row["status"], "WAITING_TZ")
+        self.assertEqual(row["lease_owner"], self.owner_a)
+        self.assertEqual(row["lease_generation"], generation)
+
+        # INTERRUPTED is the deliberate handoff state and must remain
+        # available even while the provider operation is unresolved.
+        interrupted = await finalize_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            status="INTERRUPTED",
+            payload='{"status":"INTERRUPTED"}',
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        self.assertTrue(interrupted)
+        self.assertTrue(await prepare_order_for_resume(
+            self.connection, order_id=self.order_id
+        ))
+        successor_generation = await claim_resumable_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            owner_id=self.owner_b,
+            expected_status="IN_PROGRESS",
+        )
+        self.assertEqual(successor_generation, generation + 1)
+
+        # Once the successor records verified provider evidence, ordinary
+        # terminal completion is allowed again.
+        await record_operation_observation(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=operation.operation.operation_key,
+            expected_state="OUTCOME_UNKNOWN",
+            observation_state="CONFIRMED",
+            evidence={"service_id": "srv_verified", "reconciled": True},
+            owner_id=self.owner_b,
+            generation=successor_generation,
+        )
+        finalized_completed = await finalize_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            status="COMPLETED",
+            payload='{"status":"COMPLETED"}',
+            owner_id=self.owner_b,
+            generation=successor_generation,
+        )
+        self.assertTrue(finalized_completed)
+        final_row = await self.connection.fetchrow(
+            "SELECT status, lease_owner, lease_expires_at FROM public.grox_orders WHERE order_id=$1",
+            self.order_id,
+        )
+        self.assertEqual(final_row["status"], "COMPLETED")
+        self.assertIsNone(final_row["lease_owner"])
+        self.assertIsNone(final_row["lease_expires_at"])
+
+
     async def test_expired_owner_cannot_finalize_after_successor_claim(self):
         first_generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
