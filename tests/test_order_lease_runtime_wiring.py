@@ -1065,6 +1065,18 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertLess(clear_at, persist_at)
         self.assertIn("published_commit_sha", source[commit_at:clear_at])
 
+    def test_owner_resume_accepts_only_verified_initial_project_snapshots(self):
+        node = self.functions["resume_order_command"]
+        source = ast.get_source_segment(self.source, node)
+        validation_at = source.index("decode_initial_project_snapshot(")
+        gate_at = source.index("and not initial_snapshot_candidate")
+        claim_at = source.index("await claim_resume_lease()")
+        self.assertLess(validation_at, gate_at)
+        self.assertLess(gate_at, claim_at)
+        self.assertIn('payload.get("project_type") != "IT-проєкт"', source)
+        self.assertIn("initial_snapshot_value", source)
+        self.assertIn("Повторну генерацію не запускаю", source)
+
     def test_order_model_snapshot_field_is_legacy_compatible(self):
         order_class = next(
             node for node in self.tree.body
