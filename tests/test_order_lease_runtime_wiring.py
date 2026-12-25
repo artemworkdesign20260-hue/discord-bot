@@ -907,6 +907,41 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertNotIn("await bot.wait_for(", source)
 
 
+
+    def test_process_order_terminalizes_definitive_provider_rejection_before_generic_recovery(self):
+        node = self.functions["process_order"]
+        handler_groups = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.Try)
+            and any(
+                isinstance(handler.type, ast.Name)
+                and handler.type.id == "ProviderOperationRejectedNoEffect"
+                for handler in child.handlers
+            )
+            and any(
+                isinstance(handler.type, ast.Name)
+                and handler.type.id == "Exception"
+                for handler in child.handlers
+            )
+        ]
+        self.assertTrue(handler_groups)
+        handlers = handler_groups[-1].handlers
+        rejected_index = next(
+            index for index, handler in enumerate(handlers)
+            if isinstance(handler.type, ast.Name)
+            and handler.type.id == "ProviderOperationRejectedNoEffect"
+        )
+        generic_index = next(
+            index for index, handler in enumerate(handlers)
+            if isinstance(handler.type, ast.Name)
+            and handler.type.id == "Exception"
+        )
+        self.assertLess(rejected_index, generic_index)
+        rejected_source = ast.get_source_segment(self.source, handlers[rejected_index])
+        self.assertIn('order.status = "ERROR"', rejected_source)
+        self.assertIn("order.error_stage = order.error_stage or current_stage", rejected_source)
+        self.assertNotIn('order.status = "INTERRUPTED"', rejected_source)
+
     def test_recovered_render_completion_rejection_is_terminal_not_resumable(self):
         node = self.functions["verify_recovered_render_orders"]
         candidate = None
