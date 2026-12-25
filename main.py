@@ -10395,6 +10395,8 @@ def validate_generated_project(
                         and registration_target.attr == "add_command"
                         and isinstance(registration_target.value, ast.Attribute)
                         and registration_target.value.attr == "tree"
+                        and isinstance(registration_target.value.value, ast.Name)
+                        and registration_target.value.value.id == "bot"
                     ):
                         continue
                     registered_app_command_names.update(
