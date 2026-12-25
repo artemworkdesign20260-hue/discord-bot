@@ -10511,7 +10511,15 @@ def validate_generated_project(
                                 f"виконати await bot.add_cog({class_node.name}(...))."
                             )
                         else:
-                            slash_command_handlers[method_node.name] = method_node
+                            if method_node.name in slash_command_handlers:
+                                errors.append(
+                                    f"Slash-handler {method_node.name}() має неунікальне "
+                                    "ім'я в module-level функціях або Cog-класах. "
+                                    "Кожна slash-команда повинна мати окреме ім'я handler-а "
+                                    "та власний test_<ім'я>()."
+                                )
+                            else:
+                                slash_command_handlers[method_node.name] = method_node
 
             for handler_name, handler_node in slash_command_handlers.items():
                 handler_logic_calls = set()
