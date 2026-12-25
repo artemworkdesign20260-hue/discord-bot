@@ -452,7 +452,8 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
 async def generate_discord_project(client_task, groq_request, validate_project,
                                    bot2, special_requirements, max_task_length,
                                    code_request=None, review_request=None,
-                                   planning_request=None, repair_context=None):
+                                   planning_request=None, repair_context=None,
+                                   on_project_ready=None):
     # Fail closed: Groq may orchestrate and review, but must never write project code.
     if not callable(code_request):
         raise RuntimeError(
@@ -841,5 +842,9 @@ os.getenv("DISCORD_TOKEN").
                     ]
                 errors = [f"Перевірка Groq: {item}" for item in normalized_issues]
         if not errors:
+            if on_project_ready is not None:
+                if not callable(on_project_ready):
+                    raise TypeError("on_project_ready must be callable")
+                await on_project_ready(dict(files))
             return files
     raise RuntimeError(f"Проєкт не пройшов перевірку після {max_generation_attempts} спроб; файли НЕ опубліковано:\n- " + "\n- ".join(errors[:20]))
