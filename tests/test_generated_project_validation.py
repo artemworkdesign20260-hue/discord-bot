@@ -4481,8 +4481,8 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
                 source = VALID_DISCORD_MAIN.replace(original, replacement, 1)
                 files = {
                     "main.py": source,
-                    "requirements.txt": "discord.py\\naiohttp\\n",
-                    "README.md": "# Test bot\\n",
+                    "requirements.txt": "discord.py\naiohttp\n",
+                    "README.md": "# Test bot\n",
                 }
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any(
