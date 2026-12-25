@@ -140,6 +140,44 @@ def load_resume_intake_rejected_no_effect_handler():
     )
 
 
+def load_process_order_deployment_error_stage_preservation():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "process_order"
+    )
+    for node in ast.walk(function):
+        if not isinstance(node, ast.ExceptHandler):
+            continue
+        if not isinstance(node.type, ast.Name) or node.type.id != "Exception":
+            continue
+        has_safe_error = any(
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "safe_error_detail"
+            for child in ast.walk(node)
+        )
+        if not has_safe_error:
+            continue
+        for child in ast.walk(node):
+            if (
+                isinstance(child, ast.Assign)
+                and any(
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "error_stage"
+                    for target in child.targets
+                )
+                and isinstance(child.value, ast.BoolOp)
+                and isinstance(child.value.op, ast.Or)
+                and isinstance(child.value.values[0], ast.Attribute)
+                and child.value.values[0].attr == "error_stage"
+            ):
+                return True
+    return False
+
+
 def load_process_order_completion_notice_stage():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -462,6 +500,9 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(has_save)
         self.assertTrue(has_error_stage)
         self.assertTrue(has_stage_fallback)
+
+    def test_process_order_preserves_specific_deployment_error_stage(self):
+        self.assertTrue(load_process_order_deployment_error_stage_preservation())
 
     def test_process_order_records_completion_notice_stage_before_send(self):
         self.assertTrue(load_process_order_completion_notice_stage())
