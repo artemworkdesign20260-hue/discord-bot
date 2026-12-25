@@ -10497,8 +10497,9 @@ def validate_generated_project(
                     ):
                         errors.append(
                             f"app_commands.command {function_name}() не має "
-                            "підтвердженої реєстрації: module-level команда "
-                            "потребує top-level bot.tree.add_command(...)."
+                            "реєстрації, яку цей validator може підтвердити: "
+                            "module-level команда потребує top-level "
+                            "bot.tree.add_command(...)."
                         )
                     if (
                         is_tree_slash_command
