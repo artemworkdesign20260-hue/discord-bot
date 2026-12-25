@@ -123,7 +123,21 @@ def load_resume_intake_rejected_no_effect_handler():
         isinstance(node, ast.Attribute) and node.attr == "save"
         for node in ast.walk(handler)
     )
-    return handler_types, has_error_status, has_save
+    has_error_stage = any(
+        isinstance(node, ast.Attribute) and node.attr == "error_stage"
+        for node in ast.walk(handler)
+    )
+    has_stage_fallback = any(
+        isinstance(node, ast.Name) and node.id == "current_stage"
+        for node in ast.walk(handler)
+    )
+    return (
+        handler_types,
+        has_error_status,
+        has_save,
+        has_error_stage,
+        has_stage_fallback,
+    )
 
 
 def load_process_order_discord_retry_handler():
@@ -401,9 +415,13 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(has_save)
 
     def test_resume_intake_terminalizes_definitive_provider_rejection(self):
-        handler_types, has_error_status, has_save = (
-            load_resume_intake_rejected_no_effect_handler()
-        )
+        (
+            handler_types,
+            has_error_status,
+            has_save,
+            has_error_stage,
+            has_stage_fallback,
+        ) = load_resume_intake_rejected_no_effect_handler()
         self.assertIn("ProviderOperationRejectedNoEffect", handler_types)
         self.assertLess(
             handler_types.index("ProviderOperationRejectedNoEffect"),
@@ -411,6 +429,8 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(has_error_status)
         self.assertTrue(has_save)
+        self.assertTrue(has_error_stage)
+        self.assertTrue(has_stage_fallback)
 
     def test_process_order_handles_discord_retry_without_fallback_send(self):
         handler_types, calls = load_process_order_discord_retry_handler()
