@@ -282,6 +282,19 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in errors
         ))
 
+    def test_rejects_slash_command_without_testable_local_helper(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    await clear_messages(count)",
+            '    await interaction.response.send_message("count received")',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "count_command()" in error
+            and "helper-функцію" in error
+            for error in errors
+        ))
+
     def test_rejects_missing_command_specific_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
