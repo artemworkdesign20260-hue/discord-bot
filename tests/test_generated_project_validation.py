@@ -305,7 +305,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "    await clear_messages(count)",
-            "    await clear_messages(count)\\n    unrelated_status_helper()",
+            "    await clear_messages(count)\n    unrelated_status_helper()",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
