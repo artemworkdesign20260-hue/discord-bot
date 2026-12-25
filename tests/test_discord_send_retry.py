@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import math
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -89,10 +90,15 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
                 seconds, _ = delay(FakeHTTPException(429, retry_after=value), 1)
                 self.assertEqual(seconds, 60)
 
-    def test_retry_after_clamps_large_finite_values(self):
+    def test_retry_after_preserves_large_finite_values(self):
         delay = load_retry_delay_function()
         seconds, _ = delay(FakeHTTPException(429, retry_after="999999999999999999999"), 1)
-        self.assertEqual(seconds, 3600)
+        self.assertEqual(seconds, 10**21)
+
+    def test_retry_after_preserves_very_large_finite_values(self):
+        delay = load_retry_delay_function()
+        seconds, _ = delay(FakeHTTPException(429, retry_after="1e308"), 1)
+        self.assertEqual(seconds, math.ceil(1e308))
 
     def test_retry_after_rounds_fractional_seconds_up(self):
         delay = load_retry_delay_function()
