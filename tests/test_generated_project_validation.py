@@ -117,6 +117,13 @@ def app_status_helper():
 async def app_status_command(interaction: discord.Interaction):
     await interaction.response.send_message(app_status_helper())
 
+def discord_app_status_helper():
+    return "discord-app-ready"
+
+@discord.app_commands.command(name="discord-app-status")
+async def discord_app_status_command(interaction: discord.Interaction):
+    await interaction.response.send_message(discord_app_status_helper())
+
 def hybrid_status_helper():
     return "hybrid-ready"
 
@@ -129,6 +136,9 @@ def test_app_status_command():
 
 def test_hybrid_status_command():
     assert hybrid_status_helper() == "hybrid-ready"
+
+def test_discord_app_status_command():
+    assert discord_app_status_helper() == "discord-app-ready"
 
 def test_status_command():
     assert unrelated_status_helper() == "ready"
@@ -150,6 +160,7 @@ def run_self_tests():
     test_status_command()
     test_app_status_command()
     test_hybrid_status_command()
+    test_discord_app_status_command()
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
