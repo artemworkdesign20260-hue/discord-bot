@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from unittest import mock
 
-from shutdown_control import wait_or_shutdown
+from shutdown_control import wait_or_shutdown, wait_for_retry_delay
 
 
 class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
@@ -43,6 +43,13 @@ class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await wait_or_shutdown(event, 10**400))
 
         self.assertEqual(observed_timeouts, [300])
+
+    async def test_retry_delay_wait_is_cancellable_by_task_cancellation(self):
+        waiter = asyncio.create_task(wait_for_retry_delay(10**400))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiter
 
 if __name__ == "__main__":
     unittest.main()
