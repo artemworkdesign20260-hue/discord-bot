@@ -345,5 +345,28 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def test_success_status_with_malformed_json_reconciles_without_second_post(self):
+        state = self.make_state(FakeResponse(
+            status=201,
+            text_body='{"id":',
+        ))
+        function = load_deploy_function(state, reconciliation_result=self.service())
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+        )
+
+        self.assertEqual(result, self.service())
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(len(state["reconcile_calls"]), 1)
+        self.assertEqual(
+            state["reconcile_calls"][0]["service_name"],
+            "grox-order-2001-ab12cd",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
