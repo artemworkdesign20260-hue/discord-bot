@@ -356,9 +356,13 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
                     None,
                 )
                 self.assertIsNotNone(handler)
-                handler_source = ast.unparse(handler)
-                self.assertIn('"INTERRUPTED"', handler_source)
-                self.assertIn('"discord_retry_after_unrepresentable"', handler_source)
+                string_constants = {
+                    node.value for node in ast.walk(handler)
+                    if isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                }
+                self.assertIn("INTERRUPTED", string_constants)
+                self.assertIn("discord_retry_after_unrepresentable", string_constants)
 
 
 if __name__ == "__main__":
