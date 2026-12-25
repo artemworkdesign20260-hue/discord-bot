@@ -87,13 +87,13 @@ async def claim_order_lease(
         UPDATE public.grox_orders
         SET lease_owner = $2,
             lease_generation = lease_generation + 1,
-            lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
+            lease_expires_at = clock_timestamp() + ($3 * INTERVAL '1 second')
         WHERE order_id = $1
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
           AND lease_generation >= 0
           AND (
               (lease_owner IS NULL AND lease_expires_at IS NULL)
-              OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
+              OR (lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())
           )
         RETURNING lease_generation
         """,
@@ -127,14 +127,14 @@ async def claim_resumable_order_lease(
         SET status = 'IN_PROGRESS',
             lease_owner = $2,
             lease_generation = lease_generation + 1,
-            lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
+            lease_expires_at = clock_timestamp() + ($3 * INTERVAL '1 second')
         WHERE order_id = $1
           AND status IN ('INTERRUPTED', 'IN_PROGRESS', 'DEPLOYMENT_RECOVERED')
           AND ($4::text IS NULL OR status = $4)
           AND lease_generation >= 0
           AND (
               (lease_owner IS NULL AND lease_expires_at IS NULL)
-              OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
+              OR (lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())
           )
         RETURNING lease_generation
         """,
@@ -161,11 +161,11 @@ async def renew_order_lease(
     renewed = await connection.fetchval(
         """
         UPDATE public.grox_orders
-        SET lease_expires_at = NOW() + ($4 * INTERVAL '1 second')
+        SET lease_expires_at = clock_timestamp() + ($4 * INTERVAL '1 second')
         WHERE order_id = $1
           AND lease_owner = $2
           AND lease_generation = $3
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
         RETURNING order_id
         """,
@@ -199,7 +199,7 @@ async def release_order_lease(
         WHERE order_id = $1
           AND lease_owner = $2
           AND lease_generation = $3
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
         RETURNING order_id
         """,
         order_id,
@@ -376,7 +376,7 @@ async def save_active_order_snapshot(
         WHERE order_id = $1
           AND lease_owner = $6
           AND lease_generation = $7
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
         RETURNING order_id
         """,
@@ -437,7 +437,7 @@ async def finalize_order_lease(
         WHERE order_id = $1
           AND lease_owner = $4
           AND lease_generation = $5
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
         RETURNING order_id
         """,
