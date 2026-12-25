@@ -312,5 +312,38 @@ class RenderCreateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["reconcile_calls"], [])
 
 
+    async def test_successful_create_response_returns_exact_service_without_reconciliation(self):
+        state = self.make_state(FakeResponse(
+            status=201,
+            body={
+                "id": "srv_created",
+                "url": "https://grox-order-2001-ab12cd.onrender.com",
+            },
+        ))
+        function = load_deploy_function(state)
+
+        result = await function(
+            "grox-order-2001-ab12cd",
+            "generated_projects/order_2001_ab12cd",
+            extra_env={"DISCORD_TOKEN": "not-a-real-token"},
+            project_branch="generated-projects/order_2001_ab12cd",
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "id": "srv_created",
+                "url": "https://grox-order-2001-ab12cd.onrender.com",
+                "name": "grox-order-2001-ab12cd",
+            },
+        )
+        self.assertEqual(len(state["session"].post_calls), 1)
+        self.assertEqual(state["reconcile_calls"], [])
+        self.assertEqual(
+            state["session"].post_calls[0][0],
+            "https://api.render.com/v1/services",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
