@@ -378,6 +378,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("test_<ім'я_handler>()", captured["prompt"])
         self.assertIn("@app_commands.command", captured["prompt"])
         self.assertIn("commands.Cog або commands.GroupCog", captured["prompt"])
+        self.assertIn("не сторонні об'єкти на кшталт other.app_commands", captured["prompt"])
         self.assertIn("await bot.add_cog(НазваCog(...))", captured["prompt"])
         self.assertIn("@discord.app_commands.command", captured["prompt"])
         self.assertIn("@bot.hybrid_command", captured["prompt"])
