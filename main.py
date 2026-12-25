@@ -522,6 +522,35 @@ async def resume_order_command(
         )
         return
 
+    initial_snapshot_candidate = False
+    initial_snapshot_value = payload.get("initial_project_snapshot_json")
+    if initial_snapshot_value is not None:
+        if (
+            payload.get("project_type") != "IT-проєкт"
+            or not isinstance(payload.get("task"), str)
+            or not payload.get("task").strip()
+        ):
+            await interaction.followup.send(
+                "⚠️ Збережений знімок проєкту не має коректного технічного завдання. "
+                "Відновлення зупинено.",
+                ephemeral=True,
+            )
+            return
+        try:
+            decode_initial_project_snapshot(
+                initial_snapshot_value,
+                order_id=order_id,
+                task=payload["task"],
+            )
+        except (TypeError, ValueError):
+            await interaction.followup.send(
+                "⚠️ Збережений знімок коду пошкоджений або не відповідає замовленню. "
+                "Повторну генерацію не запускаю.",
+                ephemeral=True,
+            )
+            return
+        initial_snapshot_candidate = True
+
     safe_token_reentry = resume_order_can_reenter_discord_token(
         row["status"],
         payload,
@@ -532,6 +561,7 @@ async def resume_order_command(
         and not safe_token_reentry
         and not intake_resume_candidate
         and not ready_deployment_handoff
+        and not initial_snapshot_candidate
     ):
         await interaction.followup.send(
             "ℹ️ Для цього замовлення немає безпечної невирішеної операції. "
