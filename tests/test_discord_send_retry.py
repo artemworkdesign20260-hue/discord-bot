@@ -6,10 +6,10 @@ import unittest
 
 
 class FakeHTTPException(Exception):
-    def __init__(self, status, message="rate limit"):
+    def __init__(self, status, message="rate limit", retry_after="0"):
         super().__init__(message)
         self.status = status
-        self.response = SimpleNamespace(headers={"Retry-After": "0"})
+        self.response = SimpleNamespace(headers={"Retry-After": retry_after})
 
 
 def load_retry_function():
@@ -28,6 +28,20 @@ def load_retry_function():
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["retry_discord_request"]
+
+
+def load_retry_delay_function():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "discord_retry_delay"
+    )
+    module = ast.Module(body=[function], type_ignores=[])
+    namespace = {"math": __import__("math")}
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["discord_retry_delay"]
 
 
 def load_progress_notification_function():
@@ -67,6 +81,28 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await notify(CancelledChannel(), "progress")
 
+
+    def test_retry_after_rejects_non_finite_values(self):
+        delay = load_retry_delay_function()
+        for value in ("inf", "-inf", "nan", "1e309", "not-a-number"):
+            with self.subTest(retry_after=value):
+                seconds, _ = delay(FakeHTTPException(429, retry_after=value), 1)
+                self.assertEqual(seconds, 60)
+
+    def test_retry_after_clamps_large_finite_values(self):
+        delay = load_retry_delay_function()
+        seconds, _ = delay(FakeHTTPException(429, retry_after="999999999999999999999"), 1)
+        self.assertEqual(seconds, 3600)
+
+    def test_retry_after_rounds_fractional_seconds_up(self):
+        delay = load_retry_delay_function()
+        seconds, _ = delay(FakeHTTPException(429, retry_after="61.2"), 1)
+        self.assertEqual(seconds, 62)
+
+    def test_retry_after_negative_value_uses_backoff(self):
+        delay = load_retry_delay_function()
+        seconds, _ = delay(FakeHTTPException(429, retry_after="-5"), 1)
+        self.assertEqual(seconds, 60)
 
     async def test_retries_global_429_and_sends_once(self):
         retry = load_retry_function()
