@@ -188,6 +188,34 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Worker.start -> Worker.prepare", context)
         self.assertIn("Worker.prepare -> Worker.finish", context)
 
+    async def test_structure_map_includes_discord_command_registrations(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "import discord\\n"
+            "from discord.ext import commands\\n"
+            "from discord import app_commands\\n"
+            "@bot.tree.command()\\n"
+            "async def ping(interaction):\\n"
+            "    return ping_helper()\\n"
+            "@app_commands.command()\\n"
+            "async def status(interaction):\\n"
+            "    return status_helper()\\n"
+            "class StatusGroup(commands.GroupCog):\\n"
+            "    @discord.app_commands.command()\\n"
+            "    async def group_status(self, interaction):\\n"
+            "        return status_helper()\\n"
+            "async def main():\\n"
+            "    bot.tree.add_command(status)\\n"
+            "    await bot.add_cog(StatusGroup(bot))\\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn("Discord handler ping decorator=bot.tree.command", context)
+        self.assertIn("Discord handler status decorator=app_commands.command", context)
+        self.assertIn("Discord handler group_status decorator=discord.app_commands.command", context)
+        self.assertIn("Discord tree registration bot.tree.add_command(status)", context)
+        self.assertIn("Discord Cog registration bot.add_cog(StatusGroup(...))", context)
+
     async def test_truncated_but_valid_json_review_is_rejected(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {
