@@ -104,9 +104,14 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                     parts.append(current.id)
                 decorator_path = ".".join(reversed(parts))
                 if (
-                    decorator_path.endswith("bot.tree.command")
-                    or decorator_path.endswith("bot.hybrid_command")
-                    or decorator_path.endswith("app_commands.command")
+                    (
+                        target.attr == "command"
+                        and (
+                            "tree.command" in decorator_path
+                            or "app_commands.command" in decorator_path
+                        )
+                    )
+                    or target.attr == "hybrid_command"
                 ):
                     registration_entries.append(
                         f"Discord handler {node.name} decorator={decorator_path} line={node.lineno}"
