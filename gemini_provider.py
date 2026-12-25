@@ -76,6 +76,23 @@ def _retry_after_seconds(error: Exception, *, now: datetime | None = None) -> in
         )
     return seconds
 
+def create_gemini_client(api_key: str | None, *, client_factory):
+    """Create a Gemini client with SDK retries disabled.
+
+    Grox owns retry timing and request-budget reservations. Leaving the SDK's
+    default retries enabled would allow one budget debit to trigger multiple
+    hidden HTTP requests.
+    """
+    if not isinstance(api_key, str) or not api_key.strip():
+        return None
+    return client_factory(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            retry_options=types.HttpRetryOptions(attempts=1)
+        ),
+    )
+
+
 def _is_transient_error(error: Exception) -> bool:
     message = str(error).lower()
     return bool(_TRANSIENT_STATUS_PATTERN.search(message)) or any(
