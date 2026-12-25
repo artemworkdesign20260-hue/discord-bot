@@ -31,6 +31,7 @@ import sys
 import asyncio
 import discord
 from discord.ext import commands
+from discord import app_commands
 from aiohttp import web
 
 PORT = int(os.getenv("PORT", "10000"))
@@ -109,6 +110,26 @@ def unrelated_status_helper():
 async def status_command(interaction: discord.Interaction):
     await interaction.response.send_message(unrelated_status_helper())
 
+def app_status_helper():
+    return "app-ready"
+
+@app_commands.command(name="app-status")
+async def app_status_command(interaction: discord.Interaction):
+    await interaction.response.send_message(app_status_helper())
+
+def hybrid_status_helper():
+    return "hybrid-ready"
+
+@bot.hybrid_command(name="hybrid-status")
+async def hybrid_status_command(ctx):
+    await ctx.send(hybrid_status_helper())
+
+def test_app_status_command():
+    assert app_status_helper() == "app-ready"
+
+def test_hybrid_status_command():
+    assert hybrid_status_helper() == "hybrid-ready"
+
 def test_status_command():
     assert unrelated_status_helper() == "ready"
 
@@ -127,6 +148,8 @@ def run_self_tests():
     test_normalize_count()
     test_count_command()
     test_status_command()
+    test_app_status_command()
+    test_hybrid_status_command()
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
