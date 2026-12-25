@@ -2235,6 +2235,21 @@ async def clear(interaction, count):
         ))
 
     
+    def test_rejects_hardcoded_stripe_secret_and_webhook_keys(self):
+        for name, value in (
+            ("stripe_secret", "sk_live_" + "A" * 32),
+            ("stripe_test_secret", "sk_test_" + "B" * 32),
+            ("stripe_restricted", "rk_test_" + "C" * 32),
+            ("stripe_webhook", "whsec_" + "D" * 32),
+        ):
+            with self.subTest(name=name):
+                files = self.valid_files()
+                files["helpers.py"] = f'{name.upper()} = "{value}"\n'
+                self.assertTrue(any(
+                    "секрет" in error and "helpers.py" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_hardcoded_google_api_key_pattern(self):
         files = self.valid_files()
         files["helpers.py"] = 'GOOGLE_API_KEY = "AIzaSyDUMMY0123456789abcdefghijkLMNOPQrstuv"\n'
