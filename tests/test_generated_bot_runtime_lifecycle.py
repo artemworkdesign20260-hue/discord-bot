@@ -58,7 +58,13 @@ class FakeBot:
 
     async def start(self, token, *, reconnect):
         self.events.append(("bot_start", token, reconnect))
-        await self.handlers["on_ready"]()
+        # discord.py dispatches event handlers in a background task and
+        # routes ordinary exceptions to on_error; they do not propagate
+        # through Client.start() to the caller.
+        try:
+            await self.handlers["on_ready"]()
+        except Exception as error:
+            self.events.append(("event_error", type(error).__name__, str(error)))
 
 
 class GeneratedBotRuntimeLifecycleTests(unittest.TestCase):
@@ -119,13 +125,18 @@ class GeneratedBotRuntimeLifecycleTests(unittest.TestCase):
         self.assertTrue(namespace["commands_synced"])
         self.assertTrue(namespace["discord_ready"])
 
-    def test_command_registration_failure_keeps_not_ready_and_cleans_health(self):
+    def test_command_registration_failure_is_swallowed_by_event_dispatch_and_keeps_not_ready(self):
         namespace, events = self.load_runtime(fail_sync=True)
 
-        with self.assertRaisesRegex(RuntimeError, "command registration failure"):
-            asyncio.run(namespace["main"]())
+        # Model discord.py's event dispatch boundary: the on_ready exception
+        # is reported as an event error, not raised through bot.start().
+        asyncio.run(namespace["main"]())
 
         self.assertEqual(events[0], "health_start")
+        self.assertIn(
+            ("event_error", "RuntimeError", "simulated command registration failure"),
+            events,
+        )
         self.assertEqual(events[-1], "health_cleanup")
         self.assertFalse(namespace["commands_synced"])
         self.assertFalse(namespace["discord_ready"])
