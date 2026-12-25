@@ -1119,6 +1119,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("'SUBMISSION_POSSIBLE'", source)
         self.assertIn("'OUTCOME_UNKNOWN'", source)
         self.assertIn("'CONFIRMED'", source)
+        self.assertIn("not unresolved_count", source)
+        self.assertIn("and not initial_snapshot_candidate", source)
         self.assertIn("initial_snapshot_candidate = True", source)
 
     def test_order_model_snapshot_field_is_legacy_compatible(self):
