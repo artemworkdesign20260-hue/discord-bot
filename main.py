@@ -9,6 +9,7 @@ import json
 import hashlib
 import time
 import math
+from decimal import Decimal, InvalidOperation
 import signal
 import sys
 from dataclasses import asdict, dataclass
@@ -15136,15 +15137,20 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
     retry_after = headers.get("Retry-After") or headers.get("retry-after")
 
     try:
-        header_seconds = float(retry_after) if retry_after else 0.0
-        if math.isfinite(header_seconds):
-            # Preserve the server's full finite Retry-After value. Callers
-            # split long waits into bounded, cancellable chunks instead of
-            # retrying early after an arbitrary one-hour cap.
-            header_delay = max(0, math.ceil(header_seconds))
-        else:
-            header_delay = 0
-    except (TypeError, ValueError, OverflowError):
+        header_seconds = Decimal(str(retry_after)) if retry_after else Decimal(0)
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
+        header_seconds = None
+
+    if header_seconds is not None and header_seconds.is_finite():
+        # Decimal avoids rounding large integer Retry-After headers down.
+        # Refuse automatic retry for pathological exponents rather than
+        # silently shortening a server-mandated delay.
+        if header_seconds.adjusted() > 1000:
+            raise ValueError(
+                "Discord Retry-After exceeds the supported finite range; refusing an early retry."
+            )
+        header_delay = max(0, math.ceil(header_seconds))
+    else:
         header_delay = 0
 
     error_text = str(error).casefold()
