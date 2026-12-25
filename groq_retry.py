@@ -95,3 +95,41 @@ def compute_groq_retry_delay(
         if provider_delay is not None:
             delay = max(delay, provider_delay + jitter)
     return delay
+
+
+
+def groq_retry_delay_hint(status: int, headers, error_message: str) -> int | None:
+    """Extract Retry-After for standard throttling and token-reset hints for TPM."""
+    if not isinstance(status, int) or isinstance(status, bool):
+        return None
+    if not isinstance(error_message, str):
+        error_message = ""
+
+    def header(*names):
+        if headers is None:
+            return None
+        getter = getattr(headers, "get", None)
+        if callable(getter):
+            for name in names:
+                value = getter(name)
+                if value:
+                    return value
+        try:
+            lowered = {str(key).lower(): value for key, value in headers.items()}
+        except (AttributeError, TypeError, ValueError):
+            return None
+        for name in names:
+            value = lowered.get(name.lower())
+            if value:
+                return value
+        return None
+
+    retry_after = parse_retry_delay_seconds(header("retry-after", "Retry-After"))
+    if status in {429, 503} and retry_after is not None:
+        return retry_after
+    if is_groq_tpm_limit_error(status, error_message):
+        token_reset = parse_retry_delay_seconds(
+            header("x-ratelimit-reset-tokens", "X-RateLimit-Reset-Tokens")
+        )
+        return retry_after or token_reset or 60
+    return None
