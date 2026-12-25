@@ -10414,6 +10414,9 @@ def validate_generated_project(
 
             for handler_name, handler_node in slash_command_handlers.items():
                 handler_logic_calls = set()
+                # Track helpers called directly by the command handler separately
+                # from helpers reached transitively through those helpers.
+                handler_entry_logic_calls = set()
                 pending_handler_functions = [handler_node]
                 seen_handler_function_ids = set()
                 while pending_handler_functions:
@@ -10434,6 +10437,8 @@ def validate_generated_project(
                         if target_name.startswith("test_") or target_name == "run_self_tests":
                             continue
                         handler_logic_calls.add(target_name)
+                        if current_handler is handler_node:
+                            handler_entry_logic_calls.add(target_name)
                         pending_handler_functions.append(local_target)
 
                 # Every slash command must expose a local, deterministic
@@ -10461,12 +10466,17 @@ def validate_generated_project(
                     for node in ast.walk(assertion.test)
                     if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
-                    and node.func.id in handler_logic_calls
+                    and node.func.id in handler_entry_logic_calls
                 }
-                if not (handler_logic_calls & command_test_asserted_logic_calls):
+                missing_command_helpers = (
+                    handler_entry_logic_calls - command_test_asserted_logic_calls
+                )
+                if missing_command_helpers:
                     errors.append(
-                        f"Self-test {expected_test_name}() не перевіряє production helper, "
-                        f"який використовує slash-команда {handler_name}()."
+                        f"Self-test {expected_test_name}() має через assert перевіряти "
+                        f"кожен production helper, який безпосередньо викликає "
+                        f"slash-команда {handler_name}(): "
+                        + ", ".join(sorted(missing_command_helpers)) + "."
                     )
 
             if not test_functions:
