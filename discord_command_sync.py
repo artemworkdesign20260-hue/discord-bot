@@ -62,9 +62,19 @@ def _command_sync_payload(command, *, tree=None) -> str:
         raise RuntimeError("Application command metadata is not an object")
     stable_fields = (
         "name", "description", "type", "options",
-        "contexts", "integration_types",
+        "contexts", "integration_types", "nsfw",
+        "default_member_permissions", "dm_permission",
     )
     normalized = {key: payload[key] for key in stable_fields if key in payload}
+    # discord.py's remote AppCommand.to_dict() omits several attributes that
+    # are still present on the model; include them so permission/safety drift
+    # cannot be hidden by that serialization difference.
+    for field in ("nsfw", "dm_permission", "default_member_permissions"):
+        if field not in normalized and hasattr(command, field):
+            value = getattr(command, field)
+            if field == "default_member_permissions" and value is not None:
+                value = getattr(value, "value", value)
+            normalized[field] = value
     if not isinstance(normalized.get("name"), str) or not normalized["name"]:
         raise RuntimeError("Application command has an invalid name")
     if not isinstance(normalized.get("type"), int):
