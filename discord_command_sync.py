@@ -93,7 +93,9 @@ def _command_sync_payload(command, *, tree=None) -> str:
     for field in ("nsfw", "dm_permission", "default_member_permissions"):
         if field not in normalized and hasattr(command, field):
             value = getattr(command, field)
-            if field == "default_member_permissions" and value is not None:
+            if value is None:
+                continue
+            if field == "default_member_permissions":
                 value = getattr(value, "value", value)
             normalized[field] = value
     if not isinstance(normalized.get("name"), str) or not normalized["name"]:
