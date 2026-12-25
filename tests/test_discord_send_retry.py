@@ -95,6 +95,37 @@ def load_resume_intake_discord_retry_fallback():
     return has_interrupt, has_save
 
 
+
+
+def load_resume_intake_rejected_no_effect_handler():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "resume_interrupted_intake"
+    )
+    outer_try = next(node for node in function.body if isinstance(node, ast.Try))
+    handler_types = [
+        node.type.id if isinstance(node.type, ast.Name) else None
+        for node in outer_try.handlers
+    ]
+    handler = next(
+        node for node in outer_try.handlers
+        if isinstance(node.type, ast.Name)
+        and node.type.id == "ProviderOperationRejectedNoEffect"
+    )
+    has_error_status = any(
+        isinstance(node, ast.Constant) and node.value == "ERROR"
+        for node in ast.walk(handler)
+    )
+    has_save = any(
+        isinstance(node, ast.Attribute) and node.attr == "save"
+        for node in ast.walk(handler)
+    )
+    return handler_types, has_error_status, has_save
+
+
 def load_process_order_discord_retry_handler():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -367,6 +398,18 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
     def test_resume_intake_catches_discord_retry_and_persists_interruption(self):
         has_interrupt, has_save = load_resume_intake_discord_retry_fallback()
         self.assertTrue(has_interrupt)
+        self.assertTrue(has_save)
+
+    def test_resume_intake_terminalizes_definitive_provider_rejection(self):
+        handler_types, has_error_status, has_save = (
+            load_resume_intake_rejected_no_effect_handler()
+        )
+        self.assertIn("ProviderOperationRejectedNoEffect", handler_types)
+        self.assertLess(
+            handler_types.index("ProviderOperationRejectedNoEffect"),
+            handler_types.index("Exception"),
+        )
+        self.assertTrue(has_error_status)
         self.assertTrue(has_save)
 
     def test_process_order_handles_discord_retry_without_fallback_send(self):
