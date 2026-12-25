@@ -923,6 +923,13 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 and handler.type.id == "Exception"
                 for handler in child.handlers
             )
+            and any(
+                "order.error_stage = order.error_stage or current_stage"
+                in ast.get_source_segment(self.source, handler)
+                for handler in child.handlers
+                if isinstance(handler.type, ast.Name)
+                and handler.type.id == "ProviderOperationRejectedNoEffect"
+            )
         ]
         self.assertTrue(handler_groups)
         handlers = handler_groups[-1].handlers
