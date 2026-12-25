@@ -4461,8 +4461,8 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
         )
         files = {
             "main.py": source,
-            "requirements.txt": "discord.py\\naiohttp\\n",
-            "README.md": "# Test bot\\n",
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
         }
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
@@ -4481,7 +4481,7 @@ class StatusCog(commands.Cog):
         files = {
             "main.py": source,
             "requirements.txt": "discord.py\naiohttp\n",
-            "README.md": "# Test bot\\n",
+            "README.md": "# Test bot\n",
         }
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
