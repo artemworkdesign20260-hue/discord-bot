@@ -98,6 +98,8 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["approved"])
         self.assertIn("/ping works", prompts[0])
         self.assertIn("ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД", prompts[0])
+        self.assertIn("у НАДАНОМУ ФРАГМЕНТІ main.py", prompts[0])
+        self.assertIn("видимого в поточному фрагменті", prompts[0])
         self.assertIn("test_<ім’я_handler>()", prompts[0])
         self.assertIn("handler → helper → test_<handler> → run_self_tests", prompts[0])
         self.assertIn("module-level app_commands.command", prompts[0])
