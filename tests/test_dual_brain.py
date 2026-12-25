@@ -255,6 +255,75 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("залежності-виклики run_self_tests -> test_ping", context)
         self.assertNotIn("залежності-виклики misleading_runner -> test_ping", context)
 
+    def test_app_command_methods_require_registered_discord_cog(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "from discord.ext import commands\\n"
+            "from discord import app_commands\\n"
+            "class PlainClass:\\n"
+            "    @app_commands.command()\\n"
+            "    async def plain_method(self, interaction):\\n"
+            "        return True\\n"
+            "class UnregisteredCog(commands.Cog):\\n"
+            "    @app_commands.command()\\n"
+            "    async def unregistered_method(self, interaction):\\n"
+            "        return True\\n"
+            "class RegisteredCog(commands.Cog):\\n"
+            "    @app_commands.command()\\n"
+            "    async def registered_method(self, interaction):\\n"
+            "        return True\\n"
+            "class RegisteredGroup(commands.GroupCog):\\n"
+            "    @app_commands.command()\\n"
+            "    async def group_method(self, interaction):\\n"
+            "        return True\\n"
+            "async def main():\\n"
+            "    await bot.add_cog(RegisteredCog())\\n"
+            "    await bot.add_cog(RegisteredGroup())\\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "Discord handler foreign/rejected plain_method decorator=app_commands.command",
+            context,
+        )
+        self.assertIn(
+            "Discord handler foreign/rejected unregistered_method decorator=app_commands.command",
+            context,
+        )
+        self.assertIn(
+            "Discord handler accepted registered_method decorator=app_commands.command",
+            context,
+        )
+        self.assertIn(
+            "Discord handler accepted group_method decorator=app_commands.command",
+            context,
+        )
+        self.assertNotIn("залежності-виклики run_self_tests -> plain_method", context)
+        self.assertNotIn("залежності-виклики run_self_tests -> unregistered_method", context)
+
+    def test_module_app_command_requires_top_level_tree_registration(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "from discord import app_commands\\n"
+            "@app_commands.command()\\n"
+            "async def registered(interaction):\\n"
+            "    return True\\n"
+            "@app_commands.command()\\n"
+            "async def missing_registration(interaction):\\n"
+            "    return True\\n"
+            "bot.tree.add_command(registered)\\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "Discord handler accepted registered decorator=app_commands.command",
+            context,
+        )
+        self.assertIn(
+            "Discord handler foreign/rejected missing_registration decorator=app_commands.command",
+            context,
+        )
+
     def test_structure_map_prioritizes_command_coverage_beyond_map_limit(self):
         from dual_brain import _python_structure_context
 
