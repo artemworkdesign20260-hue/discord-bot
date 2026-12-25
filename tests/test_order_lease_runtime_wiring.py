@@ -1082,6 +1082,23 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertLess(clear_at, persist_at)
         self.assertIn("published_commit_sha", source[commit_at:clear_at])
 
+    def test_github_manifest_recovery_precedes_snapshot_restore_and_new_generation(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, node)
+        identity_at = source.index('existing_root_dir = getattr(order, "project_repo_path", None)')
+        manifest_lookup_at = source.index("existing_operation = await order_writer.get_provider_operation(", identity_at)
+        manifest_fetch_at = source.index("fetch_published_project_files(", manifest_lookup_at)
+        snapshot_restore_at = source.index("decode_initial_project_snapshot(", manifest_fetch_at)
+        generation_at = source.index("files = await generate_order_project()", snapshot_restore_at)
+        token_request_at = source.index("request_generated_discord_token(order, thread)", generation_at)
+        self.assertLess(identity_at, manifest_lookup_at)
+        self.assertLess(manifest_lookup_at, manifest_fetch_at)
+        self.assertLess(manifest_fetch_at, snapshot_restore_at)
+        self.assertLess(snapshot_restore_at, generation_at)
+        self.assertLess(generation_at, token_request_at)
+        self.assertIn('if files is None and order.initial_project_snapshot_json is not None:', source)
+        self.assertIn('if files is None:', source[snapshot_restore_at:generation_at])
+
     def test_owner_resume_defers_corrupt_snapshot_rejection_when_provider_work_is_unresolved(self):
         node = self.functions["resume_order_command"]
         source = ast.get_source_segment(self.source, node)
