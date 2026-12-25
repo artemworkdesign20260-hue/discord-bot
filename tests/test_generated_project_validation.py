@@ -4547,6 +4547,35 @@ async def register_cog_later():
             for error in errors
         ), errors)
 
+    def test_duplicate_cog_slash_handler_names_are_rejected(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "async def main():\\n",
+            "async def main():\\n"
+            "    await bot.add_cog(StatusCog(bot))\\n"
+            "    await bot.add_cog(AdminCog(bot))\\n",
+            1,
+        ) + """
+class StatusCog(commands.Cog):
+    @app_commands.command(name="status")
+    async def status(self, interaction):
+        await interaction.response.send_message("status")
+
+class AdminCog(commands.Cog):
+    @app_commands.command(name="admin-status")
+    async def status(self, interaction):
+        await interaction.response.send_message("admin")
+"""
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\\naiohttp\\n",
+            "README.md": "# Test bot\\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Slash-handler status() має неунікальне ім'я" in error
+            for error in errors
+        ), errors)
+
 
 class GeneratedOrder1049FixtureTests(unittest.TestCase):
     def test_existing_order_1049_project_satisfies_current_generator_contract(self):
