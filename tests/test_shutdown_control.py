@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
-from shutdown_control import sleep_in_chunks, wait_or_shutdown
+from shutdown_control import sleep_in_chunks, wait_or_shutdown, wait_for_shutdown_request
 
 
 class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
@@ -10,6 +10,15 @@ class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
         event = asyncio.Event()
         event.set()
         self.assertTrue(await wait_or_shutdown(event, 30))
+
+    async def test_wait_for_shutdown_request_blocks_until_event_is_set(self):
+        event = asyncio.Event()
+        waiter = asyncio.create_task(wait_for_shutdown_request(event))
+        await asyncio.sleep(0)
+        self.assertFalse(waiter.done())
+        event.set()
+        await asyncio.wait_for(waiter, timeout=0.1)
+        self.assertTrue(waiter.done())
 
     async def test_returns_false_after_timeout(self):
         event = asyncio.Event()
