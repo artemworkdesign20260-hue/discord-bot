@@ -214,6 +214,24 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                     entries.append(
                         f"  залежності-виклики {node.name} -> {', '.join(calls[:20])}"
                     )
+                if node.name.startswith("test_"):
+                    direct_assertions = [
+                        statement for statement in node.body
+                        if isinstance(statement, ast.Assert)
+                    ]
+                    asserted_helpers = sorted({
+                        call.func.id
+                        for assertion in direct_assertions
+                        for call in ast.walk(assertion.test)
+                        if isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name)
+                        and call.func.id in top_level_names
+                    })
+                    entries.append(
+                        f"  self-test assertions {node.name}: "
+                        f"count={len(direct_assertions)}; helpers="
+                        f"{', '.join(asserted_helpers) if asserted_helpers else 'none'}"
+                    )
             elif isinstance(node, ast.ClassDef):
                 method_names = {
                     member.name for member in node.body
