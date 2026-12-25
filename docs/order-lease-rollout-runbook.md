@@ -9,6 +9,25 @@ Render service creation, and Discord completion notices. Those are branch
 changes with unit and disposable-PostgreSQL coverage; they are not evidence
 that the live production database or Render workers have been migrated.
 
+A fresh read-only verification on 2026-12-25 reconfirmed the production
+schema and clarified the existing runtime-role boundary:
+- `grox_orders` contains only the six legacy columns; all three lease
+  columns are absent.
+- None of `grox_order_operations`, `grox_order_operation_attempts`, or
+  `grox_order_operation_observations` exists.
+- `grox_discord_token_reservations` has no unique index on `order_id`.
+- The `grox_runtime` role exists, can log in, is not a superuser, and has no
+  CREATEDB or CREATEROLE privilege. Its current table grants are confirmed:
+  `grox_orders` has SELECT/INSERT/UPDATE/DELETE, while the reservation
+  table has SELECT/INSERT/DELETE.
+- The reservation table contains one row, with zero duplicate order IDs and
+  zero orphan rows.
+
+This was catalog/schema inspection plus aggregate SELECT queries only. No
+production rows, schema, grants, or Render settings were changed. The ledger
+migration's future grants remain unverified in Production because its tables
+do not yet exist.
+
 A read-only audit of the live Neon production branch on 2026-12-24 found:
 - Only `grox_orders` and `grox_discord_token_reservations` exist.
 - `grox_orders` does not yet contain `lease_owner`, `lease_generation`, or
@@ -186,7 +205,7 @@ A rollout is **NO-GO** unless every item is evidenced:
 - [ ] All deployed instances run the same lease-aware commit.
 - [ ] Controlled order passes end-to-end verification with one terminal CAS.
 
-## Current repository status — refreshed 2026-12-24
+## Current repository status — refreshed 2026-12-25
 
 The current feature branch now wires the lease context into the Discord order
 worker: it claims a lease before follow-up work, starts heartbeat supervision,
@@ -202,8 +221,9 @@ three provider-operation ledger tables. The unique token-reservation index is
 also absent. A read-only preflight found one reservation, zero duplicate
 order IDs, and zero orphan reservations; this makes the unique-index
 precondition appear clear, but does not apply or authorize the migration.
-The `grox_runtime` role exists; its required post-migration grants still need
-verification.
+The existing `grox_runtime` role and its current grants on the two legacy
+tables were re-verified read-only on 2026-12-25. The ledger grants remain
+unverified until the owner-run migration creates those tables.
 
 The branch-only maintenance/admission gate has focused parser and handler
 tests, but the live Render maintenance setting and a complete multi-instance
