@@ -57,3 +57,43 @@ def is_retryable_groq_error(status: int, message: str) -> bool:
     if status == 413:
         return is_groq_tpm_limit_error(status, message)
     return is_retryable_groq_status(status)
+
+
+
+def compute_groq_retry_delay(
+    base_delay: int | float,
+    *,
+    retry_delay_hint: int | float | None = None,
+    error_message: str = "",
+    jitter: float = 0.0,
+) -> int | float:
+    """Never shorten a provider-supplied retry delay."""
+    for name, value in (("base_delay", base_delay), ("jitter", jitter)):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise ValueError(f"{name} must be a finite non-negative number")
+    if retry_delay_hint is not None and (
+        isinstance(retry_delay_hint, bool)
+        or not isinstance(retry_delay_hint, (int, float))
+        or not math.isfinite(retry_delay_hint)
+        or retry_delay_hint < 0
+    ):
+        raise ValueError("retry_delay_hint must be a finite non-negative number or None")
+    if not isinstance(error_message, str):
+        raise TypeError("error_message must be a string")
+
+    delay = max(base_delay, retry_delay_hint or 0)
+    match = re.search(
+        r"(?:try again in|retry after)\s*([0-9]+(?:\.[0-9]+)?)\s*s",
+        error_message,
+        re.IGNORECASE,
+    )
+    if match:
+        provider_delay = parse_retry_delay_seconds(match.group(1))
+        if provider_delay is not None:
+            delay = max(delay, provider_delay + jitter)
+    return delay
