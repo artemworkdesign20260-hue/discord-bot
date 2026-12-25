@@ -9,6 +9,7 @@ import json
 import hashlib
 import time
 import math
+from decimal import Decimal, InvalidOperation
 import signal
 import sys
 from dataclasses import asdict, dataclass
@@ -15136,12 +15137,12 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
     retry_after = headers.get("Retry-After") or headers.get("retry-after")
 
     try:
-        header_seconds = float(retry_after) if retry_after else 0.0
-        if math.isfinite(header_seconds):
+        header_seconds = Decimal(str(retry_after)) if retry_after else Decimal(0)
+        if header_seconds.is_finite():
             header_delay = max(0, math.ceil(header_seconds))
         else:
             header_delay = 0
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, InvalidOperation, OverflowError):
         header_delay = 0
 
     error_text = str(error).casefold()
