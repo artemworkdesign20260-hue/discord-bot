@@ -144,18 +144,29 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                 if isinstance(current, ast.Name):
                     parts.append(current.id)
                 decorator_path = ".".join(reversed(parts))
+                is_owned_tree_command = decorator_path == "bot.tree.command"
+                is_owned_app_command = decorator_path in {
+                    "app_commands.command",
+                    "discord.app_commands.command",
+                }
+                is_owned_hybrid_command = decorator_path == "bot.hybrid_command"
                 if (
-                    (
-                        target.attr == "command"
-                        and (
-                            "tree.command" in decorator_path
-                            or "app_commands.command" in decorator_path
-                        )
+                    target.attr in {"command", "hybrid_command"}
+                    and (
+                        decorator_path.endswith(".tree.command")
+                        or decorator_path.endswith(".app_commands.command")
+                        or decorator_path.endswith(".hybrid_command")
+                        or decorator_path in {"app_commands.command", "hybrid_command"}
                     )
-                    or target.attr == "hybrid_command"
                 ):
+                    accepted = (
+                        is_owned_tree_command
+                        or is_owned_app_command
+                        or is_owned_hybrid_command
+                    )
                     registration_entries.append(
-                        f"Discord handler {node.name} decorator={decorator_path} line={node.lineno}"
+                        f"Discord handler {'accepted' if accepted else 'foreign/rejected'} "
+                        f"{node.name} decorator={decorator_path} line={node.lineno}"
                     )
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
@@ -227,12 +238,16 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             if isinstance(current, ast.Name):
                 parts.append(current.id)
             decorator_path = ".".join(reversed(parts))
+            is_owned_tree_command = decorator_path == "bot.tree.command"
+            is_owned_app_command = decorator_path in {
+                "app_commands.command",
+                "discord.app_commands.command",
+            }
+            is_owned_hybrid_command = decorator_path == "bot.hybrid_command"
             if (
-                (target.attr == "command" and (
-                    "tree.command" in decorator_path
-                    or "app_commands.command" in decorator_path
-                ))
-                or target.attr == "hybrid_command"
+                is_owned_tree_command
+                or is_owned_app_command
+                or is_owned_hybrid_command
             ):
                 handler_names.add(candidate.name)
                 for parent in ast.walk(tree):
