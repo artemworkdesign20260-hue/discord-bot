@@ -938,6 +938,8 @@ class SandboxRepairPrimitiveTests(unittest.TestCase):
             '"AWS_SECRET_ACCESS_KEY": "generic-aws-secret", '
             '"GEMINI_API_KEY": "generic-gemini-secret"} '
             'GROQ_API_KEY=generic-groq-secret'
+            + r', "escaped_quote_api_key": "prefix\"escaped-quote-secret"'
+            + r', "escaped_path_secret": "prefix\\escaped-backslash-secret"'
         )
         safe = sanitize_sandbox_diagnostic_tail(raw)
         for secret in (
