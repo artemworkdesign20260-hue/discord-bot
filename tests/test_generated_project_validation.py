@@ -116,6 +116,7 @@ def app_status_helper():
 @app_commands.command(name="app-status")
 async def app_status_command(interaction: discord.Interaction):
     await interaction.response.send_message(app_status_helper())
+bot.tree.add_command(app_status_command)
 
 def discord_app_status_helper():
     return "discord-app-ready"
@@ -123,6 +124,7 @@ def discord_app_status_helper():
 @discord.app_commands.command(name="discord-app-status")
 async def discord_app_status_command(interaction: discord.Interaction):
     await interaction.response.send_message(discord_app_status_helper())
+bot.tree.add_command(discord_app_status_command)
 
 def hybrid_status_helper():
     return "hybrid-ready"
@@ -4411,6 +4413,46 @@ async def ban(interaction, member):
                         and "dynamic __builtins__ lookup" in error
                         for error in errors
                     ), errors)
+
+class AppCommandRegistrationValidationTests(unittest.TestCase):
+    def test_module_level_app_commands_are_explicitly_registered(self):
+        files = {
+            "main.py": VALID_DISCORD_MAIN,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_unregistered_module_level_app_command_is_rejected(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "bot.tree.add_command(app_status_command)\\n", "", 1
+        )
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "app_status_command()" in error and "не реєструє її" in error
+            for error in errors
+        ), errors)
+
+    def test_registration_inside_uninvoked_helper_is_not_accepted(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "bot.tree.add_command(app_status_command)\\n", "", 1
+        ) + "\\ndef register_later():\\n    bot.tree.add_command(app_status_command)\\n"
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "app_status_command()" in error and "не реєструє її" in error
+            for error in errors
+        ), errors)
+
 
 class GeneratedOrder1049FixtureTests(unittest.TestCase):
     def test_existing_order_1049_project_satisfies_current_generator_contract(self):
