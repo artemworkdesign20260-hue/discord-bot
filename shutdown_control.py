@@ -33,3 +33,8 @@ async def wait_or_shutdown(event: asyncio.Event, delay: float) -> bool:
         else:
             return True
     return event.is_set()
+
+
+async def wait_for_retry_delay(delay: float) -> None:
+    """Wait for a retry delay in cancellable chunks without a shutdown event."""
+    await wait_or_shutdown(asyncio.Event(), delay)
