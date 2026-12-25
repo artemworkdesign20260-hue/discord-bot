@@ -87,6 +87,15 @@ class InitialProjectSnapshotTests(unittest.TestCase):
                 " " * 160_001, order_id=42, task="Create a bot"
             )
 
+    def test_encoder_rejects_unpaired_surrogates(self):
+        with self.assertRaisesRegex(ValueError, "task is not valid UTF-8"):
+            encode_initial_project_snapshot(42, "Create a bot \ud800", sample_files())
+
+        files = sample_files()
+        files["main.py"] = "print('bad')\ud800"
+        with self.assertRaisesRegex(ValueError, "file is not valid UTF-8"):
+            encode_initial_project_snapshot(42, "Create a bot", files)
+
     def test_numeric_identity_fields_require_exact_integer_types(self):
         encoded = encode_initial_project_snapshot(42, "Create a bot", sample_files())
         envelope = json.loads(encoded)
