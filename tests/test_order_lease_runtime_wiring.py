@@ -142,7 +142,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("order, lease_context = created_order", process_source)
         self.assertNotIn("OrderLeaseContext.claim(", process_source)
 
-    def test_process_order_claims_and_supervises_a_database_lease(self):
+    def test_process_order_starts_heartbeat_for_transactionally_claimed_lease(self):
         node = self.functions["process_order"]
         calls = [
             child for child in ast.walk(node)
@@ -154,11 +154,12 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             else None
             for child in calls
         }
-        self.assertIn("claim", call_names)
+        self.assertIn("create_order", call_names)
         self.assertIn("start_heartbeat", call_names)
         self.assertIn("save", call_names)
         self.assertIn("OrderLeaseWriter", call_names)
         self.assertNotIn("save_order", call_names)
+        self.assertNotIn("claim", call_names)
 
     def test_thread_creation_preserves_ambiguous_provider_outcomes_for_resume(self):
         node = self.functions["process_order"]
