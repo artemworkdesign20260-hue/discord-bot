@@ -36,6 +36,39 @@ def load_retry_function():
     return namespace["retry_discord_request"]
 
 
+def load_thread_retry_function():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "create_order_thread_with_retry"
+    )
+    module = ast.Module(body=[function], type_ignores=[])
+
+    class RetryAfterUnrepresentable(RuntimeError):
+        pass
+
+    async def sleep_in_chunks(delay):
+        return None
+
+    def reject_unrepresentable(error, attempt):
+        raise ValueError("refusing an early retry")
+
+    namespace = {
+        "discord": SimpleNamespace(
+            HTTPException=FakeHTTPException,
+            Message=object,
+        ),
+        "Order": object,
+        "discord_retry_delay": reject_unrepresentable,
+        "sleep_in_chunks": sleep_in_chunks,
+        "DiscordThreadRateLimitRetryUnrepresentable": RetryAfterUnrepresentable,
+    }
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["create_order_thread_with_retry"], RetryAfterUnrepresentable
+
+
 def load_retry_delay_function():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -126,6 +159,19 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(retry_after=value):
                 seconds, _ = delay(FakeHTTPException(429, retry_after=value), 1)
                 self.assertEqual(seconds, 60)
+
+    async def test_thread_retry_after_parse_failure_is_marked_definitive_no_effect(self):
+        retry, expected_error = load_thread_retry_function()
+
+        class Message:
+            async def create_thread(self, **kwargs):
+                raise FakeHTTPException(429)
+
+        with self.assertRaises(expected_error) as raised:
+            await retry(Message(), SimpleNamespace(order_id=3001))
+
+        self.assertIsInstance(raised.exception.__cause__, ValueError)
+
 
     async def test_retries_global_429_and_sends_once(self):
         retry = load_retry_function()

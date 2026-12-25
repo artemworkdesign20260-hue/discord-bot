@@ -90,6 +90,7 @@ from discord import app_commands
 from discord.ext import commands
 from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
 from discord_thread_recovery import (
+    DiscordThreadRateLimitRetryUnrepresentable,
     create_or_recover_order_thread,
     fetch_existing_order_thread,
 )
@@ -13919,7 +13920,16 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
             if error.status != 429:
                 raise
             attempt += 1
-            delay, reason = discord_retry_delay(error, attempt)
+            try:
+                delay, reason = discord_retry_delay(error, attempt)
+            except ValueError as parse_error:
+                # The 429 itself proves this submission had no effect. Preserve
+                # that fact for the durable provider-operation ledger instead
+                # of misclassifying the parser failure as an unknown outcome.
+                raise DiscordThreadRateLimitRetryUnrepresentable(
+                    "Discord supplied an unrepresentable Retry-After value; "
+                    "thread creation was rejected without effect."
+                ) from parse_error
             print(
                 f"[THREAD RATE LIMIT] order=#{order.order_id}; {reason}; "
                 f"retrying in {delay}s (attempt {attempt})."
@@ -14358,6 +14368,19 @@ async def process_order(
                 f"{type(error).__name__}; exact thread reconciliation is required."
             )
             order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = current_stage
+            await order_writer.save(order)
+            return
+
+        except ProviderOperationRejectedNoEffect as error:
+            # A definitive Discord rejection is not an ambiguous remote create.
+            # Record a terminal intake error; never retry the same ledger key.
+            print(
+                f"[THREAD CREATE REJECTED] order_id={order.order_id}; "
+                f"{type(error).__name__}; no thread was created."
+            )
+            order.status = "ERROR"
             order.error_type = type(error).__name__
             order.error_stage = current_stage
             await order_writer.save(order)

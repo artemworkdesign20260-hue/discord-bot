@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 
 from discord_thread_recovery import (
+    DiscordThreadRateLimitRetryUnrepresentable,
     DiscordThreadRecoveryUnresolved,
     create_or_recover_order_thread,
     fetch_existing_order_thread,
@@ -13,6 +14,7 @@ from discord_thread_recovery import (
 from provider_operation_runtime import (
     ProviderOperationOutcomeUnknown,
     ProviderOperationRecoveryRequired,
+    ProviderOperationRejectedNoEffect,
 )
 
 
@@ -387,6 +389,35 @@ class DiscordThreadOperationTests(unittest.IsolatedAsyncioTestCase):
 
         second_create.assert_not_awaited()
         self.assertEqual(ledger.state, "OUTCOME_UNKNOWN")
+
+    async def test_unrepresentable_retry_after_is_recorded_as_definitive_no_effect(self):
+        ledger = MemoryLedger()
+        self.message.fetch_thread.side_effect = discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "thread not found"
+        )
+        create = AsyncMock(
+            side_effect=DiscordThreadRateLimitRetryUnrepresentable(
+                "Discord 429 Retry-After could not be represented safely"
+            )
+        )
+
+        with self.assertRaises(ProviderOperationRejectedNoEffect):
+            await create_or_recover_order_thread(
+                self.bot, self.message, self.order,
+                order_writer=ledger, create_thread=create,
+            )
+
+        self.assertEqual(ledger.state, "REJECTED_NO_EFFECT")
+        self.assertEqual(
+            [name for name, _ in ledger.calls],
+            ["plan", "authorize", "observe"],
+        )
+        self.assertEqual(
+            ledger.calls[-1][1]["observation_state"],
+            "REJECTED_NO_EFFECT",
+        )
+        create.assert_awaited_once()
+
 
     async def test_confirmed_ledger_requires_exact_thread_to_be_fetchable(self):
         ledger = MemoryLedger(

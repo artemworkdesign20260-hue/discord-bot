@@ -30,6 +30,10 @@ class DiscordThreadRecoveryUnresolved(RuntimeError):
     """The exact Discord thread identity could not be established safely."""
 
 
+class DiscordThreadRateLimitRetryUnrepresentable(RuntimeError):
+    """A Discord 429 had no effect, but its Retry-After cannot be represented safely."""
+
+
 async def fetch_existing_order_thread(
     bot,
     *,
@@ -178,6 +182,9 @@ async def create_or_recover_order_thread(
         request_fingerprint=fingerprint,
         submit=submit,
         reconcile=reconcile,
+        definitive_no_effect=lambda error: isinstance(
+            error, DiscordThreadRateLimitRetryUnrepresentable
+        ),
         reconcile_planned=True,
     )
 
