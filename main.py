@@ -27,7 +27,7 @@ from github_atomic_publish import (
     reconcile_published_project_overlay,
     reconcile_published_project_overlay_at_commit,
 )
-from groq_retry import compute_groq_retry_delay, is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
+from groq_retry import compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project, MAX_GEMINI_REQUESTS_PER_PROJECT
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
@@ -2763,14 +2763,9 @@ async def _groq_request_unlocked(
                             r"\1[REDACTED]",
                             error_message,
                         )
-                        if is_groq_tpm_limit_error(response.status, error_message):
-                            retry_delay_hint = (
-                                parse_retry_delay_seconds(response.headers.get("retry-after"))
-                                or parse_retry_delay_seconds(
-                                    response.headers.get("x-ratelimit-reset-tokens")
-                                )
-                                or 60
-                            )
+                        retry_delay_hint = groq_retry_delay_hint(
+                            response.status, response.headers, error_message
+                        )
                         raise RuntimeError(
                             f"Groq API HTTP {response.status}: {error_message[:500]}"
                         )
