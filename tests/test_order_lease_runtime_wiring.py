@@ -130,6 +130,18 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, source)
 
+    def test_create_order_inserts_and_claims_lease_in_one_transaction(self):
+        node = self.functions["create_order"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("async with connection.transaction():", source)
+        insert_at = source.index("insert_order_if_new(")
+        claim_at = source.index("OrderLeaseContext.claim_in_transaction(")
+        self.assertLess(insert_at, claim_at)
+        self.assertIn("order_id = await allocate_order_id(connection)", source)
+        process_source = ast.get_source_segment(self.source, self.functions["process_order"])
+        self.assertIn("order, lease_context = created_order", process_source)
+        self.assertNotIn("OrderLeaseContext.claim(", process_source)
+
     def test_process_order_claims_and_supervises_a_database_lease(self):
         node = self.functions["process_order"]
         calls = [
