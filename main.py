@@ -10377,6 +10377,32 @@ def validate_generated_project(
                             and target_name != "run_self_tests"
                         )
                     )
+            # A module-level app_commands.command decorator creates a Command
+            # object but does not register it with Discord. Only count these
+            # handlers when an explicit top-level CommandTree.add_command call
+            # registers the exact function object. Calls hidden in uncalled
+            # helpers are deliberately not accepted as registration evidence.
+            registered_app_command_names = set()
+            for top_level_node in main_tree.body:
+                if not isinstance(top_level_node, ast.Expr):
+                    continue
+                for registration_call in ast.walk(top_level_node):
+                    if not isinstance(registration_call, ast.Call):
+                        continue
+                    registration_target = registration_call.func
+                    if not (
+                        isinstance(registration_target, ast.Attribute)
+                        and registration_target.attr == "add_command"
+                        and isinstance(registration_target.value, ast.Attribute)
+                        and registration_target.value.attr == "tree"
+                    ):
+                        continue
+                    registered_app_command_names.update(
+                        argument.id
+                        for argument in registration_call.args
+                        if isinstance(argument, ast.Name)
+                    )
+
             # Keep command coverage scoped to the exact slash handler.
             # A test for one command must not satisfy another command merely
             # because both helpers appear in the project's global call graph.
@@ -10404,6 +10430,11 @@ def validate_generated_project(
                         and decorator_path.endswith("app_commands.command")
                     )
                     is_hybrid_command = target.attr == "hybrid_command"
+                    if is_app_commands_decorator and function_name not in registered_app_command_names:
+                        errors.append(
+                            f"app_commands.command {function_name}() створює команду, "
+                            "але не реєструє її через bot.tree.add_command(...) на рівні модуля."
+                        )
                     if (
                         is_tree_slash_command
                         or is_app_commands_decorator
