@@ -87,6 +87,22 @@ class InitialProjectSnapshotTests(unittest.TestCase):
                 " " * 160_001, order_id=42, task="Create a bot"
             )
 
+    def test_numeric_identity_fields_require_exact_integer_types(self):
+        encoded = encode_initial_project_snapshot(42, "Create a bot", sample_files())
+        envelope = json.loads(encoded)
+        envelope["version"] = 1.0
+        with self.assertRaisesRegex(ValueError, "identity or version"):
+            decode_initial_project_snapshot(
+                json.dumps(envelope), order_id=42, task="Create a bot"
+            )
+
+        envelope = json.loads(encoded)
+        envelope["order_id"] = 42.0
+        with self.assertRaisesRegex(ValueError, "identity or version"):
+            decode_initial_project_snapshot(
+                json.dumps(envelope), order_id=42, task="Create a bot"
+            )
+
     def test_invalid_unicode_in_serialized_file_fails_closed(self):
         encoded = encode_initial_project_snapshot(42, "Create a bot", sample_files())
         envelope = json.loads(encoded)
