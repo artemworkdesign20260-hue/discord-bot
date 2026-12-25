@@ -2,11 +2,14 @@
 
 Status: branch-only implementation with rollout blocked. The repository
 contains the PostgreSQL ledger migration, fenced SQL helpers, and a generic
-provider-operation wrapper. The Discord initial-thread module now uses that
-wrapper and has deterministic late-sender tests. These components are not yet
-wired into `main.py` and are not live-production capabilities. The live Neon
-schema has not been migrated; this document does not authorize a migration,
-deployment, PR merge, or runtime integration.
+provider-operation wrapper. The current feature branch wires the wrapper into
+GitHub publication, Render service creation, Discord thread/intake operations,
+and completion notices. These are source-level branch capabilities, not
+live-production capabilities. The live Neon schema has not been migrated;
+this document does not authorize a migration, deployment, PR merge, or
+production rollout. Older sections below that describe the ledger as
+unintegrated are historical checkpoints superseded by the 2026-12-25 update
+at the end of this document.
 
 ## 1. Required invariant
 
@@ -659,3 +662,46 @@ those boundaries are not yet represented by operation-ledger records.
 This checkpoint validates only the isolated persistence foundation. It does
 not authorize live worker integration, Neon migration, Render mutation, or
 merging the Draft PR.
+
+## 2026-12-25 runtime integration status — supersedes older adoption notes
+
+Source inspection of the current feature branch confirms the operation
+ledger is no longer an isolated prototype:
+- `main.py` imports `OrderLeaseContext`, `OrderLeaseWriter`, and the fenced
+  provider-operation runtime. A new order is claimed and heartbeat-supervised
+  before its processing lifecycle continues.
+- GitHub publication and Render service creation use stable operation keys,
+  immutable provider identities, request fingerprints, durable submission
+  authorization, and read-only reconciliation. An unresolved operation is
+  not automatically resubmitted.
+- Discord starter-thread creation, clarification-question delivery, and
+  completion notices use durable provider-operation records. Intake state and
+  message cursors are persisted through the fenced order writer; `/resume-order`
+  routes incomplete intake to a separate resumable intake worker.
+- Token reservation writes and release are fenced by the live order lease.
+- The runtime startup path checks for the exact lease schema, reservation
+  uniqueness, operation-ledger columns/constraints/triggers, and required
+  privileges. It fails closed if any prerequisite is missing.
+
+### Remaining hard gates
+
+- Production Neon currently has the `bot_id` column and its partial unique
+  index, but lacks the three lease columns, the unique reservation-by-order
+  index, and all three provider-operation ledger tables. The order-ID
+  reservation migration's read-only data precondition currently passes
+  (zero duplicate order IDs), but no migration has been applied.
+- The `grox_runtime` role has current DML grants on the legacy tables and
+  `USAGE`/`CREATE` on schema `public`; the ledger migration's future grants
+  cannot be verified in Production until an owner applies it.
+- Startup still interrupts unleased/expired active rows. The maintenance
+  gate and multi-instance drain have not been enabled/evidenced in live
+  Render. Do not remove the startup barrier or enable automatic takeover
+  outside a coordinated, reviewed rollout.
+- The latest PostgreSQL lock-wait regression tests have not yet produced a
+  completed CI result on the current head; queued/pending is not a pass.
+- No practical E2E proof yet demonstrates creation of a new Discord bot,
+  real Gateway connection, command synchronization, and readiness.
+
+This checkpoint changes documentation only. It does not authorize or perform
+a Neon migration, Render mutation/deployment, Discord API action, PR merge,
+or promotion to the production branch.
