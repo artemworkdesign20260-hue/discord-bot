@@ -4490,6 +4490,24 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
                     for error in errors
                 ), errors)
 
+    def test_app_commands_method_outside_cog_is_rejected(self):
+        source = VALID_DISCORD_MAIN + """
+class StatusContainer:
+    @app_commands.command(name="status-container")
+    async def status_container(self, interaction):
+        await interaction.response.send_message("ready")
+"""
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\\naiohttp\\n",
+            "README.md": "# Test bot\\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "має бути методом класу commands.Cog або commands.GroupCog" in error
+            for error in errors
+        ), errors)
+
     def test_foreign_app_commands_namespace_is_rejected(self):
         module_source = VALID_DISCORD_MAIN.replace(
             "@app_commands.command(name=\"app-status\")",
