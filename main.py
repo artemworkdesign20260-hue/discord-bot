@@ -2256,6 +2256,10 @@ def get_order_thread(order: Order):
     return None
 
 
+class DiscordRetryAfterUnrepresentable(asyncio.CancelledError):
+    """A definitive Discord rate limit has no safe finite retry deadline."""
+
+
 async def retry_discord_request(request, *args, **kwargs):
     """Retry Discord message sends after transient global rate limits."""
     max_attempts = 4
@@ -2269,7 +2273,15 @@ async def retry_discord_request(request, *args, **kwargs):
             )
             if not retryable or attempt >= max_attempts:
                 raise
-            delay, reason = discord_retry_delay(error, attempt)
+            try:
+                delay, reason = discord_retry_delay(error, attempt)
+            except ValueError as parse_error:
+                # The HTTP 429/Cloudflare 1015 is a definitive rejection. Never
+                # shorten its server deadline; stop this worker and preserve the
+                # order for the owner-only, ledger-fenced resume path.
+                raise DiscordRetryAfterUnrepresentable(
+                    "Discord rate-limit Retry-After exceeds the supported finite range."
+                ) from parse_error
             print(
                 f"[DISCORD SEND RETRY] {reason}; "
                 f"retrying in {delay}s (attempt {attempt}/{max_attempts - 1})."
@@ -2282,6 +2294,11 @@ async def notify_order_progress(channel, message: str):
     """Send a non-critical progress update without aborting deployment."""
     try:
         await retry_discord_request(channel.send, message)
+    except DiscordRetryAfterUnrepresentable as error:
+        print(
+            f"[PROGRESS NOTIFICATION SKIPPED] {type(error).__name__}; "
+            "non-critical progress message was rejected by Discord."
+        )
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -14112,6 +14129,21 @@ async def resume_interrupted_intake(
                 f"{safe_exception(error)}."
             )
 
+    except DiscordRetryAfterUnrepresentable as error:
+        if order_writer is not None and order.status not in {
+            "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED", "UNSUPPORTED"
+        }:
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = "discord_retry_after_unrepresentable"
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+        print(
+            f"[INTAKE RESUME PAUSED] order_id={order.order_id}; "
+            "Discord rejected a notification and supplied no safely representable retry deadline."
+        )
     except OrderLeaseOwnershipLost as error:
         print(
             f"[INTAKE RESUME LEASE LOST] order_id={order.order_id}; "
@@ -14228,6 +14260,21 @@ async def resume_interrupted_deployment(
                 f"{safe_exception(error)}."
             )
 
+    except DiscordRetryAfterUnrepresentable as error:
+        if order_writer is not None and order.status not in {
+            "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED", "UNSUPPORTED"
+        }:
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = "discord_retry_after_unrepresentable"
+            try:
+                await order_writer.save(order)
+            except OrderLeaseOwnershipLost:
+                pass
+        print(
+            f"[ORDER RESUME PAUSED] order_id={order.order_id}; "
+            "Discord rejected a notification and supplied no safely representable retry deadline."
+        )
     except OrderLeaseOwnershipLost as error:
         print(
             f"[ORDER RESUME LEASE LOST] order_id={order.order_id}; "
@@ -14733,6 +14780,18 @@ async def process_order(
             thread
         )
 
+    except DiscordRetryAfterUnrepresentable as error:
+        if "order" in locals() and order is not None and order.status not in {
+            "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED", "UNSUPPORTED"
+        }:
+            order.status = "INTERRUPTED"
+            order.error_type = type(error).__name__
+            order.error_stage = "discord_retry_after_unrepresentable"
+        print(
+            f"[DISCORD RETRY DEADLINE UNREPRESENTABLE] "
+            f"order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            "order retained as INTERRUPTED; no early retry or duplicate notification attempted."
+        )
     except OrderLeaseOwnershipLost as error:
         lease_ownership_lost = True
         print(
