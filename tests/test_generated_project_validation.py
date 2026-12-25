@@ -332,7 +332,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_slash_command_without_testable_local_helper(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "    await clear_messages(count)",
+            "    clear_messages(count)",
             '    await interaction.response.send_message("count received")',
         )
         errors = validate_generated_project(files, require_discord=True)
@@ -345,7 +345,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_missing_command_specific_self_test(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_count_command():\n    assert normalize_count(5) == 5\n\n",
+            "def test_count_command():\n    assert clear_messages(5) == 5\n\n",
             "",
         ).replace(
             "    test_count_command()\n",
