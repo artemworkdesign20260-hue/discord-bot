@@ -1106,6 +1106,147 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    async def _wait_for_postgres_lock_wait(self, application_name):
+        deadline = asyncio.get_running_loop().time() + 5
+        while asyncio.get_running_loop().time() < deadline:
+            wait_event = await self.connection.fetchval(
+                """
+                SELECT wait_event_type
+                FROM pg_catalog.pg_stat_activity
+                WHERE application_name = $1
+                """,
+                application_name,
+            )
+            if wait_event == "Lock":
+                return
+            await asyncio.sleep(0.01)
+        self.fail(f"PostgreSQL session {application_name!r} did not enter a lock wait")
+
+    async def test_concurrent_authorization_wins_before_terminal_finalize(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        operation_key = "github_publish:finalize-race-auth-first"
+        await ensure_operation_planned(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=operation_key,
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo", "branch": "generated/race"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:finalize-race-auth-first",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        application_name = f"grox-auth-first-{uuid.uuid4().hex[:12]}"
+        other = await asyncpg.connect(
+            DATABASE_URL, server_settings={"application_name": application_name}
+        )
+        finalize_task = None
+        try:
+            async with self.connection.transaction():
+                await self.connection.fetchrow(
+                    "SELECT order_id FROM public.grox_orders WHERE order_id = $1 FOR UPDATE",
+                    self.order_id,
+                )
+                finalize_task = asyncio.create_task(
+                    finalize_order_lease(
+                        other,
+                        order_id=self.order_id,
+                        status="ERROR",
+                        payload='{"status":"ERROR"}',
+                        owner_id=self.owner_a,
+                        generation=generation,
+                    )
+                )
+                await self._wait_for_postgres_lock_wait(application_name)
+                authorization = await authorize_operation_submission(
+                    self.connection,
+                    order_id=self.order_id,
+                    operation_key=operation_key,
+                    owner_id=self.owner_a,
+                    generation=generation,
+                )
+                self.assertIsNotNone(authorization)
+
+            self.assertFalse(await finalize_task)
+            row = await self.connection.fetchrow(
+                "SELECT status, lease_owner, lease_generation FROM public.grox_orders WHERE order_id = $1",
+                self.order_id,
+            )
+            self.assertEqual(row["status"], "WAITING_TZ")
+            self.assertEqual(row["lease_owner"], self.owner_a)
+            self.assertEqual(row["lease_generation"], generation)
+        finally:
+            if finalize_task is not None and not finalize_task.done():
+                finalize_task.cancel()
+                await asyncio.gather(finalize_task, return_exceptions=True)
+            await other.close()
+
+    async def test_terminal_finalize_wins_before_concurrent_authorization(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        operation_key = "github_publish:finalize-race-finalize-first"
+        await ensure_operation_planned(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=operation_key,
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/repo", "branch": "generated/race"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:finalize-race-finalize-first",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        application_name = f"grox-finalize-first-{uuid.uuid4().hex[:12]}"
+        other = await asyncpg.connect(
+            DATABASE_URL, server_settings={"application_name": application_name}
+        )
+        authorization_task = None
+        try:
+            async with self.connection.transaction():
+                await self.connection.fetchrow(
+                    "SELECT order_id FROM public.grox_orders WHERE order_id = $1 FOR UPDATE",
+                    self.order_id,
+                )
+                authorization_task = asyncio.create_task(
+                    authorize_operation_submission(
+                        other,
+                        order_id=self.order_id,
+                        operation_key=operation_key,
+                        owner_id=self.owner_a,
+                        generation=generation,
+                    )
+                )
+                await self._wait_for_postgres_lock_wait(application_name)
+                finalized = await finalize_order_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    status="COMPLETED",
+                    payload='{"status":"COMPLETED"}',
+                    owner_id=self.owner_a,
+                    generation=generation,
+                )
+                self.assertTrue(finalized)
+
+            with self.assertRaises(OperationLeaseLost):
+                await authorization_task
+            row = await self.connection.fetchrow(
+                "SELECT status, lease_owner, lease_expires_at FROM public.grox_orders WHERE order_id = $1",
+                self.order_id,
+            )
+            self.assertEqual(row["status"], "COMPLETED")
+            self.assertIsNone(row["lease_owner"])
+            self.assertIsNone(row["lease_expires_at"])
+        finally:
+            if authorization_task is not None and not authorization_task.done():
+                authorization_task.cancel()
+                await asyncio.gather(authorization_task, return_exceptions=True)
+            await other.close()
+
     async def test_terminal_finalize_blocks_unknown_provider_effect_but_allows_interrupted_recovery(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
