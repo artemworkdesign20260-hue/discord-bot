@@ -202,5 +202,34 @@ class DiscordApplicationCommandValidationTests(unittest.TestCase):
             self.validate([object()], [FakeSyncedCommand(self.command)])
 
 
+
+    def test_safety_and_permission_metadata_mismatch_is_rejected(self):
+        expected = [FakeLocalCommand(self.command)]
+        remote = {
+            key: value for key, value in self.command.items()
+            if key not in {"nsfw", "default_member_permissions"}
+        }
+        remote_command = FakeSyncedCommand(remote)
+        remote_command.nsfw = True
+        remote_command.dm_permission = True
+        remote_command.default_member_permissions = None
+        with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+            self.validate(expected, [remote_command])
+
+    def test_remote_permission_attributes_are_normalized(self):
+        expected = [FakeLocalCommand(self.command)]
+        remote = {
+            key: value for key, value in self.command.items()
+            if key not in {"nsfw", "default_member_permissions"}
+        }
+        remote_command = FakeSyncedCommand(remote)
+        remote_command.nsfw = False
+        remote_command.dm_permission = True
+        remote_command.default_member_permissions = None
+        # The local payload explicitly requires dm_permission=False in this
+        # fixture, so the remote model's True value must not be accepted.
+        with self.assertRaisesRegex(RuntimeError, "metadata mismatch"):
+            self.validate(expected, [remote_command])
+
 if __name__ == "__main__":
     unittest.main()
