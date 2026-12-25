@@ -543,13 +543,19 @@ async def resume_order_command(
                 task=payload["task"],
             )
         except (TypeError, ValueError):
-            await interaction.followup.send(
-                "⚠️ Збережений знімок коду пошкоджений або не відповідає замовленню. "
-                "Повторну генерацію не запускаю.",
-                ephemeral=True,
-            )
-            return
-        initial_snapshot_candidate = True
+            # A durable GitHub operation may already contain the exact file
+            # manifest needed for recovery. Let the fenced worker reconcile it;
+            # if no such manifest exists, its snapshot restore fails closed
+            # before token input or any new provider submission.
+            if not unresolved_count:
+                await interaction.followup.send(
+                    "⚠️ Збережений знімок коду пошкоджений або не відповідає замовленню. "
+                    "Повторну генерацію не запускаю.",
+                    ephemeral=True,
+                )
+                return
+        else:
+            initial_snapshot_candidate = True
 
     safe_token_reentry = resume_order_can_reenter_discord_token(
         row["status"],
