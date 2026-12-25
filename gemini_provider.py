@@ -44,6 +44,7 @@ def _response_metadata(response):
 async def generate_gemini_text(
     client, model: str, prompt: str, max_output_tokens: int, *,
     retries: int = 3, timeout_seconds: int = 180, return_metadata: bool = False,
+    request_budget: dict | None = None,
 ):
     """Generate text with bounded retries; never accept an empty response."""
     if not isinstance(prompt, str) or not prompt.strip():
@@ -59,6 +60,13 @@ async def generate_gemini_text(
     last_error = None
     for attempt in range(1, attempts + 1):
         try:
+            if request_budget is not None:
+                remaining = request_budget.get("remaining") if isinstance(request_budget, dict) else None
+                if isinstance(remaining, bool) or not isinstance(remaining, int) or remaining < 0:
+                    raise ValueError("Лічильник запитів Gemini має некоректний формат.")
+                if remaining == 0:
+                    raise RuntimeError("Вичерпано загальний ліміт реальних запитів Gemini для проєкту.")
+                request_budget["remaining"] = remaining - 1
             response = await asyncio.wait_for(
                 client.aio.models.generate_content(
                     model=model,
