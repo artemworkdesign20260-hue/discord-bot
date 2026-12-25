@@ -26,7 +26,7 @@ from github_atomic_publish import (
     reconcile_published_project_overlay_at_commit,
 )
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
-from project_generation import generate_discord_project
+from project_generation import generate_discord_project, MAX_GEMINI_REQUESTS_PER_PROJECT
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
 from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, render_service_url_matches_name, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
@@ -11043,6 +11043,7 @@ async def generate_software_project(client_task: str, *, repair_context=None):
     if platform != "Discord":
         raise RuntimeError("Grox зараз підтримує автоматичне створення лише Discord-ботів.")
     special_requirements = bot2_project_spec() if bot2 else ""
+    gemini_request_budget = {"remaining": MAX_GEMINI_REQUESTS_PER_PROJECT}
 
     async def gemini_code_request(prompt, max_output_tokens, return_metadata=False):
         return await generate_gemini_text(
@@ -11053,6 +11054,7 @@ async def generate_software_project(client_task: str, *, repair_context=None):
             retries=GEMINI_RETRIES,
             timeout_seconds=GEMINI_API_TIMEOUT_SECONDS,
             return_metadata=return_metadata,
+            request_budget=gemini_request_budget,
         )
 
     async def groq_code_review(**review_args):
