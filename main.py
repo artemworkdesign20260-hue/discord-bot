@@ -2189,33 +2189,48 @@ async def save_order(order: Order):
 # ============================================================
 
 async def create_order(message: discord.Message):
-    order_id = await allocate_order_id(db_pool)
-
-    order = Order(
-        order_id=order_id,
-        discord_message_id=message.id,
-        source_channel_id=message.channel.id,
-        client_id=message.author.id,
-        client_name=message.author.name,
-        gemini_request_budget_remaining=MAX_GEMINI_REQUESTS_PER_PROJECT,
-    )
-    payload = json.dumps(asdict(order), ensure_ascii=False)
+    owner_id = uuid.uuid4()
     async with db_pool.acquire() as connection:
-        inserted = await insert_order_if_new(
-            connection,
-            order_id=order.order_id,
-            discord_message_id=order.discord_message_id,
-            client_id=order.client_id,
-            status=order.status,
-            payload=payload,
-        )
+        async with connection.transaction():
+            # Sequence allocation, INSERT, and first lease claim share one
+            # transaction. Startup recovery cannot observe a committed
+            # WAITING_TZ row before its first worker owns the lease.
+            order_id = await allocate_order_id(connection)
+            order = Order(
+                order_id=order_id,
+                discord_message_id=message.id,
+                source_channel_id=message.channel.id,
+                client_id=message.author.id,
+                client_name=message.author.name,
+                gemini_request_budget_remaining=MAX_GEMINI_REQUESTS_PER_PROJECT,
+            )
+            payload = json.dumps(asdict(order), ensure_ascii=False)
+            inserted = await insert_order_if_new(
+                connection,
+                order_id=order.order_id,
+                discord_message_id=order.discord_message_id,
+                client_id=order.client_id,
+                status=order.status,
+                payload=payload,
+            )
 
-    if not inserted:
-        print(
-            f"[DUPLICATE ORDER EVENT] message_id={message.id}; "
-            "an order for this Discord message already exists."
-        )
-        return None
+            if not inserted:
+                print(
+                    f"[DUPLICATE ORDER EVENT] message_id={message.id}; "
+                    "an order for this Discord message already exists."
+                )
+                return None
+
+            lease_context = await OrderLeaseContext.claim_in_transaction(
+                db_pool,
+                connection,
+                order_id=order.order_id,
+                owner_id=owner_id,
+            )
+            if lease_context is None:
+                raise RuntimeError(
+                    f"New order #{order.order_id} could not acquire its initial lease."
+                )
 
     print(
         f"[ORDER CREATED] #{order.order_id} "
@@ -2223,7 +2238,7 @@ async def create_order(message: discord.Message):
         f"message={message.id}"
     )
 
-    return order
+    return order, lease_context
 
 
 def get_order_thread(order: Order):
@@ -14289,26 +14304,14 @@ async def process_order(
         # ====================================================
 
         current_stage = "create_order"
-        order = await create_order(
-            message
-        )
-        if order is None:
+        created_order = await create_order(message)
+        if created_order is None:
             return
+        order, lease_context = created_order
 
-        # A persisted order must be claimed before any follow-up work. The
-        # PostgreSQL lease is the cross-process authority; the in-memory slot
-        # above is only a local admission limit.
-        lease_context = await OrderLeaseContext.claim(
-            db_pool,
-            order_id=order.order_id,
-            owner_id=uuid.uuid4(),
-        )
-        if lease_context is None:
-            print(
-                f"[ORDER LEASE] Order #{order.order_id} is already owned; "
-                "this worker will not process it."
-            )
-            return
+        # The initial lease was claimed in the same transaction as INSERT.
+        # The PostgreSQL lease is the cross-process authority; the in-memory
+        # slot above is only a local admission limit.
 
         worker_task = asyncio.current_task()
         if worker_task is None:
