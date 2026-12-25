@@ -199,6 +199,15 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             for alias in node.names:
                 top_level_names.add(alias.asname or alias.name.split(".")[0])
 
+    def _executable_function_nodes(function_node):
+        pending = list(function_node.body)
+        while pending:
+            current_node = pending.pop()
+            if isinstance(current_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            yield current_node
+            pending.extend(ast.iter_child_nodes(current_node))
+
     entries = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -206,7 +215,7 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             entries.append(f"рядок {node.lineno}: {header}")
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 calls = sorted({
-                    item.func.id for item in ast.walk(node)
+                    item.func.id for item in _executable_function_nodes(node)
                     if isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
                     and item.func.id in top_level_names and item.func.id != node.name
                 })
@@ -241,7 +250,7 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
                     if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         continue
                     method_calls = sorted({
-                        item.func.attr for item in ast.walk(member)
+                        item.func.attr for item in _executable_function_nodes(member)
                         if isinstance(item, ast.Call)
                         and isinstance(item.func, ast.Attribute)
                         and isinstance(item.func.value, ast.Name)
