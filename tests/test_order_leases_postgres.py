@@ -1107,6 +1107,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _wait_for_postgres_lock_wait(self, application_name):
+        """Wait until a competing session is blocked on the order-row fence."""
         deadline = asyncio.get_running_loop().time() + 5
         while asyncio.get_running_loop().time() < deadline:
             wait_event = await self.connection.fetchval(
