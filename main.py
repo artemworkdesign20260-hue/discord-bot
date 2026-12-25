@@ -478,6 +478,20 @@ async def resume_order_command(
             """,
             order_id,
         )
+        github_recovery_count = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM public.grox_order_operations
+            WHERE order_id = $1
+              AND provider = 'github'
+              AND state IN (
+                  'SUBMISSION_POSSIBLE',
+                  'OUTCOME_UNKNOWN',
+                  'CONFIRMED'
+              )
+            """,
+            order_id,
+        )
 
     if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}:
         await interaction.followup.send(
@@ -547,7 +561,7 @@ async def resume_order_command(
             # manifest needed for recovery. Let the fenced worker reconcile it;
             # if no such manifest exists, its snapshot restore fails closed
             # before token input or any new provider submission.
-            if not unresolved_count:
+            if not github_recovery_count:
                 await interaction.followup.send(
                     "⚠️ Збережений знімок коду пошкоджений або не відповідає замовленню. "
                     "Повторну генерацію не запускаю.",
