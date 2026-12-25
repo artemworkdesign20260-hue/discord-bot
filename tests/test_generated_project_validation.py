@@ -96,12 +96,12 @@ async def main():
 def normalize_count(value):
     return max(0, min(int(value), 100))
 
-async def clear_messages(count):
+def clear_messages(count):
     return normalize_count(count)
 
 @bot.tree.command(name="count")
 async def count_command(interaction: discord.Interaction, count: int):
-    await clear_messages(count)
+    clear_messages(count)
 
 def unrelated_status_helper():
     return "ready"
@@ -144,7 +144,7 @@ def test_status_command():
     assert unrelated_status_helper() == "ready"
 
 def test_count_command():
-    assert normalize_count(5) == 5
+    assert clear_messages(5) == 5
 
 def test_normalize_count():
     assert normalize_count(5) == 5
