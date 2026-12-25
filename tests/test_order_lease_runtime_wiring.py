@@ -907,7 +907,6 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertNotIn("await bot.wait_for(", source)
 
 
-
     def test_recovered_render_completion_rejection_is_terminal_not_resumable(self):
         node = self.functions["verify_recovered_render_orders"]
         candidate = None
@@ -918,11 +917,17 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 call for statement in child.body for call in ast.walk(statement)
                 if isinstance(call, ast.Call)
             ]
-            if any(
+            has_completion_call = any(
                 isinstance(call.func, ast.Name)
                 and call.func.id == "send_order_completion_notice"
                 for call in body_calls
-            ):
+            )
+            has_rejected_handler = any(
+                isinstance(handler.type, ast.Name)
+                and handler.type.id == "ProviderOperationRejectedNoEffect"
+                for handler in child.handlers
+            )
+            if has_completion_call and has_rejected_handler:
                 candidate = child
                 break
         self.assertIsNotNone(candidate)
