@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from gemini_provider import _is_transient_error, generate_gemini_text
+from gemini_provider import _is_transient_error, create_gemini_client, generate_gemini_text
 
 
 class FakeModels:
@@ -28,6 +28,25 @@ class FakeClient:
 
 
 class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
+    def test_gemini_client_disables_hidden_sdk_retries(self):
+        from unittest.mock import Mock
+
+        client = object()
+        factory = Mock(return_value=client)
+        result = create_gemini_client("test-api-key", client_factory=factory)
+
+        self.assertIs(result, client)
+        factory.assert_called_once()
+        options = factory.call_args.kwargs["http_options"]
+        self.assertEqual(options.retry_options.attempts, 1)
+
+    def test_gemini_client_is_not_created_without_api_key(self):
+        from unittest.mock import Mock
+
+        factory = Mock()
+        self.assertIsNone(create_gemini_client(None, client_factory=factory))
+        factory.assert_not_called()
+
     def test_recognizes_standalone_transient_http_status(self):
         self.assertTrue(_is_transient_error(RuntimeError("HTTP 503 Service Unavailable")))
 
