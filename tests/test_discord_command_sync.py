@@ -253,5 +253,18 @@ class DiscordApplicationCommandValidationTests(unittest.TestCase):
         remote_command.default_member_permissions = None
         self.assertEqual(self.validate(expected, [remote_command]), 1)
 
+
+    def test_remote_null_permission_metadata_matches_local_default(self):
+        expected = [FakeLocalCommand(self.command)]
+        remote = {
+            key: value for key, value in self.command.items()
+            if key not in {"nsfw", "default_member_permissions", "dm_permission"}
+        }
+        remote_command = FakeSyncedCommand(remote)
+        remote_command.nsfw = False
+        remote_command.dm_permission = True
+        remote_command.default_member_permissions = None
+        self.assertEqual(self.validate(expected, [remote_command]), 1)
+
 if __name__ == "__main__":
     unittest.main()
