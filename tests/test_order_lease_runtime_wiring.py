@@ -1037,5 +1037,47 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 self.assertLess(min(release_lines), min(follow_up_lines))
 
 
+    def test_initial_project_snapshot_is_persisted_before_generation_returns(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("encode_initial_project_snapshot(order.order_id, order.task, files)", source)
+        self.assertIn("await order_writer.save(order)", source)
+        self.assertIn("on_project_ready=(", source)
+        self.assertIn("persist_initial_project_snapshot if repair_context is None else None", source)
+
+    def test_initial_project_snapshot_recovers_before_any_regeneration(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, node)
+        restore_at = source.index("decode_initial_project_snapshot(")
+        generate_at = source.index("files = await generate_order_project()")
+        self.assertLess(restore_at, generate_at)
+        self.assertIn("order_id=order.order_id", source[restore_at:generate_at])
+        self.assertIn("task=order.task", source[restore_at:generate_at])
+
+    def test_initial_project_snapshot_is_released_only_after_exact_github_commit(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, node)
+        commit_at = source.index("order.project_commit_sha = published_commit_sha")
+        clear_at = source.index("order.initial_project_snapshot_json = None")
+        persist_at = source.index("await order_writer.save(order)", clear_at)
+        self.assertLess(commit_at, clear_at)
+        self.assertLess(clear_at, persist_at)
+        self.assertIn("published_commit_sha", source[commit_at:clear_at])
+
+    def test_order_model_snapshot_field_is_legacy_compatible(self):
+        order_class = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "Order"
+        )
+        field = next(
+            node for node in order_class.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "initial_project_snapshot_json"
+        )
+        self.assertIsInstance(field.value, ast.Constant)
+        self.assertIsNone(field.value.value)
+
+
 if __name__ == "__main__":
     unittest.main()
