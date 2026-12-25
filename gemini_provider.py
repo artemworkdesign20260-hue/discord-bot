@@ -1,7 +1,10 @@
 """Gemini Developer API adapter for Grox code-generation tasks."""
 import asyncio
+import math
 import random
 import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from google.genai import types
 
@@ -12,6 +15,66 @@ _TRANSIENT_MARKERS = (
 )
 _TRANSIENT_STATUS_PATTERN = re.compile(r"(?<!\d)(?:408|425|429|500|502|503|504)(?!\d)")
 
+
+
+_MAX_RETRY_AFTER_SECONDS = 86_400
+
+
+def _retry_after_seconds(error: Exception, *, now: datetime | None = None) -> int | None:
+    """Read Google GenAI's original HTTP retry hints without shortening them."""
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return None
+
+    retry_after_ms = getter("retry-after-ms")
+    if retry_after_ms is not None:
+        try:
+            milliseconds = float(retry_after_ms)
+            if not math.isfinite(milliseconds) or milliseconds < 0:
+                milliseconds = None
+        except (TypeError, ValueError, OverflowError):
+            milliseconds = None
+        if milliseconds is not None:
+            seconds = math.ceil(milliseconds / 1000)
+            if seconds > _MAX_RETRY_AFTER_SECONDS:
+                raise ValueError(
+                    "Gemini Retry-After exceeds the supported 24-hour wait; refusing an early retry."
+                )
+            return seconds
+
+    value = getter("retry-after")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        seconds_value = float(value)
+        if not math.isfinite(seconds_value) or seconds_value < 0:
+            return None
+        seconds = math.ceil(seconds_value)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            reference = now or datetime.now(timezone.utc)
+            if reference.tzinfo is None:
+                reference = reference.replace(tzinfo=timezone.utc)
+            remaining = (retry_at - reference).total_seconds()
+            if not math.isfinite(remaining):
+                return None
+            seconds = max(0, math.ceil(remaining))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    if seconds > _MAX_RETRY_AFTER_SECONDS:
+        raise ValueError(
+            "Gemini Retry-After exceeds the supported 24-hour wait; refusing an early retry."
+        )
+    return seconds
 
 def _is_transient_error(error: Exception) -> bool:
     message = str(error).lower()
@@ -112,8 +175,12 @@ async def generate_gemini_text(
             last_error = error
             if not _is_transient_error(error) or attempt >= attempts:
                 raise
-            delay = min(45, (2 ** (attempt - 1)) + random.uniform(0.25, 1.5))
-            await asyncio.sleep(min(90, delay))
+            provider_delay = _retry_after_seconds(error)
+            if provider_delay is not None:
+                delay = provider_delay
+            else:
+                delay = min(45, (2 ** (attempt - 1)) + random.uniform(0.25, 1.5))
+            await asyncio.sleep(delay)
     raise RuntimeError(
         f"Gemini недоступний після {attempts} спроб "
         f"({type(last_error).__name__ if last_error else 'UnknownError'})."
