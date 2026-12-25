@@ -1137,5 +1137,23 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIsNone(field.value.value)
 
 
+    def test_recovered_token_reservation_is_released_only_after_confirmed_no_effect(self):
+        node = self.functions["build_and_deploy_software_bot"]
+        source = ast.get_source_segment(self.source, node)
+        helper_start = source.index("async def release_order_token_reservation_if_safe")
+        helper_end = source.index("# Reuse a previously persisted GitHub identity", helper_start)
+        helper = source[helper_start:helper_end]
+        self.assertIn("isinstance(generated_discord_token, str)", helper)
+        self.assertIn("if provider_confirmed_no_effect and isinstance(recovered_token_fingerprint, str):", helper)
+        self.assertIn("order_writer.release_pre_render_token_reservation(", helper)
+        self.assertNotIn("release_generated_discord_token(", source)
+        no_effect_at = source.index("except ProviderOperationRejectedNoEffect as error:")
+        fingerprint_release_at = source.index(
+            "release_order_token_reservation_if_safe(provider_confirmed_no_effect=True)",
+            no_effect_at,
+        )
+        self.assertLess(no_effect_at, fingerprint_release_at)
+
+
 if __name__ == "__main__":
     unittest.main()
