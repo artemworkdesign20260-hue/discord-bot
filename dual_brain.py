@@ -187,7 +187,7 @@ async def review_generated_project(
                 "ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД: у НАДАНОМУ ФРАГМЕНТІ main.py знайди кожен slash handler, "
                 "зареєстрований саме на створеному bot: @bot.tree.command, @bot.hybrid_command, "
                 "module-level @app_commands.command/@discord.app_commands.command або такі декоратори "
-                "всередині commands.Cog. Не роби висновок, що handler відсутній, якщо його код може бути в іншому фрагменті; структурна карта всього файлу потрібна для зв’язків між частинами. Відхиляй декоратори на іншому client/tree. "
+                "всередині commands.Cog або commands.GroupCog. Не роби висновок, що handler відсутній, якщо його код може бути в іншому фрагменті; структурна карта всього файлу потрібна для зв’язків між частинами. Відхиляй декоратори на іншому client/tree. "
                 "Перевір реєстрацію: module-level app_commands Command має бути додана через top-level "
                 "bot.tree.add_command(handler); Cog з app_commands методами має бути доданий через "
                 "await bot.add_cog(НазваCog(...)) у main(). Не вважай виклик у невикликаній функції "
