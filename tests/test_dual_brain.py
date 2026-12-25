@@ -100,6 +100,9 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД", prompts[0])
         self.assertIn("test_<ім’я_handler>()", prompts[0])
         self.assertIn("handler → helper → test_<handler> → run_self_tests", prompts[0])
+        self.assertIn("module-level app_commands.command", prompts[0])
+        self.assertIn("await bot.add_cog(НазваCog(...))", prompts[0])
+        self.assertIn("top-level bot.tree.add_command(handler)", prompts[0])
         self.assertIn("approved=false", prompts[0])
 
 
