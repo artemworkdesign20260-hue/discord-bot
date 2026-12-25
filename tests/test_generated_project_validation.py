@@ -270,9 +270,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
     def test_rejects_discarded_command_helper_call_outside_assert(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
-            "def test_count_command():\\n    assert normalize_count(5) == 5",
-            "def test_count_command():\\n"
-            "    normalize_count(5)\\n"
+            "def test_count_command():\n    assert normalize_count(5) == 5",
+            "def test_count_command():\n"
+            "    normalize_count(5)\n"
             "    assert unrelated_status_helper() == 'ready'",
         )
         errors = validate_generated_project(files, require_discord=True)
