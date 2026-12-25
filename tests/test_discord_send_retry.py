@@ -123,18 +123,21 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_progress_notification_skips_unrepresentable_rate_limit_without_aborting(self):
         notify = load_progress_notification_function()
-
-        class CancelledDeadline(asyncio.CancelledError):
-            pass
+        deadline_error = notify.__globals__["DiscordRetryAfterUnrepresentable"](
+            "no safe deadline"
+        )
 
         async def retry(request, *args, **kwargs):
-            raise CancelledDeadline("no safe deadline")
+            raise deadline_error
 
-        notify = load_progress_notification_function()
-        # Replace the extracted function's global retry helper with the
-        # cancellation-shaped deadline exception used by production.
+        class Channel:
+            async def send(self, message):
+                raise AssertionError("progress notification must not send directly")
+
+        # Replace the extracted function's global retry helper with the same
+        # exception class used by production.
         notify.__globals__["retry_discord_request"] = retry
-        await notify(SimpleNamespace(send=AsyncMock()), "progress")
+        await notify(Channel(), "progress")
 
 
     async def test_progress_notification_preserves_cancellation(self):
