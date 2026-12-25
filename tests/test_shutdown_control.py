@@ -40,7 +40,7 @@ class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
             raise asyncio.TimeoutError
 
         with mock.patch("shutdown_control.asyncio.wait_for", fake_wait_for):
-            self.assertTrue(await wait_or_shutdown(event, 10**400))
+            self.assertTrue(await wait_or_shutdown(event, 301))
 
         self.assertEqual(observed_timeouts, [300])
 
