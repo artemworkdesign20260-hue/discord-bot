@@ -146,6 +146,127 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await self.connection.close()
 
+    async def test_new_order_insert_and_first_lease_are_atomic_against_startup_recovery(self):
+        order_id = uuid.uuid4().int % (2**60) + 2_000_000
+        message_id = order_id + 1
+        client_id = order_id + 2
+        owner = uuid.uuid4()
+        recovery = await asyncpg.connect(DATABASE_URL)
+        try:
+            async with self.connection.transaction():
+                await self.connection.execute(
+                    """
+                    INSERT INTO public.grox_orders
+                        (order_id, discord_message_id, client_id, status, payload)
+                    VALUES ($1, $2, $3, 'WAITING_TZ', '{"status":"WAITING_TZ"}'::jsonb)
+                    """,
+                    order_id,
+                    message_id,
+                    client_id,
+                )
+
+                # A concurrent startup recovery cannot see an uncommitted
+                # order, so it cannot mark the insert INTERRUPTED before the
+                # creator has claimed its first lease.
+                recovered = await recovery.execute(
+                    """
+                    UPDATE public.grox_orders
+                    SET status = 'INTERRUPTED',
+                        payload = jsonb_set(
+                            payload, '{status}', to_jsonb('INTERRUPTED'::text), true
+                        ),
+                        lease_owner = NULL,
+                        lease_expires_at = NULL,
+                        updated_at = clock_timestamp()
+                    WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
+                      AND (
+                          (lease_owner IS NULL AND lease_expires_at IS NULL)
+                          OR (
+                              lease_owner IS NOT NULL
+                              AND lease_expires_at <= clock_timestamp()
+                          )
+                      )
+                    """
+                )
+                self.assertEqual(recovered, "UPDATE 0")
+
+                generation = await claim_order_lease(
+                    self.connection,
+                    order_id=order_id,
+                    owner_id=owner,
+                )
+                self.assertEqual(generation, 1)
+
+            row = await recovery.fetchrow(
+                """
+                SELECT status, lease_owner, lease_generation, lease_expires_at
+                FROM public.grox_orders
+                WHERE order_id = $1
+                """,
+                order_id,
+            )
+            self.assertEqual(row["status"], "WAITING_TZ")
+            self.assertEqual(row["lease_owner"], owner)
+            self.assertEqual(row["lease_generation"], 1)
+            self.assertIsNotNone(row["lease_expires_at"])
+        finally:
+            await recovery.execute(
+                "DELETE FROM public.grox_orders WHERE order_id = $1",
+                order_id,
+            )
+            await recovery.close()
+
+    async def test_startup_recovery_still_interrupts_a_committed_orphaned_order(self):
+        order_id = uuid.uuid4().int % (2**60) + 3_000_000
+        message_id = order_id + 1
+        client_id = order_id + 2
+        try:
+            await self.connection.execute(
+                """
+                INSERT INTO public.grox_orders
+                    (order_id, discord_message_id, client_id, status, payload)
+                VALUES ($1, $2, $3, 'WAITING_TZ', '{"status":"WAITING_TZ"}'::jsonb)
+                """,
+                order_id,
+                message_id,
+                client_id,
+            )
+            result = await self.connection.execute(
+                """
+                UPDATE public.grox_orders
+                SET status = 'INTERRUPTED',
+                    payload = jsonb_set(
+                        payload, '{status}', to_jsonb('INTERRUPTED'::text), true
+                    ),
+                    lease_owner = NULL,
+                    lease_expires_at = NULL,
+                    updated_at = clock_timestamp()
+                WHERE order_id = $1
+                  AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+                  AND (
+                      (lease_owner IS NULL AND lease_expires_at IS NULL)
+                      OR (
+                          lease_owner IS NOT NULL
+                          AND lease_expires_at <= clock_timestamp()
+                      )
+                  )
+                RETURNING order_id
+                """,
+                order_id,
+            )
+            self.assertEqual(result, str(order_id))
+            row = await self.connection.fetchrow(
+                "SELECT status, payload FROM public.grox_orders WHERE order_id = $1",
+                order_id,
+            )
+            self.assertEqual(row["status"], "INTERRUPTED")
+            self.assertEqual(json.loads(row["payload"])["status"], "INTERRUPTED")
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_orders WHERE order_id = $1",
+                order_id,
+            )
+
     async def test_token_reservation_unique_constraints_survive_concurrent_inserts(self):
         base = uuid.uuid4().int % (2**60) + 100_000
         bot_a = str(100_000_000_000_000_000 + uuid.uuid4().int % 900_000_000_000_000_000)
