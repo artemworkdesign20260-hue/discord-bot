@@ -4565,10 +4565,11 @@ class AdminCog(commands.Cog):
     async def status(self, interaction):
         await interaction.response.send_message("admin")
 """
+        files = {
+            "main.py": source,
             "requirements.txt": "discord.py\naiohttp\n",
             "README.md": "# Test bot\n",
-            "requirements.txt": "discord.py\\naiohttp\\n",
-            "README.md": "# Test bot\\n",
+        }
         }
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any(
