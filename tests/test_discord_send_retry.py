@@ -22,10 +22,16 @@ def load_retry_function():
         and node.name == "retry_discord_request"
     )
     module = ast.Module(body=[function], type_ignores=[])
+    waited_delays = []
+
+    async def wait_for_retry_delay(delay):
+        waited_delays.append(delay)
+
     namespace = {
         "asyncio": asyncio,
         "discord": SimpleNamespace(HTTPException=FakeHTTPException),
-        "discord_retry_delay": lambda error, attempt: (0, "test retry"),
+        "discord_retry_delay": lambda error, attempt: (61, "test retry"),
+        "wait_for_retry_delay": wait_for_retry_delay,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["retry_discord_request"]
@@ -111,6 +117,20 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seconds, 60)
 
     async def test_retries_global_429_and_sends_once(self):
+        retry = load_retry_function()
+        calls = 0
+
+        async def send():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise FakeHTTPException(429)
+            return "sent"
+
+        self.assertEqual(await retry(send), "sent")
+        self.assertEqual(calls, 2)
+
+    async def test_retry_uses_shutdown_aware_delay_helper(self):
         retry = load_retry_function()
         calls = 0
 
