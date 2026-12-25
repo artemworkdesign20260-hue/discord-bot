@@ -907,6 +907,51 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertNotIn("await bot.wait_for(", source)
 
 
+    def test_resumed_completion_releases_capacity_before_follow_up_chat(self):
+        for function_name in (
+            "resume_interrupted_intake",
+            "resume_interrupted_deployment",
+        ):
+            node = self.functions[function_name]
+            calls = [
+                child for child in ast.walk(node)
+                if isinstance(child, ast.Call)
+            ]
+            stop_lines = [
+                child.lineno for child in calls
+                if isinstance(child.func, ast.Attribute)
+                and child.func.attr == "stop_heartbeat"
+            ]
+            release_lines = [
+                child.lineno for child in calls
+                if isinstance(child.func, ast.Name)
+                and child.func.id == "release_order_slot"
+            ]
+            follow_up_lines = [
+                child.lineno for child in calls
+                if isinstance(child.func, ast.Name)
+                and child.func.id == "post_delivery_conversation"
+            ]
+            completed_lines = [
+                child.lineno for child in ast.walk(node)
+                if isinstance(child, ast.Assign)
+                and any(
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "status"
+                    for target in child.targets
+                )
+                and isinstance(child.value, ast.Constant)
+                and child.value.value == "COMPLETED"
+            ]
+            with self.subTest(function=function_name):
+                self.assertTrue(stop_lines)
+                self.assertTrue(release_lines)
+                self.assertTrue(follow_up_lines)
+                self.assertTrue(completed_lines)
+                self.assertLess(min(completed_lines), min(stop_lines))
+                self.assertLess(min(stop_lines), min(release_lines))
+                self.assertLess(min(release_lines), min(follow_up_lines))
+
 
 if __name__ == "__main__":
     unittest.main()
