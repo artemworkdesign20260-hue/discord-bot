@@ -105,6 +105,7 @@ from discord_intake_state import (
 )
 from discord_intake_recovery import (
     DiscordIntakeRecoveryUnresolved,
+    find_bot_message_after_cursor,
     wait_for_next_client_message,
 )
 
@@ -3424,18 +3425,24 @@ async def discover_requirements(
             )
 
         async def reconcile():
-            async for existing in thread.history(limit=None, oldest_first=True):
-                author = getattr(existing, "author", None)
-                if (
-                    getattr(author, "id", None) == bot.user.id
-                    and getattr(existing, "content", None) == content
-                    and getattr(existing, "channel", None) is not None
-                    and getattr(existing.channel, "id", None) == thread.id
-                ):
-                    message_id = getattr(existing, "id", None)
-                    if isinstance(message_id, int) and not isinstance(message_id, bool) and message_id > 0:
-                        return {"message_id": str(message_id), "channel_id": str(thread.id)}
-            return None
+            lookup = await find_bot_message_after_cursor(
+                thread,
+                expected_thread_id=thread.id,
+                bot_id=bot.user.id,
+                after_message_id=max(
+                    state["last_message_id"],
+                    state["last_seen_message_id"],
+                ),
+                content=content,
+            )
+            if lookup.status == "unresolved":
+                raise DiscordIntakeRecoveryUnresolved(lookup.reason)
+            if lookup.status != "found" or lookup.message is None:
+                return None
+            return {
+                "message_id": str(lookup.message.id),
+                "channel_id": str(thread.id),
+            }
 
         evidence = await execute_fenced_provider_operation(
             order_writer,
