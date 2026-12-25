@@ -10475,8 +10475,22 @@ def validate_generated_project(
                     )
                     is_app_commands_decorator = (
                         target.attr == "command"
-                        and decorator_path.endswith("app_commands.command")
+                        and decorator_path in {
+                            "app_commands.command",
+                            "discord.app_commands.command",
+                        }
                     )
+                    is_unowned_app_commands_decorator = (
+                        target.attr == "command"
+                        and decorator_path.endswith("app_commands.command")
+                        and not is_app_commands_decorator
+                    )
+                    if is_unowned_app_commands_decorator:
+                        errors.append(
+                            f"Slash-команда {function_name}() використовує чужий "
+                            f"app_commands namespace ({decorator_path}); дозволено лише "
+                            "@app_commands.command або @discord.app_commands.command."
+                        )
                     is_hybrid_command = (
                         target.attr == "hybrid_command"
                         and isinstance(target.value, ast.Name)
@@ -10528,6 +10542,16 @@ def validate_generated_project(
                             dotted_parts.append(dotted_node.id)
                         decorator_path = ".".join(reversed(dotted_parts))
                         if not decorator_path.endswith("app_commands.command"):
+                            continue
+                        if decorator_path not in {
+                            "app_commands.command",
+                            "discord.app_commands.command",
+                        }:
+                            errors.append(
+                                f"app_commands.command {class_node.name}.{method_node.name}() "
+                                f"використовує чужий namespace ({decorator_path}); дозволено лише "
+                                "@app_commands.command або @discord.app_commands.command."
+                            )
                             continue
                         if class_node.name not in registered_cog_class_names:
                             errors.append(
