@@ -241,7 +241,7 @@ def sanitize_sandbox_diagnostic_tail(tail: str) -> str:
         return f"{match.group(1)}[REDACTED]"
 
     safe_tail = re.sub(
-        r"""(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)(?:\"((?:\\.|[^\"\\])*)\"|'((?:\.|[^'\\])*)'|([^\s,;}]+))""",
+        r"""(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\s,;}]+))""",
         _replace_secret_assignment,
         safe_tail,
     )
