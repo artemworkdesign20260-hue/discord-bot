@@ -69,6 +69,32 @@ def load_retry_function_with_real_delay():
     return namespace["retry_discord_request"], namespace["DiscordRetryAfterUnrepresentable"]
 
 
+def load_resume_intake_discord_retry_fallback():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "resume_interrupted_intake"
+    )
+    outer_try = next(node for node in function.body if isinstance(node, ast.Try))
+    handler = next(
+        node for node in outer_try.handlers
+        if isinstance(node.type, ast.Name) and node.type.id == "Exception"
+    )
+    has_interrupt = any(
+        isinstance(node, ast.Attribute)
+        and node.attr == "INTERRUPTED"
+        for node in ast.walk(handler)
+    )
+    has_save = any(
+        isinstance(node, ast.Attribute)
+        and node.attr == "save"
+        for node in ast.walk(handler)
+    )
+    return has_interrupt, has_save
+
+
 def load_process_order_discord_retry_handler():
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -337,6 +363,11 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(order.status, "INTERRUPTED")
         self.assertTrue(is_ready_deployment_handoff(order.status, payload))
+
+    def test_resume_intake_catches_discord_retry_and_persists_interruption(self):
+        has_interrupt, has_save = load_resume_intake_discord_retry_fallback()
+        self.assertTrue(has_interrupt)
+        self.assertTrue(has_save)
 
     def test_process_order_handles_discord_retry_without_fallback_send(self):
         handler_types, calls = load_process_order_discord_retry_handler()

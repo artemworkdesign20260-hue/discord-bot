@@ -2261,7 +2261,7 @@ class DiscordRetryAfterUnrepresentable(RuntimeError):
 
 
 def mark_order_interrupted_for_discord_retry(order, error, current_stage: str) -> bool:
-    """Preserve a resumable order when Discord rejects a message and its wait is unrepresentable."""
+    """Record a safe terminal or resumable outcome after an unrepresentable Discord rate limit."""
     if order is None or getattr(order, "status", None) in {
         "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
         "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
