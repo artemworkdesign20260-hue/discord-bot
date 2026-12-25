@@ -243,6 +243,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         return files
 
+        files["main.py"] = files["main.py"].replace(
+            "    test_status_command()\\n",
+            "    test_status_command()\\n"
+            "    test_lead_classification()\\n"
+            "    test_deduplication()\\n"
+            "    test_minimum_member_filter()\\n"
+            "    test_moderator_authorization()\\n",
+        )
+
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
 
