@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -51,20 +52,40 @@ async def sync_application_commands_with_retry(
     raise RuntimeError("unreachable command synchronization retry state")
 
 
-def validate_application_command_sync(expected_commands, synced_commands) -> int:
-    """Fail closed unless Discord confirms every locally registered command."""
-    expected_names = {
-        getattr(command, "name", None)
+def _command_sync_payload(command, *, tree=None) -> str:
+    """Serialize stable command fields shared by local and Discord models."""
+    to_dict = getattr(command, "to_dict", None)
+    if not callable(to_dict):
+        raise RuntimeError("Application command has no serializable metadata")
+    payload = to_dict(tree) if tree is not None else to_dict()
+    if not isinstance(payload, dict):
+        raise RuntimeError("Application command metadata is not an object")
+    stable_fields = (
+        "name", "description", "type", "options",
+        "contexts", "integration_types",
+    )
+    normalized = {key: payload[key] for key in stable_fields if key in payload}
+    if not isinstance(normalized.get("name"), str) or not normalized["name"]:
+        raise RuntimeError("Application command has an invalid name")
+    if not isinstance(normalized.get("type"), int):
+        raise RuntimeError("Application command has an invalid type")
+    if "options" in normalized and not isinstance(normalized["options"], list):
+        raise RuntimeError("Application command options are invalid")
+    return json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def validate_application_command_sync(expected_commands, synced_commands, *, tree) -> int:
+    """Fail closed unless Discord confirms the full stable command metadata."""
+    expected = [
+        _command_sync_payload(command, tree=tree)
         for command in expected_commands
-    }
-    synced_names = {
-        getattr(command, "name", None)
+    ]
+    synced = [
+        _command_sync_payload(command)
         for command in synced_commands
-    }
-    if not expected_names or any(not isinstance(name, str) or not name for name in expected_names):
+    ]
+    if not expected:
         raise RuntimeError("No valid local application commands are registered")
-    if any(not isinstance(name, str) or not name for name in synced_names):
-        raise RuntimeError("Discord returned an invalid application command list")
-    if expected_names != synced_names:
-        raise RuntimeError("Discord application command registration mismatch")
-    return len(synced_names)
+    if sorted(expected) != sorted(synced):
+        raise RuntimeError("Discord application command metadata mismatch")
+    return len(synced)
