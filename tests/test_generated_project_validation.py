@@ -4425,7 +4425,7 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
 
     def test_unregistered_module_level_app_command_is_rejected(self):
         source = VALID_DISCORD_MAIN.replace(
-            "bot.tree.add_command(app_status_command)\\n", "", 1
+            "bot.tree.add_command(app_status_command)\n", "", 1
         )
         files = {
             "main.py": source,
@@ -4440,8 +4440,8 @@ class AppCommandRegistrationValidationTests(unittest.TestCase):
 
     def test_registration_inside_uninvoked_helper_is_not_accepted(self):
         source = VALID_DISCORD_MAIN.replace(
-            "bot.tree.add_command(app_status_command)\\n", "", 1
-        ) + "\\ndef register_later():\\n    bot.tree.add_command(app_status_command)\\n"
+            "bot.tree.add_command(app_status_command)\n", "", 1
+        ) + "\ndef register_later():\n    bot.tree.add_command(app_status_command)\n"
         files = {
             "main.py": source,
             "requirements.txt": "discord.py\naiohttp\n",
