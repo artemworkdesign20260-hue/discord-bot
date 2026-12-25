@@ -2267,6 +2267,15 @@ def mark_order_interrupted_for_discord_retry(order, error, current_stage: str) -
         "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
     }:
         return False
+    # If thread creation was definitively rejected, the fallback notice may
+    # itself be rate-limited, but there is no thread for /resume-order to enter.
+    if current_stage == "create_thread" and not getattr(order, "thread_id", 0):
+        order.status = "ERROR"
+        if not getattr(order, "error_type", None):
+            order.error_type = type(error).__name__
+        if not getattr(order, "error_stage", None):
+            order.error_stage = current_stage
+        return False
     order.status = "INTERRUPTED"
     if not getattr(order, "error_type", None):
         order.error_type = type(error).__name__
@@ -14791,7 +14800,7 @@ async def process_order(
             mark_order_interrupted_for_discord_retry(order, error, current_stage)
         print(
             f"[DISCORD RETRY RECOVERY REQUIRED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
-            "message was rejected; order retained as INTERRUPTED without another Discord send."
+            f"message was rejected; order retained as {getattr(locals().get('order'), 'status', 'unknown')} without another Discord send."
         )
     except (ProviderOperationOutcomeUnknown, ProviderOperationRecoveryRequired) as error:
         # Keep unresolved external side effects recoverable. The startup

@@ -356,6 +356,21 @@ class DiscordSendRetryTests(unittest.IsolatedAsyncioTestCase):
             handler_types.index("Exception"),
         )
 
+    def test_discord_retry_during_failed_thread_notice_does_not_create_unresumable_interruption(self):
+        mark_interrupted = load_discord_retry_recovery_helper()
+        order = SimpleNamespace(
+            status="WAITING_TZ",
+            thread_id=0,
+            error_type=None,
+            error_stage=None,
+        )
+        self.assertFalse(
+            mark_interrupted(order, RuntimeError("rate limit"), "create_thread")
+        )
+        self.assertEqual(order.status, "ERROR")
+        self.assertEqual(order.error_type, "RuntimeError")
+        self.assertEqual(order.error_stage, "create_thread")
+
     def test_discord_retry_interruption_does_not_downgrade_completed_order(self):
         mark_interrupted = load_discord_retry_recovery_helper()
         order = SimpleNamespace(
