@@ -423,10 +423,15 @@ def _python_structure_context(source: str, limit: int = 6000) -> str:
             priority_groups.append(group)
         else:
             regular_groups.append(group)
-    prioritized_entries = [
-        line for group in priority_groups + regular_groups for line in group
+    priority_entries = [
+        line for group in priority_groups for line in group
     ]
-    context = "\n".join(registration_entries + prioritized_entries)
+    regular_entries = [
+        line for group in regular_groups for line in group
+    ]
+    # Keep command -> helper -> test -> runner evidence ahead of verbose
+    # registration inventories so a large command surface cannot evict it.
+    context = "\n".join(priority_entries + registration_entries + regular_entries)
     if len(context) > limit:
         context = context[:limit] + "\n[структурну карту скорочено]"
     return context
