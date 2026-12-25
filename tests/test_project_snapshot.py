@@ -76,9 +76,25 @@ class InitialProjectSnapshotTests(unittest.TestCase):
     def test_malformed_and_oversized_snapshots_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "not valid JSON"):
             decode_initial_project_snapshot("{", order_id=42, task="Create a bot")
+        with self.assertRaisesRegex(ValueError, "not valid JSON"):
+            decode_initial_project_snapshot(
+                "[" * 2_000 + "]" * 2_000,
+                order_id=42,
+                task="Create a bot",
+            )
         with self.assertRaisesRegex(ValueError, "byte limit"):
             decode_initial_project_snapshot(
                 " " * 160_001, order_id=42, task="Create a bot"
+            )
+
+    def test_invalid_unicode_in_serialized_file_fails_closed(self):
+        encoded = encode_initial_project_snapshot(42, "Create a bot", sample_files())
+        envelope = json.loads(encoded)
+        envelope["files"]["main.py"] = "\ud800"
+        tampered = json.dumps(envelope)
+        with self.assertRaisesRegex(ValueError, "not valid UTF-8"):
+            decode_initial_project_snapshot(
+                tampered, order_id=42, task="Create a bot"
             )
 
 
