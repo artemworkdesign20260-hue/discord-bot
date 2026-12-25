@@ -29,7 +29,7 @@ from github_atomic_publish import (
 )
 from groq_retry import compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project, MAX_GEMINI_REQUESTS_PER_PROJECT
-from gemini_provider import generate_gemini_text
+from gemini_provider import create_gemini_client, generate_gemini_text
 from dual_brain import review_generated_project
 from render_deploy import build_render_service_payload, build_render_image_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_image_service_matches_request, render_recovery_identity_from_order, render_recovery_operation_matches, render_owner_id_from_response, render_recovery_payload_updates, render_service_url_matches_name, select_render_service_candidate, select_render_ghcr_credential_id, render_environment_matches_fingerprints, render_environment_fingerprints_from_order
 from grox_platform import detect_bot_platform, is_website_project
@@ -220,7 +220,7 @@ GEMINI_RETRIES = parse_int_setting(os.getenv("GEMINI_RETRIES"), 3, minimum=0, ma
 GEMINI_API_TIMEOUT_SECONDS = parse_int_setting(
     os.getenv("GEMINI_API_TIMEOUT_SECONDS"), 180, minimum=15, maximum=600
 )
-GEMINI_CLIENT = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+GEMINI_CLIENT = create_gemini_client(GEMINI_API_KEY, client_factory=genai.Client)
 
 # Keep provider HTTP waits separate from the 10-minute client task timeout.
 GROQ_API_TIMEOUT_SECONDS = parse_int_setting(os.getenv("GROQ_API_TIMEOUT_SECONDS"), 120, minimum=10, maximum=600)
