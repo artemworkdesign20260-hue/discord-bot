@@ -377,6 +377,8 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Для КОЖНОЇ slash-команди окремо забезпеч офлайн-перевірку її власної логіки", captured["prompt"])
         self.assertIn("test_<ім'я_handler>()", captured["prompt"])
         self.assertIn("@app_commands.command", captured["prompt"])
+        self.assertIn("commands.Cog або commands.GroupCog", captured["prompt"])
+        self.assertIn("await bot.add_cog(НазваCog(...))", captured["prompt"])
         self.assertIn("@discord.app_commands.command", captured["prompt"])
         self.assertIn("@bot.hybrid_command", captured["prompt"])
         self.assertIn("верхньорівневу", captured["prompt"])
