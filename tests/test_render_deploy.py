@@ -410,6 +410,28 @@ class RenderResponseTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             normalize_render_service_response({"url": "https://fallback-name.onrender.com"}, "name")
 
+    def test_normalizes_whitespace_around_service_id(self):
+        result = normalize_render_service_response(
+            {
+                "id": "  srv_123  ",
+                "url": "https://fallback-name.onrender.com",
+            },
+            "fallback-name",
+        )
+        self.assertEqual(result["id"], "srv_123")
+
+    def test_rejects_non_string_service_id(self):
+        for service_id in (None, 123, [], {}):
+            with self.subTest(service_id=service_id):
+                with self.assertRaises(RuntimeError):
+                    normalize_render_service_response(
+                        {
+                            "id": service_id,
+                            "url": "https://fallback-name.onrender.com",
+                        },
+                        "fallback-name",
+                    )
+
     def test_rejects_invalid_service_url(self):
         with self.assertRaises(RuntimeError):
             normalize_render_service_response(
