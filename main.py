@@ -1182,7 +1182,7 @@ async def initialize_database():
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
               AND (
                   (lease_owner IS NULL AND lease_expires_at IS NULL)
-                  OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
+                  OR (lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())
               )
             """
         )
