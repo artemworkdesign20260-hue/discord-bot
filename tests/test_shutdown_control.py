@@ -1,7 +1,8 @@
 import asyncio
 import unittest
+from unittest.mock import patch
 
-from shutdown_control import wait_or_shutdown
+from shutdown_control import sleep_in_chunks, wait_or_shutdown
 
 
 class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
@@ -26,6 +27,61 @@ class WaitOrShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await wait_or_shutdown(event, 0))
         event.set()
         self.assertTrue(await wait_or_shutdown(event, 0))
+
+    async def test_long_wait_is_split_without_shortening_total_delay(self):
+        event = asyncio.Event()
+        observed = []
+
+        async def fake_wait_for(awaitable, *, timeout):
+            awaitable.close()
+            observed.append(timeout)
+            raise asyncio.TimeoutError
+
+        with patch("shutdown_control.asyncio.wait_for", fake_wait_for):
+            self.assertFalse(await wait_or_shutdown(event, 7201))
+
+        self.assertEqual(observed, [3600, 3600, 1])
+
+    async def test_long_wait_stops_between_chunks_when_shutdown_is_requested(self):
+        event = asyncio.Event()
+        observed = []
+
+        async def fake_wait_for(awaitable, *, timeout):
+            awaitable.close()
+            observed.append(timeout)
+            if len(observed) == 2:
+                event.set()
+                return True
+            raise asyncio.TimeoutError
+
+        with patch("shutdown_control.asyncio.wait_for", fake_wait_for):
+            self.assertTrue(await wait_or_shutdown(event, 10000))
+
+        self.assertEqual(observed, [3600, 3600])
+
+    async def test_sleep_in_chunks_preserves_full_delay(self):
+        observed = []
+
+        async def fake_sleep(delay):
+            observed.append(delay)
+
+        with patch("shutdown_control.asyncio.sleep", fake_sleep):
+            await sleep_in_chunks(7201)
+
+        self.assertEqual(observed, [3600, 3600, 1])
+
+    async def test_sleep_in_chunks_propagates_cancellation(self):
+        task = asyncio.create_task(sleep_in_chunks(10000))
+        await asyncio.sleep(0)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+    async def test_rejects_non_finite_delay(self):
+        for value in (float("inf"), float("-inf"), float("nan")):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    await wait_or_shutdown(asyncio.Event(), value)
 
 
 if __name__ == "__main__":
