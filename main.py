@@ -14707,7 +14707,9 @@ async def process_order(
 
                 order.status = "ERROR"
                 order.error_type = type(error).__name__
-                order.error_stage = current_stage
+                # Preserve a more precise provider stage recorded by the
+                # nested deployment workflow.
+                order.error_stage = order.error_stage or current_stage
                 return
 
             if not success:
