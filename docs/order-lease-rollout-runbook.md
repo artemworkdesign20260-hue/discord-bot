@@ -28,6 +28,21 @@ production rows, schema, grants, or Render settings were changed. The ledger
 migration's future grants remain unverified in Production because its tables
 do not yet exist.
 
+A further read-only production data preflight on 2026-12-25 found:
+- `grox_orders.order_id` has a maximum of 1049 and the backing sequence is
+  also at 1049 with `is_called = true`; there are no non-positive order IDs.
+- There are 49 order rows across `COMPLETED` (3), `ERROR` (43),
+  `INTERRUPTED` (1), and `QA_FAILED` (2). There are zero
+  `WAITING_TZ`/`IN_PROGRESS` rows at the time of this check.
+- Every inspected order has a positive Discord message/client identity,
+  object-shaped JSON payload, and a payload status matching its row status.
+- The single token reservation belongs to completed order 1049; the linked
+  order has a Render service ID and the reservation has a Discord `bot_id`.
+  It is not an orphan reservation and must not be cleaned up as stale state.
+
+These are aggregate/read-only SELECT checks. The production sequence, order
+rows, and token reservation were not modified.
+
 A second read-only catalog query on 2026-12-25 refined the token-reservation
 preflight:
 - The `bot_id` column and its partial unique index are present; the earlier
