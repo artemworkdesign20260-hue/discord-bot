@@ -15145,7 +15145,7 @@ def discord_retry_delay(error, attempt: int) -> tuple[int, str]:
         # Decimal avoids rounding large integer Retry-After headers down.
         # Refuse automatic retry for pathological exponents rather than
         # silently shortening a server-mandated delay.
-        if header_seconds.adjusted() > 1000:
+        if header_seconds > 0 and header_seconds.adjusted() > 1000:
             raise ValueError(
                 "Discord Retry-After exceeds the supported finite range; refusing an early retry."
             )
