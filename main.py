@@ -13116,6 +13116,18 @@ async def build_and_deploy_software_bot(
             )
             return False
 
+    async def release_order_token_reservation_if_safe(*, provider_confirmed_no_effect=False):
+        # A recovered Render operation has no raw token in memory. Keep its
+        # reservation unless Render definitively confirms that creation had no effect.
+        if isinstance(generated_discord_token, str):
+            return await release_order_token_reservation_if_safe()
+        if provider_confirmed_no_effect and isinstance(recovered_token_fingerprint, str):
+            return await order_writer.release_pre_render_token_reservation(
+                order_id=order.order_id,
+                token_fingerprint=recovered_token_fingerprint,
+            )
+        return False
+
     # Reuse a previously persisted GitHub identity after an interrupted
     # publication. The Render name is derived from the same suffix but is not
     # persisted until immediately before the Render create request; this keeps
@@ -13191,9 +13203,7 @@ async def build_and_deploy_software_bot(
         order.error_type = type(error).__name__
         order.error_stage = "persist_project_identity"
         try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer
-            )
+            await release_order_token_reservation_if_safe()
         except OrderLeaseOwnershipLost:
             raise
         except Exception as release_error:
@@ -13358,7 +13368,7 @@ async def build_and_deploy_software_bot(
     ):
         order.error_type = "InvalidPublishedCommitSHA"
         order.error_stage = "github_publish_verification"
-        await release_generated_discord_token(order.order_id, generated_discord_token, order_writer)
+        await release_order_token_reservation_if_safe()
         await retry_discord_request(
             thread.send,
             "❌ GitHub не повернув коректний SHA опублікованого коміту. "
@@ -13387,9 +13397,7 @@ async def build_and_deploy_software_bot(
         order.error_type = type(error).__name__
         order.error_stage = "persist_published_commit"
         try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer
-            )
+            await release_order_token_reservation_if_safe()
         except OrderLeaseOwnershipLost:
             raise
         except Exception as release_error:
@@ -13530,9 +13538,7 @@ async def build_and_deploy_software_bot(
                     else:
                         order.error_stage = "generated_project_sandbox_repair_ready"
             await order_writer.save(order)
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer
-            )
+            await release_order_token_reservation_if_safe()
             await retry_discord_request(
                 thread.send,
                 "❌ **Ізольована перевірка проєкту не пройдена.**\n\n"
@@ -13723,9 +13729,7 @@ async def build_and_deploy_software_bot(
         order.error_type = type(error).__name__
         order.error_stage = "persist_render_service_name"
         try:
-            await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer
-            )
+            await release_order_token_reservation_if_safe()
         except OrderLeaseOwnershipLost:
             raise
         except Exception as release_error:
@@ -13914,9 +13918,7 @@ async def build_and_deploy_software_bot(
             order.error_type = type(error).__name__
             order.error_stage = "render_create"
             try:
-                await release_generated_discord_token(
-                    order.order_id, generated_discord_token, order_writer
-                )
+                await release_order_token_reservation_if_safe(provider_confirmed_no_effect=True)
             except OrderLeaseOwnershipLost:
                 raise
             except Exception as release_error:
