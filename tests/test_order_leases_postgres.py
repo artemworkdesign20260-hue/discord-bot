@@ -251,6 +251,60 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 oversized_json,
             )
 
+    async def test_bounds_migration_rejects_same_name_wrong_definition(self):
+        cases = (
+            (
+                "public.grox_order_operations",
+                "grox_order_operations_provider_identity_size_check",
+                "provider_identity",
+            ),
+            (
+                "public.grox_order_operations",
+                "grox_order_operations_result_size_check",
+                "result",
+            ),
+            (
+                "public.grox_order_operation_observations",
+                "grox_order_operation_observations_evidence_size_check",
+                "evidence",
+            ),
+        )
+        for table_name, constraint_name, column_name in cases:
+            with self.subTest(constraint=constraint_name):
+                await self.connection.execute(
+                    f"ALTER TABLE {table_name} DROP CONSTRAINT {constraint_name}"
+                )
+                await self.connection.execute(
+                    f"""
+                    ALTER TABLE {table_name}
+                    ADD CONSTRAINT {constraint_name}
+                    CHECK (octet_length({column_name}::text) <= 1)
+                    NOT VALID
+                    """
+                )
+                with self.assertRaises(asyncpg.PostgresError):
+                    await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
+
+                # Restore the intended definition even when the migration
+                # correctly rejects the conflicting same-name constraint.
+                await self.connection.execute(
+                    f"ALTER TABLE {table_name} DROP CONSTRAINT {constraint_name}"
+                )
+                await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
+
+        validated = await self.connection.fetchval(
+            """
+            SELECT bool_and(convalidated)
+            FROM pg_constraint
+            WHERE conname IN (
+                'grox_order_operations_provider_identity_size_check',
+                'grox_order_operations_result_size_check',
+                'grox_order_operation_observations_evidence_size_check'
+            )
+            """
+        )
+        self.assertTrue(validated)
+
     async def test_two_connections_racing_different_tokens_for_one_order_reserve_once(self):
         second = await asyncpg.connect(DATABASE_URL)
         try:
