@@ -1018,7 +1018,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.calls), 1)
 
 
-    async def test_immutable_repair_commit_reconciles_after_branch_advancement(self):
+    async def test_immutable_repair_commit_reconciles_complete_project_after_branch_advancement(self):
         from github_atomic_publish import (
             git_blob_sha,
             reconcile_published_project_overlay_at_commit,
@@ -1026,15 +1026,22 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
 
         source_sha = "a" * 40
         repair_sha = "b" * 40
-        main_source = "print('broken')\\n"
-        main_fixed = "print('fixed')\\n"
-        requirements = "discord.py\\n"
-        readme = "# Existing project\\n"
+        main_source = "print('broken')\n"
+        main_fixed = "print('fixed')\n"
+        requirements = "discord.py\n"
+        readme_source = "# Existing project\n"
+        readme_updated = "# Updated dependencies\n"
         source_main_sha = git_blob_sha(main_source)
         fixed_main_sha = git_blob_sha(main_fixed)
         requirements_sha = git_blob_sha(requirements)
-        readme_sha = git_blob_sha(readme)
+        source_readme_sha = git_blob_sha(readme_source)
+        updated_readme_sha = git_blob_sha(readme_updated)
         root = "generated_projects/order_41_ab12cd"
+        complete_files = {
+            "main.py": main_fixed,
+            "requirements.txt": requirements,
+            "README.md": readme_updated,
+        }
         session = FakeSession([
             FakeResponse(200, {
                 "sha": repair_sha,
@@ -1051,7 +1058,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                 "tree": [
                     {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": fixed_main_sha},
                     {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": requirements_sha},
-                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": readme_sha},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": updated_readme_sha},
                 ],
             }),
             FakeResponse(200, {
@@ -1059,7 +1066,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                 "tree": [
                     {"path": root + "/main.py", "type": "blob", "mode": "100644", "sha": source_main_sha},
                     {"path": root + "/requirements.txt", "type": "blob", "mode": "100644", "sha": requirements_sha},
-                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": readme_sha},
+                    {"path": root + "/README.md", "type": "blob", "mode": "100644", "sha": source_readme_sha},
                 ],
             }),
         ])
@@ -1070,7 +1077,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             {"Authorization": "Bearer test"},
             "owner/repo",
             root,
-            {"main.py": main_fixed, "requirements.txt": requirements},
+            complete_files,
             "Grox: repair project for order #41 attempt 1",
             source_sha,
             repair_sha,
@@ -1079,8 +1086,8 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             "commit": repair_sha,
             "tree": "c" * 40,
             "parent": source_sha,
-            "files": 2,
-            "changed_files": 1,
+            "files": 3,
+            "changed_files": 2,
             "reconciled": True,
         })
         self.assertEqual(len(session.calls), 4)
