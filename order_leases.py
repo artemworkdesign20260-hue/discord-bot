@@ -11,6 +11,11 @@ import uuid
 ACTIVE_ORDER_STATUSES = ("WAITING_TZ", "IN_PROGRESS")
 
 
+class UnresolvedOrderOperations(RuntimeError):
+    """Terminal finalization is blocked by provider work without a final outcome."""
+
+
+
 def _validate_lease_arguments(order_id: int, owner_id: uuid.UUID, lease_seconds: int) -> None:
     if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
         raise ValueError("order_id must be a positive integer")
@@ -243,7 +248,9 @@ async def finalize_order_lease(
             order_id,
         )
         if unresolved:
-            return False
+            raise UnresolvedOrderOperations(
+                f"order #{order_id} has provider operations without a final outcome"
+            )
 
         finalized = await connection.fetchval(
             """
