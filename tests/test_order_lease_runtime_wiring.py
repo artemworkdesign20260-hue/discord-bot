@@ -165,6 +165,29 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("orders.lease_expires_at > clock_timestamp()", source)
         self.assertNotIn("orders.lease_expires_at > now()", source)
 
+    def test_startup_fails_closed_without_complete_operation_ledger(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node).lower()
+        for table in (
+            "grox_order_operations",
+            "grox_order_operation_attempts",
+            "grox_order_operation_observations",
+        ):
+            self.assertIn(table, source)
+        for trigger in (
+            "grox_order_operations_record_attempt",
+            "grox_order_operation_observations_guard_insert",
+            "grox_order_operation_observations_commit_guard",
+            "grox_order_operation_observations_no_update",
+            "grox_order_operations_immutable_update",
+            "grox_order_operations_no_delete",
+            "grox_order_operation_attempts_no_update",
+        ):
+            self.assertIn(trigger, source)
+        self.assertIn("has_table_privilege", source)
+        self.assertIn("2026-12-22-order-operation-ledger.sql", source)
+        self.assertIn("operation-ledger triggers are missing or disabled", source)
+
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
         node = self.functions["initialize_database"]
         sql_literals = [
