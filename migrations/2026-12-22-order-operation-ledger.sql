@@ -198,6 +198,17 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'invalid operation state transition: % -> %', OLD.state, NEW.state;
         END IF;
+        IF NOT (OLD.state = 'PLANNED' AND NEW.state = 'SUBMISSION_POSSIBLE')
+           AND NOT EXISTS (
+               SELECT 1
+               FROM public.grox_order_operation_observations observation
+               WHERE observation.operation_id = OLD.operation_id
+                 AND observation.from_state = OLD.state
+                 AND observation.to_state = NEW.state
+                 AND observation.owner_generation = NEW.last_owner_generation
+           ) THEN
+            RAISE EXCEPTION 'operation state transition requires matching durable observation';
+        END IF;
         IF OLD.state = 'PLANNED' AND NEW.state = 'SUBMISSION_POSSIBLE' THEN
             IF NEW.attempt_count <> OLD.attempt_count + 1
                OR NEW.submission_possible_at IS NULL THEN
