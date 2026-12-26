@@ -54,6 +54,9 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
         self.context.save_active.assert_not_awaited()
         self.context.finalize.assert_not_awaited()
 
+    async def test_lease_context_is_exposed_without_reconstruction(self):
+        self.assertIs(self.writer.lease_context, self.context)
+
     async def test_context_is_required(self):
         with self.assertRaisesRegex(TypeError, "required"):
             OrderLeaseWriter(None)
