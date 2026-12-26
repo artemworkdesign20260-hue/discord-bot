@@ -1255,6 +1255,16 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
 
         with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                UPDATE public.grox_order_operations
+                SET state = 'OUTCOME_UNKNOWN', result = '{}'::jsonb
+                WHERE operation_id = $1
+                """,
+                planned.operation.operation_id,
+            )
+
+        with self.assertRaises(asyncpg.PostgresError):
             async with self.connection.transaction():
                 await self.connection.execute(
                     """
