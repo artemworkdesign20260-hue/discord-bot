@@ -1096,3 +1096,24 @@ This verifies the generated files' exact content without downloading or
 logging their contents. The check is scoped to the prepared publisher
 primitive; `main.py` has not adopted that primitive or the Operation Ledger
 dispatch protocol, and no production runtime behavior is changed by this PR.
+
+## 24. Runtime call-site recheck after prepared-publisher hardening — 2026-12-26
+
+A final source scan of the PR #312 head rechecked the live main.py call
+site after the commit/tree read-back additions. The observed counts are:
+
+- OrderLeaseContext.plan_operation(...): 0 calls in main.py;
+- OrderLeaseContext.authorize_operation_submission(...): 0 calls;
+- OrderLeaseContext.record_operation_observation(...): 0 calls;
+- legacy publish_files_atomically(...): 1 call;
+- publish_prepared_github_plan(...): 0 calls.
+
+The prepared publisher and its verification helper exist in the adapter module,
+but they are not the runtime path. Therefore no claim is made that GitHub
+publication is protected by the durable Operation Ledger, that the sender
+quiescence barrier exists, or that Render is gated by Ledger confirmation.
+The remaining work is a production dispatch/recovery implementation and the
+two-owner, barrier-controlled integration matrix in sections 16 and 19.
+
+This is a source-level observation only. The latest PR #312 CI runs were still
+queued at this checkpoint; no test pass is inferred from this scan.
