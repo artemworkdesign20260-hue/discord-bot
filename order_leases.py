@@ -208,6 +208,11 @@ async def finalize_order_lease(
         raise ValueError("generation must be a positive integer")
 
     async with connection.transaction():
+        isolation = await connection.fetchval("SHOW transaction_isolation")
+        if isolation != "read committed":
+            raise RuntimeError(
+                "lease finalization requires READ COMMITTED transaction isolation"
+            )
         live_order = await connection.fetchrow(
             """
             SELECT order_id
