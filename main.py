@@ -15191,20 +15191,22 @@ async def process_order(
                         f"#{order.order_id}: {type(persist_error).__name__}; details omitted."
                     )
 
-        if lease_context is not None:
+        try:
+            if lease_context is not None:
+                try:
+                    await lease_context.stop_heartbeat()
+                except Exception as heartbeat_error:
+                    print(
+                        f"[ORDER LEASE] Heartbeat cleanup failed for order "
+                        f"#{order.order_id if 'order' in locals() else message.id}: "
+                        f"{type(heartbeat_error).__name__}; details omitted."
+                    )
+        finally:
+            # Cancellation during heartbeat shutdown must not leak capacity.
             try:
-                await lease_context.stop_heartbeat()
-            except Exception as heartbeat_error:
-                print(
-                    f"[ORDER LEASE] Heartbeat cleanup failed for order "
-                    f"#{order.order_id if 'order' in locals() else message.id}: "
-                    f"{type(heartbeat_error).__name__}; details omitted."
-                )
-
-        # Release while the message ID is still reserved; release_order_slot()
-        # uses membership in active_orders to decrement active_clients.
-        release_active_client_slot()
-        active_orders.discard(message.id)
+                release_active_client_slot()
+            finally:
+                active_orders.discard(message.id)
 
 
 # ============================================================
