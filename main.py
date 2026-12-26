@@ -15166,32 +15166,32 @@ async def process_order(
             pass
 
     finally:
-        if "order" in locals() and order is not None:
-            current_task = asyncio.current_task()
-            if (
-                current_task is not None
-                and current_task.cancelling()
-                and order.status not in {
-                    "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
-                    "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
-                }
-            ):
-                order.status = "INTERRUPTED"
-            if (
-                order_writer is not None
-                and not getattr(order_writer, "finalization_attempted", False)
-                and not lease_ownership_lost
-                and not (lease_context is not None and lease_context.lost)
-            ):
-                try:
-                    await order_writer.save(order)
-                except Exception as persist_error:
-                    print(
-                        f"[DATABASE ERROR] Could not persist order "
-                        f"#{order.order_id}: {type(persist_error).__name__}; details omitted."
-                    )
-
         try:
+            if "order" in locals() and order is not None:
+                current_task = asyncio.current_task()
+                if (
+                    current_task is not None
+                    and current_task.cancelling()
+                    and order.status not in {
+                        "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
+                        "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
+                    }
+                ):
+                    order.status = "INTERRUPTED"
+                if (
+                    order_writer is not None
+                    and not getattr(order_writer, "finalization_attempted", False)
+                    and not lease_ownership_lost
+                    and not (lease_context is not None and lease_context.lost)
+                ):
+                    try:
+                        await order_writer.save(order)
+                    except Exception as persist_error:
+                        print(
+                            f"[DATABASE ERROR] Could not persist order "
+                            f"#{order.order_id}: {type(persist_error).__name__}; details omitted."
+                        )
+
             if lease_context is not None:
                 try:
                     await lease_context.stop_heartbeat()
@@ -15202,7 +15202,8 @@ async def process_order(
                         f"{type(heartbeat_error).__name__}; details omitted."
                     )
         finally:
-            # Cancellation during heartbeat shutdown must not leak capacity.
+            # Capacity release survives cancellation in either final DB save
+            # or heartbeat shutdown.
             try:
                 release_active_client_slot()
             finally:
