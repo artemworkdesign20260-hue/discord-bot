@@ -6,7 +6,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_persistence import (
+    OrderLeaseOwnershipLost,
+    OrderLeasePersistenceUncertain,
+)
 
 
 class ProviderOperationRecoveryRequired(RuntimeError):
@@ -89,10 +92,15 @@ async def execute_fenced_provider_operation(
             )
         except OrderLeaseOwnershipLost:
             raise
+        except OrderLeasePersistenceUncertain as error:
+            # The provider may already have completed the side effect, and a
+            # lost DB acknowledgement may hide a committed observation.
+            raise ProviderOperationRecoveryRequired(
+                f"{failure_context}; durable provider outcome is unresolved"
+            ) from error
         except Exception as error:
-            # The provider may already have completed the side effect. A
-            # failed/ambiguous ledger write must keep the order recoverable;
-            # never let the caller terminalize it as an ordinary ERROR.
+            # Be conservative with unexpected writer failures too: never let
+            # the caller terminalize an unresolved provider operation as ERROR.
             raise ProviderOperationRecoveryRequired(
                 f"{failure_context}; durable provider outcome is unresolved"
             ) from error
