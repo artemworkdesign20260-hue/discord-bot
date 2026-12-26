@@ -1,8 +1,11 @@
 # Order operation ledger: design and transition rules
 
-Status: design only. This document does not authorize a migration or runtime
-integration. The current lease prototype protects PostgreSQL order snapshots;
-provider calls remain outside the database fence.
+Status: design plus implementation record. The original schema sketch and
+initial transition proposal in sections 3–4 are historical design material;
+they are superseded by the implemented SQL migration and the implementation
+checkpoints in sections 14 onward. The helper/migration foundation exists on
+the Draft branch, but provider calls remain outside the ledger and no live
+worker integration or production migration is authorized.
 
 ## 1. Required invariant
 
@@ -34,9 +37,11 @@ Never put raw Discord tokens, API keys, authorization headers, or other
 credentials in the operation ledger. Store only non-secret identity,
 fingerprints, and provider response metadata needed for reconciliation.
 
-## 3. Proposed ledger shape (not yet a migration)
+## 3. Historical proposed ledger shape (superseded)
 
-A future migration may add a table similar to:
+The following SQL is the original design sketch, not the current schema. The
+implemented schema is `migrations/2026-12-22-order-operation-ledger.sql` and
+its verified contract is recorded in section 14 and the follow-up checkpoints.
 
 ```sql
 CREATE TABLE public.grox_order_operations (
@@ -89,7 +94,7 @@ ambiguous provider response.
 | SUBMISSION_POSSIBLE | Durable marker committed before entering provider call; request may or may not have left the process | Reconcile only; do not blindly submit again |
 | OUTCOME_UNKNOWN | Provider response/worker outcome is ambiguous | Reconcile only; retain related token reservation |
 | CONFIRMED | Provider resource/message/commit was independently verified and result persisted | Proceed to the next workflow step |
-| REJECTED_NO_EFFECT | Provider definitively rejected the request before creating any effect | A new attempt may be planned under explicit policy; reuse the same logical identity |
+| REJECTED_NO_EFFECT | Provider definitively rejected the request before creating any effect | Terminal in the current SQL schema; no direct retry transition is permitted |
 
 ### Allowed transitions
 
@@ -107,9 +112,6 @@ Python:
   evidence that no effect was accepted.
 - `OUTCOME_UNKNOWN -> CONFIRMED` or `REJECTED_NO_EFFECT`: only after
   reconciliation establishes one of those outcomes.
-- `REJECTED_NO_EFFECT -> PLANNED`: an explicit retry of the same logical
-  operation, with immutable provider identity and request fingerprint. The
-  next transition to SUBMISSION_POSSIBLE increments `attempt_count`.
 - `CONFIRMED` is immutable. A changed provider identity or changed request
   fingerprint requires a separately reviewed new logical operation, not
   mutation of a confirmed row.
