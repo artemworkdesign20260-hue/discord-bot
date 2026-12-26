@@ -89,6 +89,72 @@ CREATE TABLE IF NOT EXISTS public.grox_order_operation_observations (
 CREATE INDEX IF NOT EXISTS grox_order_operation_observations_history_idx
     ON public.grox_order_operation_observations (operation_id, observed_at);
 
+CREATE OR REPLACE FUNCTION public.grox_guard_order_operation_observation_insert()
+RETURNS trigger LANGUAGE plpgsql AS $obs_guard$
+DECLARE
+    current_state TEXT;
+    current_generation BIGINT;
+BEGIN
+    SELECT state, last_owner_generation
+    INTO current_state, current_generation
+    FROM public.grox_order_operations
+    WHERE operation_id = NEW.operation_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'operation observation references a missing operation';
+    END IF;
+    IF NEW.from_state IS DISTINCT FROM current_state THEN
+        RAISE EXCEPTION 'operation observation from_state does not match current operation state';
+    END IF;
+    IF NEW.owner_generation < current_generation THEN
+        RAISE EXCEPTION 'operation observation owner generation cannot move backwards';
+    END IF;
+    IF NOT (
+        (NEW.from_state = 'SUBMISSION_POSSIBLE'
+            AND NEW.to_state IN ('OUTCOME_UNKNOWN', 'CONFIRMED', 'REJECTED_NO_EFFECT'))
+        OR (NEW.from_state = 'OUTCOME_UNKNOWN'
+            AND NEW.to_state IN ('CONFIRMED', 'REJECTED_NO_EFFECT'))
+    ) THEN
+        RAISE EXCEPTION 'invalid operation observation transition: % -> %',
+            NEW.from_state, NEW.to_state;
+    END IF;
+    RETURN NEW;
+END;
+$obs_guard$;
+
+DROP TRIGGER IF EXISTS grox_order_operation_observations_guard_insert
+    ON public.grox_order_operation_observations;
+CREATE TRIGGER grox_order_operation_observations_guard_insert
+BEFORE INSERT ON public.grox_order_operation_observations
+FOR EACH ROW EXECUTE FUNCTION public.grox_guard_order_operation_observation_insert();
+
+CREATE OR REPLACE FUNCTION public.grox_check_operation_observation_commit()
+RETURNS trigger LANGUAGE plpgsql AS $obs_commit$
+DECLARE
+    current_state TEXT;
+    current_generation BIGINT;
+BEGIN
+    SELECT state, last_owner_generation
+    INTO current_state, current_generation
+    FROM public.grox_order_operations
+    WHERE operation_id = NEW.operation_id;
+
+    IF current_state IS DISTINCT FROM NEW.to_state
+       OR current_generation IS DISTINCT FROM NEW.owner_generation THEN
+        RAISE EXCEPTION 'operation observation was not committed with its matching state transition';
+    END IF;
+    RETURN NEW;
+END;
+$obs_commit$;
+
+DROP TRIGGER IF EXISTS grox_order_operation_observations_commit_guard
+    ON public.grox_order_operation_observations;
+CREATE CONSTRAINT TRIGGER grox_order_operation_observations_commit_guard
+AFTER INSERT ON public.grox_order_operation_observations
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION public.grox_check_operation_observation_commit();
+
 CREATE OR REPLACE FUNCTION public.grox_reject_operation_observation_mutation()
 RETURNS trigger LANGUAGE plpgsql AS $obs$
 BEGIN
