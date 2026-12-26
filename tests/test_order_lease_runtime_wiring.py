@@ -301,6 +301,30 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("not lease_ownership_lost", finalizer)
         self.assertIn("lease_context.lost", finalizer)
 
+    def test_uncertain_finalization_has_dedicated_non_retry_handlers(self):
+        expected = (
+            "process_order",
+            "resume_interrupted_intake",
+            "resume_interrupted_deployment",
+            "verify_recovered_render_orders",
+        )
+        for name in expected:
+            with self.subTest(function=name):
+                node = self.functions[name]
+                handlers = [
+                    child for child in ast.walk(node)
+                    if isinstance(child, ast.ExceptHandler)
+                    and isinstance(child.type, ast.Name)
+                    and child.type.id == "OrderLeasePersistenceUncertain"
+                ]
+                self.assertTrue(handlers)
+                for handler in handlers:
+                    source = ast.get_source_segment(self.source, handler)
+                    self.assertNotIn("retry_discord_request", source)
+                    self.assertNotIn("order_writer.save", source)
+        process_source = ast.get_source_segment(self.source, self.functions["process_order"])
+        self.assertIn("finalization_attempted", process_source)
+
     def test_deployment_snapshot_ownership_loss_bypasses_token_release(self):
         node = self.functions["build_and_deploy_software_bot"]
         handlers = [

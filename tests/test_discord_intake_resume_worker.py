@@ -11,6 +11,10 @@ from discord_intake_state import new_intake_state, record_client_message
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "main.py"
+
+
+class OrderLeasePersistenceUncertain(RuntimeError):
+    pass
 TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
 WORKER = next(
     node for node in TREE.body
@@ -33,9 +37,10 @@ class FakeLeaseContext:
 
 
 class FakeOrderWriter:
-    def __init__(self, _lease_context):
+    def __init__(self, _lease_context, uncertain_finalization=False):
         self.snapshots = []
         self.terminal_status = None
+        self.uncertain_finalization = uncertain_finalization
 
     async def save(self, order):
         self.snapshots.append({
@@ -43,15 +48,20 @@ class FakeOrderWriter:
             "task": order.task,
             "intake_state": deepcopy(order.intake_state),
         })
+        if self.uncertain_finalization and order.status in {
+            "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED",
+            "UNSUPPORTED", "INTERRUPTED",
+        }:
+            raise OrderLeasePersistenceUncertain("terminal commit acknowledgement lost")
 
 
 class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
-    def make_worker(self, lookup, discovery):
+    def make_worker(self, lookup, discovery, *, uncertain_finalization=False):
         writer_instances = []
 
         class RecordingOrderWriter(FakeOrderWriter):
             def __init__(self, lease_context):
-                super().__init__(lease_context)
+                super().__init__(lease_context, uncertain_finalization=uncertain_finalization)
                 writer_instances.append(self)
 
         namespace = {
@@ -71,6 +81,7 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
             "notify_order_progress": self.noop,
             "discover_requirements": discovery,
             "OrderLeaseOwnershipLost": type("OrderLeaseOwnershipLost", (RuntimeError,), {}),
+            "OrderLeasePersistenceUncertain": OrderLeasePersistenceUncertain,
             "ProviderOperationOutcomeUnknown": type("ProviderOperationOutcomeUnknown", (RuntimeError,), {}),
             "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (RuntimeError,), {}),
             "safe_exception": lambda error: type(error).__name__,
@@ -124,6 +135,32 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order.intake_state["first_task_message_id"], message_id)
         self.assertEqual(order.intake_state["conversation"][0]["content"], "Build a Discord bot")
         self.assertEqual(lease.stopped, 1)
+
+    async def test_uncertain_terminal_save_is_not_retried_or_rewritten(self):
+        source_id = 345678901234567890
+        message_id = source_id + 10
+        order = self.make_order(new_intake_state(source_id))
+        thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
+
+        async def lookup(*args, **kwargs):
+            return SimpleNamespace(
+                status="found",
+                message=SimpleNamespace(id=message_id, content="Build a Discord bot"),
+            )
+
+        async def discovery(*args, **kwargs):
+            return None
+
+        lease = FakeLeaseContext()
+        worker = self.make_worker(lookup, discovery, uncertain_finalization=True)
+        await worker(order, thread, lease_context=lease)
+
+        writer = worker.writer_instances[0]
+        self.assertEqual([item["status"] for item in writer.snapshots], [
+            "IN_PROGRESS", "IN_PROGRESS", "ERROR"
+        ])
+        self.assertEqual(lease.stopped, 1)
+        self.assertEqual(order.status, "ERROR")
 
     async def test_recovery_uses_saved_first_message_after_interruption(self):
         source_id = 345678901234567890
