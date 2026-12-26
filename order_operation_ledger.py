@@ -80,17 +80,26 @@ def _identity_json(value: dict[str, Any]) -> str:
     if not isinstance(value, dict) or not value:
         raise ValueError("provider_identity must be a non-empty object")
 
-    def validate_object_keys(item: Any) -> None:
+    pending = [value]
+    visited_containers: set[int] = set()
+    while pending:
+        item = pending.pop()
         if isinstance(item, dict):
+            marker = id(item)
+            if marker in visited_containers:
+                continue
+            visited_containers.add(marker)
             for key, nested in item.items():
                 if not isinstance(key, str):
                     raise ValueError("JSON object keys must be strings")
-                validate_object_keys(nested)
+                pending.append(nested)
         elif isinstance(item, (list, tuple)):
-            for nested in item:
-                validate_object_keys(nested)
+            marker = id(item)
+            if marker in visited_containers:
+                continue
+            visited_containers.add(marker)
+            pending.extend(item)
 
-    validate_object_keys(value)
     try:
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as error:
