@@ -90,11 +90,11 @@ def _identity_json(value: dict[str, Any]) -> str:
             for nested in item:
                 validate_object_keys(nested)
 
+    validate_object_keys(value)
     try:
-        validate_object_keys(value)
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as error:
-        raise ValueError("provider_identity must be finite JSON data with string object keys") from error
+        raise ValueError("provider_identity must be finite JSON data") from error
 
 
 def _record(row) -> OperationRecord:
