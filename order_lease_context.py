@@ -14,6 +14,7 @@ from dataclasses import asdict, is_dataclass
 
 from order_lease_heartbeat import OrderLeaseHeartbeat
 from order_lease_persistence import (
+    OrderLeaseFinalizationPreparationFailed,
     OrderLeaseFinalizationUncertain,
     OrderLeaseOwnershipLost,
     OrderLeasePersistenceUncertain,
@@ -491,7 +492,13 @@ class OrderLeaseContext:
         if self._heartbeat is not None and self._heartbeat.lost:
             raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
 
-        payload = json.dumps(asdict(order), ensure_ascii=False, allow_nan=False)
+        try:
+            payload = json.dumps(asdict(order), ensure_ascii=False, allow_nan=False)
+        except Exception as error:
+            raise OrderLeaseFinalizationPreparationFailed(
+                "terminal order snapshot could not be serialized; no database write was attempted"
+            ) from error
+
         try:
             async with self._write_lock:
                 # Connection acquisition is part of the terminal persistence
