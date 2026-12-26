@@ -285,6 +285,12 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncpg.PostgresError):
                     await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
 
+                # The migration owns an explicit transaction. A deliberate
+                # exception aborts it, so roll back before repairing the
+                # fixture and rerunning the owner-run migration.
+                if self.connection.is_in_transaction():
+                    await self.connection.execute("ROLLBACK")
+
                 # Restore the intended definition even when the migration
                 # correctly rejects the conflicting same-name constraint.
                 await self.connection.execute(
