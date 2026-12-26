@@ -96,6 +96,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.connection.execute(MIGRATION)
         await self.connection.execute(OPERATION_LEDGER_MIGRATION)
         await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
+        # The owner-run bounds migration must be safe to re-apply.
+        await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
         await self.connection.execute(
             """
             CREATE TABLE IF NOT EXISTS public.grox_discord_token_reservations (
@@ -143,7 +145,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_operation_ledger_jsonb_size_constraints_reject_oversized_identity(self):
         constraints = await self.connection.fetch(
             """
-            SELECT conname
+            SELECT conname, convalidated
             FROM pg_constraint
             WHERE conrelid IN (
                 'public.grox_order_operations'::regclass,
@@ -164,6 +166,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "grox_order_operation_observations_evidence_size_check",
             },
         )
+        self.assertTrue(all(row["convalidated"] for row in constraints))
 
         oversized_identity = json.dumps(
             {"payload": "x" * 17000}, separators=(",", ":")
