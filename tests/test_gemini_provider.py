@@ -182,6 +182,19 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, "24-hour wait"):
                     _retry_after_seconds(error)
 
+    async def test_pathologically_long_decimal_retry_headers_fail_closed_before_parse(self):
+        from gemini_provider import _retry_after_seconds
+
+        for header_name, header_value in (
+            ("retry-after-ms", "9" * 20_001),
+            ("retry-after", "9" * 20_001),
+        ):
+            error = RuntimeError("429 RESOURCE_EXHAUSTED")
+            error.response = SimpleNamespace(headers={header_name: header_value})
+            with self.subTest(header_name=header_name):
+                with self.assertRaisesRegex(ValueError, "24-hour wait"):
+                    _retry_after_seconds(error)
+
     async def test_retry_after_ms_accepts_exact_24_hour_boundary(self):
         from gemini_provider import _retry_after_seconds
 
