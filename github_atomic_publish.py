@@ -450,9 +450,10 @@ async def _verify_prepared_github_commit(
             not isinstance(item, dict)
             or not isinstance(item.get("path"), str)
             or not item["path"]
-            or not isinstance(item.get("mode"), str)
-            or not isinstance(item.get("type"), str)
+            or item.get("mode") not in {"100644", "100755", "040000", "160000", "120000"}
+            or item.get("type") not in {"blob", "tree", "commit"}
             or not isinstance(item.get("sha"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", item["sha"])
         ):
             raise RuntimeError(
                 "GitHub tree read-back contained a malformed entry; operation "
