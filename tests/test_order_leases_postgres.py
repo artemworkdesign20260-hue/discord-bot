@@ -697,6 +697,32 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             generation=generation,
         )
 
+    async def test_finalization_rejects_repeatable_read_outer_transaction(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        tx = self.connection.transaction(isolation="repeatable_read")
+        await tx.start()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "requires READ COMMITTED"):
+                await finalize_order_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    status="COMPLETED",
+                    payload='{"status":"COMPLETED"}',
+                    owner_id=self.owner_a,
+                    generation=generation,
+                )
+        finally:
+            await tx.rollback()
+        self.assertEqual(
+            await self.connection.fetchval(
+                "SELECT status FROM public.grox_orders WHERE order_id=$1",
+                self.order_id,
+            ),
+            "WAITING_TZ",
+        )
+
     async def test_finalize_refuses_unresolved_provider_operation(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
