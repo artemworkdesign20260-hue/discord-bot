@@ -7539,15 +7539,44 @@ async def process_order(
             "========================================"
         )
 
-        try:
-            await retry_discord_request(message.channel.send,
-                f"{message.author.mention}, "
-                f"під час обробки замовлення сталася технічна помилка.\n"
-                f"Безпечна причина: `{safe_error}`"
-            )
+        # Persist the terminal error (or confirm an already-terminal state)
+        # before telling the client the order failed. If the lease is lost or
+        # provider work is unresolved, suppress the notification: the remote
+        # outcome must not be represented as a definitive failure.
+        can_notify_error = order_writer is None
+        if order_writer is not None:
+            try:
+                await order_writer.save(order)
+                can_notify_error = True
+            except OrderFinalizationBlocked as finalization_error:
+                finalization_blocked = True
+                print(
+                    f"[ORDER FINALIZATION BLOCKED] order_id={order.order_id}; "
+                    f"{type(finalization_error).__name__}; failure notification suppressed."
+                )
+            except OrderLeaseOwnershipLost as lease_error:
+                lease_ownership_lost = True
+                print(
+                    f"[ORDER LEASE LOST] order_id={order.order_id}; "
+                    f"{type(lease_error).__name__}; failure notification suppressed."
+                )
+            except Exception as persistence_error:
+                print(
+                    f"[DATABASE ERROR] Could not confirm terminal state for order "
+                    f"#{order.order_id}: {type(persistence_error).__name__}; "
+                    "failure notification suppressed."
+                )
 
-        except Exception:
-            pass
+        if can_notify_error:
+            try:
+                await retry_discord_request(message.channel.send,
+                    f"{message.author.mention}, "
+                    f"під час обробки замовлення сталася технічна помилка.\\n"
+                    f"Безпечна причина: `{safe_error}`"
+                )
+
+            except Exception:
+                pass
 
     finally:
         if "order" in locals() and order is not None:
