@@ -843,7 +843,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await self._wait_for_backend_lock_wait(observer, backend_pid)
             await tx.commit()
-            self.assertFalse(await asyncio.wait_for(finalizer_task, timeout=5))
+            with self.assertRaises(UnresolvedOrderOperations):
+                await asyncio.wait_for(finalizer_task, timeout=5)
             self.assertEqual(
                 await observer.fetchval(
                     "SELECT status FROM public.grox_orders WHERE order_id=$1",
