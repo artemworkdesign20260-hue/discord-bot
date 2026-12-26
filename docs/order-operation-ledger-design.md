@@ -794,7 +794,7 @@ passed.
    or a versioned schema fingerprint.
 6. **Successful GitHub ref read-back is not in this PR #302 head:** PR #303
    contains that additional check, but its base is stale/diverged (5 commits
-   ahead and 14 behind at the last comparison). Its change must be reconciled
+   ahead and 16 behind at the latest comparison). Its change must be reconciled
    onto the current PR #302 head and retested before it can be relied on here.
 
 ### Required next implementation order
