@@ -38,6 +38,10 @@ class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "8192 UTF-8 bytes"):
             _identity_json({"x": "é" * 4093})
 
+    def test_identity_rejects_invalid_unicode_surrogates_cleanly(self):
+        with self.assertRaisesRegex(ValueError, "finite JSON data"):
+            _identity_json({"x": "\ud800"})
+
     async def test_observation_rejects_invalid_state_pairs_before_io(self):
         invalid_pairs = (
             ("SUBMISSION_POSSIBLE", "PLANNED"),
