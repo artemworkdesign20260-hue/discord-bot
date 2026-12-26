@@ -575,7 +575,7 @@ async def initialize_database():
               AND lease_owner IS NOT NULL
               AND lease_generation >= 1
               AND lease_expires_at IS NOT NULL
-              AND lease_expires_at <= NOW()
+              AND lease_expires_at <= clock_timestamp()
             """
         )
 
@@ -1254,7 +1254,7 @@ async def release_generated_discord_token(
               AND orders.order_id = reservation.order_id
               AND orders.lease_owner = $3
               AND orders.lease_generation = $4
-              AND orders.lease_expires_at > NOW()
+              AND orders.lease_expires_at > clock_timestamp()
             RETURNING reservation.token_fingerprint
             """,
             fingerprint,
