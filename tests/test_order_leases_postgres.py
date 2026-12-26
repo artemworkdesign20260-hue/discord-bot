@@ -468,6 +468,97 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(count, 0)
 
+    async def test_existing_token_fingerprint_conflict_preserves_original_reservation(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        token = "discord-token-existing-fingerprint-" + ("x" * 30)
+        fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        other_order_id = self.order_id + 500
+        other_bot_id = str(self.order_id + 600)
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            """,
+            fingerprint, other_order_id, other_bot_id,
+        )
+        try:
+            reserved, returned_fingerprint = await reserve_discord_token_under_lease(
+                self.connection,
+                order_id=self.order_id,
+                token=token,
+                bot_id=str(self.order_id + 601),
+                lease_context=lease,
+            )
+            self.assertFalse(reserved)
+            self.assertEqual(returned_fingerprint, fingerprint)
+            row = await self.connection.fetchrow(
+                """
+                SELECT order_id, bot_id
+                FROM public.grox_discord_token_reservations
+                WHERE token_fingerprint = $1
+                """,
+                fingerprint,
+            )
+            self.assertEqual(row["order_id"], other_order_id)
+            self.assertEqual(row["bot_id"], other_bot_id)
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE token_fingerprint = $1",
+                fingerprint,
+            )
+
+    async def test_existing_bot_identity_conflict_preserves_original_reservation(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        existing_token = "discord-token-existing-bot-" + ("x" * 30)
+        existing_fingerprint = hashlib.sha256(existing_token.encode("utf-8")).hexdigest()
+        other_order_id = self.order_id + 700
+        bot_id = str(self.order_id + 800)
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            """,
+            existing_fingerprint, other_order_id, bot_id,
+        )
+        try:
+            reserved, attempted_fingerprint = await reserve_discord_token_under_lease(
+                self.connection,
+                order_id=self.order_id,
+                token="discord-token-different-for-same-bot-" + ("x" * 30),
+                bot_id=bot_id,
+                lease_context=lease,
+            )
+            self.assertFalse(reserved)
+            row = await self.connection.fetchrow(
+                """
+                SELECT token_fingerprint, order_id, bot_id
+                FROM public.grox_discord_token_reservations
+                WHERE bot_id = $1
+                """,
+                bot_id,
+            )
+            self.assertEqual(row["token_fingerprint"], existing_fingerprint)
+            self.assertEqual(row["order_id"], other_order_id)
+            self.assertEqual(row["bot_id"], bot_id)
+            self.assertNotEqual(row["token_fingerprint"], attempted_fingerprint)
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE token_fingerprint = $1",
+                existing_fingerprint,
+            )
+
     async def test_two_connections_racing_different_tokens_for_one_order_reserve_once(self):
         second = await asyncpg.connect(DATABASE_URL)
         try:
