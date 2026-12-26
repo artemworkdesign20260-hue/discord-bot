@@ -619,5 +619,100 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    async def test_plan_operation_uses_context_fence_and_pool_connection(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=8,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        expected = object()
+        with patch.object(order_lease_context, "ensure_operation_planned", new=AsyncMock(return_value=expected)) as plan:
+            result = await context.plan_operation(
+                operation_key="github_publish:generated/order_41",
+                provider="github",
+                operation_kind="publish_project",
+                provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+                fingerprint_version="github-publish-v1",
+                request_fingerprint="sha256:abc",
+            )
+        self.assertIs(result, expected)
+        plan.assert_awaited_once_with(
+            self.pool.connection, order_id=41, owner_id=self.owner, generation=8,
+            operation_key="github_publish:generated/order_41", provider="github",
+            operation_kind="publish_project",
+            provider_identity={"repository": "owner/repo", "branch": "generated/order_41"},
+            fingerprint_version="github-publish-v1", request_fingerprint="sha256:abc",
+        )
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_authorize_and_observe_use_same_context_generation(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=12,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        authorized, observed = object(), object()
+        with patch.object(order_lease_context, "authorize_operation_submission", new=AsyncMock(return_value=authorized)) as authorize, patch.object(
+            order_lease_context, "record_operation_observation", new=AsyncMock(return_value=observed)
+        ) as record:
+            self.assertIs(await context.authorize_operation_submission(operation_key="github_publish:branch"), authorized)
+            self.assertIs(await context.record_operation_observation(
+                operation_key="github_publish:branch", expected_state="SUBMISSION_POSSIBLE",
+                observation_state="CONFIRMED", evidence={"commit_sha": "a" * 40},
+            ), observed)
+        common = {"order_id": 41, "owner_id": self.owner, "generation": 12}
+        authorize.assert_awaited_once_with(self.pool.connection, **common, operation_key="github_publish:branch")
+        record.assert_awaited_once_with(
+            self.pool.connection, **common, operation_key="github_publish:branch",
+            expected_state="SUBMISSION_POSSIBLE", observation_state="CONFIRMED",
+            evidence={"commit_sha": "a" * 40},
+        )
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_operation_ledger_writes_require_active_heartbeat(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25, renew_timeout_seconds=10,
+        )
+        with patch.object(order_lease_context, "ensure_operation_planned", new=AsyncMock()) as plan:
+            with self.assertRaisesRegex(RuntimeError, "running heartbeat"):
+                await context.plan_operation(
+                    operation_key="github_publish:branch", provider="github",
+                    operation_kind="publish_project", provider_identity={"branch": "branch"},
+                    fingerprint_version="v1", request_fingerprint="sha256:abc",
+                )
+        plan.assert_not_awaited()
+        self.assertEqual(self.pool.acquisitions, 0)
+
+    async def test_operation_ledger_write_is_blocked_after_finalization_starts(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25, renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        context._finalization_started = True
+        with patch.object(order_lease_context, "ensure_operation_planned", new=AsyncMock()) as plan:
+            with self.assertRaisesRegex(RuntimeError, "finalized or finalizing"):
+                await context.plan_operation(
+                    operation_key="github_publish:branch", provider="github",
+                    operation_kind="publish_project", provider_identity={"branch": "branch"},
+                    fingerprint_version="v1", request_fingerprint="sha256:abc",
+                )
+        plan.assert_not_awaited()
+        self.assertEqual(self.pool.acquisitions, 0)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+
 if __name__ == "__main__":
     unittest.main()
