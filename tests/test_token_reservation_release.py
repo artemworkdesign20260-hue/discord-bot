@@ -226,5 +226,24 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
             )
 
 
+class TokenReservationStartupGuardTests(unittest.TestCase):
+    def test_startup_requires_unique_order_id_reservation_index(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        initialize = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "initialize_database"
+        )
+        source = ast.get_source_segment(
+            source_path.read_text(encoding="utf-8"), initialize
+        )
+        self.assertIn("grox_discord_token_reservations_order_id_key", source)
+        self.assertIn("unique order_id reservation index", source)
+        self.assertIn(
+            "2026-12-21-token-reservation-order-uniqueness.sql", source
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
