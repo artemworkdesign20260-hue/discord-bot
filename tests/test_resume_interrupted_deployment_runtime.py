@@ -73,7 +73,7 @@ class ResumeInterruptedDeploymentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                         "terminal commit acknowledgement lost"
                     )
 
-        async def send_once(_thread, content, nonce):
+        async def send_once(content, nonce):
             sent_notices.append((content, nonce))
             return {"message_id": "notice-1", "channel_id": str(thread.id)}
 
