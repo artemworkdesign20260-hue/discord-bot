@@ -56,7 +56,11 @@ from order_snapshot_persistence import (
 )
 from order_lease_context import OrderLeaseContext
 from order_lease_heartbeat import wait_for_detached_renewals
-from order_lease_persistence import OrderLeaseFinalizationUncertain, OrderLeaseOwnershipLost
+from order_lease_persistence import (
+    OrderLeaseFinalizationPreparationFailed,
+    OrderLeaseFinalizationUncertain,
+    OrderLeaseOwnershipLost,
+)
 from order_lease_worker import OrderLeaseWriter
 from sandbox_repair import (
     validate_sandbox_repair_order_state,
@@ -1928,6 +1932,11 @@ async def verify_recovered_render_orders():
                                 print(
                                     f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
                                     "after fenced Discord notice confirmation and Render verification."
+                                )
+                            except OrderLeaseFinalizationPreparationFailed as error:
+                                print(
+                                    f"[ORDER FINALIZATION PREPARATION FAILED] order_id={getattr(locals().get('order'), 'order_id', locals().get('order_id', 'unknown'))}; "
+                                    f"{type(error).__name__}; terminal CAS was not attempted; no retry or contradictory notification."
                                 )
                             except OrderLeaseFinalizationUncertain as error:
                                 # The completion notice may already be visible and
@@ -14282,6 +14291,11 @@ async def resume_interrupted_intake(
                 f"{safe_exception(error)}."
             )
 
+    except OrderLeaseFinalizationPreparationFailed as error:
+        print(
+            f"[ORDER FINALIZATION PREPARATION FAILED] order_id={getattr(locals().get('order'), 'order_id', locals().get('order_id', 'unknown'))}; "
+            f"{type(error).__name__}; terminal CAS was not attempted; no retry or contradictory notification."
+        )
     except OrderLeaseFinalizationUncertain as error:
         print(
             f"[INTAKE RESUME PERSISTENCE UNCERTAIN] order_id={order.order_id}; "
@@ -14433,6 +14447,11 @@ async def resume_interrupted_deployment(
                 f"{safe_exception(error)}."
             )
 
+    except OrderLeaseFinalizationPreparationFailed as error:
+        print(
+            f"[ORDER FINALIZATION PREPARATION FAILED] order_id={getattr(locals().get('order'), 'order_id', locals().get('order_id', 'unknown'))}; "
+            f"{type(error).__name__}; terminal CAS was not attempted; no retry or contradictory notification."
+        )
     except OrderLeaseFinalizationUncertain as error:
         print(
             f"[ORDER RESUME PERSISTENCE UNCERTAIN] order_id={order.order_id}; "
@@ -14965,6 +14984,11 @@ async def process_order(
             thread
         )
 
+    except OrderLeaseFinalizationPreparationFailed as error:
+        print(
+            f"[ORDER FINALIZATION PREPARATION FAILED] order_id={getattr(locals().get('order'), 'order_id', locals().get('order_id', 'unknown'))}; "
+            f"{type(error).__name__}; terminal CAS was not attempted; no retry or contradictory notification."
+        )
     except OrderLeaseFinalizationUncertain as error:
         # The terminal CAS may have committed even if its acknowledgement was
         # lost. Preserve the in-memory terminal state and do not send a false
