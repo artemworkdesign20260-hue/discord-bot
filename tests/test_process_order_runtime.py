@@ -329,5 +329,95 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(active_clients[123], 0)
 
 
+    async def test_definitive_thread_rejection_is_terminal_without_retry(self):
+        message = self.make_message()
+        active_orders = set()
+        active_clients = {123: 1}
+        releases = []
+        sends = []
+        order = SimpleNamespace(
+            order_id=45,
+            intake_state=None,
+            status="WAITING_TZ",
+            error_type=None,
+            error_stage=None,
+        )
+        saved_statuses = []
+        lease_events = []
+
+        class ProviderOperationRejectedNoEffect(Exception):
+            pass
+
+        class FakeLeaseContext:
+            lost = False
+
+            def start_heartbeat(self, worker_task):
+                lease_events.append(("start", worker_task is asyncio.current_task()))
+
+            async def stop_heartbeat(self):
+                lease_events.append(("stop",))
+
+        class FakeOrderWriter:
+            terminal_status = None
+
+            def __init__(self, _lease):
+                self.save_calls = 0
+
+            async def save(self, saved_order):
+                self.save_calls += 1
+                saved_statuses.append(saved_order.status)
+
+        async def create_order(_message):
+            return order, FakeLeaseContext()
+
+        async def rejected_thread_result(*args, **kwargs):
+            raise ProviderOperationRejectedNoEffect("Discord rejected thread creation")
+
+        async def forbidden_send(*args, **kwargs):
+            sends.append((args, kwargs))
+            raise AssertionError("definitive rejection must not be retried")
+
+        def release_order_slot(message_id, client_id, orders, clients):
+            releases.append((message_id, client_id))
+            orders.discard(message_id)
+            clients[client_id] -= 1
+
+        namespace = {
+            "asyncio": asyncio,
+            "discord": SimpleNamespace(Message=object),
+            "GROX_OWNER_ID": 123,
+            "active_orders": active_orders,
+            "active_clients": active_clients,
+            "create_order": create_order,
+            "OrderLeaseWriter": FakeOrderWriter,
+            "new_intake_state": lambda message_id: {
+                "phase": "AWAITING_INITIAL",
+                "last_message_id": message_id,
+            },
+            "create_or_recover_order_thread": rejected_thread_result,
+            "ProviderOperationOutcomeUnknown": type("ProviderOperationOutcomeUnknown", (Exception,), {}),
+            "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (Exception,), {}),
+            "ProviderOperationRejectedNoEffect": ProviderOperationRejectedNoEffect,
+            "bot": SimpleNamespace(),
+            "create_order_thread_with_retry": forbidden_send,
+            "retry_discord_request": forbidden_send,
+            "release_order_slot": release_order_slot,
+        }
+        process_order = load_process_order(namespace)
+
+        await process_order(message)
+
+        self.assertEqual(order.status, "ERROR")
+        self.assertEqual(order.error_type, "ProviderOperationRejectedNoEffect")
+        self.assertEqual(order.error_stage, "create_thread")
+        self.assertGreaterEqual(saved_statuses.count("ERROR"), 1)
+        self.assertNotIn("INTERRUPTED", saved_statuses)
+        self.assertEqual(sends, [])
+        self.assertEqual(lease_events.count(("stop",)), 1)
+        self.assertEqual(releases, [(message.id, message.author.id)])
+        self.assertEqual(active_orders, set())
+        self.assertEqual(active_clients[123], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
