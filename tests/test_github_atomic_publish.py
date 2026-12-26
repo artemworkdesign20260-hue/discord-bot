@@ -622,3 +622,83 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prepare_is_read_only_and_freezes_exact_base_identity(self):
+        from github_atomic_publish import prepare_github_publish
+
+        base_sha = "a" * 40
+        tree_sha = "b" * 40
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": tree_sha}}),
+        ])
+        plan = await prepare_github_publish(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated/order_50", "generated/order_50",
+            {"main.py": "print('prepared')"}, "publish prepared project",
+        )
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET"])
+        self.assertEqual(plan.base_commit_sha, base_sha)
+        self.assertEqual(plan.base_tree_sha, tree_sha)
+        self.assertEqual(plan.base_branch, "generated/order_50")
+        self.assertTrue(plan.branch_exists)
+        self.assertRegex(plan.request_fingerprint, r"^sha256:[0-9a-f]{64}$")
+        with self.assertRaises((AttributeError, TypeError)):
+            plan.base_commit_sha = "c" * 40
+
+    async def test_publish_submits_captured_base_without_preflight_reads(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        base_tree = "b" * 40
+        prepare_session = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": base_tree}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare_session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_51",
+            {"main.py": "print('exact base')"}, "publish exact base",
+        )
+
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        submit_session = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+        ])
+        result = await publish_prepared_github_plan(
+            submit_session, "https://api.github.com",
+            {"Authorization": "Bearer test"}, plan,
+        )
+        self.assertEqual([call[0] for call in submit_session.calls], ["POST", "POST", "PATCH", "GET"])
+        self.assertEqual(submit_session.calls[0][2]["json"]["base_tree"], base_tree)
+        self.assertEqual(submit_session.calls[1][2]["json"]["parents"], [base_sha])
+        self.assertEqual(result["commit"], commit_sha)
+        self.assertEqual(result["base_commit"], base_sha)
+
+    async def test_prepare_missing_branch_captures_base_branch_without_writes(self):
+        from github_atomic_publish import prepare_github_publish
+
+        base_sha = "e" * 40
+        tree_sha = "f" * 40
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": tree_sha}}),
+        ])
+        plan = await prepare_github_publish(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_52", "generated/order_52",
+            {"main.py": "print('new')"}, "publish new project",
+            create_branch_if_missing=True, base_branch="main",
+        )
+        self.assertFalse(plan.branch_exists)
+        self.assertEqual(plan.base_branch, "main")
+        self.assertEqual(plan.base_commit_sha, base_sha)
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "GET"])
+
