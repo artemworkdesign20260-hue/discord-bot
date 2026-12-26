@@ -750,6 +750,60 @@ class StrictGeminiCodeResultTests(unittest.TestCase):
             _normalize_gemini_code_result({"content": "  ", "finish_reason": "stop"})
 
 
+class StrictGeminiGenerationEnvelopeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_raw_gemini_code_is_rejected_before_validation_and_review(self):
+        calls = []
+
+        async def raw_gemini(*args, **kwargs):
+            return "import discord\\n"
+
+        async def validator(*args, **kwargs):
+            calls.append("validate")
+            return []
+
+        async def reviewer(**kwargs):
+            calls.append("review")
+            return {"approved": True, "issues": []}
+
+        with self.assertRaisesRegex(RuntimeError, "не повернув метадані"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=lambda *args, **kwargs: None,
+                planning_request=_fake_plan,
+                code_request=raw_gemini,
+                review_request=reviewer,
+                validate_project=validator,
+                bot2=False,
+                special_requirements="",
+                max_task_length=5000,
+            )
+        self.assertEqual(calls, [])
+
+    async def test_unknown_gemini_finish_reason_is_rejected_before_validation(self):
+        calls = []
+
+        async def unknown_finish(*args, **kwargs):
+            return {"content": "import discord\\n", "finish_reason": "tool_calls"}
+
+        async def validator(*args, **kwargs):
+            calls.append("validate")
+            return []
+
+        with self.assertRaisesRegex(RuntimeError, "не підтвердив коректне завершення"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=lambda *args, **kwargs: None,
+                planning_request=_fake_plan,
+                code_request=unknown_finish,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
+                validate_project=validator,
+                bot2=False,
+                special_requirements="",
+                max_task_length=5000,
+            )
+        self.assertEqual(calls, [])
+
+
 class StrictReviewerResultTests(unittest.TestCase):
     def test_rejects_more_than_twenty_review_findings(self):
         with self.assertRaisesRegex(RuntimeError, "некоректний список issues"):
