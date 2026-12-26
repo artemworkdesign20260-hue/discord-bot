@@ -14,12 +14,12 @@ class OrderLeaseOwnershipLost(Exception):
     pass
 
 
-class OrderLeasePersistenceUncertain(RuntimeError):
+class OrderLeaseFinalizationUncertain(RuntimeError):
     pass
 
 
 def load_process_order(namespace):
-    namespace.setdefault("OrderLeasePersistenceUncertain", OrderLeasePersistenceUncertain)
+    namespace.setdefault("OrderLeaseFinalizationUncertain", OrderLeaseFinalizationUncertain)
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     function = next(
         node for node in tree.body
