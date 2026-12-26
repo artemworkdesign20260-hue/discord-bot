@@ -596,5 +596,10 @@ async def review_generated_project(
                     for issue in result["issues"]
                 )
 
-    unique_issues = list(dict.fromkeys(all_issues))[:20]
+    unique_issues = list(dict.fromkeys(all_issues))
+    if len(unique_issues) > 20:
+        raise ValueError(
+            "Groq reviewer виявив понад 20 унікальних проблем у всіх фрагментах; "
+            "повний список не можна безпечно передати далі, тому проєкт не схвалено."
+        )
     return {"approved": not unique_issues, "issues": unique_issues}
