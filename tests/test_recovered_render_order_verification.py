@@ -13,6 +13,10 @@ class OrderLeaseFinalizationUncertain(RuntimeError):
     pass
 
 
+class OrderLeaseFinalizationPreparationFailed(RuntimeError):
+    pass
+
+
 @dataclass
 class FakeOrder:
     order_id: int
@@ -146,15 +150,20 @@ class FakeLeaseContext:
 
 
 class FakeLeaseWriter:
-    def __init__(self, lease_context, uncertain_finalization=False):
+    def __init__(self, lease_context, uncertain_finalization=False, preparation_failed=False):
         self.lease_context = lease_context
         self.uncertain_finalization = uncertain_finalization
+        self.preparation_failed = preparation_failed
         self.terminal_status = None
 
     async def save(self, order):
         if order.status == "IN_PROGRESS":
             return
         if order.status in {"COMPLETED", "INTERRUPTED"}:
+            if order.status == "COMPLETED" and self.preparation_failed:
+                raise OrderLeaseFinalizationPreparationFailed(
+                    "terminal snapshot could not be serialized; no database write was attempted"
+                )
             if order.status == "COMPLETED" and self.uncertain_finalization:
                 raise OrderLeaseFinalizationUncertain("terminal commit acknowledgement lost")
             if order.status == "COMPLETED" and self.lease_context.connection.execute_result == "UPDATE 0":
@@ -226,7 +235,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
                        readiness=True, execute_result="UPDATE 1",
                        advisory_claim=True, current_status="DEPLOYMENT_RECOVERED",
                        notification_state=None, status_on_claim=None,
-                       uncertain_finalization=False):
+                       uncertain_finalization=False, preparation_failed=False):
         pool = FakePool(
             rows, execute_result, advisory_claim, current_status,
             notification_state, status_on_claim,
@@ -319,9 +328,11 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
                 {"claim_resumable": staticmethod(claim_resumable_order_lease_context)},
             ),
             "OrderLeaseWriter": lambda context: FakeLeaseWriter(
-                context, uncertain_finalization=uncertain_finalization
+                context, uncertain_finalization=uncertain_finalization,
+                preparation_failed=preparation_failed,
             ),
             "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
+            "OrderLeaseFinalizationPreparationFailed": OrderLeaseFinalizationPreparationFailed,
             "completed_message": lambda order: f"completed {order.order_id}",
         }
         function = load_verification_function(namespace)
@@ -495,6 +506,22 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         thread = FakeThread()
         function, pool, _bot, _calls, notifications = self.make_namespace(
             [valid_row()], channel=thread, readiness=True, uncertain_finalization=True
+        )
+
+        await function()
+
+        self.assertEqual(len(thread.sent), 1)
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
+
+    async def test_terminal_snapshot_preparation_failure_does_not_retry_or_send_contradictory_notice(self):
+        thread = FakeThread()
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()],
+            channel=thread,
+            readiness=True,
+            preparation_failed=True,
         )
 
         await function()
