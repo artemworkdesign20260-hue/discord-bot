@@ -167,7 +167,7 @@ async def ensure_operation_planned(
         raise TypeError("owner_id must be a uuid.UUID")
     if not isinstance(operation_key, str) or not operation_key.strip():
         raise ValueError("operation_key must be non-empty")
-    if provider not in _PROVIDERS:
+    if not isinstance(provider, str) or provider not in _PROVIDERS:
         raise ValueError("unsupported operation provider")
     if not isinstance(operation_kind, str) or not operation_kind.strip():
         raise ValueError("operation_kind must be non-empty")
@@ -309,10 +309,18 @@ async def record_operation_observation(
         raise TypeError("owner_id must be a uuid.UUID")
     if not isinstance(operation_key, str) or not operation_key.strip():
         raise ValueError("operation_key must be non-empty")
-    if expected_state not in {"SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"}:
+    if not isinstance(expected_state, str) or expected_state not in {"SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"}:
         raise ValueError("expected_state is not observable")
-    if observation_state not in _OBSERVATIONS:
+    if not isinstance(observation_state, str) or observation_state not in _OBSERVATIONS:
         raise ValueError("unsupported observation state")
+    allowed_observations = {
+        "SUBMISSION_POSSIBLE": {"OUTCOME_UNKNOWN", "CONFIRMED", "REJECTED_NO_EFFECT"},
+        "OUTCOME_UNKNOWN": {"CONFIRMED", "REJECTED_NO_EFFECT"},
+    }
+    if observation_state not in allowed_observations[expected_state]:
+        raise ValueError(
+            f"invalid operation observation transition: {expected_state} -> {observation_state}"
+        )
     evidence_json = _identity_json(evidence)
 
     async with connection.transaction():
