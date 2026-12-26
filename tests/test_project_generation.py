@@ -8,6 +8,7 @@ from project_generation import (
     _parse_technical_plan,
     _readme,
     _requirements,
+    apply_sandbox_repair_overlay,
 )
 
 
@@ -23,6 +24,52 @@ async def _fake_plan(*args, **kwargs):
     }
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
+    def test_sandbox_repair_regenerates_readme_from_final_runtime_files(self):
+        source = {
+            "main.py": "import discord\\n",
+            "requirements.txt": "discord.py==2.7.1\\naiohttp==3.14.5\\n",
+            "README.md": "# Old dependencies\\n",
+            ".gitignore": ".env\\n",
+        }
+        repair = {
+            "main.py": 'import discord\\nimport groq\\nTOKEN = os.getenv("GROQ_API_KEY")\\n',
+            "requirements.txt": "discord.py==2.7.1\\naiohttp==3.14.5\\ngroq==0.37.1\\n",
+        }
+
+        result = apply_sandbox_repair_overlay(source, repair, bot2=False)
+
+        self.assertIn("groq==0.37.1", result["README.md"])
+        self.assertIn("GROQ_API_KEY", result["README.md"])
+        self.assertNotIn("Old dependencies", result["README.md"])
+        self.assertEqual(result[".gitignore"], ".env\\n")
+        self.assertEqual(source["README.md"], "# Old dependencies\\n")
+        self.assertEqual(result["main.py"], repair["main.py"])
+
+    def test_sandbox_repair_readme_keeps_bot2_documentation(self):
+        source = {
+            "main.py": "import discord\\n",
+            "requirements.txt": "discord.py==2.7.1\\naiohttp==3.14.5\\n",
+            "README.md": "# Old readme\\n",
+        }
+        repair = {
+            "main.py": "import discord\\nimport asyncpg\\n",
+            "requirements.txt": "discord.py==2.7.1\\naiohttp==3.14.5\\nasyncpg==0.32.0\\n",
+        }
+
+        result = apply_sandbox_repair_overlay(source, repair, bot2=True)
+
+        self.assertIn("asyncpg==0.32.0", result["README.md"])
+        self.assertIn("DATABASE_URL", result["README.md"])
+        self.assertIn("GET /health", result["README.md"])
+        self.assertNotIn("GET / повертає", result["README.md"])
+
+    def test_sandbox_repair_rejects_incomplete_source_without_mutating_it(self):
+        source = {"main.py": "print('x')\\n", "requirements.txt": "discord.py\\n"}
+        repair = {"main.py": "print('fixed')\\n", "requirements.txt": "discord.py\\n"}
+        with self.assertRaisesRegex(ValueError, "complete source"):
+            apply_sandbox_repair_overlay(source, repair)
+        self.assertNotIn("README.md", source)
+
     def test_readme_does_not_disclose_the_client_task(self):
         task = "ПРИВАТНЕ_ТЕХНІЧНЕ_ЗАВДАННЯ_" * 100
         readme = _readme("discord.py==2.7.1\n")
