@@ -1152,5 +1152,51 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
                     )
 
 
+    async def test_prepared_publisher_rejects_unplanned_file_inside_project_root(self):
+        import hashlib
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        content = "print('exact')"
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_66",
+            {"main.py": content}, "publish",
+        )
+        raw = content.encode("utf-8")
+        expected_blob = hashlib.sha1(
+            b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
+        ).hexdigest()
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [
+                    {"path": "generated/order_66", "mode": "040000", "type": "tree", "sha": "f" * 40},
+                    {"path": "generated/order_66/main.py", "mode": "100644", "type": "blob", "sha": expected_blob},
+                    {"path": "generated/order_66/unplanned.txt", "mode": "100644", "type": "blob", "sha": "e" * 40},
+                ],
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "unexpected path inside the generated project"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
