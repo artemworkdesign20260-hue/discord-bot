@@ -742,3 +742,75 @@ The existing adapter tests cover timeout/read-back and cancellation propagation,
 but they do not yet exercise the production Ledger dispatch/recovery lifecycle
 with two real lease owners. This review therefore does not authorize wiring the
 adapter into `main.py`, changing SQL, or deploying.
+
+
+## 16. Runtime adoption blockers after helper review — 2026-12-26
+
+The helper, migration, lease context, worker writer, startup path, and rollout
+runbook were compared again at the current PR head.
+
+### What the current helpers do prove
+
+- Each helper locks the live parent order first, then locks the operation row,
+  preserving the documented parent-before-child lock order.
+- The exact owner UUID, generation, active status, and unexpired lease are
+  checked using PostgreSQL time before a ledger mutation.
+- A deterministic operation key is unique per order. Reuse is accepted only
+  when provider, operation kind, canonical JSON identity, fingerprint version,
+  and request fingerprint all match.
+- Submission authorization commits the state transition and append-only
+  attempt row in one transaction before returning a local authorization value.
+- Observation writes are fenced and append-only; confirmed rows and immutable
+  identity fields are protected by database triggers.
+- The existing two-connection late-sender regression proves the persistence
+  helper denies a second authorization after a negative lookup while a test
+  coroutine may still send. It is not the live dispatch/recovery lifecycle.
+
+### Remaining adoption blockers confirmed in the runtime
+
+1. **No runtime adapter:** `main.py` imports none of the ledger helpers and
+   has no call to plan, authorize, or record provider observations.
+2. **No unresolved-operation finalization gate:** `OrderLeaseContext.finalize()`
+   stops the heartbeat and performs the terminal lease CAS, but does not query
+   for required `SUBMISSION_POSSIBLE` or `OUTCOME_UNKNOWN` operations. The
+   worker can therefore finalize without ledger reconciliation if an adapter
+   were added incompletely.
+3. **No ledger startup schema guard:** the current startup checks lease columns
+   and token-reservation indexes, but does not verify the three operation-ledger
+   tables, required constraints/triggers, or runtime-role privileges.
+4. **No provider lifecycle barrier:** there is no production-owned registry or
+   drain proof that a superseded GitHub sender can no longer resume after
+   successor reconciliation. The local GitHub asyncio lock is insufficient.
+5. **No end-to-end sender test:** the PostgreSQL late-sender test uses the real
+   lease/ledger helpers but a test-local delayed coroutine. It does not invoke
+   the actual GitHub adapter through production dispatch/recovery with two
+   independently scheduled worker lifecycles.
+6. **No bounded evidence contract:** the helper validates JSON serializability
+   and object shape but does not enforce a maximum evidence/identity size or a
+   provider-specific schema. Define limits and redact/allowlist evidence before
+   exposing this to provider responses.
+
+### Required next implementation order
+
+A safe implementation must be split into independently reviewable gates:
+
+A. Define a narrow provider-neutral dispatch/recovery interface and a production
+   sender lifecycle registry whose quiescence proof survives lease takeover.
+B. Add required-operation policy and a fenced terminal-finalization check so
+   unresolved required operations block terminal CAS.
+C. Add a fail-closed startup check for ledger schema version, all required
+   relations/triggers/constraints, and runtime-role grants. Do not silently
+   start in a partially migrated mode.
+D. Build the first GitHub adapter around the existing atomic publisher, using
+   immutable manifest/base identity, a committed attempt before the first POST,
+   exact branch+commit reconciliation, and no retry until sender quiescence or
+   an independently proven provider guarantee.
+E. Test the production dispatch/recovery functions with two actual lease
+   contexts, separate PostgreSQL connections, and a shared barrier-controlled
+   fake GitHub provider. Include cancellation after acceptance, stale owner,
+   negative lookup while the old sender is pending, and successor confirmation.
+F. Only then consider Render and Discord adapters separately.
+
+The ledger migration still has no owner-run grant policy and has not been
+applied to Production. No runtime, schema, Render, or deployment change is
+authorized by this checkpoint.
