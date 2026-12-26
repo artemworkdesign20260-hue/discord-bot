@@ -1,3 +1,5 @@
+"""Behavioral tests for process_order lease and admission boundaries."""
+
 import ast
 import asyncio
 from pathlib import Path
