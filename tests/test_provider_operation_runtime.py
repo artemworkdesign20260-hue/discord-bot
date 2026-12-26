@@ -502,5 +502,193 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(writer.state, "CONFIRMED")
 
 
+    async def test_confirmation_database_error_after_success_recovers_without_resubmission(self):
+        class FailOnceWriter(FakeWriter):
+            def __init__(self):
+                super().__init__()
+                self.state = "PLANNED"
+                self.fail_observation_once = True
+
+            async def authorize_provider_operation(self, **kwargs):
+                self.calls.append(("authorize", kwargs))
+                if self.state != "PLANNED":
+                    return None
+                self.state = "SUBMISSION_POSSIBLE"
+                return object()
+
+            async def observe_provider_operation(self, **kwargs):
+                self.calls.append(("observe", kwargs))
+                if self.fail_observation_once:
+                    self.fail_observation_once = False
+                    raise RuntimeError("database acknowledgement lost")
+                self.state = kwargs["observation_state"]
+                self.result = kwargs["evidence"]
+
+        writer = FailOnceWriter()
+        evidence = {"message_id": "987654321", "channel_id": "123"}
+        first_submit = AsyncMock(return_value=evidence)
+
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="discord_completion_notice:123",
+                provider="discord",
+                operation_kind="send_completion_notice",
+                provider_identity={"channel_id": "123"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=first_submit,
+            )
+
+        self.assertEqual(writer.state, "SUBMISSION_POSSIBLE")
+        first_submit.assert_awaited_once()
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+
+        # The next worker performs only a read-only reconciliation. It must
+        # not repeat the Discord POST whose success preceded the DB error.
+        reconcile = AsyncMock(return_value=evidence)
+        second_submit = AsyncMock()
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="discord_completion_notice:123",
+            provider="discord",
+            operation_kind="send_completion_notice",
+            provider_identity={"channel_id": "123"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=second_submit,
+            reconcile=reconcile,
+        )
+
+        self.assertEqual(result, evidence)
+        self.assertEqual(writer.state, "CONFIRMED")
+        reconcile.assert_awaited_once()
+        second_submit.assert_not_awaited()
+        self.assertEqual(
+            [call[0] for call in writer.calls],
+            ["plan", "authorize", "observe", "plan", "observe"],
+        )
+
+    async def test_reconciliation_confirmation_database_error_stays_recoverable(self):
+        class FailOnceWriter(FakeWriter):
+            def __init__(self):
+                super().__init__(state="OUTCOME_UNKNOWN")
+                self.fail_observation_once = True
+
+            async def observe_provider_operation(self, **kwargs):
+                self.calls.append(("observe", kwargs))
+                if self.fail_observation_once:
+                    self.fail_observation_once = False
+                    raise RuntimeError("confirmation write timed out")
+                self.state = kwargs["observation_state"]
+                self.result = kwargs["evidence"]
+
+        writer = FailOnceWriter()
+        evidence = {"run_id": 321, "commit_sha": "b" * 40}
+        first_reconcile = AsyncMock(return_value=evidence)
+        submit = AsyncMock()
+
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="sandbox_dispatch:" + "b" * 40,
+                provider="github",
+                operation_kind="workflow_dispatch",
+                provider_identity={"commit_sha": "b" * 40},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=submit,
+                reconcile=first_reconcile,
+            )
+
+        self.assertEqual(writer.state, "OUTCOME_UNKNOWN")
+        first_reconcile.assert_awaited_once()
+        submit.assert_not_awaited()
+
+        second_reconcile = AsyncMock(return_value=evidence)
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="sandbox_dispatch:" + "b" * 40,
+            provider="github",
+            operation_kind="workflow_dispatch",
+            provider_identity={"commit_sha": "b" * 40},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=submit,
+            reconcile=second_reconcile,
+        )
+
+        self.assertEqual(result, evidence)
+        self.assertEqual(writer.state, "CONFIRMED")
+        second_reconcile.assert_awaited_once()
+        submit.assert_not_awaited()
+
+    async def test_failure_to_persist_unknown_provider_outcome_requires_recovery(self):
+        class FailOnceWriter(FakeWriter):
+            def __init__(self):
+                super().__init__()
+                self.state = "PLANNED"
+                self.fail_observation_once = True
+
+            async def authorize_provider_operation(self, **kwargs):
+                self.calls.append(("authorize", kwargs))
+                if self.state != "PLANNED":
+                    return None
+                self.state = "SUBMISSION_POSSIBLE"
+                return object()
+
+            async def observe_provider_operation(self, **kwargs):
+                self.calls.append(("observe", kwargs))
+                if self.fail_observation_once:
+                    self.fail_observation_once = False
+                    raise RuntimeError("could not persist unknown outcome")
+                self.state = kwargs["observation_state"]
+                self.result = kwargs["evidence"]
+
+        writer = FailOnceWriter()
+        first_submit = AsyncMock(side_effect=TimeoutError("provider timed out"))
+
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await execute_fenced_provider_operation(
+                writer,
+                order_id=41,
+                operation_key="render_create:service",
+                provider="render",
+                operation_kind="create_service",
+                provider_identity={"service_name": "grox-order-41-ab12cd"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:request",
+                submit=first_submit,
+            )
+
+        self.assertEqual(writer.state, "SUBMISSION_POSSIBLE")
+        first_submit.assert_awaited_once()
+
+        evidence = {"id": "srv-456", "url": "https://service.onrender.com"}
+        reconcile = AsyncMock(return_value=evidence)
+        second_submit = AsyncMock()
+        result = await execute_fenced_provider_operation(
+            writer,
+            order_id=41,
+            operation_key="render_create:service",
+            provider="render",
+            operation_kind="create_service",
+            provider_identity={"service_name": "grox-order-41-ab12cd"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:request",
+            submit=second_submit,
+            reconcile=reconcile,
+        )
+
+        self.assertEqual(result, evidence)
+        self.assertEqual(writer.state, "CONFIRMED")
+        reconcile.assert_awaited_once()
+        second_submit.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()
