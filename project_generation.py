@@ -516,6 +516,37 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         return _parse_technical_plan(content)
     except Exception as error:
         raise RuntimeError("Groq повернув некоректний технічний план; Gemini не запускався, проєкт не створено.") from error
+
+def apply_sandbox_repair_overlay(source_files, repair_files, *, bot2=False):
+    """Apply runtime repair files and regenerate documentation from final inputs."""
+    if (
+        not isinstance(source_files, dict)
+        or not isinstance(repair_files, dict)
+        or any(
+            not isinstance(name, str) or not isinstance(content, str)
+            for mapping in (source_files, repair_files)
+            for name, content in mapping.items()
+        )
+        or not isinstance(bot2, bool)
+    ):
+        raise ValueError("Sandbox repair project files or Bot 2 flag are invalid.")
+    if (
+        not isinstance(source_files.get("main.py"), str)
+        or not isinstance(source_files.get("requirements.txt"), str)
+        or not isinstance(source_files.get("README.md"), str)
+        or not isinstance(repair_files.get("main.py"), str)
+        or not isinstance(repair_files.get("requirements.txt"), str)
+    ):
+        raise ValueError("Sandbox repair requires complete source and runtime files.")
+    complete_files = dict(source_files)
+    complete_files.update(repair_files)
+    complete_files["README.md"] = _readme(
+        complete_files["requirements.txt"],
+        bot2=bot2,
+        source=complete_files["main.py"],
+    )
+    return complete_files
+
 async def generate_discord_project(client_task, groq_request, validate_project,
                                    bot2, special_requirements, max_task_length,
                                    code_request=None, review_request=None,
