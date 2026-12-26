@@ -2,10 +2,29 @@ import ast
 from pathlib import Path
 import unittest
 
-from groq_retry import compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_after_header, parse_retry_delay_seconds
+from groq_retry import build_groq_messages, compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, is_retryable_groq_status, parse_retry_after_header, parse_retry_delay_seconds
 
 
 class GroqRetryHelpersTests(unittest.TestCase):
+    def test_builds_role_separated_messages_for_independent_review(self):
+        self.assertEqual(
+            build_groq_messages("inspect this code", "review securely"),
+            [
+                {"role": "system", "content": "review securely"},
+                {"role": "user", "content": "inspect this code"},
+            ],
+        )
+
+    def test_preserves_legacy_user_only_groq_requests(self):
+        self.assertEqual(
+            build_groq_messages("ordinary request"),
+            [{"role": "user", "content": "ordinary request"}],
+        )
+
+    def test_rejects_empty_system_prompt_instead_of_silently_downgrading(self):
+        with self.assertRaisesRegex(ValueError, "Системна інструкція"):
+            build_groq_messages("inspect this code", "   ")
+
     def test_parses_numeric_seconds(self):
         self.assertEqual(parse_retry_delay_seconds("12"), 12)
         self.assertEqual(parse_retry_delay_seconds("1.5"), 2)
