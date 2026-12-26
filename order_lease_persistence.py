@@ -16,6 +16,10 @@ class OrderLeasePersistenceUncertain(RuntimeError):
     """A lease-fenced database write failed without proving whether it committed."""
 
 
+class OrderLeaseFinalizationUncertain(OrderLeasePersistenceUncertain):
+    """The terminal order CAS may have committed, but its outcome was not confirmed."""
+
+
 class OrderLeaseOwnershipLost(RuntimeError):
     """Raised when an active snapshot is rejected by the lease fence."""
 
