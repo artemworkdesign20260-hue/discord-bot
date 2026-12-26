@@ -687,9 +687,12 @@ re-read together with its caller in `main.py` and the adapter tests.
 4. POST the commit whose parent is the captured base commit.
 5. PATCH the existing branch ref with `force: false`, or POST a new branch
    ref pointing at the complete commit.
-6. For an ordinary exception during step 5, read the exact branch ref and
-   accept success only when it points at the exact new commit SHA. A mismatch
-   or failed read-back remains unresolved.
+6. After a successful ref-write response, read the exact branch ref and
+   require the exact new commit SHA before returning success. For an ordinary
+   exception during step 5, perform the same read-back and accept success only
+   when it points at the exact new commit SHA. A mismatch or failed read-back
+   remains unresolved. Cancellation still propagates without a sender-local
+   read-back, leaving reconciliation to a successor.
 
 Tree and commit creation can leave unreachable Git objects if publication
 never reaches the ref update. They do not by themselves make the project
@@ -710,14 +713,21 @@ before the first provider write that belongs to the logical publication.
   with the same name. The conflict must still be reconciled against the exact
   expected commit and request fingerprint; a conflict is not automatically
   proof that this attempt succeeded.
-- `asyncio.CancelledError` propagates through the final ref write without a
-  local read-back. The adapter test confirms this behavior. A successor must
-  perform reconciliation under its own live lease; cancellation must not be
-  translated into `REJECTED_NO_EFFECT`.
-- Ordinary timeout/HTTP exceptions trigger one immediate read-back. If that
-  read-back cannot establish the exact expected SHA, the operation remains
-  unresolved. A negative or mismatching read-back is not permission for a
-  successor to submit again while the old sender may still complete.
+- `asyncio.CancelledError` propagates through the final ref write or the
+  subsequent successful-response read-back. The adapter tests cover both
+  cancellation boundaries. A successor must perform reconciliation under its
+  own live lease; cancellation must not be translated into
+  `REJECTED_NO_EFFECT`.
+- Ordinary timeout/HTTP exceptions during the ref write trigger one immediate
+  read-back. A successful ref-write response is also followed by read-back.
+  If either read-back cannot establish the exact expected SHA, the operation
+  remains unresolved. A negative or mismatching read-back is not permission
+  for a successor to submit again while the old sender may still complete.
+- PR #308 ports the successful-response read-back and its four tests onto the
+  feature-branch CI chain. PR #304 contains the corresponding clean port on
+  the direct PR #302 base. These are alternate integration routes for the
+  same behavior; do not merge both ports independently. PR #308 is still
+  Draft and its CI was queued at the last checkpoint.
 
 ### Required first-integration sequence
 
@@ -792,10 +802,12 @@ passed.
    trigger names/function wiring/enabled state, and selected table privileges,
    but does not validate every required CHECK constraint, index definition,
    or a versioned schema fingerprint.
-6. **Successful GitHub ref read-back is a separate dependent change:** PR #304
-   ports that check cleanly onto the current PR #302 head (2 commits ahead,
-   0 behind at its last comparison). Its CI was still queued at the last
-   checkpoint; the read-back behavior must not be treated as CI-verified yet.
+6. **Successful GitHub ref read-back is a separate dependent change:** PR
+   #304 contains a clean port directly onto PR #302; PR #308 contains the same
+   behavior on the PR #305 → #306 → #307 feature chain. These are alternate
+   integration routes, not two independent fixes to merge. PR #308 CI was
+   queued at the last checkpoint; neither route should be treated as
+   CI-verified until its checks complete.
 
 ### Required next implementation order
 
@@ -828,8 +840,10 @@ E. Test the actual production dispatch/recovery functions with two independently
    stale owner, negative lookup while the old sender remains pending, and
    successor confirmation. Do not substitute helper-only simulations.
 
-F. Reconcile PR #303's read-back change onto the current PR #302 head without
-   blindly merging the diverged branch, then rerun the complete CI matrix.
+F. Select one read-back integration route: use PR #304 on the direct
+   PR #302 base, or the equivalent PR #308 port after the PR #305 → #306 → #307
+   chain. Do not merge both ports. Rerun the complete CI matrix on the chosen
+   final ancestry.
 
 G. Only after the GitHub lifecycle is proven, consider Render and Discord
    adapters independently.
