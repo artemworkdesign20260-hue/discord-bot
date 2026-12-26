@@ -214,6 +214,27 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("finalization_blocked = True", source[blocked:lost])
         self.assertIn("not finalization_blocked", source)
 
+    def test_error_notification_waits_for_confirmed_terminal_persistence(self):
+        node = self.functions["process_order"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Name)
+            and child.type.id == "Exception"
+        ]
+        self.assertEqual(len(handlers), 1)
+        source = ast.get_source_segment(self.source, handlers[0])
+        self.assertIn("can_notify_error = order_writer is None", source)
+        self.assertIn("await order_writer.save(order)", source)
+        self.assertIn("except OrderFinalizationBlocked", source)
+        self.assertIn("except OrderLeaseOwnershipLost", source)
+        self.assertIn("if can_notify_error:", source)
+        self.assertLess(
+            source.index("await order_writer.save(order)"),
+            source.index("await retry_discord_request(message.channel.send"),
+        )
+        self.assertIn("failure notification suppressed", source)
+
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
         node = self.functions["initialize_database"]
         sql_literals = [
