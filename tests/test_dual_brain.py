@@ -191,9 +191,11 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reviews_every_generated_python_file_not_only_main(self):
         prompts = []
+        system_prompts = []
 
         async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             prompts.append(prompt)
+            system_prompts.append(kwargs.get("system_prompt"))
             return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
         result = await review_generated_project(
@@ -216,10 +218,11 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ВМІСТ ФАЙЛУ helper.py", prompts[1])
         self.assertIn("ВМІСТ ФАЙЛУ nested/worker.py", prompts[2])
         self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
-        self.assertIn("ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД", prompts[0])
+        self.assertIn("ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД", system_prompts[0])
+        self.assertNotIn("ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД", prompts[0])
         self.assertFalse(any(
             "ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД" in prompt
-            for prompt in prompts[1:]
+            for prompt in system_prompts[1:]
         ))
         self.assertFalse(any("README.md" in prompt for prompt in prompts))
 
