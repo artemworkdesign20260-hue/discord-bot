@@ -8,6 +8,7 @@ import sys
 
 MAX_GEMINI_REQUESTS_PER_PROJECT = 12
 GEMINI_PROJECT_DEADLINE_SECONDS = 900
+GROQ_PLAN_DEADLINE_SECONDS = 900
 MAX_REPAIR_SOURCE_CHARS = 48_000
 MAX_REPAIR_DIAGNOSTIC_CHARS = 8_000
 
@@ -436,7 +437,15 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}"
     )
     try:
-        response = await groq_request(prompt, max_output_tokens=1400, return_metadata=True)
+        response = await asyncio.wait_for(
+            groq_request(prompt, max_output_tokens=1400, return_metadata=True),
+            timeout=GROQ_PLAN_DEADLINE_SECONDS,
+        )
+    except asyncio.TimeoutError as error:
+        raise RuntimeError(
+            "Groq перевищив загальний часовий ліміт технічного планування "
+            f"({GROQ_PLAN_DEADLINE_SECONDS} секунд); Gemini не запускався, проєкт не створено."
+        ) from error
     except Exception as error:
         raise RuntimeError("Groq не зміг скласти технічний план; Gemini не запускався, проєкт не створено.") from error
     if isinstance(response, dict) and response.get("finish_reason") == "length":
