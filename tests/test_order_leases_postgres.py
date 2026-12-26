@@ -34,6 +34,7 @@ from order_snapshot_persistence import (
     persist_legacy_order_snapshot,
 )
 from order_leases import (
+    UnresolvedOrderOperations,
     claim_order_lease,
     finalize_order_lease,
     release_order_lease,
@@ -737,7 +738,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             generation=generation,
         )
         self.assertIsNotNone(authorized)
-        blocked = await finalize_order_lease(
+        with self.assertRaises(UnresolvedOrderOperations):
+            await finalize_order_lease(
             self.connection,
             order_id=self.order_id,
             status="COMPLETED",
@@ -745,7 +747,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             owner_id=self.owner_a,
             generation=generation,
         )
-        self.assertFalse(blocked)
+
         self.assertEqual(
             await self.connection.fetchval(
                 "SELECT status FROM public.grox_orders WHERE order_id=$1",
@@ -764,7 +766,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             generation=generation,
         )
         self.assertEqual(unknown.operation.state, "OUTCOME_UNKNOWN")
-        still_blocked = await finalize_order_lease(
+        with self.assertRaises(UnresolvedOrderOperations):
+            await finalize_order_lease(
             self.connection,
             order_id=self.order_id,
             status="COMPLETED",
@@ -772,7 +775,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             owner_id=self.owner_a,
             generation=generation,
         )
-        self.assertFalse(still_blocked)
+
         resolved = await record_operation_observation(
             self.connection,
             order_id=self.order_id,
