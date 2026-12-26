@@ -5,6 +5,8 @@ updated only after GitHub has accepted the complete commit.
 """
 from pathlib import PurePosixPath
 from urllib.parse import quote
+import hashlib
+import json
 import re
 
 
@@ -66,6 +68,51 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
 
     return entries
 
+
+
+def github_publish_fingerprint(
+    repo: str,
+    branch: str,
+    root_dir: str,
+    files: dict[str, str],
+    commit_message: str,
+    base_commit_sha: str,
+) -> str:
+    """Return a versioned digest for the exact GitHub publish request.
+
+    File contents are included only in the in-memory canonical payload and
+    never returned or logged. The digest binds the generated file manifest
+    to its target repository, branch, root, base commit, and commit message.
+    """
+    if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("Некоректний репозиторій GitHub для відбитка публікації.")
+    branch = validate_git_branch_name(branch)
+    if not isinstance(commit_message, str) or not commit_message:
+        raise ValueError("Порожнє повідомлення коміту GitHub.")
+    if not isinstance(base_commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_commit_sha):
+        raise ValueError("Некоректний базовий SHA коміту GitHub.")
+    entries = build_github_tree_entries(root_dir, files)
+    manifest = [
+        {"path": entry["path"], "mode": entry["mode"], "type": entry["type"], "content": entry["content"]}
+        for entry in entries
+    ]
+    canonical = {
+        "version": "github-publish-v1",
+        "repository": repo,
+        "branch": branch,
+        "root_dir": root_dir,
+        "base_commit_sha": base_commit_sha,
+        "commit_message": commit_message,
+        "files": manifest,
+    }
+    encoded = json.dumps(
+        canonical,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def validate_git_branch_name(branch: str) -> str:
