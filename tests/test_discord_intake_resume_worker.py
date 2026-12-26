@@ -13,7 +13,7 @@ from discord_intake_state import new_intake_state, record_client_message
 SOURCE = Path(__file__).resolve().parents[1] / "main.py"
 
 
-class OrderLeasePersistenceUncertain(RuntimeError):
+class OrderLeaseFinalizationUncertain(RuntimeError):
     pass
 TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
 WORKER = next(
@@ -52,7 +52,7 @@ class FakeOrderWriter:
             "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED",
             "UNSUPPORTED", "INTERRUPTED",
         }:
-            raise OrderLeasePersistenceUncertain("terminal commit acknowledgement lost")
+            raise OrderLeaseFinalizationUncertain("terminal commit acknowledgement lost")
 
 
 class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
@@ -81,7 +81,7 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
             "notify_order_progress": self.noop,
             "discover_requirements": discovery,
             "OrderLeaseOwnershipLost": type("OrderLeaseOwnershipLost", (RuntimeError,), {}),
-            "OrderLeasePersistenceUncertain": OrderLeasePersistenceUncertain,
+            "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
             "ProviderOperationOutcomeUnknown": type("ProviderOperationOutcomeUnknown", (RuntimeError,), {}),
             "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (RuntimeError,), {}),
             "safe_exception": lambda error: type(error).__name__,
