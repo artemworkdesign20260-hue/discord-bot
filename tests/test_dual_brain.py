@@ -427,6 +427,48 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
                 groq_request=fake_groq,
             )
 
+    async def test_review_rejects_missing_finish_reason(self):
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return {"content": '{"approved": true, "issues": []}'}
+
+        with self.assertRaisesRegex(ValueError, "не підтвердив нормальне завершення"):
+            await review_generated_project(
+                client_task="Create a Discord bot.",
+                files={"main.py": "import discord\\n"},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+
+    async def test_review_rejects_unknown_finish_reason(self):
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return {
+                "content": '{"approved": true, "issues": []}',
+                "finish_reason": "tool_calls",
+            }
+
+        with self.assertRaisesRegex(ValueError, "не підтвердив нормальне завершення"):
+            await review_generated_project(
+                client_task="Create a Discord bot.",
+                files={"main.py": "import discord\\n"},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+
+    async def test_review_rejects_response_without_metadata_envelope(self):
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return '{"approved": true, "issues": []}'
+
+        with self.assertRaisesRegex(ValueError, "обов'язкові метадані"):
+            await review_generated_project(
+                client_task="Create a Discord bot.",
+                files={"main.py": "import discord\\n"},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+
     async def test_total_review_deadline_cancels_stalled_later_chunk(self):
         calls = 0
         cancelled = asyncio.Event()
