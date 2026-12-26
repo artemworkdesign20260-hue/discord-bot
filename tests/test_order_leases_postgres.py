@@ -22,6 +22,7 @@ except ImportError:  # PostgreSQL integration dependency is optional for unit-te
     asyncpg = None
 
 from order_lease_context import OrderLeaseContext
+from order_lease_persistence import OrderLeaseOwnershipLost
 from discord_token_reservations import reserve_discord_token_under_lease
 from order_operation_ledger import (
     OperationIdentityConflict,
@@ -388,6 +389,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         transaction = blocker.transaction()
         await transaction.start()
         reservation_task = None
+        transaction_finished = False
         try:
             await blocker.fetchval(
                 """
@@ -421,6 +423,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "reservation must wait for the order row lock before checking lease expiry",
             )
             await transaction.commit()
+            transaction_finished = True
             with self.assertRaises(OrderLeaseOwnershipLost):
                 await asyncio.wait_for(reservation_task, timeout=2)
             count = await self.connection.fetchval(
@@ -432,7 +435,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             if reservation_task is not None and not reservation_task.done():
                 reservation_task.cancel()
                 await asyncio.gather(reservation_task, return_exceptions=True)
-            if not transaction._managed and transaction._state == "started":
+            if not transaction_finished:
                 await transaction.rollback()
             await blocker.close()
 
