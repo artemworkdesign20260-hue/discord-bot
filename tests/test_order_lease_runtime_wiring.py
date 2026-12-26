@@ -159,6 +159,12 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("missing active-order lease columns", source)
         self.assertIn("2026-12-21-active-order-leases.sql", source)
 
+    def test_token_reservation_release_uses_wall_clock_lease_guard(self):
+        node = self.functions["release_generated_discord_token"]
+        source = ast.get_source_segment(self.source, node).lower()
+        self.assertIn("orders.lease_expires_at > clock_timestamp()", source)
+        self.assertNotIn("orders.lease_expires_at > now()", source)
+
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
         node = self.functions["initialize_database"]
         sql_literals = [
@@ -174,7 +180,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("lease_owner is not null", sql)
         self.assertIn("lease_generation >= 1", sql)
         self.assertIn("lease_expires_at is not null", sql)
-        self.assertIn("lease_expires_at <= now()", sql)
+        self.assertIn("lease_expires_at <= clock_timestamp()", sql)
         self.assertNotIn("lease_owner is null", sql)
         self.assertNotIn("lease_expires_at is null", sql)
         self.assertIn("status in ('waiting_tz', 'in_progress')", sql)
