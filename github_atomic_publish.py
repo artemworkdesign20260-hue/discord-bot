@@ -414,8 +414,11 @@ async def _verify_prepared_github_commit(
     commit = await _github_request_json(
         session, headers, "GET", f"{base_url}/commits/{commit_sha}"
     )
-    parents = commit.get("parents")
-    observed_tree = (commit.get("tree") or {}).get("sha")
+    parents = commit.get("parents") if isinstance(commit, dict) else None
+    commit_tree = commit.get("tree") if isinstance(commit, dict) else None
+    observed_tree = (
+        commit_tree.get("sha") if isinstance(commit_tree, dict) else None
+    )
     if (
         not isinstance(parents, list)
         or len(parents) != 1
