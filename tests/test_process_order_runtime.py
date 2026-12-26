@@ -908,7 +908,7 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent_completion_notices, [])
         self.assertEqual(released, [(message.id, message.author.id)])
         self.assertEqual(heartbeat_events.count(("started", True)), 1)
-        self.assertEqual(heartbeat_events.count(("stopped",)), 0)
+        self.assertEqual(heartbeat_events.count(("stopped",)), 1)
         self.assertEqual(active_orders, set())
         self.assertEqual(active_clients[123], 0)
         self.assertEqual(order.status, "ERROR")
