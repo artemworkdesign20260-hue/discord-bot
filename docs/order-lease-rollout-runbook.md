@@ -2,11 +2,11 @@
 
 ## Status and hard boundary
 
-This is a proposed operational sequence, not an executable runbook yet.
-The branch now contains a tested maintenance/admission gate for new Discord
-orders, but it does not provide a verified multi-instance drain procedure or
-lease-aware runtime integration. Do not apply the lease migration, remove
-startup interruption, deploy lease code, or allow automatic takeover based on
+This remains a proposed operational sequence, not an executable runbook.
+The branch now contains a partially integrated lease-aware Discord order
+worker and shutdown safeguards, but it does not provide a verified multi-instance
+rollout/drain procedure or a durable provider-operation protocol. Do not apply
+the lease migration, deploy this branch, or allow production takeover based on
 this document alone.
 
 The goal is to prevent any interval in which a legacy worker and a lease-aware
@@ -33,18 +33,15 @@ multi-instance lifecycle test; those remain rollout gates. An invalid or
 unreadable maintenance setting must fail closed (block new orders), not silently
 reopen admission.
 
-The existing shutdown helper cancels and awaits tasks in `order_tasks`, and
-the application shutdown path invokes it before closing the database pool.
-A focused handler-extraction regression test now verifies that all tracked
-tasks receive cancellation and are awaited, including a task that temporarily
-suppresses cancellation before exiting. This confirms the helper does not
-close the pool while a tracked task is still unwinding. It also exposes the
-availability tradeoff: there is no shutdown deadline, so a task that never
-finishes cancellation can hold shutdown indefinitely until the platform kills
-the process. Do not add a timeout that closes the pool underneath live tasks.
-Lease integration must additionally prove that every heartbeat is stopped and
-awaited before pool closure, and exercise worker success, exception,
-cancellation, and shutdown.
+The current lease-aware shutdown coordinator cancels and awaits tasks in
+`order_tasks`, then waits for process-wide detached heartbeat renewals before
+closing Neon. If the drain is cancelled or fails, or detached renewals do not
+finish within the bounded grace period, the database pool is deliberately left
+open for process termination. Regression tests cover a cancellation-resistant
+worker, cancellation of the cleanup coordinator, repeated cancellation, and
+the detached-renewal barrier. This is a fail-closed resource-safety guard; it
+does not prove that every Render instance is drained or that an old mixed-version
+worker cannot continue an external provider request.
 
 ## Phase 0 — prerequisites (must be implemented and tested first)
 
@@ -53,12 +50,13 @@ cancellation, and shutdown.
   configuration, and pre-reservation return. Before rollout, add full lifecycle
   tests and verify the setting is present on every instance. The gate alone
   does not drain existing workers.
-- Make shutdown stop admission, cancel and await every tracked order worker,
-  stop/await heartbeats, and only then close the Neon pool.
-- Ensure all normal active snapshots, terminal transitions, and recovery
-  mutations have defined lease-aware or separately guarded semantics.
-- Add lifecycle tests for claim failure, heartbeat loss, worker cancellation,
-  graceful shutdown, and stale-finally behavior.
+- Keep the implemented lease-aware shutdown barrier and its regression tests;
+  additionally verify the complete multi-instance drain procedure before rollout.
+- Audit every active snapshot, terminal transition, and recovery mutation,
+  including Render recovery and startup recovery, for lease-aware or separately
+  guarded semantics.
+- Extend lifecycle tests to cover the full Discord workflow against disposable
+  PostgreSQL and controlled provider fakes, not only isolated lease primitives.
 - Define how to observe every running Render instance/version and prove that
   no legacy instance remains. A single successful deployment response is not
   proof that all old processes have stopped.
@@ -158,13 +156,16 @@ A rollout is **NO-GO** unless every item is evidenced:
 
 ## Current repository status
 
-The lease SQL helpers and context are tested independently but are not
-called from `main.py`. A branch-only maintenance/admission gate is implemented
-and its parser has focused unit tests; it is not enabled in the live Render
-environment by this code change. The blanket startup interruption remains
-active, and no verified multi-instance drain procedure exists. Therefore this
-runbook is currently **NO-GO** and must not be treated as permission to perform
-a live migration or deployment.
+The branch now wires `OrderLeaseContext` and `OrderLeaseWriter` into the Discord
+`process_order()` lifecycle, uses fenced active snapshots and terminal CAS,
+checks lease schema at startup, and restricts startup interruption to expired
+owned leases. Shutdown also waits for tracked workers and detached DB renewals
+before closing the pool. The maintenance/admission gate remains branch-only and
+is not enabled in live Render. The operation ledger is still isolated from
+GitHub/Render/Discord submission boundaries, token-reservation cleanup still
+needs a lease-fenced lifecycle review, and no verified multi-instance drain
+procedure exists. Production remains **NO-GO**; this document does not authorize
+a Neon migration, Render deployment, or PR merge.
 
 
 ## Implemented maintenance admission gate (branch-only)
