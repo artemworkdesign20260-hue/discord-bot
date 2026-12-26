@@ -2747,7 +2747,7 @@ async def _groq_request_unlocked(
     # Leave headroom for estimation error and concurrent requests using the
     # same organization-level TPM quota.
     estimated_input_tokens = estimate_groq_prompt_tokens(
-        (system_prompt + "\\n" + prompt) if system_prompt is not None else prompt
+        (system_prompt + "\n" + prompt) if system_prompt is not None else prompt
     )
     available_output_tokens = (
         GROQ_TPM_LIMIT - GROQ_TPM_RESERVE - estimated_input_tokens
