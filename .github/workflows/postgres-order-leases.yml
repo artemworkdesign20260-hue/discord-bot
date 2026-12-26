@@ -2,9 +2,9 @@ name: PostgreSQL order lease integration tests
 
 on:
   pull_request:
-    branches: [main, "fix/**"]
+    branches: [main, "fix/**", "feat/**"]
   push:
-    branches: ["fix/**"]
+    branches: ["fix/**", "feat/**"]
   workflow_dispatch:
 
 jobs:
