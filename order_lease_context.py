@@ -14,9 +14,11 @@ from dataclasses import asdict, is_dataclass
 
 from order_lease_heartbeat import OrderLeaseHeartbeat
 from order_lease_persistence import (
+    OrderFinalizationBlocked,
     OrderLeaseOwnershipLost,
     persist_active_order_snapshot,
 )
+from order_leases import UnresolvedOrderOperations
 from order_leases import (
     TERMINAL_ORDER_STATUSES,
     claim_order_lease,
@@ -197,14 +199,19 @@ class OrderLeaseContext:
         payload = json.dumps(asdict(order), ensure_ascii=False, allow_nan=False)
         async with self._write_lock:
             async with self._pool.acquire() as connection:
-                finalized = await finalize_order_lease(
-                    connection,
-                    order_id=self.order_id,
-                    status=status,
-                    payload=payload,
-                    owner_id=self.owner_id,
-                    generation=self.generation,
-                )
+                try:
+                    finalized = await finalize_order_lease(
+                        connection,
+                        order_id=self.order_id,
+                        status=status,
+                        payload=payload,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                    )
+                except UnresolvedOrderOperations as error:
+                    raise OrderFinalizationBlocked(
+                        f"order #{self.order_id} cannot finalize while provider work is unresolved"
+                    ) from error
         if not finalized:
             raise OrderLeaseOwnershipLost(
                 f"order #{self.order_id} terminal transition was rejected by the lease or unresolved-operation guard"
