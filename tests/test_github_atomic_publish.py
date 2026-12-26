@@ -498,5 +498,53 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def test_successful_ref_response_with_failed_readback_fails_closed(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(503, {"message": "temporarily unavailable"}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back failed"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_readback_error",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+    async def test_cancellation_during_successful_ref_readback_propagates(self):
+        import asyncio
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            asyncio.CancelledError(),
+        ])
+        with self.assertRaises(asyncio.CancelledError):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_readback_cancelled",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
