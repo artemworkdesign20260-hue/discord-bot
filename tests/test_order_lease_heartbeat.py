@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 
-from order_lease_heartbeat import OrderLeaseHeartbeat
+from order_lease_heartbeat import OrderLeaseHeartbeat, wait_for_detached_renewals
 
 
 class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
@@ -105,11 +105,13 @@ class OrderLeaseHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(renewal_cancelled.wait(), timeout=1)
         self.assertFalse(worker.done())
         self.assertEqual(len(heartbeat._detached_renewals), 1)
+        self.assertFalse(await wait_for_detached_renewals(timeout_seconds=0.01))
 
         allow_renewal_exit.set()
         await asyncio.wait_for(renewal_finished.wait(), timeout=1)
         await asyncio.sleep(0)
         self.assertEqual(len(heartbeat._detached_renewals), 0)
+        self.assertTrue(await wait_for_detached_renewals(timeout_seconds=0.01))
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
