@@ -26,6 +26,39 @@ class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
         encoded = _identity_json({"metadata": [{"branch": "main", "enabled": True}]})
         self.assertEqual(encoded, '{"metadata":[{"branch":"main","enabled":true}]}')
 
+    async def test_observation_rejects_invalid_state_pairs_before_io(self):
+        invalid_pairs = (
+            ("SUBMISSION_POSSIBLE", "PLANNED"),
+            ("SUBMISSION_POSSIBLE", "SUBMISSION_POSSIBLE"),
+            ("OUTCOME_UNKNOWN", "OUTCOME_UNKNOWN"),
+        )
+        for expected_state, observation_state in invalid_pairs:
+            with self.subTest(expected_state=expected_state, observation_state=observation_state):
+                with self.assertRaisesRegex(ValueError, "invalid operation observation transition"):
+                    await record_operation_observation(
+                        None,
+                        order_id=1,
+                        operation_key="valid-key",
+                        expected_state=expected_state,
+                        observation_state=observation_state,
+                        evidence={"lookup": "not_found"},
+                        owner_id=uuid.uuid4(),
+                        generation=1,
+                    )
+
+    async def test_observation_rejects_unhashable_state_values_cleanly(self):
+        with self.assertRaisesRegex(ValueError, "expected_state"):
+            await record_operation_observation(
+                None,
+                order_id=1,
+                operation_key="valid-key",
+                expected_state=[],
+                observation_state="CONFIRMED",
+                evidence={"provider": "github"},
+                owner_id=uuid.uuid4(),
+                generation=1,
+            )
+
     async def test_observation_rejects_empty_or_non_string_operation_key_before_io(self):
         for key in ("", "   ", None, 123):
             with self.subTest(operation_key=key):
