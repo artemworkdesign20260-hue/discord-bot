@@ -14552,7 +14552,11 @@ async def resume_interrupted_deployment(
             except OrderLeaseOwnershipLost:
                 pass
     except Exception as error:
-        order.status = "ERROR"
+        order.status = (
+            "INTERRUPTED"
+            if order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES
+            else "ERROR"
+        )
         if not order.error_type:
             order.error_type = type(error).__name__
         if not order.error_stage:
@@ -14949,8 +14953,12 @@ async def process_order(
                     f"**Технічна причина:** `{safe_error}`"
                 )
 
-                order.status = "ERROR"
-                order.error_type = type(error).__name__
+                order.status = (
+                    "INTERRUPTED"
+                    if order.error_stage in RECOVERABLE_DEPLOYMENT_ERROR_STAGES
+                    else "ERROR"
+                )
+                order.error_type = order.error_type or type(error).__name__
                 # Preserve a more precise provider stage recorded by the
                 # nested deployment workflow.
                 order.error_stage = order.error_stage or current_stage

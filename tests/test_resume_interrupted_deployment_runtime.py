@@ -196,5 +196,70 @@ class ResumeInterruptedDeploymentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(released, [(820, 124)])
 
 
+    async def test_recoverable_build_exception_remains_interrupted(self):
+        order = SimpleNamespace(
+            order_id=83,
+            discord_message_id=830,
+            client_id=125,
+            status="INTERRUPTED",
+            error_type=None,
+            error_stage=None,
+        )
+        thread = SimpleNamespace(id=9003)
+        saved_statuses = []
+        released = []
+        heartbeat_events = []
+
+        class FakeLeaseContext:
+            def start_heartbeat(self, worker_task):
+                heartbeat_events.append(("started", worker_task is asyncio.current_task()))
+
+            async def stop_heartbeat(self):
+                heartbeat_events.append(("stopped",))
+
+        class FakeWriter:
+            def __init__(self, _lease):
+                pass
+
+            async def save(self, saved_order):
+                saved_statuses.append(saved_order.status)
+
+        async def build_failure(_order, _thread, *, order_writer):
+            self.assertIsNotNone(order_writer)
+            order.error_type = "RuntimeError"
+            order.error_stage = "render_ghcr_credential"
+            raise RuntimeError("temporary credential lookup failure")
+
+        def release_order_slot(message_id, client_id, active_orders, active_clients):
+            released.append((message_id, client_id))
+
+        namespace = {
+            "asyncio": asyncio,
+            "Order": object,
+            "discord": SimpleNamespace(Thread=object),
+            "OrderLeaseWriter": FakeWriter,
+            "OrderLeaseFinalizationPreparationFailed": OrderLeaseFinalizationPreparationFailed,
+            "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
+            "OrderLeaseOwnershipLost": OrderLeaseOwnershipLost,
+            "build_and_deploy_software_bot": build_failure,
+            "RECOVERABLE_DEPLOYMENT_ERROR_STAGES": {"render_ghcr_credential"},
+            "release_order_slot": release_order_slot,
+            "active_orders": {830},
+            "active_clients": {125: 1},
+            "safe_exception": lambda error: type(error).__name__,
+        }
+        worker = load_resume_worker(namespace)
+
+        await worker(order, thread, lease_context=FakeLeaseContext())
+
+        self.assertEqual(saved_statuses, ["IN_PROGRESS", "INTERRUPTED"])
+        self.assertEqual(order.status, "INTERRUPTED")
+        self.assertEqual(order.error_type, "RuntimeError")
+        self.assertEqual(order.error_stage, "render_ghcr_credential")
+        self.assertEqual(heartbeat_events.count(("started", True)), 1)
+        self.assertEqual(heartbeat_events.count(("stopped",)), 1)
+        self.assertEqual(released, [(830, 125)])
+
+
 if __name__ == "__main__":
     unittest.main()
