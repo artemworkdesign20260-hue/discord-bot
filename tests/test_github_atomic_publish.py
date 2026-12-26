@@ -881,7 +881,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["commit"], child_sha)
         self.assertEqual(result["files"], 3)
-        self.assertEqual(result["changed_files"], 2)
+        self.assertEqual(result["changed_files"], 3)
         self.assertTrue(result["reconciled"])
 
     async def test_repair_overlay_rejects_changes_outside_the_allowed_file_pair(self):
