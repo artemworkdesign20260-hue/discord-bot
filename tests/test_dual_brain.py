@@ -67,7 +67,8 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_contradictory_approval_is_returned_as_fixable_rejection(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {
-                "content": '{"approved": true, "issues": ["Missing permission guard"]}'
+                "content": '{"approved": true, "issues": ["Missing permission guard"]}',
+                "finish_reason": "stop"
             }
 
         result = await review_generated_project(
@@ -88,7 +89,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             prompts.append(prompt)
-            return {"content": '{"approved": true, "issues": []}'}
+            return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
         result = await review_generated_project(
             client_task="Create a Discord bot.",
@@ -130,7 +131,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             prompts.append(prompt)
-            return {"content": '{"approved": true, "issues": []}'}
+            return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
         result = await review_generated_project(
             client_task="Create a Discord bot.",
@@ -151,7 +152,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             prompts.append(prompt)
-            return {"content": '{"approved": true, "issues": []}'}
+            return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
         result = await review_generated_project(
             client_task="Create a Discord bot.",
@@ -364,7 +365,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             nonlocal calls
             calls += 1
-            return {"content": '{"approved": true, "issues": []}'}
+            return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
         oversized = {"main.py": "x" * 300_001}
         with self.assertRaisesRegex(ValueError, "ліміт обсягу"):
@@ -397,7 +398,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             nonlocal calls
             calls += 1
-            return {"content": '{"approved": true, "issues": []}'}
+            return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
         oversized = {"main.py": "x" * (5000 * 48 + 1)}
         with self.assertRaisesRegex(ValueError, "ліміт фрагментів"):
@@ -435,7 +436,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             calls += 1
             if calls == 1:
                 await asyncio.sleep(0.12)
-                return {"content": '{"approved": true, "issues": []}'}
+                return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
             try:
                 await asyncio.Event().wait()
             finally:
@@ -459,7 +460,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_negative_review_fails_closed_in_project_review(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
-            return {"content": '{"approved": false, "issues": []}'}
+            return {"content": '{"approved": false, "issues": []}', "finish_reason": "stop"}
 
         with self.assertRaisesRegex(ValueError, "не надав"):
             await review_generated_project(
