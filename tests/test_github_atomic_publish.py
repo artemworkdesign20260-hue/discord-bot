@@ -896,5 +896,42 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def test_prepared_publisher_rejects_truncated_recursive_tree(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_59",
+            {"main.py": "print('truncated')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {"truncated": True, "tree": []}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back was incomplete"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual(
+            [call[0] for call in submit.calls],
+            ["POST", "POST", "PATCH", "GET", "GET", "GET"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
