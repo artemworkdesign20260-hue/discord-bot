@@ -359,7 +359,7 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         ) as finalize:
             with self.assertRaises(OrderFinalizationBlocked) as raised:
                 await context.finalize(FakeOrder(status="ERROR"))
-        self.assertIsInstance(raised.exception, OrderLeaseOwnershipLost)
+        self.assertNotIsInstance(raised.exception, OrderLeaseOwnershipLost)
         self.assertIsInstance(raised.exception.__cause__, UnresolvedOrderOperations)
         self.assertNotIsInstance(raised.exception, OrderLeaseOwnershipLost)
         self.assertIn("provider work is unresolved", str(raised.exception))
