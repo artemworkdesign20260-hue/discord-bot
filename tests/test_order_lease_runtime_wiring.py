@@ -189,6 +189,21 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("operation-ledger triggers are missing, disabled, or wired to the wrong function", source)
         self.assertIn("trigger.tgenabled in ('o', 'a')", source)
 
+    def test_startup_recovery_preserves_orders_with_unresolved_provider_operations(self):
+        node = self.functions["initialize_database"]
+        sql_literals = [
+            ast.literal_eval(value)
+            for value in ast.walk(node)
+            if isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+            and "UPDATE grox_orders" in value.value
+        ]
+        sql = "\\n".join(sql_literals).lower()
+        self.assertIn("not exists", sql)
+        self.assertIn("public.grox_order_operations", sql)
+        self.assertIn("'submission_possible'", sql)
+        self.assertIn("'outcome_unknown'", sql)
+
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
         node = self.functions["initialize_database"]
         sql_literals = [
