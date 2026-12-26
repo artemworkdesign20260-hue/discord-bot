@@ -1227,24 +1227,42 @@ async def release_orphaned_generated_discord_tokens() -> int:
     )
 
 
-async def release_generated_discord_token(order_id: int, token: str) -> bool:
-    """Release a token reservation only when no Render service was created."""
+async def release_generated_discord_token(
+    order_id: int, token: str, lease_context
+) -> bool:
+    """Release a reservation only while this worker still owns the live order lease."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
     if not isinstance(token, str) or len(token) < 30:
         raise RuntimeError("Discord token cannot be normalized for reservation release.")
+    if (
+        lease_context is None
+        or getattr(lease_context, "order_id", None) != order_id
+        or getattr(lease_context, "owner_id", None) is None
+        or getattr(lease_context, "generation", None) is None
+    ):
+        raise RuntimeError("A matching live order lease is required to release a token reservation.")
 
     fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
     async with db_pool.acquire() as connection:
-        result = await connection.execute(
+        released = await connection.fetchval(
             """
-            DELETE FROM grox_discord_token_reservations
-            WHERE token_fingerprint = $1 AND order_id = $2
+            DELETE FROM grox_discord_token_reservations AS reservation
+            USING grox_orders AS orders
+            WHERE reservation.token_fingerprint = $1
+              AND reservation.order_id = $2
+              AND orders.order_id = reservation.order_id
+              AND orders.lease_owner = $3
+              AND orders.lease_generation = $4
+              AND orders.lease_expires_at > NOW()
+            RETURNING reservation.token_fingerprint
             """,
             fingerprint,
             order_id,
+            lease_context.owner_id,
+            lease_context.generation,
         )
-    return result.endswith(" 1")
+    return released == fingerprint
 
 
 async def save_order(order: Order):
@@ -6730,7 +6748,7 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_project_identity"
         try:
             await release_generated_discord_token(
-                order.order_id, generated_discord_token
+                order.order_id, generated_discord_token, order_writer.lease_context
             )
         except Exception as release_error:
             print(
@@ -6771,7 +6789,7 @@ async def build_and_deploy_software_bot(
         )
         try:
             await release_generated_discord_token(
-                order.order_id, generated_discord_token
+                order.order_id, generated_discord_token, order_writer.lease_context
             )
         except Exception as release_error:
             print(
@@ -6792,7 +6810,9 @@ async def build_and_deploy_software_bot(
     ):
         order.error_type = "InvalidPublishedCommitSHA"
         order.error_stage = "github_publish_verification"
-        await release_generated_discord_token(order.order_id, generated_discord_token)
+        await release_generated_discord_token(
+                order.order_id, generated_discord_token, order_writer.lease_context
+            )
         await retry_discord_request(
             thread.send,
             "❌ GitHub не повернув коректний SHA опублікованого коміту. "
@@ -6819,7 +6839,7 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_published_commit"
         try:
             await release_generated_discord_token(
-                order.order_id, generated_discord_token
+                order.order_id, generated_discord_token, order_writer.lease_context
             )
         except Exception as release_error:
             print(
@@ -6841,7 +6861,7 @@ async def build_and_deploy_software_bot(
         order.error_stage = "persist_render_service_name"
         try:
             await release_generated_discord_token(
-                order.order_id, generated_discord_token
+                order.order_id, generated_discord_token, order_writer.lease_context
             )
         except Exception as release_error:
             print(
@@ -6881,8 +6901,8 @@ async def build_and_deploy_software_bot(
         if not error.creation_uncertain:
             try:
                 await release_generated_discord_token(
-                    order.order_id, generated_discord_token
-                )
+                order.order_id, generated_discord_token, order_writer.lease_context
+            )
             except Exception as release_error:
                 print(
                     f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
