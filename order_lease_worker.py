@@ -22,6 +22,11 @@ class OrderLeaseWriter:
     def terminal_status(self) -> str | None:
         return self._terminal_status
 
+    @property
+    def lease_context(self):
+        """Expose the exact fencing identity to narrowly scoped side effects."""
+        return self._lease_context
+
     async def save(self, order) -> None:
         status = getattr(order, "status", None)
         if status in ACTIVE_ORDER_STATUSES:
