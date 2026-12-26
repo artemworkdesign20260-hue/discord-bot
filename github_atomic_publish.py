@@ -28,6 +28,9 @@ def build_github_tree_entries(root_dir: str, files: dict[str, str]) -> list[dict
     if not isinstance(files, dict) or not files:
         raise ValueError("Немає файлів для публікації в GitHub.")
 
+    if any(not isinstance(filename, str) or not filename.strip() for filename in files):
+        raise ValueError("Назва файлу проєкту порожня або некоректна.")
+
     entries = []
     seen = set()
     for filename, content in sorted(files.items()):
