@@ -46,14 +46,16 @@ def parse_review_response(content: str) -> dict:
     issues = data["issues"]
     if not isinstance(issues, list) or any(not isinstance(item, str) for item in issues):
         raise ValueError("Groq reviewer повернув некоректний список issues.")
-    clean_issues = [item.strip()[:500] for item in issues[:20] if item.strip()]
+    if len(issues) > 20 or any(
+        not item.strip() or len(item) > 500 for item in issues
+    ):
+        raise ValueError("Groq reviewer повернув некоректний список issues.")
+    clean_issues = [item.strip() for item in issues]
     if not data["approved"] and not clean_issues:
         raise ValueError(
             "Groq reviewer відхилив код, але не надав жодної причини; "
             "результат не можна трактувати як схвалення."
         )
-    if len(clean_issues) != min(len(issues), 20):
-        raise ValueError("Groq reviewer повернув некоректний список issues.")
     # Contradictory approval is a rejection with actionable findings, not
     # a transport/schema failure: let Gemini attempt a targeted correction.
     if data["approved"] and clean_issues:
