@@ -252,6 +252,27 @@ async def publish_files_atomically(
                 "target branch; publication outcome requires inspection. "
                 "No Render service was created."
             ) from write_error
+    else:
+        # A successful HTTP status is not the final proof consumed by the
+        # caller. Read the ref back and require the exact commit before
+        # returning a publish result or allowing the Render stage to proceed.
+        try:
+            current_ref = await request_json(
+                "GET", f"{base_url}/ref/heads/{branch_ref}"
+            )
+        except Exception as verify_error:
+            raise RuntimeError(
+                "GitHub accepted the ref update but read-back failed; "
+                "publication outcome is uncertain and must be reconciled "
+                "before retrying. No Render service was created."
+            ) from verify_error
+        current_sha = (current_ref.get("object") or {}).get("sha")
+        if current_sha != new_commit_sha:
+            raise RuntimeError(
+                "GitHub accepted the ref update but read-back did not confirm "
+                "the expected project commit; publication requires inspection. "
+                "No Render service was created."
+            )
 
 
     return {
