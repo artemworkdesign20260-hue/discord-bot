@@ -296,6 +296,75 @@ class DiscordCompletionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(writer.state, "REJECTED_NO_EFFECT")
         self.assertEqual(writer.calls[-1][1]["observation_state"], "REJECTED_NO_EFFECT")
 
+
+    async def test_database_confirmation_error_recovers_from_exact_discord_history_without_resend(self):
+        class FailOnceWriter(FakeWriter):
+            def __init__(self):
+                super().__init__()
+                self.fail_confirmation_once = True
+
+            async def observe_provider_operation(self, **kwargs):
+                self.calls.append(("observe", kwargs))
+                if self.fail_confirmation_once:
+                    self.fail_confirmation_once = False
+                    raise RuntimeError("database confirmation acknowledgement lost")
+                self.state = kwargs["observation_state"]
+                self.result = kwargs["evidence"]
+
+        writer = FailOnceWriter()
+        content = "🟢 Order #41 completed"
+        channel = FakeChannel()
+        send_calls = []
+
+        async def send_once(message_content, nonce):
+            send_calls.append((message_content, nonce))
+            channel.messages.append(
+                SimpleNamespace(
+                    id=987654321,
+                    author=SimpleNamespace(id=777),
+                    content=message_content,
+                )
+            )
+            return {"message_id": "987654321", "channel_id": "123"}
+
+        with self.assertRaises(ProviderOperationRecoveryRequired):
+            await send_order_completion_notice(
+                writer,
+                order_id=41,
+                channel=channel,
+                bot_user_id=777,
+                content=content,
+                send_once=send_once,
+                definitive_no_effect=lambda _error: False,
+            )
+
+        self.assertEqual(writer.state, "SUBMISSION_POSSIBLE")
+        self.assertEqual(len(send_calls), 1)
+        self.assertEqual([call[0] for call in writer.calls], ["plan", "authorize", "observe"])
+
+        # A successor worker finds the exact bot-authored message in history,
+        # confirms the ledger, and never sends the completion notice again.
+        result = await send_order_completion_notice(
+            writer,
+            order_id=41,
+            channel=channel,
+            bot_user_id=777,
+            content=content,
+            send_once=send_once,
+            definitive_no_effect=lambda _error: False,
+            history_limit=None,
+        )
+
+        self.assertEqual(result["message_id"], "987654321")
+        self.assertTrue(result["reconciled"])
+        self.assertEqual(writer.state, "CONFIRMED")
+        self.assertEqual(channel.history_calls, [None])
+        self.assertEqual(len(send_calls), 1)
+        self.assertEqual(
+            [call[0] for call in writer.calls],
+            ["plan", "authorize", "observe", "plan", "observe"],
+        )
+
     def test_nonce_is_stable_and_within_discord_limit(self):
         first = completion_notice_nonce(order_id=41, channel_id=123)
         second = completion_notice_nonce(order_id=41, channel_id=123)
