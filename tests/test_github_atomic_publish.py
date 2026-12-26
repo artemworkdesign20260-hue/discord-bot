@@ -666,12 +666,29 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": commit_sha}),
             FakeResponse(200, {"ref": "refs/heads/main"}),
             FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [{
+                    "path": "generated/order_51/main.py",
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": "38f7097ce7a47faf0c3d6cdc726c68817e1064b7",
+                }],
+            }),
         ])
         result = await publish_prepared_github_plan(
             submit_session, "https://api.github.com",
             {"Authorization": "Bearer test"}, plan,
         )
-        self.assertEqual([call[0] for call in submit_session.calls], ["POST", "POST", "PATCH", "GET"])
+        self.assertEqual(
+            [call[0] for call in submit_session.calls],
+            ["POST", "POST", "PATCH", "GET", "GET", "GET"],
+        )
+        self.assertEqual(submit_session.calls[-1][1], "https://api.github.com/repos/owner/repo/git/trees/" + tree_sha + "?recursive=1")
         self.assertEqual(submit_session.calls[0][2]["json"]["base_tree"], base_tree)
         self.assertEqual(submit_session.calls[1][2]["json"]["parents"], [base_sha])
         self.assertEqual(result["commit"], commit_sha)
@@ -803,6 +820,80 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
                 replace(plan, fingerprint_version="github-publish-v999"),
             )
         self.assertEqual(submit_session.calls, [])
+
+
+    async def test_prepared_publisher_rejects_commit_with_wrong_parent(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_57",
+            {"main.py": "print('wrong parent')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": "d" * 40}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "d" * 40}}),
+            FakeResponse(200, {
+                "parents": [{"sha": "e" * 40}],
+                "tree": {"sha": tree_sha},
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "captured parent and tree"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com", {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual([call[0] for call in submit.calls], ["POST", "POST", "PATCH", "GET", "GET"])
+
+    async def test_prepared_publisher_rejects_tree_with_wrong_blob_content(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_58",
+            {"main.py": "print('expected')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [{
+                    "path": "generated/order_58/main.py",
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": "0" * 40,
+                }],
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "exact generated file manifest"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com", {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual(
+            [call[0] for call in submit.calls],
+            ["POST", "POST", "PATCH", "GET", "GET", "GET"],
+        )
 
 
 if __name__ == "__main__":
