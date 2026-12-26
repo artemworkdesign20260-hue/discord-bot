@@ -189,6 +189,16 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
         error.response = SimpleNamespace(headers={"retry-after-ms": "86400000"})
         self.assertEqual(_retry_after_seconds(error), 86_400)
 
+    async def test_retry_after_ms_rejects_fractional_excess_over_24_hour_boundary(self):
+        from gemini_provider import _retry_after_seconds
+
+        error = RuntimeError("429 RESOURCE_EXHAUSTED")
+        error.response = SimpleNamespace(headers={
+            "retry-after-ms": "86400000.0000000000000000000001"
+        })
+        with self.assertRaisesRegex(ValueError, "24-hour wait"):
+            _retry_after_seconds(error)
+
     async def test_pathological_gemini_retry_after_fails_closed(self):
         error = RuntimeError("429 RESOURCE_EXHAUSTED")
         error.response = SimpleNamespace(headers={"retry-after": "86401"})
