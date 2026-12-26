@@ -468,6 +468,20 @@ async def _verify_prepared_github_commit(
                 "outcome requires Ledger reconciliation."
             )
         observed[path] = item
+
+    expected_paths = {entry[0] for entry in plan.tree_entries}
+    project_prefix = plan.root_dir.rstrip("/") + "/"
+    for observed_path in observed:
+        if (
+            observed_path.startswith(project_prefix)
+            and observed_path not in expected_paths
+            and not any(expected.startswith(observed_path + "/") for expected in expected_paths)
+        ):
+            raise RuntimeError(
+                "GitHub tree read-back contained an unexpected path inside the generated "
+                "project; operation outcome requires Ledger reconciliation."
+            )
+
     for path, mode, kind, content in plan.tree_entries:
         item = observed.get(path)
         raw = content.encode("utf-8")
