@@ -2732,16 +2732,23 @@ async def _groq_request_unlocked(
     prompt: str,
     max_output_tokens: int,
     return_metadata: bool = False,
+    system_prompt: str | None = None,
 ):
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Порожній запит до Groq.")
+    if system_prompt is not None and (
+        not isinstance(system_prompt, str) or not system_prompt.strip()
+    ):
+        raise ValueError("Системна інструкція Groq має бути непорожнім текстом.")
 
     last_error = None
     total_attempts = max(1, GROQ_RETRIES + 1)
 
     # Leave headroom for estimation error and concurrent requests using the
     # same organization-level TPM quota.
-    estimated_input_tokens = estimate_groq_prompt_tokens(prompt)
+    estimated_input_tokens = estimate_groq_prompt_tokens(
+        (system_prompt + "\\n" + prompt) if system_prompt is not None else prompt
+    )
     available_output_tokens = (
         GROQ_TPM_LIMIT - GROQ_TPM_RESERVE - estimated_input_tokens
     )
@@ -2771,7 +2778,12 @@ async def _groq_request_unlocked(
     }
     payload = {
         "model": GROQ_MODEL,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": (
+            [{"role": "system", "content": system_prompt},
+             {"role": "user", "content": prompt}]
+            if system_prompt is not None
+            else [{"role": "user", "content": prompt}]
+        ),
         "max_completion_tokens": current_max_output_tokens,
     }
     timeout = aiohttp.ClientTimeout(total=GROQ_API_TIMEOUT_SECONDS)
@@ -2957,6 +2969,7 @@ async def groq_request(
     prompt: str,
     max_output_tokens: int,
     return_metadata: bool = False,
+    system_prompt: str | None = None,
 ):
     """Serialize requests and retries against the shared organization TPM quota."""
     async with GROQ_REQUEST_LOCK:
@@ -2964,6 +2977,7 @@ async def groq_request(
             prompt,
             max_output_tokens,
             return_metadata=return_metadata,
+            system_prompt=system_prompt,
         )
 
 
