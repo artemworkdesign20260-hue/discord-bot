@@ -28,7 +28,11 @@ from github_atomic_publish import (
     reconcile_published_project_overlay_at_commit,
 )
 from groq_retry import build_groq_messages, compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
-from project_generation import generate_discord_project, MAX_GEMINI_REQUESTS_PER_PROJECT
+from project_generation import (
+    generate_discord_project,
+    MAX_GEMINI_REQUESTS_PER_PROJECT,
+    apply_sandbox_repair_overlay,
+)
 from project_snapshot import encode_initial_project_snapshot, decode_initial_project_snapshot
 from gemini_provider import create_gemini_client, generate_gemini_text
 from dual_brain import review_generated_project
@@ -12649,13 +12653,22 @@ async def build_and_deploy_software_bot(
                 raise ProviderOperationRecoveryRequired(
                     "complete immutable repair source is unavailable"
                 )
-            files = dict(recovered_source["files"])
+            source_files = dict(recovered_source["files"])
             repair_overlay = persisted_repair_state.get("output_files")
             if not isinstance(repair_overlay, dict):
                 raise ProviderOperationRecoveryRequired(
                     "durable Gemini repair output is unavailable"
                 )
-            files.update(repair_overlay)
+            try:
+                files = apply_sandbox_repair_overlay(
+                    source_files,
+                    repair_overlay,
+                    bot2=bot2,
+                )
+            except ValueError as repair_files_error:
+                raise ProviderOperationRecoveryRequired(
+                    "repaired runtime files could not produce a consistent project"
+                ) from repair_files_error
 
             async def submit_repair_publish(commit_message, source_sha):
                 async with aiohttp.ClientSession(
