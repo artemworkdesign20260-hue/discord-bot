@@ -204,6 +204,15 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("'submission_possible'", sql)
         self.assertIn("'outcome_unknown'", sql)
 
+    def test_runtime_distinguishes_unresolved_finalization_from_lease_loss(self):
+        node = self.functions["process_order"]
+        source = ast.get_source_segment(self.source, node)
+        blocked = source.index("except OrderFinalizationBlocked")
+        lost = source.index("except OrderLeaseOwnershipLost")
+        self.assertLess(blocked, lost)
+        self.assertIn("[ORDER FINALIZATION BLOCKED]", source)
+        self.assertIn("lease_ownership_lost = True", source[blocked:lost])
+
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
         node = self.functions["initialize_database"]
         sql_literals = [
