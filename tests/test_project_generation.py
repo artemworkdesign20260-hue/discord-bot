@@ -762,6 +762,44 @@ class GroqTechnicalPlanCompletenessTests(unittest.TestCase):
 
 
 class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
+    async def test_groq_planning_deadline_cancels_stalled_request_before_gemini(self):
+        import asyncio
+        import project_generation
+
+        original_deadline = project_generation.GROQ_PLAN_DEADLINE_SECONDS
+        project_generation.GROQ_PLAN_DEADLINE_SECONDS = 0.02
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def stalled_planner(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        async def forbidden_gemini(*args, **kwargs):
+            raise AssertionError("Gemini must not run after a timed-out Groq plan")
+
+        try:
+            with self.assertRaisesRegex(RuntimeError, "часовий ліміт технічного планування"):
+                await generate_discord_project(
+                    client_task="Створи Discord-бота.",
+                    groq_request=stalled_planner,
+                    planning_request=stalled_planner,
+                    code_request=forbidden_gemini,
+                    review_request=lambda **kwargs: {"approved": True, "issues": []},
+                    validate_project=lambda files, **kwargs: [],
+                    bot2=False,
+                    special_requirements="",
+                    max_task_length=5000,
+                )
+            self.assertTrue(started.is_set())
+            self.assertTrue(cancelled.is_set())
+        finally:
+            project_generation.GROQ_PLAN_DEADLINE_SECONDS = original_deadline
+
     async def test_truncated_but_valid_json_plan_is_rejected_before_gemini(self):
         import json
 
