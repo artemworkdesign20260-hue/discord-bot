@@ -7,7 +7,10 @@ from unittest.mock import AsyncMock, patch
 
 import order_lease_context
 from order_lease_context import OrderLeaseContext
-from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_persistence import (
+    OrderLeaseOwnershipLost,
+    OrderLeasePersistenceUncertain,
+)
 
 
 @dataclass
@@ -359,6 +362,33 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
                     request_fingerprint="sha256:abc",
                 )
         plan.assert_not_awaited()
+        await context.stop_heartbeat()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+    async def test_provider_observation_database_error_is_recoverable_not_lease_loss(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=12,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        with patch.object(
+            order_lease_context,
+            "record_operation_observation",
+            new=AsyncMock(side_effect=ConnectionError("database acknowledgement lost")),
+        ) as observe:
+            with self.assertRaises(OrderLeasePersistenceUncertain) as raised:
+                await context.observe_provider_operation(
+                    operation_key="discord_completion_notice:123",
+                    expected_state="SUBMISSION_POSSIBLE",
+                    observation_state="CONFIRMED",
+                    evidence={"message_id": "987654321", "channel_id": "123"},
+                )
+        self.assertNotIsInstance(raised.exception, OrderLeaseOwnershipLost)
+        observe.assert_awaited_once()
         await context.stop_heartbeat()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
