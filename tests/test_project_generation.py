@@ -727,6 +727,12 @@ class StrictGeminiCodeResultTests(unittest.TestCase):
             {"content": "print('ok')", "finish_reason": "stop"},
         )
 
+    def test_normalizes_google_genai_stop_enum(self):
+        self.assertEqual(
+            _normalize_gemini_code_result({"content": "print('ok')", "finish_reason": "STOP"}),
+            {"content": "print('ok')", "finish_reason": "stop"},
+        )
+
     def test_accepts_nonempty_truncated_response_for_bounded_continuation(self):
         result = _normalize_gemini_code_result(
             {"content": "print(", "finish_reason": "length"}
