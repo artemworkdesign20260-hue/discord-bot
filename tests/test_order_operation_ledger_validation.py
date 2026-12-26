@@ -16,6 +16,12 @@ class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "string object keys"):
             _identity_json({"metadata": [{"nested": {1: "integer key"}}]})
 
+    def test_identity_rejects_circular_json_values_cleanly(self):
+        value = {}
+        value["self"] = value
+        with self.assertRaisesRegex(ValueError, "finite JSON data"):
+            _identity_json(value)
+
     def test_identity_accepts_nested_string_keys_and_json_values(self):
         encoded = _identity_json({"metadata": [{"branch": "main", "enabled": True}]})
         self.assertEqual(encoded, '{"metadata":[{"branch":"main","enabled":true}]}')
