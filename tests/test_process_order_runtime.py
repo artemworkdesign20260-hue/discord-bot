@@ -169,5 +169,165 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sends, [])
 
 
+    async def test_cancellation_after_intake_snapshot_persists_interrupted_and_releases(self):
+        message = self.make_message()
+        active_orders = set()
+        active_clients = {123: 1}
+        releases = []
+        order = SimpleNamespace(
+            order_id=43,
+            intake_state=None,
+            status="WAITING_TZ",
+            error_type=None,
+            error_stage=None,
+        )
+        lease_events = []
+        saved_statuses = []
+
+        class FakeLeaseContext:
+            lost = False
+
+            def start_heartbeat(self, worker_task):
+                lease_events.append(("start", worker_task is asyncio.current_task()))
+
+            async def stop_heartbeat(self):
+                lease_events.append(("stop",))
+
+        class FakeOrderWriter:
+            def __init__(self, _lease):
+                self.save_calls = 0
+
+            async def save(self, saved_order):
+                self.save_calls += 1
+                saved_statuses.append(saved_order.status)
+                if self.save_calls == 2:
+                    asyncio.current_task().cancel()
+                    await asyncio.sleep(0)
+
+        def release_order_slot(message_id, client_id, orders, clients):
+            releases.append((message_id, client_id))
+            orders.discard(message_id)
+            clients[client_id] -= 1
+
+        namespace = {
+            "asyncio": asyncio,
+            "discord": SimpleNamespace(Message=object),
+            "GROX_OWNER_ID": 123,
+            "active_orders": active_orders,
+            "active_clients": active_clients,
+            "create_order": lambda _message: asyncio.sleep(0, result=(order, FakeLeaseContext())),
+            "OrderLeaseWriter": FakeOrderWriter,
+            "new_intake_state": lambda message_id: {
+                "phase": "AWAITING_INITIAL",
+                "last_message_id": message_id,
+            },
+            "release_order_slot": release_order_slot,
+        }
+        process_order = load_process_order(namespace)
+
+        task = asyncio.create_task(process_order(message))
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+        self.assertEqual(order.intake_state["last_message_id"], message.id)
+        self.assertEqual(order.status, "INTERRUPTED")
+        self.assertEqual(saved_statuses[-1], "INTERRUPTED")
+        self.assertEqual(saved_statuses.count("INTERRUPTED"), 1)
+        self.assertEqual(lease_events.count(("stop",)), 1)
+        self.assertEqual(releases, [(message.id, message.author.id)])
+        self.assertEqual(active_orders, set())
+        self.assertEqual(active_clients[123], 0)
+
+    async def test_unknown_thread_creation_outcome_is_interrupted_without_retry(self):
+        message = self.make_message()
+        active_orders = set()
+        active_clients = {123: 1}
+        releases = []
+        sends = []
+        order = SimpleNamespace(
+            order_id=44,
+            intake_state=None,
+            status="WAITING_TZ",
+            error_type=None,
+            error_stage=None,
+        )
+        lease_events = []
+        saved_statuses = []
+
+        class ProviderOperationOutcomeUnknown(Exception):
+            pass
+
+        class FakeLeaseContext:
+            lost = False
+
+            def start_heartbeat(self, worker_task):
+                lease_events.append(("start", worker_task is asyncio.current_task()))
+
+            async def stop_heartbeat(self):
+                lease_events.append(("stop",))
+
+        class FakeOrderWriter:
+            terminal_status = None
+
+            def __init__(self, _lease):
+                self.save_calls = 0
+
+            async def save(self, saved_order):
+                self.save_calls += 1
+                saved_statuses.append(saved_order.status)
+
+        lease_context = FakeLeaseContext()
+
+        async def create_order(_message):
+            return order, lease_context
+
+        async def unknown_thread_result(*args, **kwargs):
+            raise ProviderOperationOutcomeUnknown("Discord create response was lost")
+
+        async def forbidden_send(*args, **kwargs):
+            sends.append((args, kwargs))
+            raise AssertionError("ambiguous create must not trigger a retry notice")
+
+        def release_order_slot(message_id, client_id, orders, clients):
+            releases.append((message_id, client_id))
+            orders.discard(message_id)
+            clients[client_id] -= 1
+
+        namespace = {
+            "asyncio": asyncio,
+            "discord": SimpleNamespace(Message=object),
+            "GROX_OWNER_ID": 123,
+            "active_orders": active_orders,
+            "active_clients": active_clients,
+            "create_order": create_order,
+            "OrderLeaseWriter": FakeOrderWriter,
+            "new_intake_state": lambda message_id: {
+                "phase": "AWAITING_INITIAL",
+                "last_message_id": message_id,
+            },
+            "create_or_recover_order_thread": unknown_thread_result,
+            "ProviderOperationOutcomeUnknown": ProviderOperationOutcomeUnknown,
+            "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (Exception,), {}),
+            "ProviderOperationRejectedNoEffect": type("ProviderOperationRejectedNoEffect", (Exception,), {}),
+            "bot": SimpleNamespace(),
+            "create_order_thread_with_retry": forbidden_send,
+            "retry_discord_request": forbidden_send,
+            "release_order_slot": release_order_slot,
+        }
+        process_order = load_process_order(namespace)
+
+        await process_order(message)
+
+        self.assertEqual(order.status, "INTERRUPTED")
+        self.assertEqual(order.error_type, "ProviderOperationOutcomeUnknown")
+        self.assertEqual(order.error_stage, "create_thread")
+        self.assertGreaterEqual(saved_statuses.count("INTERRUPTED"), 1)
+        self.assertEqual(sends, [])
+        self.assertEqual(lease_events.count(("stop",)), 1)
+        self.assertEqual(releases, [(message.id, message.author.id)])
+        self.assertEqual(active_orders, set())
+        self.assertEqual(active_clients[123], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
