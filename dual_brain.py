@@ -553,14 +553,27 @@ async def review_generated_project(
                     "Вичерпано загальний часовий ліміт незалежної перевірки Groq; "
                     "проєкт не схвалено й не опубліковано."
                 ) from error
-            if isinstance(response, dict) and response.get("finish_reason") == "length":
+            if not isinstance(response, dict):
+                raise ValueError(
+                    "Groq reviewer не повернув обов'язкові метадані завершення; "
+                    "результат перевірки відхилено."
+                )
+            finish_reason = response.get("finish_reason")
+            if finish_reason == "length":
                 raise ValueError(
                     "Groq reviewer обрізав відповідь за лімітом токенів; "
                     "результат перевірки відхилено."
                 )
-            review_content = (
-                response.get("content") if isinstance(response, dict) else response
-            )
+            if finish_reason != "stop":
+                raise ValueError(
+                    "Groq reviewer не підтвердив нормальне завершення відповіді; "
+                    "результат перевірки відхилено."
+                )
+            review_content = response.get("content")
+            if not isinstance(review_content, str) or not review_content.strip():
+                raise ValueError(
+                    "Groq reviewer не повернув текст перевірки; результат відхилено."
+                )
             result = parse_review_response(review_content)
             if not result["approved"]:
                 all_issues.extend(
