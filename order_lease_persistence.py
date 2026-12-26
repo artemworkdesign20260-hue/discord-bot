@@ -16,6 +16,10 @@ class OrderLeaseOwnershipLost(RuntimeError):
     """Raised when an active snapshot is rejected by the lease fence."""
 
 
+class OrderFinalizationBlocked(OrderLeaseOwnershipLost):
+    """Raised when terminal finalization is blocked by unresolved provider work."""
+
+
 async def persist_active_order_snapshot(
     connection,
     order,
