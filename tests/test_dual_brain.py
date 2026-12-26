@@ -1,4 +1,5 @@
 import asyncio
+import json
 import unittest
 from unittest.mock import patch
 
@@ -47,7 +48,6 @@ class DualBrainReviewTests(unittest.TestCase):
 
     def test_rejects_more_than_twenty_review_issues_instead_of_silently_truncating(self):
         issues = [f"issue {index}" for index in range(21)]
-        import json
         with self.assertRaisesRegex(ValueError, "некоректний список issues"):
             parse_review_response(json.dumps({"approved": False, "issues": issues}))
 
