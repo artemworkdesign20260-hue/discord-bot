@@ -558,6 +558,132 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertIsNotNone(row["lease_expires_at"])
 
+    async def _wait_for_backend_lock_wait(self, observer, backend_pid):
+        for _ in range(300):
+            waiting = await observer.fetchval(
+                """
+                SELECT wait_event_type = 'Lock'
+                FROM pg_stat_activity
+                WHERE pid = $1
+                """,
+                backend_pid,
+            )
+            if waiting:
+                return
+            await asyncio.sleep(0.01)
+        self.fail(f"backend {backend_pid} did not enter a PostgreSQL lock wait")
+
+    async def test_finalize_rechecks_lease_expiry_after_waiting_for_row_lock(self):
+        holder = await asyncpg.connect(DATABASE_URL)
+        observer = await asyncpg.connect(DATABASE_URL)
+        lock_tx = holder.transaction()
+        task = None
+        try:
+            generation = await claim_order_lease(
+                self.connection,
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+            )
+            backend_pid = await self.connection.fetchval("SELECT pg_backend_pid()")
+            await lock_tx.start()
+            await holder.fetchrow(
+                "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
+                self.order_id,
+            )
+            task = asyncio.create_task(
+                finalize_order_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    status="COMPLETED",
+                    payload='{"status":"COMPLETED"}',
+                    owner_id=self.owner_a,
+                    generation=generation,
+                )
+            )
+            await self._wait_for_backend_lock_wait(observer, backend_pid)
+            await holder.execute(
+                """
+                UPDATE public.grox_orders
+                SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            await lock_tx.commit()
+            self.assertFalse(await asyncio.wait_for(task, timeout=5))
+            row = await observer.fetchrow(
+                "SELECT status, lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
+                self.order_id,
+            )
+            self.assertEqual(row["status"], "WAITING_TZ")
+            self.assertEqual(row["lease_owner"], self.owner_a)
+            self.assertEqual(row["lease_generation"], generation)
+        finally:
+            if lock_tx.is_active:
+                await lock_tx.rollback()
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await observer.close()
+            await holder.close()
+
+    async def test_ledger_rechecks_lease_expiry_after_waiting_for_parent_lock(self):
+        holder = await asyncpg.connect(DATABASE_URL)
+        observer = await asyncpg.connect(DATABASE_URL)
+        lock_tx = holder.transaction()
+        task = None
+        try:
+            generation = await claim_order_lease(
+                self.connection,
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+            )
+            backend_pid = await self.connection.fetchval("SELECT pg_backend_pid()")
+            await lock_tx.start()
+            await holder.fetchrow(
+                "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
+                self.order_id,
+            )
+            task = asyncio.create_task(
+                ensure_operation_planned(
+                    self.connection,
+                    order_id=self.order_id,
+                    operation_key="github-publish",
+                    provider="github",
+                    operation_kind="publish",
+                    provider_identity={"repository": "owner/repo", "branch": "grox/test"},
+                    fingerprint_version="v1",
+                    request_fingerprint="sha256:test-fingerprint",
+                    owner_id=self.owner_a,
+                    generation=generation,
+                )
+            )
+            await self._wait_for_backend_lock_wait(observer, backend_pid)
+            await holder.execute(
+                """
+                UPDATE public.grox_orders
+                SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            await lock_tx.commit()
+            with self.assertRaises(OperationLeaseLost):
+                await asyncio.wait_for(task, timeout=5)
+            count = await observer.fetchval(
+                "SELECT COUNT(*) FROM public.grox_order_operations WHERE order_id=$1",
+                self.order_id,
+            )
+            self.assertEqual(count, 0)
+        finally:
+            if lock_tx.is_active:
+                await lock_tx.rollback()
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await observer.close()
+            await holder.close()
+
     async def test_terminal_finalize_updates_snapshot_and_clears_lease(self):
         generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
