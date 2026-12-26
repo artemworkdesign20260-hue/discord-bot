@@ -746,71 +746,93 @@ adapter into `main.py`, changing SQL, or deploying.
 
 ## 16. Runtime adoption blockers after helper review — 2026-12-26
 
-The helper, migration, lease context, worker writer, startup path, and rollout
-runbook were compared again at the current PR head.
+The current PR #302 head was re-read after the lease-finalization and startup
+hardening changes. This section supersedes earlier audit statements that
+described those two protections as absent.
 
-### What the current helpers do prove
+### Protections now present in PR #302
 
-- Each helper locks the live parent order first, then locks the operation row,
-  preserving the documented parent-before-child lock order.
-- The exact owner UUID, generation, active status, and unexpired lease are
-  checked using PostgreSQL time before a ledger mutation.
-- A deterministic operation key is unique per order. Reuse is accepted only
-  when provider, operation kind, canonical JSON identity, fingerprint version,
-  and request fingerprint all match.
-- Submission authorization commits the state transition and append-only
-  attempt row in one transaction before returning a local authorization value.
-- Observation writes are fenced and append-only; confirmed rows and immutable
-  identity fields are protected by database triggers.
-- The existing two-connection late-sender regression proves the persistence
-  helper denies a second authorization after a negative lookup while a test
-  coroutine may still send. It is not the live dispatch/recovery lifecycle.
+- `finalize_order_lease()` locks the live parent order under the exact owner
+  and generation, requires READ COMMITTED isolation, then checks for
+  `SUBMISSION_POSSIBLE` and `OUTCOME_UNKNOWN` operations before terminal CAS.
+- `OrderLeaseContext.finalize()` maps the unresolved-operation exception to
+  `OrderFinalizationBlocked`; the worker/runtime distinguishes that from lease
+  loss and suppresses unsafe terminal notifications.
+- Startup checks for all three ledger tables, seven required enabled triggers
+  and their expected functions, plus the SELECT/INSERT/UPDATE privileges used
+  by the runtime ledger helpers.
+- Startup recovery does not mark expired orders INTERRUPTED while unresolved
+  provider operations exist.
+- PostgreSQL tests cover unresolved-finalization blocking and both relevant
+  parent-row lock orderings. Runtime-wiring tests cover startup checks,
+  recovery filtering, and notification suppression.
 
-### Remaining adoption blockers confirmed in the runtime
+These protections are implemented in code and tests in this branch; this does
+not mean the owner-run migration has been applied to Production or that CI has
+passed.
 
-1. **No runtime adapter:** `main.py` imports none of the ledger helpers and
-   has no call to plan, authorize, or record provider observations.
-2. **No unresolved-operation finalization gate:** `OrderLeaseContext.finalize()`
-   stops the heartbeat and performs the terminal lease CAS, but does not query
-   for required `SUBMISSION_POSSIBLE` or `OUTCOME_UNKNOWN` operations. The
-   worker can therefore finalize without ledger reconciliation if an adapter
-   were added incompletely.
-3. **No ledger startup schema guard:** the current startup checks lease columns
-   and token-reservation indexes, but does not verify the three operation-ledger
-   tables, required constraints/triggers, or runtime-role privileges.
-4. **No provider lifecycle barrier:** there is no production-owned registry or
-   drain proof that a superseded GitHub sender can no longer resume after
-   successor reconciliation. The local GitHub asyncio lock is insufficient.
-5. **No end-to-end sender test:** the PostgreSQL late-sender test uses the real
-   lease/ledger helpers but a test-local delayed coroutine. It does not invoke
-   the actual GitHub adapter through production dispatch/recovery with two
-   independently scheduled worker lifecycles.
-6. **No bounded evidence contract:** the helper validates JSON serializability
-   and object shape but does not enforce a maximum evidence/identity size or a
-   provider-specific schema. Define limits and redact/allowlist evidence before
-   exposing this to provider responses.
+### Remaining adoption blockers confirmed at this head
+
+1. **No production Ledger dispatch adapter:** `main.py` still does not call
+   `ensure_operation_planned()`, `authorize_operation_submission()`, or
+   `record_operation_observation()` around real GitHub, Render, or Discord
+   side effects.
+2. **No sender lifecycle/quiescence barrier:** a successor cannot prove that a
+   superseded provider sender has drained and can no longer resume after a
+   negative lookup. The process-local `GITHUB_WRITE_LOCK` is not a
+   cross-instance barrier.
+3. **No production end-to-end sender test:** the two-connection late-sender
+   regression exercises real lease/Ledger helpers but a test-local delayed
+   provider coroutine, not the actual production dispatch and recovery path.
+4. **No bounded evidence/identity contract:** `_identity_json()` validates
+   JSON shape/serializability but has no maximum encoded size or provider
+   allowlist/redaction policy. Provider responses must not be copied wholesale
+   into durable evidence.
+5. **Startup schema verification is partial:** it checks table existence,
+   trigger names/function wiring/enabled state, and selected table privileges,
+   but does not validate every required CHECK constraint, index definition,
+   or a versioned schema fingerprint.
+6. **Successful GitHub ref read-back is not in this PR #302 head:** PR #303
+   contains that additional check, but its base is stale/diverged (5 commits
+   ahead and 14 behind at the last comparison). Its change must be reconciled
+   onto the current PR #302 head and retested before it can be relied on here.
 
 ### Required next implementation order
 
-A safe implementation must be split into independently reviewable gates:
+A safe adoption sequence remains:
 
-A. Define a narrow provider-neutral dispatch/recovery interface and a production
-   sender lifecycle registry whose quiescence proof survives lease takeover.
-B. Add required-operation policy and a fenced terminal-finalization check so
-   unresolved required operations block terminal CAS.
-C. Add a fail-closed startup check for ledger schema version, all required
-   relations/triggers/constraints, and runtime-role grants. Do not silently
-   start in a partially migrated mode.
-D. Build the first GitHub adapter around the existing atomic publisher, using
-   immutable manifest/base identity, a committed attempt before the first POST,
-   exact branch+commit reconciliation, and no retry until sender quiescence or
-   an independently proven provider guarantee.
-E. Test the production dispatch/recovery functions with two actual lease
-   contexts, separate PostgreSQL connections, and a shared barrier-controlled
-   fake GitHub provider. Include cancellation after acceptance, stale owner,
-   negative lookup while the old sender is pending, and successor confirmation.
-F. Only then consider Render and Discord adapters separately.
+A. Define a narrow provider-neutral dispatch/recovery contract and a
+   production-owned sender lifecycle/quiescence mechanism that remains valid
+   across lease takeover and process shutdown.
 
-The ledger migration still has no owner-run grant policy and has not been
-applied to Production. No runtime, schema, Render, or deployment change is
-authorized by this checkpoint.
+B. Complete the schema contract: versioned startup validation for required
+   relations, constraints, indexes, trigger definitions/enabled state, and
+   runtime-role privileges. Keep owner-run migrations separate from runtime
+   startup.
+
+C. Define bounded provider-specific identity/evidence schemas, canonical
+   fingerprints, strict size limits, and redaction before any provider response
+   is persisted.
+
+D. Implement the GitHub logical operation around the complete atomic publisher:
+   immutable repository/branch/base/file-manifest identity; persist PLANNED;
+   commit SUBMISSION_POSSIBLE before the first provider POST; reconcile exact
+   branch, commit, and file content; record CONFIRMED only with verifiable
+   evidence; never retry an ambiguous operation before sender quiescence or a
+   separately proven provider guarantee.
+
+E. Test the actual production dispatch/recovery functions with two independently
+   scheduled lease contexts, separate PostgreSQL connections, and one shared
+   barrier-controlled fake provider. Cover cancellation after acceptance,
+   stale owner, negative lookup while the old sender remains pending, and
+   successor confirmation. Do not substitute helper-only simulations.
+
+F. Reconcile PR #303's read-back change onto the current PR #302 head without
+   blindly merging the diverged branch, then rerun the complete CI matrix.
+
+G. Only after the GitHub lifecycle is proven, consider Render and Discord
+   adapters independently.
+
+The Ledger migration has not been applied to Production. No Neon schema,
+Render service, environment, or deployment change is authorized by this
+checkpoint.
