@@ -194,6 +194,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
         ])
         result = await publish_files_atomically(
             session, "https://api.github.com", {"Authorization": "Bearer test"},
@@ -206,7 +207,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "POST", "POST", "PATCH"],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
         )
         tree_payload = session.calls[2][2]["json"]
         self.assertEqual(len(tree_payload["tree"]), 2)
@@ -226,6 +227,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(201, {"ref": "refs/heads/generated-projects/order_1_ab12cd"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
         ])
         result = await publish_files_atomically(
             session,
@@ -244,7 +246,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["branch"], "generated-projects/order_1_ab12cd")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "GET", "POST", "POST", "POST"],
+            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
         self.assertEqual(
             session.calls[-1][2]["json"],
@@ -526,6 +528,96 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                 "publish", "a" * 40,
             )
 
+
+
+    async def test_reads_back_existing_branch_after_successful_ref_update(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+        ])
+        result = await publish_files_atomically(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_readback",
+            {"main.py": "print('ok')"}, "publish complete project",
+        )
+        self.assertEqual(result["commit"], "commit-new")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+    async def test_successful_ref_response_with_wrong_readback_fails_closed(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+            FakeResponse(200, {"object": {"sha": "another-commit"}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back did not confirm"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_readback_mismatch",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+    async def test_successful_ref_response_with_failed_readback_fails_closed(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(503, {"message": "temporarily unavailable"}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back failed"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_readback_error",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+    async def test_cancellation_during_successful_ref_readback_propagates(self):
+        import asyncio
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            asyncio.CancelledError(),
+        ])
+        with self.assertRaises(asyncio.CancelledError):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_readback_cancelled",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
 
 
 if __name__ == "__main__":
