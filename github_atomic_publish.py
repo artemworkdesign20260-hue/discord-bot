@@ -98,6 +98,17 @@ def github_publish_fingerprint(
         raise ValueError("Порожнє повідомлення коміту GitHub.")
     if not isinstance(base_commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_commit_sha):
         raise ValueError("Некоректний базовий SHA коміту GitHub.")
+    if base_tree_sha is not None and (
+        not isinstance(base_tree_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", base_tree_sha)
+    ):
+        raise ValueError("Некоректний базовий SHA дерева GitHub.")
+    if branch_exists is not None and not isinstance(branch_exists, bool):
+        raise ValueError("Ознака існування цільової гілки має бути логічною.")
+    if (base_branch is None) != (base_tree_sha is None):
+        raise ValueError("Базова гілка та SHA дерева мають задаватися разом.")
+    if base_branch is not None and branch_exists is None:
+        raise ValueError("Для зафіксованої основи потрібна ознака існування гілки.")
     entries = build_github_tree_entries(root_dir, files)
     manifest = [
         {"path": entry["path"], "mode": entry["mode"], "type": entry["type"], "content": entry["content"]}
@@ -476,6 +487,12 @@ async def publish_prepared_github_plan(
     """Submit exactly one prepared request; never refresh or replace its base."""
     if not isinstance(plan, PreparedGitHubPublish):
         raise TypeError("plan must be a PreparedGitHubPublish")
+    if plan.fingerprint_version != "github-publish-v1":
+        raise ValueError("Unsupported prepared GitHub publish fingerprint version.")
+    if plan.branch_exists and plan.base_branch != plan.branch:
+        raise ValueError("Existing-branch plan must capture that same target branch.")
+    if not plan.branch_exists and plan.base_branch == plan.branch:
+        raise ValueError("New-branch plan must capture a distinct base branch.")
     recomputed = github_publish_fingerprint(
         plan.repo, plan.branch, plan.root_dir, dict(plan.files),
         plan.commit_message, plan.base_commit_sha,
