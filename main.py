@@ -489,6 +489,77 @@ async def initialize_database():
                 "Grox database is missing active-order lease columns. "
                 "Run migrations/2026-12-21-active-order-leases.sql as the database owner."
             )
+        ledger_tables = [
+            "grox_order_operations",
+            "grox_order_operation_attempts",
+            "grox_order_operation_observations",
+        ]
+        existing_ledger_tables = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM pg_class AS relation
+            JOIN pg_namespace AS namespace
+              ON namespace.oid = relation.relnamespace
+            WHERE namespace.nspname = 'public'
+              AND relation.relkind = 'r'
+              AND relation.relname = ANY($1::text[])
+            """,
+            ledger_tables,
+        )
+        if int(existing_ledger_tables or 0) != len(ledger_tables):
+            raise RuntimeError(
+                "Grox database is missing operation-ledger tables. "
+                "Run migrations/2026-12-22-order-operation-ledger.sql "
+                "as the database owner."
+            )
+
+        required_ledger_triggers = [
+            "grox_order_operations_record_attempt",
+            "grox_order_operation_observations_guard_insert",
+            "grox_order_operation_observations_commit_guard",
+            "grox_order_operation_observations_no_update",
+            "grox_order_operations_immutable_update",
+            "grox_order_operations_no_delete",
+            "grox_order_operation_attempts_no_update",
+        ]
+        enabled_ledger_triggers = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM pg_trigger AS trigger
+            JOIN pg_class AS relation
+              ON relation.oid = trigger.tgrelid
+            JOIN pg_namespace AS namespace
+              ON namespace.oid = relation.relnamespace
+            WHERE namespace.nspname = 'public'
+              AND NOT trigger.tgisinternal
+              AND trigger.tgenabled <> 'D'
+              AND trigger.tgname = ANY($1::text[])
+            """,
+            required_ledger_triggers,
+        )
+        if int(enabled_ledger_triggers or 0) != len(required_ledger_triggers):
+            raise RuntimeError(
+                "Grox operation-ledger triggers are missing or disabled. "
+                "Re-run migrations/2026-12-22-order-operation-ledger.sql "
+                "as the database owner."
+            )
+
+        ledger_privileges = await connection.fetchval(
+            """
+            SELECT
+                has_table_privilege(current_user, 'public.grox_order_operations', 'SELECT')
+                AND has_table_privilege(current_user, 'public.grox_order_operations', 'INSERT')
+                AND has_table_privilege(current_user, 'public.grox_order_operations', 'UPDATE')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_attempts', 'INSERT')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_observations', 'SELECT')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_observations', 'INSERT')
+            """
+        )
+        if not ledger_privileges:
+            raise RuntimeError(
+                "Grox runtime database role lacks required operation-ledger privileges. "
+                "Grant the documented SELECT/INSERT/UPDATE permissions to the runtime role."
+            )
         has_bot_id_column = await connection.fetchval(
             """
             SELECT EXISTS (
