@@ -109,10 +109,11 @@ def _identity_json(value: dict[str, Any]) -> str:
             separators=(",", ":"),
             allow_nan=False,
         )
-    except (TypeError, ValueError, RecursionError) as error:
+        encoded_size = len(encoded.encode("utf-8"))
+    except (TypeError, ValueError, RecursionError, UnicodeEncodeError) as error:
         raise ValueError("provider_identity must be finite JSON data") from error
 
-    if len(encoded.encode("utf-8")) > _MAX_LEDGER_JSON_BYTES:
+    if encoded_size > _MAX_LEDGER_JSON_BYTES:
         raise ValueError(
             f"ledger JSON object exceeds {_MAX_LEDGER_JSON_BYTES} UTF-8 bytes"
         )
