@@ -1,6 +1,7 @@
 import unittest
 
-from project_generation import _normalize_review_result, (
+from project_generation import (
+    _normalize_review_result,
     generate_discord_project,
     _normalize_repair_context,
     _parse_technical_plan,
