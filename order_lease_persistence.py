@@ -12,6 +12,10 @@ from uuid import UUID
 from order_leases import save_active_order_snapshot
 
 
+class OrderLeasePersistenceUncertain(RuntimeError):
+    """A lease-fenced database write failed without proving whether it committed."""
+
+
 class OrderLeaseOwnershipLost(RuntimeError):
     """Raised when an active snapshot is rejected by the lease fence."""
 
