@@ -221,6 +221,13 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             if isinstance(child, ast.ExceptHandler)
             and isinstance(child.type, ast.Name)
             and child.type.id == "Exception"
+            and any(
+                isinstance(descendant, ast.Call)
+                and isinstance(descendant.func, ast.Name)
+                and descendant.func.id == "safe_error_detail"
+                for statement in child.body
+                for descendant in ast.walk(statement)
+            )
         ]
         self.assertEqual(len(handlers), 1)
         source = ast.get_source_segment(self.source, handlers[0])
