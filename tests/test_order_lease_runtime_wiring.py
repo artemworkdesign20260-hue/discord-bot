@@ -165,6 +165,29 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("orders.lease_expires_at > clock_timestamp()", source)
         self.assertNotIn("orders.lease_expires_at > now()", source)
 
+    def test_token_reservation_requires_and_passes_the_live_lease_context(self):
+        node = self.functions["reserve_generated_discord_token"]
+        args = {arg.arg for arg in node.args.args}
+        self.assertIn("lease_context", args)
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("reserve_discord_token_under_lease", source)
+        self.assertIn("lease_context=lease_context", source)
+
+        deployment = self.functions["build_and_deploy_software_bot"]
+        calls = [
+            child for child in ast.walk(deployment)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "reserve_generated_discord_token"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(any(
+            keyword.arg == "lease_context"
+            and isinstance(keyword.value, ast.Attribute)
+            and keyword.value.attr == "lease_context"
+            for keyword in calls[0].keywords
+        ))
+
     def test_startup_fails_closed_without_complete_operation_ledger(self):
         node = self.functions["initialize_database"]
         source = ast.get_source_segment(self.source, node).lower()
