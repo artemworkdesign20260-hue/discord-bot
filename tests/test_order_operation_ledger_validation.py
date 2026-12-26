@@ -9,7 +9,7 @@ from order_operation_ledger import _identity_json, record_operation_observation
 
 class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
     def test_identity_rejects_non_string_top_level_object_keys(self):
-        with self.assertRaisesRegex(ValueError, "string object keys"):
+        with self.assertRaisesRegex(ValueError, "object keys must be strings"):
             _identity_json({1: "integer key"})
 
     def test_identity_rejects_non_string_nested_object_keys(self):
