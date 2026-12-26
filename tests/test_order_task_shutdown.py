@@ -2,6 +2,8 @@ import ast
 import asyncio
 from pathlib import Path
 import unittest
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 
 def load_cancel_order_tasks():
@@ -42,6 +44,22 @@ def load_cleanup_runtime_resources(cancel_order_tasks, bot, health_runner, close
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["cleanup_runtime_resources"]
+
+
+
+def load_resume_order_command(namespace):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "resume_order_command"
+    )
+    module = ast.fix_missing_locations(
+        ast.Module(body=[function], type_ignores=[])
+    )
+    exec(compile(module, str(source_path), "exec"), namespace)
+    return namespace["resume_order_command"]
 
 
 def load_start_health_server(web, port):
@@ -494,6 +512,92 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(shutdown, timeout=1)
         self.assertTrue(task.cancelled())
         self.assertFalse(namespace["order_tasks"])
+
+    async def test_resume_command_rejects_shutdown_before_database_access(self):
+        calls = []
+
+        class FakeResponse:
+            async def send_message(self, content, *, ephemeral):
+                calls.append(("response", content, ephemeral))
+
+            async def defer(self, *, ephemeral):
+                calls.append(("defer", ephemeral))
+
+        class ForbiddenPool:
+            def acquire(self):
+                raise AssertionError("shutdown must prevent database access")
+
+        namespace = {
+            "discord": SimpleNamespace(Interaction=object),
+            "GROX_OWNER_ID": 123,
+            "shutdown_requested": True,
+            "db_pool": ForbiddenPool(),
+        }
+        command = load_resume_order_command(namespace)
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=123),
+            response=FakeResponse(),
+        )
+
+        await command(interaction, 41)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "response")
+        self.assertIn("завершує роботу", calls[0][1])
+        self.assertTrue(calls[0][2])
+
+    async def test_resume_command_stops_if_shutdown_begins_during_database_read(self):
+        calls = []
+        namespace = {"shutdown_requested": False}
+
+        class FakeResponse:
+            async def send_message(self, content, *, ephemeral):
+                calls.append(("response", content, ephemeral))
+
+            async def defer(self, *, ephemeral):
+                calls.append(("defer", ephemeral))
+
+        class FakeFollowup:
+            async def send(self, content, *, ephemeral):
+                calls.append(("followup", content, ephemeral))
+
+        class FakeConnection:
+            async def fetchrow(self, *_args):
+                namespace["shutdown_requested"] = True
+                return None
+
+            async def fetchval(self, *_args):
+                return 0
+
+        class FakePool:
+            def __init__(self):
+                self.connection = FakeConnection()
+                self.acquisitions = 0
+
+            @asynccontextmanager
+            async def acquire(self):
+                self.acquisitions += 1
+                yield self.connection
+
+        pool = FakePool()
+        namespace.update({
+            "discord": SimpleNamespace(Interaction=object),
+            "GROX_OWNER_ID": 123,
+            "db_pool": pool,
+        })
+        command = load_resume_order_command(namespace)
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=123),
+            response=FakeResponse(),
+            followup=FakeFollowup(),
+        )
+
+        await command(interaction, 41)
+
+        self.assertEqual(pool.acquisitions, 1)
+        self.assertEqual([call[0] for call in calls], ["defer", "followup"])
+        self.assertIn("завершує роботу", calls[-1][1])
+        self.assertTrue(calls[-1][2])
 
 
 if __name__ == "__main__":

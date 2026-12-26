@@ -55,6 +55,7 @@ from order_snapshot_persistence import (
     require_order_snapshot_saved,
 )
 from order_lease_context import OrderLeaseContext
+from order_leases import release_order_lease
 from order_lease_heartbeat import wait_for_detached_renewals
 from order_lease_persistence import (
     OrderLeaseFinalizationPreparationFailed,
@@ -447,6 +448,12 @@ async def resume_order_command(
             ephemeral=True,
         )
         return
+    if shutdown_requested:
+        await interaction.response.send_message(
+            "🛑 Grox завершує роботу. Відновлення замовлення зараз недоступне.",
+            ephemeral=True,
+        )
+        return
     if db_pool is None:
         await interaction.response.send_message(
             "⚠️ База даних Grox тимчасово недоступна.",
@@ -455,6 +462,12 @@ async def resume_order_command(
         return
 
     await interaction.response.defer(ephemeral=True)
+    if shutdown_requested:
+        await interaction.followup.send(
+            "🛑 Grox завершує роботу. Відновлення замовлення зараз недоступне.",
+            ephemeral=True,
+        )
+        return
     async with db_pool.acquire() as connection:
         row = await connection.fetchrow(
             """
@@ -500,6 +513,13 @@ async def resume_order_command(
             """,
             order_id,
         )
+
+    if shutdown_requested:
+        await interaction.followup.send(
+            "🛑 Grox завершує роботу. Відновлення замовлення зараз недоступне.",
+            ephemeral=True,
+        )
+        return
 
     if row is None or row["status"] not in {"INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}:
         await interaction.followup.send(
@@ -687,6 +707,13 @@ async def resume_order_command(
         thread = lookup.thread
         order.thread_id = thread.id
 
+    if shutdown_requested:
+        await interaction.followup.send(
+            "🛑 Grox завершує роботу. Відновлення замовлення зараз недоступне.",
+            ephemeral=True,
+        )
+        return
+
     reservation = reserve_order_slot(
         order.discord_message_id,
         order.client_id,
@@ -720,8 +747,41 @@ async def resume_order_command(
             )
             raise
 
+    async def abandon_resume_if_shutting_down(lease_context):
+        if not shutdown_requested:
+            return False
+        try:
+            async with db_pool.acquire() as connection:
+                await release_order_lease(
+                    connection,
+                    order_id=lease_context.order_id,
+                    owner_id=lease_context.owner_id,
+                    generation=lease_context.generation,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            print(
+                "[RESUME] Could not release an unstarted lease during shutdown "
+                f"({type(error).__name__}); it will expire naturally."
+            )
+        finally:
+            release_order_slot(
+                order.discord_message_id,
+                order.client_id,
+                active_orders,
+                active_clients,
+            )
+        await interaction.followup.send(
+            "🛑 Grox завершує роботу. Відновлення замовлення не було запущене.",
+            ephemeral=True,
+        )
+        return True
+
     if intake_resume_candidate:
         lease_context = await claim_resume_lease()
+        if lease_context is not None and await abandon_resume_if_shutting_down(lease_context):
+            return
         if lease_context is None:
             release_order_slot(
                 order.discord_message_id,
@@ -768,6 +828,8 @@ async def resume_order_command(
         return
 
     lease_context = await claim_resume_lease()
+    if lease_context is not None and await abandon_resume_if_shutting_down(lease_context):
+        return
     if lease_context is None:
         release_order_slot(
             order.discord_message_id,
