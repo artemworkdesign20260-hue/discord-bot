@@ -30,8 +30,14 @@ def _retry_after_seconds(error: Exception, *, now: datetime | None = None) -> in
         return None
 
     def _bounded_decimal_seconds(value, *, milliseconds=False):
+        text = str(value).strip()
+        # Bound untrusted provider headers before Decimal parses large coefficients.
+        if len(text) > 20_000:
+            raise ValueError(
+                "Gemini Retry-After exceeds the supported 24-hour wait; refusing an early retry."
+            )
         try:
-            number = Decimal(str(value).strip())
+            number = Decimal(text)
         except (InvalidOperation, TypeError, ValueError):
             return None
         if not number.is_finite() or number < 0:
