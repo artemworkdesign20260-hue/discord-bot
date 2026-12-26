@@ -211,7 +211,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         lost = source.rindex("except OrderLeaseOwnershipLost")
         self.assertLess(blocked, lost)
         self.assertIn("[ORDER FINALIZATION BLOCKED]", source)
-        self.assertIn("lease_ownership_lost = True", source[blocked:lost])
+        self.assertIn("finalization_blocked = True", source[blocked:lost])
+        self.assertIn("not finalization_blocked", source)
 
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
         node = self.functions["initialize_database"]
