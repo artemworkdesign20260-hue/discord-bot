@@ -839,7 +839,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             generation = await claim_order_lease(
                 self.connection, order_id=self.order_id, owner_id=self.owner_a
             )
-            backend_pid = await observer.fetchval("SELECT pg_backend_pid()")
+            backend_pid = await worker.fetchval("SELECT pg_backend_pid()")
             await tx.start()
             finalized = await finalize_order_lease(
                 self.connection,
