@@ -716,6 +716,62 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             github_publish_fingerprint(*args, base_tree_sha="b" * 40, branch_exists=True)
 
+    async def test_prepared_publisher_cancellation_at_ref_write_stops_without_retry(self):
+        import asyncio
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        prepare_session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "a" * 40}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare_session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_55",
+            {"main.py": "print('cancel')"}, "publish",
+        )
+        submit_session = FakeSession([
+            FakeResponse(201, {"sha": "c" * 40}),
+            FakeResponse(201, {"sha": "d" * 40}),
+            asyncio.CancelledError(),
+        ])
+        with self.assertRaises(asyncio.CancelledError):
+            await publish_prepared_github_plan(
+                submit_session, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual(
+            [call[0] for call in submit_session.calls],
+            ["POST", "POST", "PATCH"],
+        )
+
+    async def test_prepared_publisher_does_not_confirm_wrong_ref_head(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        prepare_session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "a" * 40}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare_session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_56",
+            {"main.py": "print('mismatch')"}, "publish",
+        )
+        submit_session = FakeSession([
+            FakeResponse(201, {"sha": "c" * 40}),
+            FakeResponse(201, {"sha": "d" * 40}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "e" * 40}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "Ledger reconciliation"):
+            await publish_prepared_github_plan(
+                submit_session, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+        self.assertEqual(
+            [call[0] for call in submit_session.calls],
+            ["POST", "POST", "PATCH", "GET"],
+        )
+
     async def test_prepared_publisher_rejects_unknown_fingerprint_version_before_writes(self):
         from dataclasses import replace
         from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
