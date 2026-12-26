@@ -61,6 +61,11 @@ OPERATION_LEDGER_MIGRATION = (
     / "migrations"
     / "2026-12-22-order-operation-ledger.sql"
 ).read_text(encoding="utf-8")
+TOKEN_RESERVATION_MIGRATION = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "2026-12-21-token-reservation-order-uniqueness.sql"
+).read_text(encoding="utf-8")
 
 
 @unittest.skipUnless(
@@ -84,6 +89,24 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.connection.execute(MIGRATION)
         await self.connection.execute(OPERATION_LEDGER_MIGRATION)
+        await self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS public.grox_discord_token_reservations (
+                token_fingerprint TEXT PRIMARY KEY,
+                order_id BIGINT NOT NULL,
+                bot_id TEXT
+            )
+            """
+        )
+        await self.connection.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS
+                grox_discord_token_reservations_bot_id_key
+            ON public.grox_discord_token_reservations (bot_id)
+            WHERE bot_id IS NOT NULL
+            """
+        )
+        await self.connection.execute(TOKEN_RESERVATION_MIGRATION)
         self.order_id = uuid.uuid4().int % (2**60) + 10_000
         self.owner_a = uuid.uuid4()
         self.owner_b = uuid.uuid4()
@@ -101,10 +124,45 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         if self.connection is not None:
             await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE order_id = $1",
+                self.order_id,
+            )
+            await self.connection.execute(
                 "DELETE FROM public.grox_orders WHERE order_id = $1",
                 self.order_id,
             )
             await self.connection.close()
+
+    async def test_two_connections_racing_different_tokens_for_one_order_reserve_once(self):
+        second = await asyncpg.connect(DATABASE_URL)
+        try:
+            async def reserve(connection, fingerprint, bot_id):
+                return await connection.fetchval(
+                    """
+                    INSERT INTO public.grox_discord_token_reservations
+                        (token_fingerprint, order_id, bot_id)
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT DO NOTHING
+                    RETURNING token_fingerprint
+                    """,
+                    fingerprint,
+                    self.order_id,
+                    bot_id,
+                )
+
+            results = await asyncio.gather(
+                reserve(self.connection, f"fingerprint-a-{self.order_id}", f"{self.order_id + 100}"),
+                reserve(second, f"fingerprint-b-{self.order_id}", f"{self.order_id + 101}"),
+            )
+            self.assertEqual(sum(value is not None for value in results), 1)
+            rows = await self.connection.fetch(
+                "SELECT token_fingerprint FROM public.grox_discord_token_reservations WHERE order_id = $1",
+                self.order_id,
+            )
+            self.assertEqual(len(rows), 1)
+        finally:
+            await second.close()
+
 
     async def test_legacy_save_order_upsert_reports_zero_row_guard_rejection(self):
         # Exercise the exact persistence adapter imported by main.save_order(),
