@@ -86,7 +86,6 @@ class GroxGatewayReadinessTests(unittest.TestCase):
 
     def test_on_resumed_restores_readiness_and_schedules_recovery(self):
         namespace = load_gateway_handlers()
-        namespace["application_commands_synced"] = True
 
         async def run():
             await namespace["on_resumed"]()
@@ -115,12 +114,19 @@ class GroxGatewayReadinessTests(unittest.TestCase):
         async def run():
             await namespace["on_resumed"]()
             first = namespace["recovered_order_verification_task"]
-            await started.wait()
-            await namespace["on_resumed"]()
-            self.assertIs(namespace["recovered_order_verification_task"], first)
-            self.assertEqual(len(calls), 1)
-            release.set()
-            await first
+            self.assertIsNotNone(first)
+            try:
+                # A scheduling regression must fail this test, not hang the
+                # entire unittest discovery process indefinitely.
+                await asyncio.wait_for(started.wait(), timeout=1)
+                await namespace["on_resumed"]()
+                self.assertIs(namespace["recovered_order_verification_task"], first)
+                self.assertEqual(len(calls), 1)
+            finally:
+                # Always open the gate so a failed assertion cannot leave the
+                # recovery task blocked while asyncio.run shuts down.
+                release.set()
+            await asyncio.wait_for(first, timeout=1)
 
         asyncio.run(run())
         self.assertTrue(namespace["discord_ready"])
