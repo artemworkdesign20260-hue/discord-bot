@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import ast
+import hashlib
 import os
 import unittest
 import uuid
@@ -333,7 +334,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reserved)
         self.assertEqual(
             fingerprint,
-            __import__("hashlib").sha256(token.encode("utf-8")).hexdigest(),
+            hashlib.sha256(token.encode("utf-8")).hexdigest(),
         )
         count = await self.connection.fetchval(
             "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
@@ -375,6 +376,65 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.order_id,
         )
         self.assertEqual(count, 0)
+
+    async def test_reservation_rechecks_expiry_after_waiting_for_parent_row_lock(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        blocker = await asyncpg.connect(DATABASE_URL)
+        transaction = blocker.transaction()
+        await transaction.start()
+        reservation_task = None
+        try:
+            await blocker.fetchval(
+                """
+                SELECT order_id
+                FROM public.grox_orders
+                WHERE order_id = $1
+                FOR UPDATE
+                """,
+                self.order_id,
+            )
+            await blocker.execute(
+                """
+                UPDATE public.grox_orders
+                SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            reservation_task = asyncio.create_task(
+                reserve_discord_token_under_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    token="discord-token-waited-for-lock-" + ("x" * 30),
+                    bot_id=str(self.order_id + 103),
+                    lease_context=lease,
+                )
+            )
+            await asyncio.sleep(0.05)
+            self.assertFalse(
+                reservation_task.done(),
+                "reservation must wait for the order row lock before checking lease expiry",
+            )
+            await transaction.commit()
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await asyncio.wait_for(reservation_task, timeout=2)
+            count = await self.connection.fetchval(
+                "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
+                self.order_id,
+            )
+            self.assertEqual(count, 0)
+        finally:
+            if reservation_task is not None and not reservation_task.done():
+                reservation_task.cancel()
+                await asyncio.gather(reservation_task, return_exceptions=True)
+            if not transaction._managed and transaction._state == "started":
+                await transaction.rollback()
+            await blocker.close()
 
     async def test_expired_current_generation_cannot_reserve_token(self):
         generation = await claim_order_lease(
