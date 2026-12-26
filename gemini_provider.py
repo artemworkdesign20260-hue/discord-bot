@@ -38,12 +38,14 @@ def _retry_after_seconds(error: Exception, *, now: datetime | None = None) -> in
             return None
         if milliseconds:
             number /= Decimal(1000)
-        seconds = int(number.to_integral_value(rounding=ROUND_CEILING))
-        if seconds > _MAX_RETRY_AFTER_SECONDS:
+        # Compare as Decimal before converting to int. An attacker-controlled
+        # exponent such as 1e1000000000 must fail closed without allocating an
+        # enormous Python integer merely to discover that it exceeds the cap.
+        if number > Decimal(_MAX_RETRY_AFTER_SECONDS):
             raise ValueError(
                 "Gemini Retry-After exceeds the supported 24-hour wait; refusing an early retry."
             )
-        return seconds
+        return int(number.to_integral_value(rounding=ROUND_CEILING))
 
     retry_after_ms = getter("retry-after-ms")
     if retry_after_ms is not None:
