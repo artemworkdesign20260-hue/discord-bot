@@ -529,12 +529,28 @@ async def initialize_database():
             """
             SELECT EXISTS (
                 SELECT 1
-                FROM pg_indexes
-                WHERE schemaname = 'public'
-                  AND tablename = 'grox_discord_token_reservations'
-                  AND indexname = 'grox_discord_token_reservations_order_id_key'
-                  AND indexdef ILIKE '%UNIQUE%'
-                  AND indexdef ILIKE '%(order_id)%'
+                FROM pg_class AS index_class
+                JOIN pg_namespace AS index_namespace
+                  ON index_namespace.oid = index_class.relnamespace
+                JOIN pg_index AS index_metadata
+                  ON index_metadata.indexrelid = index_class.oid
+                JOIN pg_class AS table_class
+                  ON table_class.oid = index_metadata.indrelid
+                JOIN pg_namespace AS table_namespace
+                  ON table_namespace.oid = table_class.relnamespace
+                JOIN pg_attribute AS indexed_column
+                  ON indexed_column.attrelid = table_class.oid
+                 AND indexed_column.attnum = index_metadata.indkey[0]
+                WHERE index_namespace.nspname = 'public'
+                  AND index_class.relname = 'grox_discord_token_reservations_order_id_key'
+                  AND table_namespace.nspname = 'public'
+                  AND table_class.relname = 'grox_discord_token_reservations'
+                  AND index_metadata.indisunique
+                  AND index_metadata.indisvalid
+                  AND index_metadata.indisready
+                  AND index_metadata.indpred IS NULL
+                  AND index_metadata.indnkeyatts = 1
+                  AND indexed_column.attname = 'order_id'
             )
             """
         )
