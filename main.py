@@ -14564,20 +14564,23 @@ async def resume_interrupted_deployment(
             except OrderLeaseOwnershipLost:
                 pass
     finally:
-        if lease_context is not None:
-            try:
-                await lease_context.stop_heartbeat()
-            except Exception as error:
-                print(
-                    f"[ORDER RESUME HEARTBEAT STOP ERROR] "
-                    f"{safe_exception(error)}."
-                )
-        release_order_slot(
-            order.discord_message_id,
-            order.client_id,
-            active_orders,
-            active_clients,
-        )
+        try:
+            if lease_context is not None:
+                try:
+                    await lease_context.stop_heartbeat()
+                except Exception as error:
+                    print(
+                        f"[ORDER RESUME HEARTBEAT STOP ERROR] "
+                        f"{safe_exception(error)}."
+                    )
+        finally:
+            # Slot release must survive cancellation during heartbeat shutdown.
+            release_order_slot(
+                order.discord_message_id,
+                order.client_id,
+                active_orders,
+                active_clients,
+            )
 
 
 # ============================================================
