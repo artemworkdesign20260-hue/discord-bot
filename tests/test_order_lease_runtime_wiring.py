@@ -159,11 +159,16 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("missing active-order lease columns", source)
         self.assertIn("2026-12-21-active-order-leases.sql", source)
 
-    def test_token_reservation_release_uses_wall_clock_lease_guard(self):
+    def test_token_reservation_release_uses_transactional_lease_fence(self):
         node = self.functions["release_generated_discord_token"]
-        source = ast.get_source_segment(self.source, node).lower()
-        self.assertIn("orders.lease_expires_at > clock_timestamp()", source)
-        self.assertNotIn("orders.lease_expires_at > now()", source)
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("release_discord_token_under_lease", source)
+        self.assertIn("lease_context=lease_context", source)
+        helper_path = Path(__file__).resolve().parents[1] / "discord_token_reservations.py"
+        helper = helper_path.read_text(encoding="utf-8").lower()
+        self.assertIn("for update", helper)
+        self.assertIn("lease_expires_at > clock_timestamp()", helper)
+        self.assertIn("async with connection.transaction()", helper)
 
     def test_startup_fails_closed_without_complete_operation_ledger(self):
         node = self.functions["initialize_database"]
