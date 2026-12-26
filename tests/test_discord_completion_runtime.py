@@ -7,7 +7,7 @@ from discord_completion_runtime import (
     send_discord_message_once,
     send_order_completion_notice,
 )
-from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_persistence import OrderLeaseOwnershipLost, OrderLeasePersistenceUncertain
 from provider_operation_runtime import (
     ProviderOperationOutcomeUnknown,
     ProviderOperationRecoveryRequired,
@@ -307,7 +307,7 @@ class DiscordCompletionRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.append(("observe", kwargs))
                 if self.fail_confirmation_once:
                     self.fail_confirmation_once = False
-                    raise RuntimeError("database confirmation acknowledgement lost")
+                    raise OrderLeasePersistenceUncertain("database confirmation acknowledgement lost")
                 self.state = kwargs["observation_state"]
                 self.result = kwargs["evidence"]
 
