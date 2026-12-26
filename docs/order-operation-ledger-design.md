@@ -1088,8 +1088,12 @@ PR #309 adds two distinct layers of payload-size protection:
   compact UTF-8 serialization.
 - The migration adds constraints as NOT VALID and validates them before
   commit. Existing oversized rows cause migration failure rather than being
-  silently changed. Reapplying the migration is safe and the PostgreSQL
-  integration test checks that all three constraints remain validated.
+  silently changed. Reapplying the migration is safe only when existing
+  same-name constraints have the expected normalized expression; a conflicting
+  definition fails closed instead of being accepted by name alone. PostgreSQL
+  integration coverage deliberately installs each conflicting definition,
+  verifies rejection, rolls back the failed migration transaction, restores
+  the intended constraint, and reapplies the migration.
 - PostgreSQL integration coverage rejects oversized direct writes to all
   three JSONB columns. Python unit coverage checks exact limit, over-limit,
   multibyte UTF-8 accounting, circular values, non-string keys, and invalid
