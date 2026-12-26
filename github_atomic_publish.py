@@ -418,8 +418,9 @@ async def _verify_prepared_github_commit(
     observed_tree = (commit.get("tree") or {}).get("sha")
     if (
         not isinstance(parents, list)
-        or [parent.get("sha") for parent in parents if isinstance(parent, dict)]
-        != [plan.base_commit_sha]
+        or len(parents) != 1
+        or not isinstance(parents[0], dict)
+        or parents[0].get("sha") != plan.base_commit_sha
         or observed_tree != tree_sha
     ):
         raise RuntimeError(
