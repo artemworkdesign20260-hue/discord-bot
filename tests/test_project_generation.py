@@ -2,6 +2,7 @@ import unittest
 
 from project_generation import (
     _normalize_review_result,
+    _normalize_gemini_code_result,
     generate_discord_project,
     _normalize_repair_context,
     _parse_technical_plan,
@@ -714,6 +715,36 @@ class RequirementsDetectionTests(unittest.TestCase):
             _requirements("__import__('')\n")
 
 
+
+
+class StrictGeminiCodeResultTests(unittest.TestCase):
+    def test_accepts_complete_stop_response(self):
+        self.assertEqual(
+            _normalize_gemini_code_result({"content": "print('ok')", "finish_reason": "stop"}),
+            {"content": "print('ok')", "finish_reason": "stop"},
+        )
+
+    def test_accepts_nonempty_truncated_response_for_bounded_continuation(self):
+        result = _normalize_gemini_code_result(
+            {"content": "print(", "finish_reason": "length"}
+        )
+        self.assertEqual(result["finish_reason"], "length")
+
+    def test_rejects_missing_or_unknown_finish_reason(self):
+        for reason in (None, "tool_calls", "unknown"):
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(RuntimeError, "не підтвердив коректне завершення"):
+                    _normalize_gemini_code_result(
+                        {"content": "print('x')", "finish_reason": reason}
+                    )
+
+    def test_rejects_raw_content_without_metadata_envelope(self):
+        with self.assertRaisesRegex(RuntimeError, "не повернув метадані"):
+            _normalize_gemini_code_result("print('x')")
+
+    def test_rejects_empty_code_content(self):
+        with self.assertRaisesRegex(RuntimeError, "порожній або некоректний код"):
+            _normalize_gemini_code_result({"content": "  ", "finish_reason": "stop"})
 
 
 class StrictReviewerResultTests(unittest.TestCase):
