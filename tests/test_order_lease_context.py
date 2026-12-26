@@ -726,6 +726,27 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
+    async def test_finalize_cancellation_is_not_wrapped_as_uncertain(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        with patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ) as finalize:
+            with self.assertRaises(asyncio.CancelledError):
+                await context.finalize(FakeOrder(status="COMPLETED"))
+        finalize.assert_awaited_once()
+        self.assertTrue(context._finalization_started)
+        self.assertFalse(context._finalized)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
     async def test_finalize_preserves_explicit_ownership_lost(self):
         context = OrderLeaseContext(
             self.pool, order_id=41, owner_id=self.owner, generation=3,
