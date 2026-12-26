@@ -7543,7 +7543,7 @@ async def process_order(
         # before telling the client the order failed. If the lease is lost or
         # provider work is unresolved, suppress the notification: the remote
         # outcome must not be represented as a definitive failure.
-        can_notify_error = order_writer is None
+        can_notify_error = order_writer is None and lease_context is None
         if order_writer is not None:
             try:
                 await order_writer.save(order)
