@@ -559,6 +559,84 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 existing_fingerprint,
             )
 
+    async def test_two_orders_racing_same_bot_identity_reserve_once(self):
+        second = await asyncpg.connect(DATABASE_URL)
+        second_order_id = self.order_id + 900
+        second_owner = uuid.uuid4()
+        try:
+            await self.connection.execute(
+                """
+                INSERT INTO public.grox_orders
+                    (order_id, discord_message_id, client_id, status, payload)
+                VALUES ($1, $2, $3, 'WAITING_TZ', '{}'::jsonb)
+                """,
+                second_order_id,
+                second_order_id + 1,
+                second_order_id + 2,
+            )
+            first_generation, second_generation = await asyncio.gather(
+                claim_order_lease(
+                    self.connection, order_id=self.order_id, owner_id=self.owner_a
+                ),
+                claim_order_lease(
+                    second, order_id=second_order_id, owner_id=second_owner
+                ),
+            )
+            first_lease = SimpleNamespace(
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+                generation=first_generation,
+            )
+            second_lease = SimpleNamespace(
+                order_id=second_order_id,
+                owner_id=second_owner,
+                generation=second_generation,
+            )
+            bot_id = str(self.order_id + 901)
+            results = await asyncio.gather(
+                reserve_discord_token_under_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    token="discord-token-first-order-" + ("x" * 30),
+                    bot_id=bot_id,
+                    lease_context=first_lease,
+                ),
+                reserve_discord_token_under_lease(
+                    second,
+                    order_id=second_order_id,
+                    token="discord-token-second-order-" + ("y" * 30),
+                    bot_id=bot_id,
+                    lease_context=second_lease,
+                ),
+            )
+            self.assertEqual(sum(reserved for reserved, _ in results), 1)
+            rows = await self.connection.fetch(
+                """
+                SELECT order_id, token_fingerprint
+                FROM public.grox_discord_token_reservations
+                WHERE bot_id = $1
+                """,
+                bot_id,
+            )
+            self.assertEqual(len(rows), 1)
+            winning_index = next(
+                index for index, (reserved, _) in enumerate(results) if reserved
+            )
+            expected_order_id = (
+                self.order_id if winning_index == 0 else second_order_id
+            )
+            self.assertEqual(rows[0]["order_id"], expected_order_id)
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE order_id = $1",
+                second_order_id,
+            )
+            await self.connection.execute(
+                "DELETE FROM public.grox_orders WHERE order_id = $1",
+                second_order_id,
+            )
+            await second.close()
+
     async def test_two_connections_racing_different_tokens_for_one_order_reserve_once(self):
         second = await asyncpg.connect(DATABASE_URL)
         try:
