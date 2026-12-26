@@ -1077,5 +1077,38 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def test_prepared_publisher_rejects_non_object_recursive_tree_response(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_64",
+            {"main.py": "print('non-object tree response')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, ["not", "an", "object"]),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back was incomplete"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
