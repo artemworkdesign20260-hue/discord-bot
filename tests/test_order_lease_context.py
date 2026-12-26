@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import order_lease_context
 from order_lease_context import OrderLeaseContext
 from order_lease_persistence import (
+    OrderLeaseFinalizationPreparationFailed,
     OrderLeaseFinalizationUncertain,
     OrderLeaseOwnershipLost,
     OrderLeasePersistenceUncertain,
@@ -669,6 +670,35 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         finalize.assert_awaited_once()
         with self.assertRaisesRegex(RuntimeError, "finalized or finalizing"):
             await context.save_active(FakeOrder())
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_finalize_snapshot_serialization_failure_is_not_database_uncertainty(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        invalid_order = FakeOrder(status="COMPLETED", task=object())
+        with patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(),
+        ) as finalize:
+            with self.assertRaisesRegex(
+                OrderLeaseFinalizationPreparationFailed,
+                "no database write was attempted",
+            ) as raised:
+                await context.finalize(invalid_order)
+            self.assertIsInstance(raised.exception.__cause__, TypeError)
+            with self.assertRaisesRegex(RuntimeError, "already finalized or finalizing"):
+                await context.finalize(invalid_order)
+        finalize.assert_not_awaited()
+        self.assertEqual(self.pool.acquisitions, 0)
+        self.assertTrue(context._finalization_started)
+        self.assertFalse(context._finalized)
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
