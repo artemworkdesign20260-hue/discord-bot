@@ -305,12 +305,15 @@ validating the current live lease. Set `submission_possible_at` on every
 authorized submission attempt, and preserve the prior attempt timestamps in
 an append-only attempt/history table before allowing a retry.
 
-A retry is permitted only after `REJECTED_NO_EFFECT` has been established
-with provider-specific evidence and the old sender is known to be quiesced or
-the provider guarantees idempotency/uniqueness for the same key. Transition
-back to `PLANNED` without changing the logical operation identity or request
-fingerprint. Never interpret a local timeout, task cancellation, connection
-reset, or a negative lookup by itself as proof of no effect.
+Historical proposal (superseded by the implemented SQL state machine):
+the initial design considered returning `REJECTED_NO_EFFECT` to `PLANNED`
+after provider-specific no-effect evidence and sender quiescence. That edge
+was deliberately removed from the current SQL transition graph. The current
+schema treats `REJECTED_NO_EFFECT` as terminal; no retry transition/helper is
+implemented. A future retry feature requires a separately reviewed,
+provider-specific quiescence/idempotency mechanism and a narrow SQL change.
+Never interpret a local timeout, task cancellation, connection reset, or a
+negative lookup by itself as proof of no effect.
 
 ### Data integrity and retention
 
@@ -657,3 +660,14 @@ those boundaries are not yet represented by operation-ledger records.
 This checkpoint validates only the isolated persistence foundation. It does
 not authorize live worker integration, Neon migration, Render mutation, or
 merging the Draft PR.
+
+
+### Current implementation test-scope correction — 2026-12-26
+
+The existing PostgreSQL late-sender regression test exercises the production
+lease and operation-ledger transaction helpers with two database connections
+and a deterministic fake provider. Its delayed sender is a test-local coroutine;
+it does not execute the live GitHub/Render/Discord dispatch or recovery code in
+`main.py`. It proves the persistence-level fencing and retry-denial invariant,
+not provider-adapter/runtime integration. The production dispatch/recovery
+contract in section 13 remains an adoption requirement and is not yet satisfied.
