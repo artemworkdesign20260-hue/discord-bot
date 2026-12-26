@@ -86,6 +86,8 @@ class GroxGatewayReadinessTests(unittest.TestCase):
 
     def test_on_resumed_restores_readiness_and_schedules_recovery(self):
         namespace = load_gateway_handlers()
+        # This test isolates recovery scheduling from command-sync behavior.
+        namespace["application_commands_synced"] = True
 
         async def run():
             await namespace["on_resumed"]()
