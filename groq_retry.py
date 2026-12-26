@@ -22,6 +22,9 @@ def parse_retry_delay_seconds(value: str | None) -> int | None:
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip().lower()
+    # Avoid spending unbounded CPU/memory parsing attacker-controlled headers.
+    if len(text) > 20_000:
+        return _MAX_RETRY_DELAY_SECONDS
 
     if re.fullmatch(r"\d+(?:\.\d+)?", text):
         try:
@@ -32,10 +35,6 @@ def parse_retry_delay_seconds(value: str | None) -> int | None:
     parts = re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", text)
     if not parts or "".join(number + unit for number, unit in parts) != text:
         return None
-    # Bound pathological header work while retaining exact decimal arithmetic.
-    if len(text) > 20_000:
-        return _MAX_RETRY_DELAY_SECONDS
-
     multipliers = {
         "ms": Decimal("0.001"), "s": Decimal(1),
         "m": Decimal(60), "h": Decimal(3600),
