@@ -475,20 +475,35 @@ class OrderLeaseContext:
         """Stop renewals, then CAS the terminal snapshot under this fence."""
         if self._finalized or self._finalization_started:
             raise RuntimeError("lease context is already finalized or finalizing")
-        if not is_dataclass(order) or isinstance(order, type):
-            raise TypeError("order must be a dataclass instance")
-        if getattr(order, "order_id", None) != self.order_id:
-            raise ValueError("order does not match this lease context")
-        status = getattr(order, "status", None)
-        if status not in TERMINAL_ORDER_STATUSES:
-            raise ValueError("order must have a supported terminal status")
-        if self._heartbeat is None:
-            raise RuntimeError("heartbeat must be started before finalization")
+        try:
+            if not is_dataclass(order) or isinstance(order, type):
+                raise TypeError("order must be a dataclass instance")
+            if getattr(order, "order_id", None) != self.order_id:
+                raise ValueError("order does not match this lease context")
+            status = getattr(order, "status", None)
+            if status not in TERMINAL_ORDER_STATUSES:
+                raise ValueError("order must have a supported terminal status")
+            if self._heartbeat is None:
+                raise RuntimeError("heartbeat must be started before finalization")
+        except (TypeError, ValueError, RuntimeError) as error:
+            raise OrderLeaseFinalizationPreparationFailed(
+                "terminal order finalization preflight failed; no database write was attempted"
+            ) from error
+
         # Consume the one terminal-attempt right before the first await. This
         # serializes concurrent finalize() calls and prevents retries after an
         # ambiguous database exception or a rejected compare-and-set.
         self._finalization_started = True
-        await self.stop_heartbeat()
+        try:
+            await self.stop_heartbeat()
+        except OrderLeaseOwnershipLost:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            raise OrderLeaseFinalizationPreparationFailed(
+                "terminal order heartbeat shutdown failed; no database write was attempted"
+            ) from error
         if self._heartbeat is not None and self._heartbeat.lost:
             raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
 
