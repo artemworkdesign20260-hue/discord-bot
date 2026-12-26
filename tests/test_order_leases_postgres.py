@@ -142,6 +142,59 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await self.connection.close()
 
+    async def test_ledger_rechecks_lease_after_parent_row_lock_wait(self):
+        generation = await claim_order_lease(
+            self.connection,
+            order_id=self.order_id,
+            owner_id=self.owner_a,
+            lease_seconds=5,
+        )
+        self.assertIsNotNone(generation)
+        blocker = await asyncpg.connect(DATABASE_URL)
+        pending = None
+        try:
+            async with blocker.transaction():
+                await blocker.fetchrow(
+                    "SELECT order_id FROM public.grox_orders WHERE order_id = $1 FOR UPDATE",
+                    self.order_id,
+                )
+                pending = asyncio.create_task(
+                    ensure_operation_planned(
+                        self.connection,
+                        order_id=self.order_id,
+                        operation_key="github_publish:lease-expired-during-lock-wait",
+                        provider="github",
+                        operation_kind="publish_repository",
+                        provider_identity={"repository": "owner/lock-wait", "branch": "main"},
+                        fingerprint_version="sha256-json-v1",
+                        request_fingerprint="sha256:lock-wait",
+                        owner_id=self.owner_a,
+                        generation=generation,
+                    )
+                )
+                await asyncio.sleep(0.2)
+                self.assertFalse(pending.done(), "ledger call should wait for the parent-row lock")
+                # Let the five-second lease expire while the SELECT FOR UPDATE
+                # is blocked, without changing the locked row.
+                await asyncio.sleep(5.1)
+
+            with self.assertRaises(OperationLeaseLost):
+                await pending
+            count = await self.connection.fetchval(
+                """
+                SELECT COUNT(*) FROM public.grox_order_operations
+                WHERE order_id = $1
+                  AND operation_key = 'github_publish:lease-expired-during-lock-wait'
+                """,
+                self.order_id,
+            )
+            self.assertEqual(count, 0)
+        finally:
+            if pending is not None and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            await blocker.close()
+
     async def test_operation_ledger_jsonb_size_constraints_reject_oversized_identity(self):
         constraints = await self.connection.fetch(
             """
