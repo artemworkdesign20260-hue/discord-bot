@@ -315,7 +315,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                     child for child in ast.walk(node)
                     if isinstance(child, ast.ExceptHandler)
                     and isinstance(child.type, ast.Name)
-                    and child.type.id == "OrderLeasePersistenceUncertain"
+                    and child.type.id == "OrderLeaseFinalizationUncertain"
                 ]
                 self.assertTrue(handlers)
                 for handler in handlers:
