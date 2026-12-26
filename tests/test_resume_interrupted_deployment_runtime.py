@@ -100,6 +100,8 @@ class ResumeInterruptedDeploymentRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         namespace = {
             "asyncio": asyncio,
+            "Order": object,
+            "discord": SimpleNamespace(Thread=object),
             "OrderLeaseWriter": FakeWriter,
             "OrderLeaseFinalizationPreparationFailed": OrderLeaseFinalizationPreparationFailed,
             "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
