@@ -13,6 +13,9 @@ class FakeTree:
             raise self.error
         return [object()]
 
+    def get_commands(self):
+        return [object()]
+
 
 class FakeBot:
     def __init__(self, error=None):
@@ -50,6 +53,8 @@ def load_gateway_handlers(sync_error=None):
         "recovered_order_verification_task": None,
         "order_tasks": set(),
         "verify_recovered_render_orders": lambda: asyncio.sleep(0),
+        "sync_application_commands_with_retry": lambda sync: sync(),
+        "validate_application_command_sync": lambda commands, synced, tree=None: len(synced),
         "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS": 3,
         "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (60, 300),
     }
@@ -79,7 +84,7 @@ class GroxGatewayReadinessTests(unittest.TestCase):
         self.assertFalse(namespace["discord_ready"])
 
     def test_on_resumed_does_not_open_readiness_before_command_sync(self):
-        namespace = load_gateway_handlers()
+        namespace = load_gateway_handlers(RuntimeError("Discord sync failed"))
         asyncio.run(namespace["on_resumed"]())
 
         self.assertFalse(namespace["discord_ready"])
