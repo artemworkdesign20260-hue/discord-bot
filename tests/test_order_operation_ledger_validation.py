@@ -13,7 +13,7 @@ class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
             _identity_json({1: "integer key"})
 
     def test_identity_rejects_non_string_nested_object_keys(self):
-        with self.assertRaisesRegex(ValueError, "string object keys"):
+        with self.assertRaisesRegex(ValueError, "object keys must be strings"):
             _identity_json({"metadata": [{"nested": {1: "integer key"}}]})
 
     def test_identity_rejects_circular_json_values_cleanly(self):
