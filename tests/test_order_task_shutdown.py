@@ -55,6 +55,9 @@ def load_resume_order_command(namespace):
         if isinstance(node, ast.AsyncFunctionDef)
         and node.name == "resume_order_command"
     )
+    # The original function has an app_commands.describe decorator; the
+    # extracted runtime harness must execute the undecorated callback.
+    function.decorator_list = []
     module = ast.fix_missing_locations(
         ast.Module(body=[function], type_ignores=[])
     )
