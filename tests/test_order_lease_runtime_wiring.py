@@ -318,6 +318,13 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                     and child.type.id == "OrderLeaseFinalizationUncertain"
                 ]
                 self.assertTrue(handlers)
+                generic_uncertainty_handlers = [
+                    child for child in ast.walk(node)
+                    if isinstance(child, ast.ExceptHandler)
+                    and isinstance(child.type, ast.Name)
+                    and child.type.id == "OrderLeasePersistenceUncertain"
+                ]
+                self.assertFalse(generic_uncertainty_handlers)
                 for handler in handlers:
                     source = ast.get_source_segment(self.source, handler)
                     self.assertNotIn("retry_discord_request", source)
