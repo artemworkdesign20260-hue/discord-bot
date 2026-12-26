@@ -36,7 +36,7 @@ from order_snapshot_persistence import (
 )
 from order_lease_context import OrderLeaseContext
 from order_lease_heartbeat import wait_for_detached_renewals
-from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_persistence import OrderFinalizationBlocked, OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
 import asyncpg
 from aiohttp import web
@@ -7492,6 +7492,14 @@ async def process_order(
             thread
         )
 
+    except OrderFinalizationBlocked as error:
+        # Keep the worker fail-closed, but do not misreport an unresolved
+        # provider operation as a lease ownership loss.
+        lease_ownership_lost = True
+        print(
+            f"[ORDER FINALIZATION BLOCKED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            f"{type(error).__name__}; unresolved provider work remains; no shared cleanup or notification."
+        )
     except OrderLeaseOwnershipLost as error:
         lease_ownership_lost = True
         print(
