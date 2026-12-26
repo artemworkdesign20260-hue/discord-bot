@@ -45,6 +45,19 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "некоректний список issues"):
             parse_review_response('{"approved": true, "issues": [" "]}')
 
+    def test_rejects_more_than_twenty_review_issues_instead_of_silently_truncating(self):
+        issues = [f"issue {index}" for index in range(21)]
+        import json
+        with self.assertRaisesRegex(ValueError, "некоректний список issues"):
+            parse_review_response(json.dumps({"approved": False, "issues": issues}))
+
+    def test_rejects_overlong_review_issue_instead_of_silently_truncating(self):
+        import json
+        with self.assertRaisesRegex(ValueError, "некоректний список issues"):
+            parse_review_response(
+                json.dumps({"approved": False, "issues": ["x" * 501]})
+            )
+
     def test_contradictory_approval_becomes_rejection_with_actionable_issues(self):
         result = parse_review_response(
             '{"approved": true, "issues": ["Still broken"]}'
