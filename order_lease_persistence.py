@@ -20,6 +20,10 @@ class OrderLeaseFinalizationUncertain(OrderLeasePersistenceUncertain):
     """The terminal order CAS may have committed, but its outcome was not confirmed."""
 
 
+class OrderLeaseFinalizationPreparationFailed(RuntimeError):
+    """The terminal snapshot could not be prepared; no terminal DB write was attempted."""
+
+
 class OrderLeaseOwnershipLost(RuntimeError):
     """Raised when an active snapshot is rejected by the lease fence."""
 
