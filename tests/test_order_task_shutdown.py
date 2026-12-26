@@ -20,7 +20,7 @@ def load_cancel_order_tasks():
     return namespace
 
 
-def load_cleanup_runtime_resources(cancel_order_tasks, bot, health_runner, close_database):
+def load_cleanup_runtime_resources(cancel_order_tasks, bot, health_runner, close_database, wait_for_detached_renewals=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -29,12 +29,16 @@ def load_cleanup_runtime_resources(cancel_order_tasks, bot, health_runner, close
         and node.name == "cleanup_runtime_resources"
     )
     module = ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[]))
+    async def no_detached_renewals(timeout_seconds):
+        return True
+
     namespace = {
         "asyncio": asyncio,
         "cancel_order_tasks": cancel_order_tasks,
         "bot": bot,
         "health_runner": health_runner,
         "close_database": close_database,
+        "wait_for_detached_renewals": wait_for_detached_renewals or no_detached_renewals,
     }
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace["cleanup_runtime_resources"]
@@ -173,7 +177,7 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
                     await cleanup(None, FakeHealthRunner())
 
                 expected = {
-                    "orders": ["orders", "bot", "health", "database"],
+                    "orders": ["orders", "bot", "health"],
                     "bot": ["orders", "bot", "health", "database"],
                     "health": ["orders", "bot", "health", "database"],
                 }[failing_stage]
@@ -212,6 +216,101 @@ class OrderTaskShutdownTests(unittest.IsolatedAsyncioTestCase):
             calls,
             ["orders", "signal-close", "bot-fallback", "health", "database"],
         )
+
+    async def test_cleanup_leaves_database_open_when_detached_renewal_does_not_drain(self):
+        calls = []
+
+        async def cancel_orders():
+            calls.append("orders")
+
+        async def detached_renewals(timeout_seconds):
+            calls.append(("renewal-barrier", timeout_seconds))
+            return False
+
+        class FakeBot:
+            def is_closed(self):
+                return True
+
+        class FakeHealthRunner:
+            async def cleanup(self):
+                calls.append("health")
+
+        async def close_database():
+            calls.append("database")
+
+        cleanup = load_cleanup_runtime_resources(
+            cancel_orders, FakeBot(), FakeHealthRunner(), close_database,
+            wait_for_detached_renewals=detached_renewals,
+        )
+        await cleanup(None, FakeHealthRunner())
+        self.assertEqual(calls, ["orders", "health", ("renewal-barrier", 5.0)])
+
+    async def test_cancelled_worker_drain_never_closes_database(self):
+        drain_started = asyncio.Event()
+        allow_drain_exit = asyncio.Event()
+        calls = []
+
+        async def cancel_orders():
+            drain_started.set()
+            await allow_drain_exit.wait()
+
+        class FakeBot:
+            def is_closed(self):
+                return True
+
+        class FakeHealthRunner:
+            async def cleanup(self):
+                calls.append("health")
+
+        async def close_database():
+            calls.append("database")
+
+        cleanup = load_cleanup_runtime_resources(
+            cancel_orders, FakeBot(), FakeHealthRunner(), close_database
+        )
+        task = asyncio.create_task(cleanup(None, FakeHealthRunner()))
+        await asyncio.wait_for(drain_started.wait(), timeout=1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(calls, ["health"])
+        allow_drain_exit.set()
+
+    async def test_repeated_cleanup_cancellation_never_closes_database(self):
+        drain_started = asyncio.Event()
+        health_started = asyncio.Event()
+        hold_health_cleanup = asyncio.Event()
+        calls = []
+
+        async def cancel_orders():
+            drain_started.set()
+            await asyncio.Event().wait()
+
+        class FakeBot:
+            def is_closed(self):
+                return True
+
+        class FakeHealthRunner:
+            async def cleanup(self):
+                calls.append("health-started")
+                health_started.set()
+                await hold_health_cleanup.wait()
+
+        async def close_database():
+            calls.append("database")
+
+        cleanup = load_cleanup_runtime_resources(
+            cancel_orders, FakeBot(), FakeHealthRunner(), close_database
+        )
+        task = asyncio.create_task(cleanup(None, FakeHealthRunner()))
+        await asyncio.wait_for(drain_started.wait(), timeout=1)
+        task.cancel()
+        await asyncio.wait_for(health_started.wait(), timeout=1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(calls, ["health-started"])
+        hold_health_cleanup.set()
 
     async def test_cancels_and_awaits_every_tracked_task(self):
         namespace = load_cancel_order_tasks()
