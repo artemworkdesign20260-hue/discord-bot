@@ -311,5 +311,36 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lease.stopped, 1)
 
 
+    async def test_cancellation_during_final_heartbeat_stop_still_releases_order_slot(self):
+        source_id = 345678901234567890
+        order = self.make_order(new_intake_state(source_id))
+        thread = SimpleNamespace(id=source_id, parent_id=order.source_channel_id)
+        released = []
+
+        async def lookup(*args, **kwargs):
+            return SimpleNamespace(status="timeout", message=None)
+
+        async def discovery(*args, **kwargs):
+            self.fail("discovery must not run after the initial-message timeout")
+
+        class CancelledStopLease(FakeLeaseContext):
+            async def stop_heartbeat(self):
+                self.stopped += 1
+                raise asyncio.CancelledError()
+
+        lease = CancelledStopLease()
+        worker = self.make_worker(lookup, discovery)
+        worker.__globals__["release_order_slot"] = (
+            lambda message_id, client_id, *_args: released.append((message_id, client_id))
+        )
+
+        with self.assertRaises(asyncio.CancelledError):
+            await worker(order, thread, lease_context=lease)
+
+        self.assertEqual(order.status, "EXPIRED")
+        self.assertEqual(lease.stopped, 1)
+        self.assertEqual(released, [(order.discord_message_id, order.client_id)])
+
+
 if __name__ == "__main__":
     unittest.main()
