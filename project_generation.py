@@ -18,6 +18,10 @@ def _normalize_gemini_code_result(result):
     if not isinstance(result, dict):
         raise RuntimeError("Gemini не повернув метадані завершення генерації коду.")
     finish_reason = result.get("finish_reason")
+    # google-genai exposes enum names (STOP); the adapter maps MAX_TOKENS
+    # to "length". Normalize the provider's successful enum before validation.
+    if finish_reason == "STOP":
+        finish_reason = "stop"
     if finish_reason not in {"stop", "length"}:
         raise RuntimeError("Gemini не підтвердив коректне завершення генерації коду.")
     content = result.get("content")
