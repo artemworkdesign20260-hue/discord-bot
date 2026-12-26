@@ -22,7 +22,7 @@ def _normalize_gemini_code_result(result):
     # to "length". Normalize the provider's successful enum before validation.
     if finish_reason == "STOP":
         finish_reason = "stop"
-    if finish_reason not in {"stop", "length"}:
+    if not isinstance(finish_reason, str) or finish_reason not in {"stop", "length"}:
         raise RuntimeError("Gemini не підтвердив коректне завершення генерації коду.")
     content = result.get("content")
     if not isinstance(content, str) or not content.strip():
