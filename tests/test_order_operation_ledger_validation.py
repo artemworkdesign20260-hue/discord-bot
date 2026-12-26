@@ -26,6 +26,18 @@ class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
         encoded = _identity_json({"metadata": [{"branch": "main", "enabled": True}]})
         self.assertEqual(encoded, '{"metadata":[{"branch":"main","enabled":true}]}')
 
+    def test_identity_accepts_exact_utf8_byte_limit(self):
+        encoded = _identity_json({"x": "a" * 8184})
+        self.assertEqual(len(encoded.encode("utf-8")), 8192)
+
+    def test_identity_rejects_value_over_utf8_byte_limit(self):
+        with self.assertRaisesRegex(ValueError, "8192 UTF-8 bytes"):
+            _identity_json({"x": "a" * 8185})
+
+    def test_identity_counts_utf8_bytes_not_unicode_code_points(self):
+        with self.assertRaisesRegex(ValueError, "8192 UTF-8 bytes"):
+            _identity_json({"x": "é" * 4093})
+
     async def test_observation_rejects_invalid_state_pairs_before_io(self):
         invalid_pairs = (
             ("SUBMISSION_POSSIBLE", "PLANNED"),
