@@ -27,7 +27,7 @@ from github_atomic_publish import (
     reconcile_published_project_overlay,
     reconcile_published_project_overlay_at_commit,
 )
-from groq_retry import compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
+from groq_retry import build_groq_messages, compute_groq_retry_delay, groq_retry_delay_hint, is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project, MAX_GEMINI_REQUESTS_PER_PROJECT
 from project_snapshot import encode_initial_project_snapshot, decode_initial_project_snapshot
 from gemini_provider import create_gemini_client, generate_gemini_text
@@ -2778,12 +2778,7 @@ async def _groq_request_unlocked(
     }
     payload = {
         "model": GROQ_MODEL,
-        "messages": (
-            [{"role": "system", "content": system_prompt},
-             {"role": "user", "content": prompt}]
-            if system_prompt is not None
-            else [{"role": "user", "content": prompt}]
-        ),
+        "messages": build_groq_messages(prompt, system_prompt),
         "max_completion_tokens": current_max_output_tokens,
     }
     timeout = aiohttp.ClientTimeout(total=GROQ_API_TIMEOUT_SECONDS)
