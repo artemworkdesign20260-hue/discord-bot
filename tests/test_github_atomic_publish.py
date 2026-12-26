@@ -516,6 +516,17 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    def test_publish_fingerprint_rejects_non_string_file_names_cleanly(self):
+        from github_atomic_publish import github_publish_fingerprint
+
+        with self.assertRaisesRegex(ValueError, "Назва файлу"):
+            github_publish_fingerprint(
+                "owner/repo", "generated/order_1", "generated/order_1",
+                {1: "not a path", "main.py": "print('ok')"},
+                "publish", "a" * 40,
+            )
+
+
 
 if __name__ == "__main__":
     unittest.main()
