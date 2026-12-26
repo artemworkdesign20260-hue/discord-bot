@@ -449,5 +449,73 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "POST"])
 
 
+    def test_publish_fingerprint_is_independent_of_input_file_order(self):
+        from github_atomic_publish import github_publish_fingerprint
+
+        kwargs = (
+            "owner/repo", "generated-projects/order_1_ab12cd",
+            "generated_projects/order_1_ab12cd",
+        )
+        first = github_publish_fingerprint(
+            *kwargs, {"main.py": "print('ok')", "requirements.txt": "discord.py"},
+            "publish order 1", "a" * 40,
+        )
+        second = github_publish_fingerprint(
+            *kwargs, {"requirements.txt": "discord.py", "main.py": "print('ok')"},
+            "publish order 1", "a" * 40,
+        )
+        self.assertEqual(first, second)
+        self.assertRegex(first, r"^sha256:[0-9a-f]{64}$")
+
+    def test_publish_fingerprint_changes_when_any_file_content_changes(self):
+        from github_atomic_publish import github_publish_fingerprint
+
+        common = (
+            "owner/repo", "generated-projects/order_1_ab12cd",
+            "generated_projects/order_1_ab12cd",
+        )
+        first = github_publish_fingerprint(
+            *common, {"main.py": "print('one')"}, "publish", "a" * 40,
+        )
+        changed = github_publish_fingerprint(
+            *common, {"main.py": "print('two')"}, "publish", "a" * 40,
+        )
+        self.assertNotEqual(first, changed)
+
+    def test_publish_fingerprint_binds_repository_branch_root_base_and_message(self):
+        from github_atomic_publish import github_publish_fingerprint
+
+        files = {"main.py": "print('ok')"}
+        baseline = github_publish_fingerprint(
+            "owner/repo", "generated/order_1", "generated/order_1",
+            files, "publish", "a" * 40,
+        )
+        variants = [
+            ("other/repo", "generated/order_1", "generated/order_1", files, "publish", "a" * 40),
+            ("owner/repo", "generated/order_2", "generated/order_1", files, "publish", "a" * 40),
+            ("owner/repo", "generated/order_1", "generated/order_2", files, "publish", "a" * 40),
+            ("owner/repo", "generated/order_1", "generated/order_1", files, "other message", "a" * 40),
+            ("owner/repo", "generated/order_1", "generated/order_1", files, "publish", "b" * 40),
+        ]
+        for args in variants:
+            with self.subTest(args=args[:3]):
+                self.assertNotEqual(baseline, github_publish_fingerprint(*args))
+
+    def test_publish_fingerprint_rejects_invalid_base_sha_and_file_manifest(self):
+        from github_atomic_publish import github_publish_fingerprint
+
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(
+                "owner/repo", "generated/order_1", "generated/order_1",
+                {"main.py": "ok"}, "publish", "not-a-sha",
+            )
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(
+                "owner/repo", "generated/order_1", "generated/order_1",
+                {"../main.py": "bad"}, "publish", "a" * 40,
+            )
+
+
+
 if __name__ == "__main__":
     unittest.main()

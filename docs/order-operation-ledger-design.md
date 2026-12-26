@@ -792,10 +792,10 @@ passed.
    trigger names/function wiring/enabled state, and selected table privileges,
    but does not validate every required CHECK constraint, index definition,
    or a versioned schema fingerprint.
-6. **Successful GitHub ref read-back is not in this PR #302 head:** PR #303
-   contains that additional check, but its base is stale/diverged (5 commits
-   ahead and 16 behind at the latest comparison). Its change must be reconciled
-   onto the current PR #302 head and retested before it can be relied on here.
+6. **Successful GitHub ref read-back is a separate dependent change:** PR #304
+   ports that check cleanly onto the current PR #302 head (2 commits ahead,
+   0 behind at its last comparison). Its CI was still queued at the last
+   checkpoint; the read-back behavior must not be treated as CI-verified yet.
 
 ### Required next implementation order
 
@@ -810,9 +810,10 @@ B. Complete the schema contract: versioned startup validation for required
    runtime-role privileges. Keep owner-run migrations separate from runtime
    startup.
 
-C. Define bounded provider-specific identity/evidence schemas, canonical
-   fingerprints, strict size limits, and redaction before any provider response
-   is persisted.
+C. Define bounded provider-specific identity/evidence schemas, strict size
+   limits, and redaction before any provider response is persisted. PR #306
+   adds a versioned canonical GitHub publish fingerprint primitive, but it is
+   not yet called by the runtime or persisted in the Ledger.
 
 D. Implement the GitHub logical operation around the complete atomic publisher:
    immutable repository/branch/base/file-manifest identity; persist PLANNED;
@@ -836,3 +837,15 @@ G. Only after the GitHub lifecycle is proven, consider Render and Discord
 The Ledger migration has not been applied to Production. No Neon schema,
 Render service, environment, or deployment change is authorized by this
 checkpoint.
+
+
+## 17. Lease-context API and GitHub fingerprint primitives — 2026-12-26
+
+Two small foundations are now proposed in dependent Draft pull requests:
+
+- PR #305 adds OrderLeaseContext.plan_operation(), authorize_operation_submission(), and record_operation_observation(). These methods pass the context's exact order/owner/generation identity to the Ledger helpers, share the context write lock with active snapshots/finalization, and reject writes without an active heartbeat or after finalization begins.
+- PR #306 adds github_publish_fingerprint(), a versioned SHA-256 digest over repository, target branch, project root, captured base commit, commit message, and the validated sorted file manifest including file contents. The digest does not expose file contents.
+
+These are API and identity primitives only. Neither PR wires the production GitHub publisher to the Ledger. In particular, the current publisher still performs its initial provider reads and then submits tree/commit/ref writes without a durable operation authorization; main.py has no calls to the new context methods. There is still no production sender lifecycle/quiescence barrier, exact content reconciliation, bounded evidence contract, or two-lease production dispatch test.
+
+Do not enable provider dispatch through these helpers until the complete operation state machine is implemented and tested against the actual publisher with separate lease contexts and a shared barrier-controlled fake provider. The two PRs are Draft and have not been merged; CI results must be checked before relying on them.
