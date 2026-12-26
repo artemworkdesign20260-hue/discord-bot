@@ -966,12 +966,20 @@ class Order:
 
 RECOVERABLE_DEPLOYMENT_ERROR_STAGES = frozenset({
     "discord_token_input",
+    "github_publish_intent",
     "github_publish_outcome_unknown",
     "github_publish_reconciliation_required",
+    "persist_project_identity",
+    "persist_published_commit",
+    "persist_render_identity",
+    "persist_render_service_name",
     "generated_project_sandbox_pending",
     "generated_project_sandbox_repair_ready",
     "generated_project_sandbox_lookup",
     "generated_project_sandbox_evidence",
+    "render_create_operation_intent",
+    "render_create_outcome_unknown",
+    "render_create_reconciliation_required",
     "render_ghcr_credential",
     "render_readiness",
 })

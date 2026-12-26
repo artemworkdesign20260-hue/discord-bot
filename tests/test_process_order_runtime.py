@@ -663,7 +663,7 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         async def build_success(_order, _thread, *, order_writer):
             order.error_type = "RuntimeError"
-            order.error_stage = "render_ghcr_credential"
+            order.error_stage = "persist_render_identity"
             raise RuntimeError("temporary credential lookup failure")
 
         async def retry_discord_request(request, *args, **kwargs):
@@ -733,7 +733,7 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
             "post_delivery_conversation": forbidden_follow_up,
             "MAX_TASK_LENGTH": 5000,
             "CLIENT_TIMEOUT": 10,
-            "RECOVERABLE_DEPLOYMENT_ERROR_STAGES": {"render_ghcr_credential"},
+            "RECOVERABLE_DEPLOYMENT_ERROR_STAGES": {"persist_render_identity"},
         }
         process_order = load_process_order(namespace)
 
@@ -748,7 +748,7 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(active_clients[123], 0)
         self.assertEqual(order.status, "INTERRUPTED")
         self.assertEqual(order.error_type, "RuntimeError")
-        self.assertEqual(order.error_stage, "render_ghcr_credential")
+        self.assertEqual(order.error_stage, "persist_render_identity")
 
 
     async def test_cancellation_during_final_heartbeat_stop_still_releases_order_slot(self):
@@ -1073,6 +1073,31 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(active_orders, set())
         self.assertEqual(active_clients[123], 0)
         self.assertEqual(order.status, "ERROR")
+
+
+    def test_recoverable_stages_include_durable_provider_recovery_points(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        assignment = next(
+            node for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name)
+                and target.id == "RECOVERABLE_DEPLOYMENT_ERROR_STAGES"
+                for target in node.targets
+            )
+        )
+        actual = frozenset(ast.literal_eval(assignment.value.args[0]))
+        expected = {
+            "github_publish_intent",
+            "persist_project_identity",
+            "persist_published_commit",
+            "persist_render_identity",
+            "persist_render_service_name",
+            "render_create_operation_intent",
+            "render_create_outcome_unknown",
+            "render_create_reconciliation_required",
+        }
+        self.assertTrue(expected.issubset(actual))
 
 
 if __name__ == "__main__":
