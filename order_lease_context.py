@@ -15,6 +15,7 @@ from dataclasses import asdict, is_dataclass
 from order_lease_heartbeat import OrderLeaseHeartbeat
 from order_lease_persistence import (
     OrderLeaseOwnershipLost,
+    OrderLeasePersistenceUncertain,
     persist_active_order_snapshot,
 )
 from order_operation_ledger import (
@@ -451,8 +452,12 @@ class OrderLeaseContext:
             except (OrderLeaseOwnershipLost, OperationLedgerError):
                 raise
             except Exception as error:
-                raise OrderLeaseOwnershipLost(
-                    "could not persist provider evidence under the live order lease"
+                # The provider side effect may already have succeeded. A
+                # database/connection error does not prove lease loss and may
+                # also hide a committed observation whose acknowledgement was
+                # lost. Let the provider wrapper hand this to reconciliation.
+                raise OrderLeasePersistenceUncertain(
+                    "provider evidence persistence outcome is uncertain"
                 ) from error
 
     def _require_active_lease_for_operation(self) -> None:
