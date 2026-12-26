@@ -12,12 +12,15 @@ from project_generation import (
 
 
 async def _fake_plan(*args, **kwargs):
-    return (
-        '{"summary":"Discord bot","features":["basic bot"],"commands":["/ping"],'
-        '"data_and_state":[],"integrations":[],"constraints":["Use DISCORD_TOKEN"],'
-        '"implementation_steps":["Build command handler"],'
-        '"acceptance_criteria":["/ping responds"]}'
-    )
+    return {
+        "content": (
+            '{"summary":"Discord bot","features":["basic bot"],"commands":["/ping"],'
+            '"data_and_state":[],"integrations":[],"constraints":["Use DISCORD_TOKEN"],'
+            '"implementation_steps":["Build command handler"],'
+            '"acceptance_criteria":["/ping responds"]}'
+        ),
+        "finish_reason": "stop",
+    }
 
 class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
     def test_readme_does_not_disclose_the_client_task(self):
@@ -383,7 +386,7 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_code(prompt, max_output_tokens, return_metadata):
             captured["prompt"] = prompt
-            return {"content": "import discord\n"}
+            return {"content": "import discord\n", "finish_reason": "stop"}
 
         async def fake_review(**kwargs):
             return {"approved": True, "issues": []}
