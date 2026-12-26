@@ -9,7 +9,7 @@ import uuid
 from render_deploy import render_service_url_matches_name
 
 
-class OrderLeasePersistenceUncertain(RuntimeError):
+class OrderLeaseFinalizationUncertain(RuntimeError):
     pass
 
 
@@ -156,7 +156,7 @@ class FakeLeaseWriter:
             return
         if order.status in {"COMPLETED", "INTERRUPTED"}:
             if order.status == "COMPLETED" and self.uncertain_finalization:
-                raise OrderLeasePersistenceUncertain("terminal commit acknowledgement lost")
+                raise OrderLeaseFinalizationUncertain("terminal commit acknowledgement lost")
             if order.status == "COMPLETED" and self.lease_context.connection.execute_result == "UPDATE 0":
                 raise RuntimeError("lease finalization compare-and-set rejected")
             self.terminal_status = order.status
@@ -321,7 +321,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "OrderLeaseWriter": lambda context: FakeLeaseWriter(
                 context, uncertain_finalization=uncertain_finalization
             ),
-            "OrderLeasePersistenceUncertain": OrderLeasePersistenceUncertain,
+            "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
             "completed_message": lambda order: f"completed {order.order_id}",
         }
         function = load_verification_function(namespace)
