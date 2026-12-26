@@ -2,6 +2,7 @@
 import math
 import re
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
 from email.utils import parsedate_to_datetime
 
 
@@ -9,11 +10,11 @@ _MAX_RETRY_DELAY_SECONDS = 2_147_483_647
 MAX_SUPPORTED_GROQ_RETRY_DELAY_SECONDS = 86_400
 
 
-def _ceil_retry_delay(seconds: float) -> int:
-    """Round up a parsed delay while keeping hostile values finite and bounded."""
-    if not math.isfinite(seconds) or seconds >= _MAX_RETRY_DELAY_SECONDS:
+def _ceil_retry_delay(seconds: Decimal) -> int:
+    """Round up an exact parsed delay while keeping hostile values bounded."""
+    if not seconds.is_finite() or seconds >= Decimal(_MAX_RETRY_DELAY_SECONDS):
         return _MAX_RETRY_DELAY_SECONDS
-    return max(1, math.ceil(seconds))
+    return max(1, int(seconds.to_integral_value(rounding=ROUND_CEILING)))
 
 
 def parse_retry_delay_seconds(value: str | None) -> int | None:
@@ -24,20 +25,31 @@ def parse_retry_delay_seconds(value: str | None) -> int | None:
 
     if re.fullmatch(r"\d+(?:\.\d+)?", text):
         try:
-            return _ceil_retry_delay(float(text))
-        except (OverflowError, ValueError):
+            return _ceil_retry_delay(Decimal(text))
+        except (InvalidOperation, ValueError):
             return _MAX_RETRY_DELAY_SECONDS
 
     parts = re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", text)
     if not parts or "".join(number + unit for number, unit in parts) != text:
         return None
-
-    multipliers = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
-    try:
-        total = sum(float(number) * multipliers[unit] for number, unit in parts)
-    except (OverflowError, ValueError):
+    # Bound pathological header work while retaining exact decimal arithmetic.
+    if len(text) > 20_000:
         return _MAX_RETRY_DELAY_SECONDS
-    return _ceil_retry_delay(total)
+
+    multipliers = {
+        "ms": Decimal("0.001"), "s": Decimal(1),
+        "m": Decimal(60), "h": Decimal(3600),
+    }
+    try:
+        with localcontext() as context:
+            context.prec = max(50, len(text) + 10)
+            total = sum(
+                (Decimal(number) * multipliers[unit] for number, unit in parts),
+                Decimal(0),
+            )
+        return _ceil_retry_delay(total)
+    except (InvalidOperation, ValueError):
+        return _MAX_RETRY_DELAY_SECONDS
 
 
 def is_groq_tpm_limit_error(status: int, message: str) -> bool:
