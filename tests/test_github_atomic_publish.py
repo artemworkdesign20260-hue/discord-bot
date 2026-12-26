@@ -620,10 +620,6 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
     async def test_prepare_is_read_only_and_freezes_exact_base_identity(self):
         from github_atomic_publish import prepare_github_publish
@@ -702,3 +698,46 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.base_commit_sha, base_sha)
         self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "GET"])
 
+
+
+    async def test_fingerprint_rejects_malformed_captured_base_metadata(self):
+        from github_atomic_publish import github_publish_fingerprint
+
+        args = (
+            "owner/repo", "main", "generated/order_53",
+            {"main.py": "print('x')"}, "publish", "a" * 40,
+        )
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(*args, base_branch="main", base_tree_sha="not-a-sha", branch_exists=True)
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(*args, base_branch="main", base_tree_sha="b" * 40, branch_exists="yes")
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(*args, base_branch="main", branch_exists=True)
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(*args, base_tree_sha="b" * 40, branch_exists=True)
+
+    async def test_prepared_publisher_rejects_unknown_fingerprint_version_before_writes(self):
+        from dataclasses import replace
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "a" * 40}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_54",
+            {"main.py": "print('x')"}, "publish",
+        )
+        submit_session = FakeSession([])
+        with self.assertRaisesRegex(ValueError, "fingerprint version"):
+            await publish_prepared_github_plan(
+                submit_session, "https://api.github.com",
+                {"Authorization": "Bearer test"},
+                replace(plan, fingerprint_version="github-publish-v999"),
+            )
+        self.assertEqual(submit_session.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
