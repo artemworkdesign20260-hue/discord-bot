@@ -518,6 +518,29 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 2)
         self.assertTrue(cancelled.is_set())
 
+    async def test_aggregate_chunk_review_rejects_more_than_twenty_findings(self):
+        calls = 0
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
+            nonlocal calls
+            calls += 1
+            issues = [f"issue {calls}-{index}" for index in range(11)]
+            return {
+                "content": json.dumps({"approved": False, "issues": issues}),
+                "finish_reason": "stop",
+            }
+
+        with self.assertRaisesRegex(ValueError, "понад 20 унікальних проблем"):
+            await review_generated_project(
+                client_task="Create a Discord bot.",
+                files={"main.py": "x" * 6000},
+                bot2=False,
+                special_requirements="",
+                groq_request=fake_groq,
+            )
+        self.assertEqual(calls, 2)
+
+
     async def test_empty_negative_review_fails_closed_in_project_review(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             return {"content": '{"approved": false, "issues": []}', "finish_reason": "stop"}
