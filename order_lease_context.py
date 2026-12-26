@@ -207,7 +207,7 @@ class OrderLeaseContext:
                 )
         if not finalized:
             raise OrderLeaseOwnershipLost(
-                f"order #{self.order_id} terminal transition was rejected by the lease fence"
+                f"order #{self.order_id} terminal transition was rejected by the lease or unresolved-operation guard"
             )
         self._finalized = True
 
