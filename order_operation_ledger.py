@@ -79,10 +79,22 @@ def _positive_int(value: int, name: str) -> None:
 def _identity_json(value: dict[str, Any]) -> str:
     if not isinstance(value, dict) or not value:
         raise ValueError("provider_identity must be a non-empty object")
+
+    def validate_object_keys(item: Any) -> None:
+        if isinstance(item, dict):
+            for key, nested in item.items():
+                if not isinstance(key, str):
+                    raise ValueError("JSON object keys must be strings")
+                validate_object_keys(nested)
+        elif isinstance(item, (list, tuple)):
+            for nested in item:
+                validate_object_keys(nested)
+
     try:
+        validate_object_keys(value)
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as error:
-        raise ValueError("provider_identity must be finite JSON data") from error
+        raise ValueError("provider_identity must be finite JSON data with string object keys") from error
 
 
 def _record(row) -> OperationRecord:
@@ -286,6 +298,8 @@ async def record_operation_observation(
     _positive_int(generation, "generation")
     if not isinstance(owner_id, UUID):
         raise TypeError("owner_id must be a uuid.UUID")
+    if not isinstance(operation_key, str) or not operation_key.strip():
+        raise ValueError("operation_key must be non-empty")
     if expected_state not in {"SUBMISSION_POSSIBLE", "OUTCOME_UNKNOWN"}:
         raise ValueError("expected_state is not observable")
     if observation_state not in _OBSERVATIONS:
