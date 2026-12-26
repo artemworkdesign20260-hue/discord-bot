@@ -1083,7 +1083,15 @@ also reads the created commit and its recursive tree:
   immutable prepared plan.
 
 A failed or incomplete read-back raises an error that requires Ledger
-reconciliation. It does not retry the provider write or claim success. This
+reconciliation. It does not retry the provider write or claim success.
+
+A subsequent defensive pass also requires GitHub's `truncated` field to be
+explicitly `false`; a missing flag is not accepted as proof of completeness.
+Every recursive tree item must have a non-empty path and string mode, type,
+and SHA fields. Duplicate paths and malformed entries fail closed rather than
+being silently discarded or overwritten in the lookup map. Regression tests
+cover a missing completeness flag, malformed entries, and duplicate paths.
+ This
 verifies the generated files' exact content without downloading or logging
  their contents. The check is scoped to the prepared publisher primitive;
 main.py has not adopted that primitive or the Operation Ledger dispatch
