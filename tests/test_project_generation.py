@@ -1,6 +1,6 @@
 import unittest
 
-from project_generation import (
+from project_generation import _normalize_review_result, (
     generate_discord_project,
     _normalize_repair_context,
     _parse_technical_plan,
@@ -711,6 +711,26 @@ class RequirementsDetectionTests(unittest.TestCase):
     def test_empty_builtin_dynamic_import_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "Відносні або порожні"):
             _requirements("__import__('')\n")
+
+
+
+
+class StrictReviewerResultTests(unittest.TestCase):
+    def test_rejects_more_than_twenty_review_findings(self):
+        with self.assertRaisesRegex(RuntimeError, "некоректний список issues"):
+            _normalize_review_result({"approved": False, "issues": [f"issue {i}" for i in range(21)]})
+
+    def test_rejects_overlong_review_finding_instead_of_truncating(self):
+        with self.assertRaisesRegex(RuntimeError, "некоректний список issues"):
+            _normalize_review_result({"approved": False, "issues": ["x" * 501]})
+
+    def test_rejects_empty_negative_review_instead_of_inventing_a_finding(self):
+        with self.assertRaisesRegex(RuntimeError, "без конкретних причин"):
+            _normalize_review_result({"approved": False, "issues": []})
+
+    def test_preserves_complete_valid_review_findings(self):
+        result = _normalize_review_result({"approved": False, "issues": ["  Fix permissions.  "]})
+        self.assertEqual(result, {"approved": False, "issues": ["Fix permissions."]})
 
 
 class GroqTechnicalPlanCompletenessTests(unittest.TestCase):
