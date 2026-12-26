@@ -494,7 +494,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(row["status"], "IN_PROGRESS")
                 self.assertEqual(row["lease_owner"], owner)
-                self.assertEqual(row["lease_generation"], 1)
+                self.assertEqual(row["lease_generation"], generation)
                 if expiry_expression is None:
                     self.assertIsNone(row["lease_expires_at"])
                 else:
