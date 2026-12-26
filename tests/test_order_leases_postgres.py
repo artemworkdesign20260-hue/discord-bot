@@ -147,39 +147,50 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.connection,
             order_id=self.order_id,
             owner_id=self.owner_a,
-            lease_seconds=5,
+            lease_seconds=30,
         )
         self.assertIsNotNone(generation)
         blocker = await asyncpg.connect(DATABASE_URL)
+        transaction = blocker.transaction()
+        await transaction.start()
         pending = None
+        transaction_finished = False
         try:
-            async with blocker.transaction():
-                await blocker.fetchrow(
-                    "SELECT order_id FROM public.grox_orders WHERE order_id = $1 FOR UPDATE",
-                    self.order_id,
+            await blocker.fetchval(
+                "SELECT order_id FROM public.grox_orders WHERE order_id = $1 FOR UPDATE",
+                self.order_id,
+            )
+            # Expire the lease while holding the row lock. The Ledger request
+            # must wait, then recheck wall-clock expiry after acquiring it.
+            await blocker.execute(
+                """
+                UPDATE public.grox_orders
+                SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            pending = asyncio.create_task(
+                ensure_operation_planned(
+                    self.connection,
+                    order_id=self.order_id,
+                    operation_key="github_publish:lease-expired-during-lock-wait",
+                    provider="github",
+                    operation_kind="publish_repository",
+                    provider_identity={"repository": "owner/lock-wait", "branch": "main"},
+                    fingerprint_version="sha256-json-v1",
+                    request_fingerprint="sha256:lock-wait",
+                    owner_id=self.owner_a,
+                    generation=generation,
                 )
-                pending = asyncio.create_task(
-                    ensure_operation_planned(
-                        self.connection,
-                        order_id=self.order_id,
-                        operation_key="github_publish:lease-expired-during-lock-wait",
-                        provider="github",
-                        operation_kind="publish_repository",
-                        provider_identity={"repository": "owner/lock-wait", "branch": "main"},
-                        fingerprint_version="sha256-json-v1",
-                        request_fingerprint="sha256:lock-wait",
-                        owner_id=self.owner_a,
-                        generation=generation,
-                    )
-                )
-                await asyncio.sleep(0.2)
-                self.assertFalse(pending.done(), "ledger call should wait for the parent-row lock")
-                # Let the five-second lease expire while the SELECT FOR UPDATE
-                # is blocked, without changing the locked row.
-                await asyncio.sleep(5.1)
+            )
+            await asyncio.sleep(0.05)
+            self.assertFalse(pending.done(), "ledger call should wait for the parent-row lock")
+            await transaction.commit()
+            transaction_finished = True
 
             with self.assertRaises(OperationLeaseLost):
-                await pending
+                await asyncio.wait_for(pending, timeout=2)
             count = await self.connection.fetchval(
                 """
                 SELECT COUNT(*) FROM public.grox_order_operations
@@ -193,6 +204,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             if pending is not None and not pending.done():
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
+            if not transaction_finished:
+                await transaction.rollback()
             await blocker.close()
 
     async def test_operation_ledger_jsonb_size_constraints_reject_oversized_identity(self):
