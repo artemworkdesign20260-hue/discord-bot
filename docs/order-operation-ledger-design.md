@@ -907,3 +907,90 @@ dispatch boundary with explicit sender ownership/lifecycle and provider-specific
 reconciliation, then test that boundary with two real lease contexts and
 separate PostgreSQL connections. Do not infer cross-process quiescence from
 _write_lock, heartbeat state, or a negative GitHub lookup.
+
+## 19. GitHub dispatch evidence and retry gate — 2026-12-26
+
+This section narrows the first provider adapter contract. It is a design
+constraint, not a claim that runtime integration exists.
+
+### Immutable planned identity
+
+The logical operation key must be deterministic for one order and one target
+project branch, for example github_publish:<target-branch>. The immutable
+provider identity must bind:
+
+- provider=github and operation_kind=publish_project;
+- repository owner/name and exact target branch;
+- whether the target branch is expected to exist, plus the captured base
+  branch and base commit SHA;
+- project root and commit-message policy/version (not a token or credential);
+- fingerprint_version and the digest returned by
+  github_publish_fingerprint() for the canonical sorted manifest.
+
+Preflight branch/commit reads may happen before PLANNED because they are
+read-only. The implementation must then use the exact captured base SHA when
+building the commit; it must not silently re-read a different base and submit
+a request whose payload no longer matches the persisted fingerprint.
+
+### Bounded evidence allowlist
+
+Never persist raw aiohttp responses, request/response headers, access tokens,
+Discord bot tokens, generated environment files, or arbitrary exception text.
+Evidence should be constructed from an explicit allowlist, serialized with
+the same finite canonical JSON rules as identity, and rejected before the DB
+write if it exceeds a small fixed byte budget (initial proposal: 8 KiB per
+observation). The byte limit must be enforced in Python and by a matching SQL
+constraint so alternate writers cannot bypass it.
+
+Allowed CONFIRMED evidence fields for the first GitHub adapter:
+
+- evidence_version;
+- verification_kind (branch_head_and_commit_tree);
+- repository and target_branch;
+- expected_commit_sha and observed_commit_sha;
+- observed_tree_sha and captured_base_commit_sha;
+- request_fingerprint and fingerprint_version;
+- manifest_file_count and verification_result (must be exact_match).
+
+Keep timestamps in the database observation column. Do not copy complete
+provider payloads into evidence. OUTCOME_UNKNOWN evidence should contain only
+a bounded reason_code enum, the last completed request stage, and safe
+provider request ID when present and length-validated. Do not store exception
+messages, arbitrary URLs, or response bodies.
+
+### Confirmation and retry semantics
+
+CONFIRMED requires a read-back of the exact target ref, a commit read proving
+the expected parent/base and tree, and a tree/manifest comparison proving
+every expected path and blob content hash. A matching branch SHA alone is
+necessary but the adapter contract should retain the manifest verification
+so future code cannot accidentally weaken confirmation to a branch-name check.
+
+OUTCOME_UNKNOWN is terminal for automatic submission attempts. A successor
+may perform read-only reconciliation under its own live lease. A negative
+lookup is not REJECTED_NO_EFFECT while an earlier sender/request may still
+complete. Cancellation, timeout, connection reset, and ambiguous 5xx are
+unknown outcomes, not proof of no effect.
+
+Do not implement an automatic transition from REJECTED_NO_EFFECT back to
+PLANNED. A retry requires either a provider-specific idempotency/uniqueness
+guarantee proven for the exact operation identity, or an explicit barrier
+that proves every prior sender is quiescent and every request has a definitive
+no-effect outcome. Local task cancellation, a process-local asyncio lock,
+lease expiry, and an empty current branch lookup do not satisfy that proof.
+
+### Required production test matrix
+
+The production dispatch function (not a test-only imitation) must be run
+against two independent lease contexts and separate PostgreSQL connections.
+A shared barrier-controlled fake GitHub provider must cover: pause before the
+first POST; acceptance followed by response loss; cancellation during ref
+write; cancellation during successful-response read-back; stale owner resume
+after successor takeover; negative lookup while old sender is still pending;
+successor read-only confirmation; fingerprint mismatch; truncated/missing
+tree evidence; oversized evidence rejection; and proof that Render is never
+called until GitHub confirmation and commit SHA persistence both succeed.
+
+Until this matrix and CI pass on the final chosen PR ancestry, keep the
+production publisher unwired from the Ledger and do not enable retries for
+ambiguous GitHub operations.
