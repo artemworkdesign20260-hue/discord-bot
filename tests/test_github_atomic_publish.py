@@ -715,6 +715,16 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
             github_publish_fingerprint(*args, base_branch="main", branch_exists=True)
         with self.assertRaises(ValueError):
             github_publish_fingerprint(*args, base_tree_sha="b" * 40, branch_exists=True)
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(*args, branch_exists=True)
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(
+                *args, base_branch="other", base_tree_sha="b" * 40, branch_exists=True
+            )
+        with self.assertRaises(ValueError):
+            github_publish_fingerprint(
+                *args, base_branch="main", base_tree_sha="b" * 40, branch_exists=False
+            )
 
     async def test_prepared_publisher_cancellation_at_ref_write_stops_without_retry(self):
         import asyncio
