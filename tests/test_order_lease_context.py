@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import order_lease_context
 from order_lease_context import OrderLeaseContext
 from order_lease_persistence import (
+    OrderLeaseFinalizationUncertain,
     OrderLeaseOwnershipLost,
     OrderLeasePersistenceUncertain,
 )
@@ -680,12 +681,46 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker = asyncio.create_task(asyncio.sleep(60))
         context.start_heartbeat(worker)
         with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock(side_effect=RuntimeError("connection lost after submit"))) as finalize:
-            with self.assertRaisesRegex(OrderLeasePersistenceUncertain, "outcome is uncertain") as raised:
+            with self.assertRaisesRegex(OrderLeaseFinalizationUncertain, "finalization outcome is uncertain") as raised:
                 await context.finalize(FakeOrder(status="ERROR"))
             self.assertIsInstance(raised.exception.__cause__, RuntimeError)
             with self.assertRaisesRegex(RuntimeError, "already finalized or finalizing"):
                 await context.finalize(FakeOrder(status="ERROR"))
         finalize.assert_awaited_once()
+        self.assertTrue(context._finalization_started)
+        self.assertFalse(context._finalized)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_finalize_connection_acquire_error_is_uncertain_and_not_retried(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+
+        @asynccontextmanager
+        async def failing_acquire():
+            raise RuntimeError("pool acquisition failed")
+            yield self.pool.connection
+
+        self.pool.acquire = failing_acquire
+        with patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(),
+        ) as finalize:
+            with self.assertRaisesRegex(
+                OrderLeaseFinalizationUncertain,
+                "finalization outcome is uncertain",
+            ) as raised:
+                await context.finalize(FakeOrder(status="COMPLETED"))
+            self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+            with self.assertRaisesRegex(RuntimeError, "already finalized or finalizing"):
+                await context.finalize(FakeOrder(status="COMPLETED"))
+        finalize.assert_not_awaited()
         self.assertTrue(context._finalization_started)
         self.assertFalse(context._finalized)
         worker.cancel()
