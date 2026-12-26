@@ -233,6 +233,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         source = ast.get_source_segment(self.source, handlers[0])
         self.assertIn("can_notify_error = order_writer is None", source)
         self.assertIn("await order_writer.save(order)", source)
+        self.assertIn('can_notify_error = order.status == "ERROR"', source)
         self.assertIn("except OrderFinalizationBlocked", source)
         self.assertIn("except OrderLeaseOwnershipLost", source)
         self.assertIn("if can_notify_error:", source)
