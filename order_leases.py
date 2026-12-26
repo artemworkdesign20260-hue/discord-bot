@@ -191,12 +191,12 @@ async def finalize_order_lease(
     owner_id: uuid.UUID,
     generation: int,
 ) -> bool:
-    """Atomically finalize an active order held by the exact live lease.
+    """Finalize only after fencing the order and draining required operations.
 
-    The terminal snapshot and status transition are one compare-and-set write.
-    A stale, expired, or superseded owner cannot finalize or clear a successor's
-    lease. Recovery-only states such as DEPLOYMENT_RECOVERED are intentionally
-    not accepted here.
+    Lock ordering is order row first, then operation rows, matching every
+    operation-ledger writer. The separate unresolved-operation query runs
+    after the parent-row lock is acquired, so READ COMMITTED observes any
+    ledger transaction that committed while this finalizer waited.
     """
     if status not in TERMINAL_ORDER_STATUSES:
         raise ValueError("status must be a supported terminal order status")
@@ -206,25 +206,59 @@ async def finalize_order_lease(
         raise TypeError("owner_id must be a uuid.UUID")
     if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
         raise ValueError("generation must be a positive integer")
-    finalized = await connection.fetchval(
-        """
-        UPDATE public.grox_orders
-        SET status = $2,
-            payload = $3::jsonb,
-            updated_at = NOW(),
-            lease_owner = NULL,
-            lease_expires_at = NULL
-        WHERE order_id = $1
-          AND lease_owner = $4
-          AND lease_generation = $5
-          AND lease_expires_at > clock_timestamp()
-          AND status IN ('WAITING_TZ', 'IN_PROGRESS')
-        RETURNING order_id
-        """,
-        order_id,
-        status,
-        payload,
-        owner_id,
-        generation,
-    )
-    return finalized is not None
+
+    async with connection.transaction():
+        live_order = await connection.fetchrow(
+            """
+            SELECT order_id
+            FROM public.grox_orders
+            WHERE order_id = $1
+              AND lease_owner = $2
+              AND lease_generation = $3
+              AND lease_expires_at > clock_timestamp()
+              AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+            FOR UPDATE
+            """,
+            order_id,
+            owner_id,
+            generation,
+        )
+        if live_order is None:
+            return False
+
+        unresolved = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM public.grox_order_operations
+                WHERE order_id = $1
+                  AND state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN')
+            )
+            """,
+            order_id,
+        )
+        if unresolved:
+            return False
+
+        finalized = await connection.fetchval(
+            """
+            UPDATE public.grox_orders
+            SET status = $2,
+                payload = $3::jsonb,
+                updated_at = clock_timestamp(),
+                lease_owner = NULL,
+                lease_expires_at = NULL
+            WHERE order_id = $1
+              AND lease_owner = $4
+              AND lease_generation = $5
+              AND lease_expires_at > clock_timestamp()
+              AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+            RETURNING order_id
+            """,
+            order_id,
+            status,
+            payload,
+            owner_id,
+            generation,
+        )
+        return finalized is not None
