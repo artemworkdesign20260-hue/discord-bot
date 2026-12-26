@@ -18,8 +18,8 @@ from order_lease_persistence import (
     OrderLeaseOwnershipLost,
     persist_active_order_snapshot,
 )
-from order_leases import UnresolvedOrderOperations
 from order_leases import (
+    UnresolvedOrderOperations,
     TERMINAL_ORDER_STATUSES,
     claim_order_lease,
     finalize_order_lease,
