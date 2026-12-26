@@ -8,36 +8,54 @@
 BEGIN;
 
 DO $bounds$
+DECLARE
+    existing_definition TEXT;
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'public.grox_order_operations'::regclass
-          AND conname = 'grox_order_operations_provider_identity_size_check'
-    ) THEN
+    SELECT regexp_replace(pg_get_expr(conbin, conrelid), '[[:space:]()]', '', 'g')
+    INTO existing_definition
+    FROM pg_constraint
+    WHERE conrelid = 'public.grox_order_operations'::regclass
+      AND conname = 'grox_order_operations_provider_identity_size_check'
+      AND contype = 'c';
+    IF FOUND THEN
+        IF existing_definition IS DISTINCT FROM 'octet_lengthprovider_identity::text<=16384' THEN
+            RAISE EXCEPTION 'existing provider identity size constraint has an unexpected definition: %', existing_definition;
+        END IF;
+    ELSE
         ALTER TABLE public.grox_order_operations
             ADD CONSTRAINT grox_order_operations_provider_identity_size_check
             CHECK (octet_length(provider_identity::text) <= 16384)
             NOT VALID;
     END IF;
 
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'public.grox_order_operations'::regclass
-          AND conname = 'grox_order_operations_result_size_check'
-    ) THEN
+    SELECT regexp_replace(pg_get_expr(conbin, conrelid), '[[:space:]()]', '', 'g')
+    INTO existing_definition
+    FROM pg_constraint
+    WHERE conrelid = 'public.grox_order_operations'::regclass
+      AND conname = 'grox_order_operations_result_size_check'
+      AND contype = 'c';
+    IF FOUND THEN
+        IF existing_definition IS DISTINCT FROM 'resultISNULLORoctet_lengthresult::text<=16384' THEN
+            RAISE EXCEPTION 'existing operation result size constraint has an unexpected definition: %', existing_definition;
+        END IF;
+    ELSE
         ALTER TABLE public.grox_order_operations
             ADD CONSTRAINT grox_order_operations_result_size_check
-            CHECK (
-                result IS NULL OR octet_length(result::text) <= 16384
-            )
+            CHECK (result IS NULL OR octet_length(result::text) <= 16384)
             NOT VALID;
     END IF;
 
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'public.grox_order_operation_observations'::regclass
-          AND conname = 'grox_order_operation_observations_evidence_size_check'
-    ) THEN
+    SELECT regexp_replace(pg_get_expr(conbin, conrelid), '[[:space:]()]', '', 'g')
+    INTO existing_definition
+    FROM pg_constraint
+    WHERE conrelid = 'public.grox_order_operation_observations'::regclass
+      AND conname = 'grox_order_operation_observations_evidence_size_check'
+      AND contype = 'c';
+    IF FOUND THEN
+        IF existing_definition IS DISTINCT FROM 'octet_lengthevidence::text<=16384' THEN
+            RAISE EXCEPTION 'existing observation evidence size constraint has an unexpected definition: %', existing_definition;
+        END IF;
+    ELSE
         ALTER TABLE public.grox_order_operation_observations
             ADD CONSTRAINT grox_order_operation_observations_evidence_size_check
             CHECK (octet_length(evidence::text) <= 16384)
