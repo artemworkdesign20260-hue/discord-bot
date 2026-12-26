@@ -13,6 +13,19 @@ MAX_REPAIR_SOURCE_CHARS = 48_000
 MAX_REPAIR_DIAGNOSTIC_CHARS = 8_000
 
 
+def _normalize_gemini_code_result(result):
+    """Require a complete provider envelope before consuming generated code."""
+    if not isinstance(result, dict):
+        raise RuntimeError("Gemini не повернув метадані завершення генерації коду.")
+    finish_reason = result.get("finish_reason")
+    if finish_reason not in {"stop", "length"}:
+        raise RuntimeError("Gemini не підтвердив коректне завершення генерації коду.")
+    content = result.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("Gemini повернув порожній або некоректний код.")
+    return {"content": content, "finish_reason": finish_reason}
+
+
 def _normalize_review_result(review):
     """Validate reviewer output without silently dropping or shortening findings."""
     if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
@@ -761,8 +774,13 @@ os.getenv("DISCORD_TOKEN").
                 + "\n- ".join(errors[:20])
             )
         try:
-            result = await bounded_code_request(current_prompt, max_output_tokens=3000,
-                                                return_metadata=True)
+            result = _normalize_gemini_code_result(
+                await bounded_code_request(
+                    current_prompt,
+                    max_output_tokens=3000,
+                    return_metadata=True,
+                )
+            )
         except (_CodeRequestBudgetExceeded, _CodeGenerationDeadlineExceeded):
             raise
         except Exception as error:
@@ -796,10 +814,12 @@ os.getenv("DISCORD_TOKEN").
                 + source
             )
             try:
-                result = await bounded_code_request(
-                    continuation_prompt,
-                    max_output_tokens=2200,
-                    return_metadata=True,
+                result = _normalize_gemini_code_result(
+                    await bounded_code_request(
+                        continuation_prompt,
+                        max_output_tokens=2200,
+                        return_metadata=True,
+                    )
                 )
             except (_CodeRequestBudgetExceeded, _CodeGenerationDeadlineExceeded):
                 raise
