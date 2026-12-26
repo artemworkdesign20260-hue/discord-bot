@@ -1087,10 +1087,13 @@ reconciliation. It does not retry the provider write or claim success.
 
 A subsequent defensive pass also requires GitHub's `truncated` field to be
 explicitly `false`; a missing flag is not accepted as proof of completeness.
-Every recursive tree item must have a non-empty path and string mode, type,
-and SHA fields. Duplicate paths and malformed entries fail closed rather than
-being silently discarded or overwritten in the lookup map. Regression tests
-cover a missing completeness flag, malformed entries, duplicate paths, and malformed commit or recursive-tree response shapes.
+Every recursive tree item must have a non-empty path, an allowed Git mode
+(`100644`, `100755`, `040000`, `160000`, or `120000`), an allowed object type
+(`blob`, `tree`, or `commit`), and a lowercase 40-character object SHA.
+Duplicate paths and malformed entries fail closed rather than being silently
+discarded or overwritten in the lookup map. Regression tests cover missing
+completeness metadata, malformed response shapes, invalid mode/type/SHA values,
+and duplicate paths.
 
 This verifies the generated files' exact content without downloading or
 logging their contents. The check is scoped to the prepared publisher
