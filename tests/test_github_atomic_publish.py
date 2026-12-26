@@ -449,5 +449,52 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "POST"])
 
 
+    async def test_reads_back_existing_branch_after_successful_ref_update(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+        ])
+        result = await publish_files_atomically(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_readback",
+            {"main.py": "print('ok')"}, "publish complete project",
+        )
+
+        self.assertEqual(result["commit"], "commit-new")
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+    async def test_successful_ref_response_with_wrong_readback_fails_closed(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
+            FakeResponse(200, {"object": {"sha": "another-commit"}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back did not confirm"):
+            await publish_files_atomically(
+                session, "https://api.github.com", {"Authorization": "Bearer test"},
+                "owner/repo", "main", "generated/order_readback_mismatch",
+                {"main.py": "print('ok')"}, "publish complete project",
+            )
+
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
