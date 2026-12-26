@@ -13,6 +13,32 @@ MAX_REPAIR_SOURCE_CHARS = 48_000
 MAX_REPAIR_DIAGNOSTIC_CHARS = 8_000
 
 
+def _normalize_review_result(review):
+    """Validate reviewer output without silently dropping or shortening findings."""
+    if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
+        raise RuntimeError("Groq reviewer повернув некоректний результат; проєкт не опубліковано.")
+    issues = review.get("issues")
+    if (
+        not isinstance(issues, list)
+        or len(issues) > 20
+        or any(
+            not isinstance(item, str)
+            or not item.strip()
+            or len(item) > 500
+            for item in issues
+        )
+    ):
+        raise RuntimeError(
+            "Groq reviewer повернув некоректний список issues; проєкт не опубліковано."
+        )
+    normalized_issues = [item.strip() for item in issues]
+    if not review["approved"] and not normalized_issues:
+        raise RuntimeError(
+            "Groq reviewer відхилив код без конкретних причин; проєкт не опубліковано."
+        )
+    return {"approved": review["approved"], "issues": normalized_issues}
+
+
 def _normalize_repair_context(repair_context):
     """Validate and bound prior source plus untrusted sandbox diagnostics."""
     if repair_context is None:
@@ -827,28 +853,15 @@ os.getenv("DISCORD_TOKEN").
                     "Groq не зміг завершити незалежну перевірку Gemini-коду; "
                     "проєкт не опубліковано."
                 ) from error
-            if not isinstance(review, dict) or not isinstance(review.get("approved"), bool):
-                raise RuntimeError("Groq reviewer повернув некоректний результат; проєкт не опубліковано.")
-            review_issues = review.get("issues")
-            if (
-                not isinstance(review_issues, list)
-                or any(not isinstance(item, str) or not item.strip() for item in review_issues)
-            ):
-                raise RuntimeError(
-                    "Groq reviewer повернув некоректний список issues; проєкт не опубліковано."
-                )
-            normalized_issues = [item.strip()[:500] for item in review_issues[:20]]
-            if review["approved"] and normalized_issues:
+            normalized_review = _normalize_review_result(review)
+            normalized_issues = normalized_review["issues"]
+            if normalized_review["approved"] and normalized_issues:
                 # A contradictory approval must never bypass the independent
                 # reviewer: feed its findings into the narrow Gemini fix loop.
                 errors = [
                     "Groq reviewer позначив код approved, але одночасно повідомив про проблеми:"
                 ] + [f"Перевірка Groq: {item}" for item in normalized_issues]
-            elif not review["approved"]:
-                if not normalized_issues:
-                    normalized_issues = [
-                        "Groq reviewer відхилив код без конкретного опису; потрібна повторна перевірка."
-                    ]
+            elif not normalized_review["approved"]:
                 errors = [f"Перевірка Groq: {item}" for item in normalized_issues]
         if not errors:
             if on_project_ready is not None:
