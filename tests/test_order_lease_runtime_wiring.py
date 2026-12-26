@@ -207,8 +207,8 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
     def test_runtime_distinguishes_unresolved_finalization_from_lease_loss(self):
         node = self.functions["process_order"]
         source = ast.get_source_segment(self.source, node)
-        blocked = source.index("except OrderFinalizationBlocked")
-        lost = source.index("except OrderLeaseOwnershipLost")
+        blocked = source.rindex("except OrderFinalizationBlocked")
+        lost = source.rindex("except OrderLeaseOwnershipLost")
         self.assertLess(blocked, lost)
         self.assertIn("[ORDER FINALIZATION BLOCKED]", source)
         self.assertIn("lease_ownership_lost = True", source[blocked:lost])
