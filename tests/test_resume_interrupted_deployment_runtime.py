@@ -227,7 +227,7 @@ class ResumeInterruptedDeploymentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         async def build_failure(_order, _thread, *, order_writer):
             self.assertIsNotNone(order_writer)
             order.error_type = "RuntimeError"
-            order.error_stage = "render_ghcr_credential"
+            order.error_stage = "persist_render_identity"
             raise RuntimeError("temporary credential lookup failure")
 
         def release_order_slot(message_id, client_id, active_orders, active_clients):
@@ -242,7 +242,7 @@ class ResumeInterruptedDeploymentRuntimeTests(unittest.IsolatedAsyncioTestCase):
             "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
             "OrderLeaseOwnershipLost": OrderLeaseOwnershipLost,
             "build_and_deploy_software_bot": build_failure,
-            "RECOVERABLE_DEPLOYMENT_ERROR_STAGES": {"render_ghcr_credential"},
+            "RECOVERABLE_DEPLOYMENT_ERROR_STAGES": {"persist_render_identity"},
             "release_order_slot": release_order_slot,
             "active_orders": {830},
             "active_clients": {125: 1},
@@ -255,10 +255,77 @@ class ResumeInterruptedDeploymentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved_statuses, ["IN_PROGRESS", "INTERRUPTED"])
         self.assertEqual(order.status, "INTERRUPTED")
         self.assertEqual(order.error_type, "RuntimeError")
-        self.assertEqual(order.error_stage, "render_ghcr_credential")
+        self.assertEqual(order.error_stage, "persist_render_identity")
         self.assertEqual(heartbeat_events.count(("started", True)), 1)
         self.assertEqual(heartbeat_events.count(("stopped",)), 1)
         self.assertEqual(released, [(830, 125)])
+
+
+    async def test_recoverable_false_result_remains_interrupted(self):
+        order = SimpleNamespace(
+            order_id=84,
+            discord_message_id=840,
+            client_id=126,
+            status="INTERRUPTED",
+            error_type=None,
+            error_stage=None,
+        )
+        saved_statuses = []
+        released = []
+        heartbeat_events = []
+
+        class FakeLeaseContext:
+            def start_heartbeat(self, worker_task):
+                heartbeat_events.append(("started", worker_task is asyncio.current_task()))
+
+            async def stop_heartbeat(self):
+                heartbeat_events.append(("stopped",))
+
+        class FakeWriter:
+            def __init__(self, _lease):
+                pass
+
+            async def save(self, saved_order):
+                saved_statuses.append(saved_order.status)
+
+        async def build_failure(_order, _thread, *, order_writer):
+            self.assertIsNotNone(order_writer)
+            order.error_type = "ProviderOperationRecoveryRequired"
+            order.error_stage = "render_create_outcome_unknown"
+            return False
+
+        def release_order_slot(message_id, client_id, active_orders, active_clients):
+            released.append((message_id, client_id))
+
+        namespace = {
+            "asyncio": asyncio,
+            "Order": object,
+            "discord": SimpleNamespace(Thread=object),
+            "OrderLeaseWriter": FakeWriter,
+            "OrderLeaseFinalizationPreparationFailed": OrderLeaseFinalizationPreparationFailed,
+            "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
+            "OrderLeaseOwnershipLost": OrderLeaseOwnershipLost,
+            "DiscordRetryAfterUnrepresentable": type("DiscordRetryAfterUnrepresentable", (Exception,), {}),
+            "ProviderOperationOutcomeUnknown": type("ProviderOperationOutcomeUnknown", (Exception,), {}),
+            "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (Exception,), {}),
+            "RECOVERABLE_DEPLOYMENT_ERROR_STAGES": {"render_create_outcome_unknown"},
+            "build_and_deploy_software_bot": build_failure,
+            "release_order_slot": release_order_slot,
+            "active_orders": {840},
+            "active_clients": {126: 1},
+            "safe_exception": lambda error: type(error).__name__,
+        }
+        worker = load_resume_worker(namespace)
+
+        await worker(order, SimpleNamespace(id=9004), lease_context=FakeLeaseContext())
+
+        self.assertEqual(saved_statuses, ["IN_PROGRESS", "INTERRUPTED"])
+        self.assertEqual(order.status, "INTERRUPTED")
+        self.assertEqual(order.error_type, "ProviderOperationRecoveryRequired")
+        self.assertEqual(order.error_stage, "render_create_outcome_unknown")
+        self.assertEqual(heartbeat_events.count(("started", True)), 1)
+        self.assertEqual(heartbeat_events.count(("stopped",)), 1)
+        self.assertEqual(released, [(840, 126)])
 
 
 if __name__ == "__main__":
