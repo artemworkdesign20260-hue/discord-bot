@@ -1047,3 +1047,16 @@ fingerprint helper directly around the existing publisher until the
 captured-base prepare/submit split exists and its concurrency/cancellation
 tests pass. This prevents a false sense of safety from recording a digest
 that may not describe the exact provider request.
+
+## 21. Captured-base preparation primitive — 2026-12-26
+
+The GitHub adapter now exposes two explicit phases:
+
+- `prepare_github_publish(...)` performs only GET requests, validates the manifest and branch, captures the exact base commit and tree, and returns a frozen `PreparedGitHubPublish`.
+- `publish_prepared_github_plan(...)` verifies the frozen plan's fingerprint and manifest, then creates the tree and commit using only the captured base tree/commit. It does not repeat preflight reads or silently adopt a newer base.
+- The plan fingerprint now binds repository, target branch, root, content manifest, commit message, captured base branch, base commit SHA, base tree SHA, and whether the target branch existed during preparation.
+- The plan contains no credentials, headers, session, or token. File entries are immutable tuples; request payloads are reconstructed only at submission time.
+- New branch preparation captures the configured base branch using read-only GETs. Existing branch preparation captures the target branch's current head and tree.
+- The new adapter tests cover read-only preparation, immutable plan attributes, exact captured-base submission without preflight GETs, and new-branch base capture.
+
+**Adoption remains intentionally incomplete.** `main.py` still calls the legacy `publish_files_atomically(...)` wrapper and does not invoke these prepared-plan functions or the OrderLeaseContext Ledger methods. The prepared publisher does not itself persist `PLANNED` or `SUBMISSION_POSSIBLE`; a future runtime caller must do so before its first POST. Its ref-write exception/cancellation path is deliberately not treated as proof of no effect; the durable successor/reconciler must own resolution. Do not wire this into production until sender lifecycle/quiescence and the two-owner reconciliation tests are implemented.
