@@ -65,7 +65,7 @@ class DualBrainReviewTests(unittest.TestCase):
 
 class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_contradictory_approval_is_returned_as_fixable_rejection(self):
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             return {
                 "content": '{"approved": true, "issues": ["Missing permission guard"]}',
                 "finish_reason": "stop"
@@ -87,7 +87,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_groq_reviewer_receives_the_technical_plan(self):
         prompts = []
 
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             prompts.append(prompt)
             return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
@@ -129,7 +129,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
               "    return os.getenv('SAFE_VALUE')\n"
         )
 
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             prompts.append(prompt)
             return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
@@ -150,7 +150,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_reviews_every_generated_python_file_not_only_main(self):
         prompts = []
 
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             prompts.append(prompt)
             return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
 
@@ -362,7 +362,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_workload_limits_fail_before_any_groq_request(self):
         calls = 0
 
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             nonlocal calls
             calls += 1
             return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
@@ -395,7 +395,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_review_chunk_limit_fails_before_any_groq_request(self):
         calls = 0
 
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             nonlocal calls
             calls += 1
             return {"content": '{"approved": true, "issues": []}', "finish_reason": "stop"}
@@ -412,7 +412,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 0)
 
     async def test_truncated_but_valid_json_review_is_rejected(self):
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             return {
                 "content": '{"approved": true, "issues": []}',
                 "finish_reason": "length",
@@ -428,7 +428,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_review_rejects_missing_finish_reason(self):
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             return {"content": '{"approved": true, "issues": []}'}
 
         with self.assertRaisesRegex(ValueError, "не підтвердив нормальне завершення"):
@@ -441,7 +441,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_review_rejects_unknown_finish_reason(self):
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             return {
                 "content": '{"approved": true, "issues": []}',
                 "finish_reason": "tool_calls",
@@ -457,7 +457,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_review_rejects_response_without_metadata_envelope(self):
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             return '{"approved": true, "issues": []}'
 
         with self.assertRaisesRegex(ValueError, "обов'язкові метадані"):
@@ -473,7 +473,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         calls = 0
         cancelled = asyncio.Event()
 
-        async def delayed_groq(prompt, max_output_tokens, return_metadata):
+        async def delayed_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             nonlocal calls
             calls += 1
             if calls == 1:
@@ -501,7 +501,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(cancelled.is_set())
 
     async def test_empty_negative_review_fails_closed_in_project_review(self):
-        async def fake_groq(prompt, max_output_tokens, return_metadata):
+        async def fake_groq(prompt, max_output_tokens, return_metadata, **kwargs):
             return {"content": '{"approved": false, "issues": []}', "finish_reason": "stop"}
 
         with self.assertRaisesRegex(ValueError, "не надав"):
