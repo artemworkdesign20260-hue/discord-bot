@@ -26,6 +26,11 @@ class OrderLeaseWriter:
     def terminal_status(self) -> str | None:
         return self._terminal_status
 
+    @property
+    def finalization_attempted(self) -> bool:
+        """Whether this writer consumed its one terminal-CAS attempt."""
+        return self._finalization_attempted
+
     @asynccontextmanager
     async def provider_operation_guard(self):
         """Hold the lease writer against finalization for one complete provider flow."""

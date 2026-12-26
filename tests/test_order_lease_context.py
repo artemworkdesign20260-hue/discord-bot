@@ -680,13 +680,35 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         worker = asyncio.create_task(asyncio.sleep(60))
         context.start_heartbeat(worker)
         with patch.object(order_lease_context, "finalize_order_lease", new=AsyncMock(side_effect=RuntimeError("connection lost after submit"))) as finalize:
-            with self.assertRaisesRegex(RuntimeError, "connection lost"):
+            with self.assertRaisesRegex(OrderLeasePersistenceUncertain, "outcome is uncertain") as raised:
                 await context.finalize(FakeOrder(status="ERROR"))
+            self.assertIsInstance(raised.exception.__cause__, RuntimeError)
             with self.assertRaisesRegex(RuntimeError, "already finalized or finalizing"):
                 await context.finalize(FakeOrder(status="ERROR"))
         finalize.assert_awaited_once()
         self.assertTrue(context._finalization_started)
         self.assertFalse(context._finalized)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_finalize_preserves_explicit_ownership_lost(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        ownership_error = OrderLeaseOwnershipLost("fence rejected")
+        with patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(side_effect=ownership_error),
+        ) as finalize:
+            with self.assertRaises(OrderLeaseOwnershipLost) as raised:
+                await context.finalize(FakeOrder(status="ERROR"))
+        self.assertIs(raised.exception, ownership_error)
+        finalize.assert_awaited_once()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 

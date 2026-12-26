@@ -28,7 +28,9 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_terminal_state_uses_exactly_one_finalize(self):
         order = type("Order", (), {"status": "COMPLETED"})()
+        self.assertFalse(self.writer.finalization_attempted)
         await self.writer.save(order)
+        self.assertTrue(self.writer.finalization_attempted)
         await self.writer.save(order)
         self.context.finalize.assert_awaited_once_with(order)
         self.assertEqual(self.writer.terminal_status, "COMPLETED")
@@ -124,8 +126,10 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_finalize_is_not_marked_as_success(self):
         self.context.finalize.side_effect = RuntimeError("ambiguous commit")
         order = type("Order", (), {"status": "ERROR"})()
+        self.assertFalse(self.writer.finalization_attempted)
         with self.assertRaisesRegex(RuntimeError, "ambiguous commit"):
             await self.writer.save(order)
+        self.assertTrue(self.writer.finalization_attempted)
         self.assertIsNone(self.writer.terminal_status)
         with self.assertRaisesRegex(RuntimeError, "already attempted"):
             await self.writer.save(order)

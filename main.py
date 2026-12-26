@@ -56,7 +56,7 @@ from order_snapshot_persistence import (
 )
 from order_lease_context import OrderLeaseContext
 from order_lease_heartbeat import wait_for_detached_renewals
-from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_persistence import OrderLeaseOwnershipLost, OrderLeasePersistenceUncertain
 from order_lease_worker import OrderLeaseWriter
 from sandbox_repair import (
     validate_sandbox_repair_order_state,
@@ -1928,6 +1928,16 @@ async def verify_recovered_render_orders():
                                 print(
                                     f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
                                     "after fenced Discord notice confirmation and Render verification."
+                                )
+                            except OrderLeasePersistenceUncertain as error:
+                                # The completion notice may already be visible and
+                                # the terminal CAS may have committed. Do not send a
+                                # contradictory notice or retry through this lease.
+                                print(
+                                    f"[RENDER RECOVERY VERIFY] Order #{order_id} "
+                                    "terminal persistence outcome is uncertain; "
+                                    "left for lease-based reconciliation "
+                                    f"({type(error).__name__})."
                                 )
                             except ProviderOperationRejectedNoEffect as error:
                                 # The Discord provider proved that this notice had no
@@ -14272,6 +14282,11 @@ async def resume_interrupted_intake(
                 f"{safe_exception(error)}."
             )
 
+    except OrderLeasePersistenceUncertain as error:
+        print(
+            f"[INTAKE RESUME PERSISTENCE UNCERTAIN] order_id={order.order_id}; "
+            f"{type(error).__name__}; no retry or contradictory notification."
+        )
     except OrderLeaseOwnershipLost as error:
         print(
             f"[INTAKE RESUME LEASE LOST] order_id={order.order_id}; "
@@ -14418,6 +14433,11 @@ async def resume_interrupted_deployment(
                 f"{safe_exception(error)}."
             )
 
+    except OrderLeasePersistenceUncertain as error:
+        print(
+            f"[ORDER RESUME PERSISTENCE UNCERTAIN] order_id={order.order_id}; "
+            f"{type(error).__name__}; no retry or contradictory notification."
+        )
     except OrderLeaseOwnershipLost as error:
         print(
             f"[ORDER RESUME LEASE LOST] order_id={order.order_id}; "
@@ -14945,6 +14965,14 @@ async def process_order(
             thread
         )
 
+    except OrderLeasePersistenceUncertain as error:
+        # The terminal CAS may have committed even if its acknowledgement was
+        # lost. Preserve the in-memory terminal state and do not send a false
+        # technical-failure notice; the next lease reconciles Neon.
+        print(
+            f"[ORDER FINALIZATION UNCERTAIN] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            f"{type(error).__name__}; no retry or contradictory notification."
+        )
     except OrderLeaseOwnershipLost as error:
         lease_ownership_lost = True
         print(
@@ -15059,6 +15087,7 @@ async def process_order(
                 order.status = "INTERRUPTED"
             if (
                 order_writer is not None
+                and not getattr(order_writer, "finalization_attempted", False)
                 and not lease_ownership_lost
                 and not (lease_context is not None and lease_context.lost)
             ):

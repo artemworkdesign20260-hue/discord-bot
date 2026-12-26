@@ -9,6 +9,10 @@ import uuid
 from render_deploy import render_service_url_matches_name
 
 
+class OrderLeasePersistenceUncertain(RuntimeError):
+    pass
+
+
 @dataclass
 class FakeOrder:
     order_id: int
@@ -142,14 +146,17 @@ class FakeLeaseContext:
 
 
 class FakeLeaseWriter:
-    def __init__(self, lease_context):
+    def __init__(self, lease_context, uncertain_finalization=False):
         self.lease_context = lease_context
+        self.uncertain_finalization = uncertain_finalization
         self.terminal_status = None
 
     async def save(self, order):
         if order.status == "IN_PROGRESS":
             return
         if order.status in {"COMPLETED", "INTERRUPTED"}:
+            if order.status == "COMPLETED" and self.uncertain_finalization:
+                raise OrderLeasePersistenceUncertain("terminal commit acknowledgement lost")
             if order.status == "COMPLETED" and self.lease_context.connection.execute_result == "UPDATE 0":
                 raise RuntimeError("lease finalization compare-and-set rejected")
             self.terminal_status = order.status
@@ -218,7 +225,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
     def make_namespace(self, rows, *, ready=True, channel=None, fetch_error=None,
                        readiness=True, execute_result="UPDATE 1",
                        advisory_claim=True, current_status="DEPLOYMENT_RECOVERED",
-                       notification_state=None, status_on_claim=None):
+                       notification_state=None, status_on_claim=None,
+                       uncertain_finalization=False):
         pool = FakePool(
             rows, execute_result, advisory_claim, current_status,
             notification_state, status_on_claim,
@@ -310,7 +318,10 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
                 (),
                 {"claim_resumable": staticmethod(claim_resumable_order_lease_context)},
             ),
-            "OrderLeaseWriter": FakeLeaseWriter,
+            "OrderLeaseWriter": lambda context: FakeLeaseWriter(
+                context, uncertain_finalization=uncertain_finalization
+            ),
+            "OrderLeasePersistenceUncertain": OrderLeasePersistenceUncertain,
             "completed_message": lambda order: f"completed {order.order_id}",
         }
         function = load_verification_function(namespace)
@@ -479,6 +490,19 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(notifications, [])
         self.assertEqual(pool.connection.executed, [("LEASE FINALIZE status = 'COMPLETED'", 3001)])
+
+    async def test_uncertain_terminal_cas_does_not_rewrite_interrupted_or_resend_notice(self):
+        thread = FakeThread()
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], channel=thread, readiness=True, uncertain_finalization=True
+        )
+
+        await function()
+
+        self.assertEqual(len(thread.sent), 1)
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(len(pool.connection.unlock_calls), 1)
 
     async def test_completion_notice_failure_keeps_order_recoverable(self):
         failing_thread = FakeThread(send_error=RuntimeError("Discord unavailable"))

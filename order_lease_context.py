@@ -493,14 +493,23 @@ class OrderLeaseContext:
         payload = json.dumps(asdict(order), ensure_ascii=False, allow_nan=False)
         async with self._write_lock:
             async with self._pool.acquire() as connection:
-                finalized = await finalize_order_lease(
-                    connection,
-                    order_id=self.order_id,
-                    status=status,
-                    payload=payload,
-                    owner_id=self.owner_id,
-                    generation=self.generation,
-                )
+                try:
+                    finalized = await finalize_order_lease(
+                        connection,
+                        order_id=self.order_id,
+                        status=status,
+                        payload=payload,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                    )
+                except (OrderLeaseOwnershipLost, OrderLeasePersistenceUncertain):
+                    raise
+                except Exception as error:
+                    # The terminal CAS may have committed even if its acknowledgement
+                    # was lost. Never retry it; let a new lease reconcile the row.
+                    raise OrderLeasePersistenceUncertain(
+                        "terminal order lease persistence outcome is uncertain"
+                    ) from error
         if not finalized:
             raise OrderLeaseOwnershipLost(
                 f"order #{self.order_id} terminal transition was rejected by the lease fence"
