@@ -143,6 +143,31 @@ class GroqRetryHelpersTests(unittest.TestCase):
             for node in calls
         ))
 
+    def test_retry_delay_fails_closed_for_fractional_excess_without_float_rounding(self):
+        exact_boundary = "86400"
+        fractional_excess = "86400.0000000000000001"
+        self.assertEqual(parse_retry_delay_seconds(exact_boundary), 86_400)
+        self.assertEqual(parse_retry_delay_seconds(fractional_excess), 86_401)
+        self.assertEqual(
+            groq_retry_delay_hint(429, {"retry-after": exact_boundary}, "rate limit"),
+            86_400,
+        )
+        self.assertEqual(
+            groq_retry_delay_hint(429, {"retry-after": fractional_excess}, "rate limit"),
+            86_401,
+        )
+        with self.assertRaisesRegex(ValueError, "24-hour wait"):
+            compute_groq_retry_delay(
+                1, error_message=f"Please try again in {fractional_excess}s"
+            )
+        with self.assertRaisesRegex(ValueError, "24-hour wait"):
+            compute_groq_retry_delay(
+                1,
+                retry_delay_hint=groq_retry_delay_hint(
+                    429, {"retry-after": fractional_excess}, "rate limit"
+                ),
+            )
+
     def test_retry_delay_fails_closed_for_pathological_waits(self):
         self.assertEqual(
             compute_groq_retry_delay(1, retry_delay_hint=86_400),
