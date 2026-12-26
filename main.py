@@ -514,32 +514,45 @@ async def initialize_database():
             )
 
         required_ledger_triggers = [
-            "grox_order_operations_record_attempt",
-            "grox_order_operation_observations_guard_insert",
-            "grox_order_operation_observations_commit_guard",
-            "grox_order_operation_observations_no_update",
-            "grox_order_operations_immutable_update",
-            "grox_order_operations_no_delete",
-            "grox_order_operation_attempts_no_update",
+            ("grox_order_operations", "grox_order_operations_record_attempt", "grox_record_order_operation_attempt"),
+            ("grox_order_operation_observations", "grox_order_operation_observations_guard_insert", "grox_guard_order_operation_observation_insert"),
+            ("grox_order_operation_observations", "grox_order_operation_observations_commit_guard", "grox_check_operation_observation_commit"),
+            ("grox_order_operation_observations", "grox_order_operation_observations_no_update", "grox_reject_operation_observation_mutation"),
+            ("grox_order_operations", "grox_order_operations_immutable_update", "grox_guard_order_operation_update"),
+            ("grox_order_operations", "grox_order_operations_no_delete", "grox_reject_order_operation_delete"),
+            ("grox_order_operation_attempts", "grox_order_operation_attempts_no_update", "grox_reject_order_operation_delete"),
         ]
-        enabled_ledger_triggers = await connection.fetchval(
+        valid_ledger_triggers = await connection.fetchval(
             """
+            WITH required(table_name, trigger_name, function_name) AS (
+                SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
+            )
             SELECT COUNT(*)
-            FROM pg_trigger AS trigger
+            FROM required
             JOIN pg_class AS relation
-              ON relation.oid = trigger.tgrelid
+              ON relation.relname = required.table_name
             JOIN pg_namespace AS namespace
               ON namespace.oid = relation.relnamespace
-            WHERE namespace.nspname = 'public'
-              AND NOT trigger.tgisinternal
-              AND trigger.tgenabled <> 'D'
-              AND trigger.tgname = ANY($1::text[])
+             AND namespace.nspname = 'public'
+            JOIN pg_trigger AS trigger
+              ON trigger.tgrelid = relation.oid
+             AND trigger.tgname = required.trigger_name
+             AND NOT trigger.tgisinternal
+             AND trigger.tgenabled <> 'D'
+            JOIN pg_proc AS function
+              ON function.oid = trigger.tgfoid
+             AND function.proname = required.function_name
+            JOIN pg_namespace AS function_namespace
+              ON function_namespace.oid = function.pronamespace
+             AND function_namespace.nspname = 'public'
             """,
-            required_ledger_triggers,
+            [item[0] for item in required_ledger_triggers],
+            [item[1] for item in required_ledger_triggers],
+            [item[2] for item in required_ledger_triggers],
         )
-        if int(enabled_ledger_triggers or 0) != len(required_ledger_triggers):
+        if int(valid_ledger_triggers or 0) != len(required_ledger_triggers):
             raise RuntimeError(
-                "Grox operation-ledger triggers are missing or disabled. "
+                "Grox operation-ledger triggers are missing, disabled, or wired to the wrong function. "
                 "Re-run migrations/2026-12-22-order-operation-ledger.sql "
                 "as the database owner."
             )
