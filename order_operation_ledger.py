@@ -144,20 +144,37 @@ async def _lock_live_order(connection, *, order_id: int, owner_id: UUID, generat
     _positive_int(generation, "generation")
     if not isinstance(owner_id, UUID):
         raise TypeError("owner_id must be a uuid.UUID")
+
+    # Acquire the parent-row lock without a time-sensitive predicate. A
+    # SELECT ... FOR UPDATE can wait behind another transaction; checking
+    # clock_timestamp() in that same statement risks evaluating the lease
+    # predicate before the wait has completed. Recheck ownership and expiry
+    # in a fresh READ COMMITTED statement after the lock is held.
     row = await connection.fetchrow(
         """
         SELECT order_id
+        FROM public.grox_orders
+        WHERE order_id = $1
+        FOR UPDATE
+        """,
+        order_id,
+    )
+    if row is None:
+        raise OperationLeaseLost(f"order #{order_id} lease row is missing")
+
+    live = await connection.fetchval(
+        """
+        SELECT 1
         FROM public.grox_orders
         WHERE order_id = $1
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
           AND lease_owner = $2
           AND lease_generation = $3
           AND lease_expires_at > clock_timestamp()
-        FOR UPDATE
         """,
         order_id, owner_id, generation,
     )
-    if row is None:
+    if live is None:
         raise OperationLeaseLost(f"order #{order_id} lease is not owned by this generation")
 
 
