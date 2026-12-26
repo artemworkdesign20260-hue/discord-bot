@@ -1090,7 +1090,7 @@ explicitly `false`; a missing flag is not accepted as proof of completeness.
 Every recursive tree item must have a non-empty path and string mode, type,
 and SHA fields. Duplicate paths and malformed entries fail closed rather than
 being silently discarded or overwritten in the lookup map. Regression tests
-cover a missing completeness flag, malformed entries, and duplicate paths.
+cover a missing completeness flag, malformed entries, duplicate paths, and malformed commit or recursive-tree response shapes.
 
 This verifies the generated files' exact content without downloading or
 logging their contents. The check is scoped to the prepared publisher
