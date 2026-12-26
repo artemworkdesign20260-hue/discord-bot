@@ -102,6 +102,24 @@ class TokenReservationReleaseTests(unittest.TestCase):
         self.assertEqual(stored_owner, owner_id)
         self.assertEqual(generation, 7)
 
+    def test_release_rejects_mismatched_lease_before_database(self):
+        namespace = load_release_function()
+        connection = FakeConnection()
+        namespace["db_pool"] = FakePool(connection)
+        lease = type("Lease", (), {
+            "order_id": 9999,
+            "owner_id": __import__("uuid").uuid4(),
+            "generation": 7,
+        })()
+
+        with self.assertRaisesRegex(RuntimeError, "matching live order lease"):
+            asyncio.run(
+                namespace["release_generated_discord_token"](
+                    1234, "x" * 40, lease
+                )
+            )
+        self.assertEqual(connection.calls, [])
+
     def test_release_returns_false_when_no_reservation_was_deleted(self):
         namespace = load_release_function()
         connection = FakeConnection("DELETE 0")
