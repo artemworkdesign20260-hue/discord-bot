@@ -3,7 +3,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_persistence import (
+    OrderLeaseOwnershipLost,
+    OrderLeasePersistenceUncertain,
+)
 from order_lease_worker import OrderLeaseWriter
 from provider_operation_runtime import (
     ProviderOperationOutcomeUnknown,
@@ -520,7 +523,7 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.append(("observe", kwargs))
                 if self.fail_observation_once:
                     self.fail_observation_once = False
-                    raise RuntimeError("database acknowledgement lost")
+                    raise OrderLeasePersistenceUncertain("database acknowledgement lost")
                 self.state = kwargs["observation_state"]
                 self.result = kwargs["evidence"]
 
@@ -581,7 +584,7 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.append(("observe", kwargs))
                 if self.fail_observation_once:
                     self.fail_observation_once = False
-                    raise RuntimeError("confirmation write timed out")
+                    raise OrderLeasePersistenceUncertain("confirmation write timed out")
                 self.state = kwargs["observation_state"]
                 self.result = kwargs["evidence"]
 
@@ -645,7 +648,7 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.calls.append(("observe", kwargs))
                 if self.fail_observation_once:
                     self.fail_observation_once = False
-                    raise RuntimeError("could not persist unknown outcome")
+                    raise OrderLeasePersistenceUncertain("could not persist unknown outcome")
                 self.state = kwargs["observation_state"]
                 self.result = kwargs["evidence"]
 
