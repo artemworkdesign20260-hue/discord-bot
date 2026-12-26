@@ -18,8 +18,13 @@ class OrderLeaseFinalizationUncertain(RuntimeError):
     pass
 
 
+class OrderLeaseFinalizationPreparationFailed(RuntimeError):
+    pass
+
+
 def load_process_order(namespace):
     namespace.setdefault("OrderLeaseFinalizationUncertain", OrderLeaseFinalizationUncertain)
+    namespace.setdefault("OrderLeaseFinalizationPreparationFailed", OrderLeaseFinalizationPreparationFailed)
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     function = next(
         node for node in tree.body
