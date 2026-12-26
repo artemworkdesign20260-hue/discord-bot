@@ -994,3 +994,56 @@ called until GitHub confirmation and commit SHA persistence both succeed.
 Until this matrix and CI pass on the final chosen PR ancestry, keep the
 production publisher unwired from the Ledger and do not enable retries for
 ambiguous GitHub operations.
+
+## 20. Captured-base publish plan boundary — 2026-12-26
+
+A follow-up source-to-source check found an additional prerequisite that must
+be resolved before the Section 19 sequence can be implemented safely.
+
+`github_publish_fingerprint()` accepts `base_commit_sha`, but
+`publish_files_atomically()` currently performs its own branch-ref and base
+commit reads internally. It does not accept a captured base SHA, and the
+runtime caller cannot currently guarantee that the SHA used for the
+fingerprint is the same SHA used as the new commit's parent. Computing a
+fingerprint from a preliminary read and then calling the current publisher
+would therefore leave a time-of-check/time-of-use gap and could persist an
+operation identity for a different request than the provider actually
+receives.
+
+The first integration must split publication into two explicit phases:
+
+1. `prepare_github_publish(...)` performs only read-only provider requests,
+   validates the manifest, captures target-branch existence and the exact
+   base branch/commit/tree identity, and returns an immutable prepared-plan
+   value. It must not create Git objects or mutate refs.
+2. The caller computes the canonical fingerprint from that prepared plan,
+   persists PLANNED through the live `OrderLeaseContext`, and commits
+   SUBMISSION_POSSIBLE before invoking the first provider POST.
+3. `publish_prepared_github_plan(...)` accepts the prepared plan and uses
+   only its captured base commit/tree; it must not silently repeat preflight
+   reads or substitute a newer base. The final ref mutation and read-back
+   remain within the tracked sender lifecycle.
+
+The prepared plan should bind the repository, target branch, whether it
+already existed, captured base branch/ref, base commit SHA, base tree SHA,
+validated tree entries, root directory, commit message, and fingerprint
+version. Treat it as immutable; recompute/validate the fingerprint from its
+contents immediately before PLANNED is persisted. Keep credentials outside
+the plan and its serialized identity.
+
+### Runtime call-site confirmation
+
+The current `main.py` publisher call site was re-read on the PR #302 base.
+It still calls `publish_files_atomically()` directly under the process-local
+`GITHUB_WRITE_LOCK`; it does not call `OrderLeaseContext.plan_operation()`,
+`authorize_operation_submission()`, `record_operation_observation()`, or
+`github_publish_fingerprint()`. The current path also clears
+`order.project_commit_sha` before publication and persists the new SHA only
+after the publisher returns. These snapshots are not substitutes for a
+durable provider operation state machine.
+
+No runtime source change is included in this checkpoint. Do not wire the
+fingerprint helper directly around the existing publisher until the
+captured-base prepare/submit split exists and its concurrency/cancellation
+tests pass. This prevents a false sense of safety from recording a digest
+that may not describe the exact provider request.
