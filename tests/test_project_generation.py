@@ -821,6 +821,66 @@ class TruncatedGroqPlanMetadataTests(unittest.IsolatedAsyncioTestCase):
         finally:
             project_generation.GROQ_PLAN_DEADLINE_SECONDS = original_deadline
 
+    async def test_plan_rejects_missing_finish_reason_before_gemini(self):
+        async def planner(prompt, max_output_tokens, return_metadata):
+            return {"content": "{}", "finish_reason": None}
+
+        async def forbidden_gemini(*args, **kwargs):
+            raise AssertionError("Gemini must not run without confirmed plan completion")
+
+        with self.assertRaisesRegex(RuntimeError, "не підтвердив нормальне завершення"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=planner,
+                planning_request=planner,
+                code_request=forbidden_gemini,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
+                validate_project=lambda files, **kwargs: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=5000,
+            )
+
+    async def test_plan_rejects_unknown_finish_reason_before_gemini(self):
+        async def planner(prompt, max_output_tokens, return_metadata):
+            return {"content": "{}", "finish_reason": "tool_calls"}
+
+        async def forbidden_gemini(*args, **kwargs):
+            raise AssertionError("Gemini must not run after unknown plan completion")
+
+        with self.assertRaisesRegex(RuntimeError, "не підтвердив нормальне завершення"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=planner,
+                planning_request=planner,
+                code_request=forbidden_gemini,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
+                validate_project=lambda files, **kwargs: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=5000,
+            )
+
+    async def test_plan_rejects_raw_content_without_metadata_envelope(self):
+        async def planner(prompt, max_output_tokens, return_metadata):
+            return '{"summary":"looks valid"}'
+
+        async def forbidden_gemini(*args, **kwargs):
+            raise AssertionError("Gemini must not run without plan metadata")
+
+        with self.assertRaisesRegex(RuntimeError, "не повернув метадані"):
+            await generate_discord_project(
+                client_task="Створи Discord-бота.",
+                groq_request=planner,
+                planning_request=planner,
+                code_request=forbidden_gemini,
+                review_request=lambda **kwargs: {"approved": True, "issues": []},
+                validate_project=lambda files, **kwargs: [],
+                bot2=False,
+                special_requirements="",
+                max_task_length=5000,
+            )
+
     async def test_truncated_but_valid_json_plan_is_rejected_before_gemini(self):
         import json
 
