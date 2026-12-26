@@ -72,6 +72,31 @@ async def execute_fenced_provider_operation(
     )
     operation = planned.operation
 
+    async def persist_observation(
+        *,
+        expected_state: str,
+        observation_state: str,
+        evidence: dict[str, Any],
+        failure_context: str,
+    ) -> None:
+        try:
+            await writer.observe_provider_operation(
+                order_id=order_id,
+                operation_key=operation_key,
+                expected_state=expected_state,
+                observation_state=observation_state,
+                evidence=evidence,
+            )
+        except OrderLeaseOwnershipLost:
+            raise
+        except Exception as error:
+            # The provider may already have completed the side effect. A
+            # failed/ambiguous ledger write must keep the order recoverable;
+            # never let the caller terminalize it as an ordinary ERROR.
+            raise ProviderOperationRecoveryRequired(
+                f"{failure_context}; durable provider outcome is unresolved"
+            ) from error
+
     if operation.state == "CONFIRMED":
         if not isinstance(operation.result, dict):
             raise ProviderOperationRecoveryRequired(
@@ -98,12 +123,11 @@ async def execute_fenced_provider_operation(
             raise ProviderOperationRecoveryRequired(
                 f"provider operation remains {operation.state}; exact resource not yet visible"
             )
-        await writer.observe_provider_operation(
-            order_id=order_id,
-            operation_key=operation_key,
+        await persist_observation(
             expected_state=operation.state,
             observation_state="CONFIRMED",
             evidence=recovered,
+            failure_context="provider reconciliation was found but confirmation persistence failed",
         )
         return recovered
 
@@ -143,12 +167,11 @@ async def execute_fenced_provider_operation(
                 raise ProviderOperationRecoveryRequired(
                     "planned operation was concurrently authorized; reconciliation is required"
                 )
-            await writer.observe_provider_operation(
-                order_id=order_id,
-                operation_key=operation_key,
+            await persist_observation(
                 expected_state="SUBMISSION_POSSIBLE",
                 observation_state="CONFIRMED",
                 evidence=recovered,
+                failure_context="preflight resource was found but confirmation persistence failed",
             )
             return recovered
 
@@ -175,12 +198,11 @@ async def execute_fenced_provider_operation(
             except Exception:
                 no_effect = False
         observation_state = "REJECTED_NO_EFFECT" if no_effect else "OUTCOME_UNKNOWN"
-        await writer.observe_provider_operation(
-            order_id=order_id,
-            operation_key=operation_key,
+        await persist_observation(
             expected_state="SUBMISSION_POSSIBLE",
             observation_state=observation_state,
             evidence={"error_type": type(error).__name__},
+            failure_context="provider submission failed and its outcome could not be durably recorded",
         )
         if no_effect:
             raise ProviderOperationRejectedNoEffect(
@@ -190,11 +212,10 @@ async def execute_fenced_provider_operation(
             f"{provider} {operation_kind} outcome is unknown; automatic retry is blocked"
         ) from error
 
-    await writer.observe_provider_operation(
-        order_id=order_id,
-        operation_key=operation_key,
+    await persist_observation(
         expected_state="SUBMISSION_POSSIBLE",
         observation_state="CONFIRMED",
         evidence=evidence,
+        failure_context="provider submission succeeded but confirmation persistence failed",
     )
     return evidence
