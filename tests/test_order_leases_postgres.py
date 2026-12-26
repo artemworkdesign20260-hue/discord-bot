@@ -188,6 +188,66 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 oversized_identity,
             )
 
+        oversized_json = json.dumps(
+            {"payload": "x" * 17000}, separators=(",", ":")
+        )
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.connection.execute(
+                """
+                INSERT INTO public.grox_order_operations (
+                    operation_id, order_id, operation_key, provider,
+                    operation_kind, state, provider_identity,
+                    fingerprint_version, request_fingerprint, result,
+                    last_owner_generation, attempt_count,
+                    submission_possible_at, confirmed_at
+                )
+                VALUES (
+                    $1, $2, $3, 'github', 'publish_project', 'CONFIRMED',
+                    '{}'::jsonb, 'v1', 'sha256:result', $4::jsonb,
+                    1, 1, clock_timestamp(), clock_timestamp()
+                )
+                """,
+                uuid.uuid4(),
+                self.order_id,
+                f"oversized-result-{self.order_id}",
+                oversized_json,
+            )
+
+        evidence_operation_id = uuid.uuid4()
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_order_operations (
+                operation_id, order_id, operation_key, provider,
+                operation_kind, state, provider_identity,
+                fingerprint_version, request_fingerprint,
+                last_owner_generation, attempt_count, submission_possible_at
+            )
+            VALUES (
+                $1, $2, $3, 'github', 'publish_project', 'SUBMISSION_POSSIBLE',
+                '{}'::jsonb, 'v1', 'sha256:evidence', 1, 1, clock_timestamp()
+            )
+            """,
+            evidence_operation_id,
+            self.order_id,
+            f"oversized-evidence-{self.order_id}",
+        )
+        with self.assertRaises(asyncpg.CheckViolationError):
+            await self.connection.execute(
+                """
+                INSERT INTO public.grox_order_operation_observations (
+                    observation_id, operation_id, from_state, to_state,
+                    evidence, owner_generation
+                )
+                VALUES (
+                    $1, $2, 'SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN',
+                    $3::jsonb, 1
+                )
+                """,
+                uuid.uuid4(),
+                evidence_operation_id,
+                oversized_json,
+            )
+
     async def test_two_connections_racing_different_tokens_for_one_order_reserve_once(self):
         second = await asyncpg.connect(DATABASE_URL)
         try:
