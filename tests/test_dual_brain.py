@@ -1,4 +1,6 @@
+import asyncio
 import unittest
+from unittest.mock import patch
 
 from dual_brain import parse_review_response, review_generated_project
 
@@ -423,6 +425,30 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
                 special_requirements="",
                 groq_request=fake_groq,
             )
+
+    async def test_total_review_deadline_cancels_stalled_groq_request(self):
+        cancelled = asyncio.Event()
+
+        async def stalled_groq(prompt, max_output_tokens, return_metadata):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        with patch("dual_brain.REVIEW_DEADLINE_SECONDS", 0.01):
+            with self.assertRaisesRegex(TimeoutError, "часовий ліміт"):
+                await asyncio.wait_for(
+                    review_generated_project(
+                        client_task="Create a Discord bot.",
+                        files={"main.py": "import discord\\n"},
+                        bot2=False,
+                        special_requirements="",
+                        groq_request=stalled_groq,
+                    ),
+                    timeout=1,
+                )
+
+        self.assertTrue(cancelled.is_set())
 
     async def test_empty_negative_review_fails_closed_in_project_review(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
