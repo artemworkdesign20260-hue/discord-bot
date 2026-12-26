@@ -431,16 +431,33 @@ async def _verify_prepared_github_commit(
     tree = await _github_request_json(
         session, headers, "GET", f"{base_url}/trees/{tree_sha}?recursive=1"
     )
-    if tree.get("truncated") is True or not isinstance(tree.get("tree"), list):
+    tree_items = tree.get("tree")
+    if tree.get("truncated") is not False or not isinstance(tree_items, list):
         raise RuntimeError(
             "GitHub tree read-back was incomplete; operation outcome requires "
             "Ledger reconciliation."
         )
-    observed = {
-        item.get("path"): item
-        for item in tree["tree"]
-        if isinstance(item, dict) and isinstance(item.get("path"), str)
-    }
+    observed = {}
+    for item in tree_items:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("path"), str)
+            or not item["path"]
+            or not isinstance(item.get("mode"), str)
+            or not isinstance(item.get("type"), str)
+            or not isinstance(item.get("sha"), str)
+        ):
+            raise RuntimeError(
+                "GitHub tree read-back contained a malformed entry; operation "
+                "outcome requires Ledger reconciliation."
+            )
+        path = item["path"]
+        if path in observed:
+            raise RuntimeError(
+                "GitHub tree read-back contained a duplicate path; operation "
+                "outcome requires Ledger reconciliation."
+            )
+        observed[path] = item
     for path, mode, kind, content in plan.tree_entries:
         item = observed.get(path)
         raw = content.encode("utf-8")
