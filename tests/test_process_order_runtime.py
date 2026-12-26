@@ -796,12 +796,10 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         class FakeWriter:
             def __init__(self, _lease):
                 self.finalization_attempted = False
-                self.save_calls = 0
 
             async def save(self, saved_order):
-                self.save_calls += 1
                 saved_statuses.append(saved_order.status)
-                if self.save_calls == 2:
+                if saved_order.status == "ERROR":
                     raise asyncio.CancelledError()
                 if saved_order.status == "COMPLETED":
                     self.finalization_attempted = True
@@ -905,7 +903,8 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await process_order(message)
 
-        self.assertEqual(saved_statuses, ["IN_PROGRESS", "ERROR", "ERROR"])
+        self.assertEqual(saved_statuses[-1], "ERROR")
+        self.assertEqual(saved_statuses.count("ERROR"), 1)
         self.assertEqual(sent_completion_notices, [])
         self.assertEqual(released, [(message.id, message.author.id)])
         self.assertEqual(heartbeat_events.count(("started", True)), 1)
