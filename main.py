@@ -7547,7 +7547,7 @@ async def process_order(
         if order_writer is not None:
             try:
                 await order_writer.save(order)
-                can_notify_error = True
+                can_notify_error = order.status == "ERROR"
             except OrderFinalizationBlocked as finalization_error:
                 finalization_blocked = True
                 print(
