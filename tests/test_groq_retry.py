@@ -20,6 +20,10 @@ class GroqRetryHelpersTests(unittest.TestCase):
         self.assertEqual(parse_retry_delay_seconds("9" * 10000), maximum)
         self.assertEqual(parse_retry_delay_seconds("9" * 1000 + "h"), maximum)
 
+    def test_bounds_pathologically_long_numeric_retry_headers_before_decimal_parse(self):
+        maximum = 2_147_483_647
+        self.assertEqual(parse_retry_delay_seconds("9" * 20001), maximum)
+
     def test_rejects_invalid_duration_headers(self):
         self.assertIsNone(parse_retry_delay_seconds(None))
         self.assertIsNone(parse_retry_delay_seconds(""))
