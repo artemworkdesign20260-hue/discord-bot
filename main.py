@@ -7571,7 +7571,7 @@ async def process_order(
             try:
                 await retry_discord_request(message.channel.send,
                     f"{message.author.mention}, "
-                    f"під час обробки замовлення сталася технічна помилка.\\n"
+                    f"під час обробки замовлення сталася технічна помилка.\n"
                     f"Безпечна причина: `{safe_error}`"
                 )
 
