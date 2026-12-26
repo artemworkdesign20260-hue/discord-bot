@@ -10,6 +10,23 @@ _MAX_RETRY_DELAY_SECONDS = 2_147_483_647
 MAX_SUPPORTED_GROQ_RETRY_DELAY_SECONDS = 86_400
 
 
+
+def build_groq_messages(prompt: str, system_prompt: str | None = None) -> list[dict]:
+    """Build role-separated chat messages while keeping legacy user-only calls."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("Порожній запит до Groq.")
+    if system_prompt is not None and (
+        not isinstance(system_prompt, str) or not system_prompt.strip()
+    ):
+        raise ValueError("Системна інструкція Groq має бути непорожнім текстом.")
+    if system_prompt is None:
+        return [{"role": "user", "content": prompt}]
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": prompt},
+    ]
+
+
 def _ceil_retry_delay(seconds: Decimal) -> int:
     """Round up an exact parsed delay while keeping hostile values bounded."""
     if not seconds.is_finite() or seconds >= Decimal(_MAX_RETRY_DELAY_SECONDS):
