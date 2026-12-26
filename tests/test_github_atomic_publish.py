@@ -1110,5 +1110,47 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    async def test_prepared_publisher_rejects_invalid_tree_entry_metadata_values(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_65",
+            {"main.py": "print('invalid tree metadata')"}, "publish",
+        )
+        invalid_entries = [
+            {"path": "unrelated.txt", "mode": "100666", "type": "blob", "sha": "e" * 40},
+            {"path": "unrelated.txt", "mode": "100644", "type": "tag", "sha": "e" * 40},
+            {"path": "unrelated.txt", "mode": "100644", "type": "blob", "sha": "z" * 40},
+            {"path": "unrelated.txt", "mode": [], "type": "blob", "sha": "e" * 40},
+            {"path": "unrelated.txt", "mode": "100644", "type": [], "sha": "e" * 40},
+        ]
+        for invalid_entry in invalid_entries:
+            with self.subTest(entry=invalid_entry):
+                submit = FakeSession([
+                    FakeResponse(201, {"sha": tree_sha}),
+                    FakeResponse(201, {"sha": commit_sha}),
+                    FakeResponse(200, {"ref": "refs/heads/main"}),
+                    FakeResponse(200, {"object": {"sha": commit_sha}}),
+                    FakeResponse(200, {
+                        "parents": [{"sha": base_sha}],
+                        "tree": {"sha": tree_sha},
+                    }),
+                    FakeResponse(200, {"truncated": False, "tree": [invalid_entry]}),
+                ])
+                with self.assertRaisesRegex(RuntimeError, "malformed entry"):
+                    await publish_prepared_github_plan(
+                        submit, "https://api.github.com",
+                        {"Authorization": "Bearer test"}, plan,
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
