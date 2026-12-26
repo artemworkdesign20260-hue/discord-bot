@@ -132,5 +132,69 @@ class ResumeInterruptedDeploymentRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order.error_stage, "discord_completion_notice")
 
 
+    async def test_cancellation_during_final_heartbeat_stop_still_releases_order_slot(self):
+        order = SimpleNamespace(
+            order_id=82,
+            discord_message_id=820,
+            client_id=124,
+            status="INTERRUPTED",
+            error_type=None,
+            error_stage="previous_failure",
+        )
+        saved_statuses = []
+        released = []
+
+        class FakeLeaseContext:
+            def start_heartbeat(self, worker_task):
+                self.worker_task = worker_task
+
+            async def stop_heartbeat(self):
+                raise asyncio.CancelledError()
+
+        class FakeWriter:
+            def __init__(self, _lease):
+                pass
+
+            async def save(self, saved_order):
+                saved_statuses.append(saved_order.status)
+
+        async def build_failure(_order, _thread, *, order_writer):
+            self.assertIsNotNone(order_writer)
+            return False
+
+        def release_order_slot(message_id, client_id, active_orders, active_clients):
+            released.append((message_id, client_id))
+
+        namespace = {
+            "asyncio": asyncio,
+            "Order": object,
+            "discord": SimpleNamespace(Thread=object),
+            "OrderLeaseWriter": FakeWriter,
+            "OrderLeaseFinalizationPreparationFailed": OrderLeaseFinalizationPreparationFailed,
+            "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
+            "OrderLeaseOwnershipLost": OrderLeaseOwnershipLost,
+            "DiscordRetryAfterUnrepresentable": type("DiscordRetryAfterUnrepresentable", (Exception,), {}),
+            "ProviderOperationOutcomeUnknown": type("ProviderOperationOutcomeUnknown", (Exception,), {}),
+            "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (Exception,), {}),
+            "RECOVERABLE_DEPLOYMENT_ERROR_STAGES": set(),
+            "build_and_deploy_software_bot": build_failure,
+            "release_order_slot": release_order_slot,
+            "active_orders": {820},
+            "active_clients": {124: 1},
+            "safe_exception": lambda error: type(error).__name__,
+        }
+        worker = load_resume_worker(namespace)
+
+        with self.assertRaises(asyncio.CancelledError):
+            await worker(
+                order,
+                SimpleNamespace(id=9002),
+                lease_context=FakeLeaseContext(),
+            )
+
+        self.assertEqual(saved_statuses, ["IN_PROGRESS", "ERROR"])
+        self.assertEqual(released, [(820, 124)])
+
+
 if __name__ == "__main__":
     unittest.main()
