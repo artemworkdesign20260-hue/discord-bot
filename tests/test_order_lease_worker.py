@@ -66,15 +66,15 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
                 request_fingerprint="sha256:abc",
             )
         )
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=2)
         terminal_task = asyncio.create_task(
             self.writer.save(type("Order", (), {"status": "COMPLETED"})())
         )
         await asyncio.sleep(0)
         self.context.finalize.assert_not_awaited()
         release.set()
-        self.assertEqual(await operation_task, "planned")
-        await terminal_task
+        self.assertEqual(await asyncio.wait_for(operation_task, timeout=2), "planned")
+        await asyncio.wait_for(terminal_task, timeout=2)
         self.context.finalize.assert_awaited_once()
 
     async def test_terminal_finalize_waits_for_in_flight_active_snapshot(self):
@@ -89,15 +89,15 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
         active_task = asyncio.create_task(
             self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
         )
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=2)
         terminal_task = asyncio.create_task(
             self.writer.save(type("Order", (), {"status": "COMPLETED"})())
         )
         await asyncio.sleep(0)
         self.context.finalize.assert_not_awaited()
         release.set()
-        await active_task
-        await terminal_task
+        await asyncio.wait_for(active_task, timeout=2)
+        await asyncio.wait_for(terminal_task, timeout=2)
         self.context.save_active.assert_awaited_once()
         self.context.finalize.assert_awaited_once()
 
@@ -113,12 +113,12 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
         terminal_task = asyncio.create_task(
             self.writer.save(type("Order", (), {"status": "COMPLETED"})())
         )
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=2)
         with self.assertRaisesRegex(RuntimeError, "finalization has started"):
             await self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
         self.context.save_active.assert_not_awaited()
         release.set()
-        await terminal_task
+        await asyncio.wait_for(terminal_task, timeout=2)
         self.context.finalize.assert_awaited_once()
 
     async def test_failed_finalize_is_not_marked_as_success(self):
