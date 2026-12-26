@@ -4,6 +4,7 @@ from pathlib import Path
 
 from order_leases import (
     claim_order_lease,
+    claim_resumable_order_lease,
     finalize_order_lease,
     release_order_lease,
     renew_order_lease,
@@ -39,6 +40,29 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("(lease_owner IS NOT NULL AND lease_expires_at <= NOW())", query)
         self.assertIn("RETURNING lease_generation", query)
         self.assertEqual(args, (1040, self.owner, 90))
+
+    async def test_resumable_claim_can_require_exact_recovery_status(self):
+        connection = FakeConnection(5)
+        generation = await claim_resumable_order_lease(
+            connection,
+            order_id=1040,
+            owner_id=self.owner,
+            expected_status="DEPLOYMENT_RECOVERED",
+        )
+        self.assertEqual(generation, 5)
+        query, args = connection.calls[0]
+        self.assertIn("AND ($4::text IS NULL OR status = $4)", query)
+        self.assertIn("status IN ('INTERRUPTED', 'IN_PROGRESS', 'DEPLOYMENT_RECOVERED')", query)
+        self.assertEqual(args, (1040, self.owner, 90, "DEPLOYMENT_RECOVERED"))
+
+    async def test_resumable_claim_rejects_unsupported_expected_status(self):
+        with self.assertRaisesRegex(ValueError, "expected_status"):
+            await claim_resumable_order_lease(
+                FakeConnection(),
+                order_id=1040,
+                owner_id=self.owner,
+                expected_status="COMPLETED",
+            )
 
     async def test_claim_returns_none_when_another_worker_owns_order(self):
         connection = FakeConnection(None)

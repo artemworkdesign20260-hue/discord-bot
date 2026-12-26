@@ -31,6 +31,7 @@ import sys
 import asyncio
 import discord
 from discord.ext import commands
+from discord import app_commands
 from aiohttp import web
 
 PORT = int(os.getenv("PORT", "10000"))
@@ -42,6 +43,12 @@ commands_synced = False
 async def sync_guild_commands(guild):
     bot.tree.copy_global_to(guild=guild)
     synced = await bot.tree.sync(guild=guild)
+    if not synced:
+        raise RuntimeError("No slash commands were synchronized")
+    expected_names = {command.name for command in bot.tree.get_commands(guild=guild)}
+    synced_names = {command.name for command in synced}
+    if expected_names != synced_names:
+        raise RuntimeError("Discord slash command registration mismatch")
     return len(synced)
 
 @bot.event
@@ -89,12 +96,57 @@ async def main():
 def normalize_count(value):
     return max(0, min(int(value), 100))
 
-async def clear_messages(count):
+def clear_messages(count):
     return normalize_count(count)
 
 @bot.tree.command(name="count")
 async def count_command(interaction: discord.Interaction, count: int):
-    await clear_messages(count)
+    clear_messages(count)
+
+def unrelated_status_helper():
+    return "ready"
+
+@bot.tree.command(name="status")
+async def status_command(interaction: discord.Interaction):
+    await interaction.response.send_message(unrelated_status_helper())
+
+def app_status_helper():
+    return "app-ready"
+
+@app_commands.command(name="app-status")
+async def app_status_command(interaction: discord.Interaction):
+    await interaction.response.send_message(app_status_helper())
+bot.tree.add_command(app_status_command)
+
+def discord_app_status_helper():
+    return "discord-app-ready"
+
+@discord.app_commands.command(name="discord-app-status")
+async def discord_app_status_command(interaction: discord.Interaction):
+    await interaction.response.send_message(discord_app_status_helper())
+bot.tree.add_command(discord_app_status_command)
+
+def hybrid_status_helper():
+    return "hybrid-ready"
+
+@bot.hybrid_command(name="hybrid-status")
+async def hybrid_status_command(ctx):
+    await ctx.send(hybrid_status_helper())
+
+def test_app_status_command():
+    assert app_status_helper() == "app-ready"
+
+def test_hybrid_status_command():
+    assert hybrid_status_helper() == "hybrid-ready"
+
+def test_discord_app_status_command():
+    assert discord_app_status_helper() == "discord-app-ready"
+
+def test_status_command():
+    assert unrelated_status_helper() == "ready"
+
+def test_count_command():
+    assert clear_messages(5) == 5
 
 def test_normalize_count():
     assert normalize_count(5) == 5
@@ -106,6 +158,11 @@ def run_self_tests():
     assert callable(health_handler)
     assert callable(main)
     test_normalize_count()
+    test_count_command()
+    test_status_command()
+    test_app_status_command()
+    test_hybrid_status_command()
+    test_discord_app_status_command()
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
@@ -220,10 +277,87 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    test_moderator_authorization()\n"
             "    test_normalize_count()",
         )
+        files["main.py"] = files["main.py"].replace(
+            "    test_status_command()\n",
+            "    test_status_command()\n"
+            "    test_lead_classification()\n"
+            "    test_deduplication()\n"
+            "    test_minimum_member_filter()\n"
+            "    test_moderator_authorization()\n",
+        )
         return files
 
     def test_accepts_minimal_wired_discord_project(self):
         self.assertEqual(validate_generated_project(self.valid_files(), require_discord=True), [])
+
+    def test_rejects_command_test_that_only_covers_another_command(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_count_command():\n    assert clear_messages(5) == 5",
+            "def test_count_command():\n    assert unrelated_status_helper() == 'ready'",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "має через assert перевіряти кожен production helper" in error
+            and "count_command()" in error
+            for error in errors
+        ))
+
+    def test_rejects_command_test_that_skips_one_of_multiple_direct_helpers(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    clear_messages(count)",
+            "    clear_messages(count)\n    unrelated_status_helper()",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "test_count_command()" in error
+            and "unrelated_status_helper" in error
+            for error in errors
+        ))
+
+    def test_rejects_discarded_command_helper_call_outside_assert(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_count_command():\n    assert clear_messages(5) == 5",
+            "def test_count_command():\n"
+            "    clear_messages(5)\n"
+            "    assert unrelated_status_helper() == 'ready'",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "має через assert перевіряти кожен production helper" in error
+            and "count_command()" in error
+            for error in errors
+        ))
+
+    def test_rejects_slash_command_without_testable_local_helper(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    clear_messages(count)",
+            '    await interaction.response.send_message("count received")',
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "count_command()" in error
+            and "helper-функцію" in error
+            for error in errors
+        ))
+
+    def test_rejects_missing_command_specific_self_test(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_count_command():\n    assert clear_messages(5) == 5\n\n",
+            "",
+        ).replace(
+            "    test_count_command()\n",
+            "",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "count_command()" in error and "test_count_command()" in error
+            for error in errors
+        ))
 
     def test_rejects_discord_token_required_at_module_import(self):
         files = self.valid_files()
@@ -339,6 +473,46 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("assert-перевірки" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_self_test_return_before_assertions(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():\n",
+            "def test_normalize_count():\n"
+            "    return\n",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "до виконання assert-перевірок" in error for error in errors
+        ), errors)
+
+    def test_rejects_self_test_assertion_hidden_in_unreachable_branch(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5\n"
+            "    assert normalize_count(-1) == 0\n"
+            "    assert normalize_count(101) == 100",
+            "    if False:\n"
+            "        assert normalize_count(5) == 5\n"
+            "        assert normalize_count(-1) == 0\n"
+            "        assert normalize_count(101) == 100",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "верхньому рівні функції" in error or "вкладених блоках" in error
+            for error in errors
+        ), errors)
+
+    def test_rejects_self_test_assertion_weakened_by_conditional_expression(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    assert normalize_count(5) == 5",
+            "    assert normalize_count(5) == 5 if False else True",
+        )
+        self.assertTrue(any(
+            "Кожен assert" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_self_test_assertion_weakened_by_boolean_short_circuit(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
@@ -389,6 +563,51 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             for error in validate_generated_project(files, require_discord=True)
         ))
 
+    def test_accepts_production_logic_passed_as_callback_to_reachable_helper(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def clear_messages(count):\n    return normalize_count(count)",
+            "def callback(value):\n    return value\n"
+            "def on_callback(callback, value):\n    return callback(value)\n"
+            "async def clear_messages(count):\n"
+            "    return on_callback(normalize_count, count)",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_tracks_multiple_callbacks_passed_to_same_reachable_helper(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def clear_messages(count):\n    return normalize_count(count)",
+            "def normalize_alternate(value):\n    return value\n"
+            "def on_callback(callback, value):\n    return callback(value)\n"
+            "async def clear_messages(count):\n"
+            "    on_callback(normalize_count, count)\n"
+            "    return on_callback(normalize_alternate, count)",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_accepts_production_logic_reached_through_local_function_alias(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def clear_messages(count):\n    return normalize_count(count)",
+            "normalize_count_alias = normalize_count\n"
+            "async def clear_messages(count):\n    return normalize_count_alias(count)",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_rejects_production_logic_only_referenced_in_unreachable_branch(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "async def clear_messages(count):\n    return normalize_count(count)",
+            "async def clear_messages(count):\n"
+            "    if False:\n        return normalize_count(count)\n"
+            "    return count",
+        )
+        self.assertTrue(any(
+            "функцію, яка також використовується робочою логікою" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
     def test_rejects_assertion_unrelated_to_project_logic(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
@@ -396,6 +615,20 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    normalize_count(5)\n    assert True",
         )
         self.assertTrue(any("Кожен assert" in error for error in validate_generated_project(files, require_discord=True)))
+
+    def test_rejects_assertion_on_unrelated_helper_after_discarded_production_call(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def test_normalize_count():",
+            "def unrelated_helper():\n    return True\n\ndef test_normalize_count():",
+        ).replace(
+            "    assert normalize_count(5) == 5",
+            "    normalize_count(5)\n    assert unrelated_helper()",
+        )
+        self.assertTrue(any(
+            "використовується робочою логікою" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
 
     def test_rejects_self_test_that_does_not_call_project_logic(self):
         files = self.valid_files()
@@ -1317,6 +1550,141 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertTrue(any("Заборонено глобальний" in error for error in validate_generated_project(files, require_discord=True)))
 
+    def test_rejects_guild_sync_that_returns_no_commands(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    if not synced:\n'
+            '        raise RuntimeError("No slash commands were synchronized")\n',
+            '',
+        )
+        self.assertTrue(any(
+            "відхиляти порожній результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_empty_sync_guard_after_count_return(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    if not synced:\n'
+            '        raise RuntimeError("No slash commands were synchronized")\n'
+            '    return len(synced)\n',
+            '    return len(synced)\n'
+            '    if not synced:\n'
+            '        raise RuntimeError("No slash commands were synchronized")\n',
+        )
+        self.assertTrue(any(
+            "відхиляти порожній результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_missing_exact_registered_command_metadata_check(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    expected_names = {command.name for command in bot.tree.get_commands(guild=guild)}\n'
+            '    synced_names = {command.name for command in synced}\n'
+            '    if expected_names != synced_names:\n'
+            '        raise RuntimeError("Discord slash command registration mismatch")\n',
+            '',
+        )
+        self.assertTrue(any(
+            "порівнювати назви локальних" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_inverted_registered_command_metadata_comparison(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "if expected_names != synced_names:",
+            "if expected_names == synced_names:",
+        )
+        self.assertTrue(any(
+            "порівнювати назви локальних" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_global_command_metadata_lookup(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "bot.tree.get_commands(guild=guild)",
+            "bot.tree.get_commands()",
+        )
+        self.assertTrue(any(
+            "порівнювати назви локальних" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_empty_sync_guard_with_early_return_before_raise(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            '    if not synced:\n'
+            '        raise RuntimeError("No slash commands were synchronized")\n'
+            '    return len(synced)\n',
+            '    if not synced:\n'
+            '        return len(synced)\n'
+            '        raise RuntimeError("No slash commands were synchronized")\n'
+            '    return len(synced)\n',
+        )
+        self.assertTrue(any(
+            "відхиляти порожній результат" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_unawaited_or_swallowed_guild_sync_task(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "        await sync_guild_commands(guild)",
+            "        await asyncio.gather(sync_guild_commands(guild), return_exceptions=True)",
+        )
+        self.assertTrue(any(
+            "on_ready() має синхронізувати slash-команди" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_swallowed_guild_sync_failure(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    for guild in bot.guilds:\n"
+            "        await sync_guild_commands(guild)\n",
+            "    for guild in bot.guilds:\n"
+            "        try:\n"
+            "            await sync_guild_commands(guild)\n"
+            "        except RuntimeError:\n"
+            "            pass\n",
+        )
+        self.assertTrue(any(
+            "не має придушувати помилки sync_guild_commands" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_rejects_swallowed_guild_join_sync_failure(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "@bot.event\nasync def on_guild_join(guild):\n"
+            "    await sync_guild_commands(guild)\n",
+            "@bot.event\nasync def on_guild_join(guild):\n"
+            "    try:\n"
+            "        await sync_guild_commands(guild)\n"
+            "    except RuntimeError:\n"
+            "        pass\n",
+        )
+        self.assertTrue(any(
+            "on_guild_join() не має придушувати помилки" in error
+            for error in validate_generated_project(files, require_discord=True)
+        ))
+
+    def test_allows_guild_sync_error_to_propagate(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "    for guild in bot.guilds:\n"
+            "        await sync_guild_commands(guild)\n",
+            "    for guild in bot.guilds:\n"
+            "        try:\n"
+            "            await sync_guild_commands(guild)\n"
+            "        except RuntimeError:\n"
+            "            raise\n",
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
     def test_rejects_missing_guild_join_sync(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
@@ -1867,6 +2235,21 @@ async def clear(interaction, count):
         ))
 
     
+    def test_rejects_hardcoded_stripe_secret_and_webhook_keys(self):
+        for name, value in (
+            ("stripe_secret", "sk_live_" + "A" * 32),
+            ("stripe_test_secret", "sk_test_" + "B" * 32),
+            ("stripe_restricted", "rk_test_" + "C" * 32),
+            ("stripe_webhook", "whsec_" + "D" * 32),
+        ):
+            with self.subTest(name=name):
+                files = self.valid_files()
+                files["helpers.py"] = f'{name.upper()} = "{value}"\n'
+                self.assertTrue(any(
+                    "секрет" in error and "helpers.py" in error
+                    for error in validate_generated_project(files, require_discord=True)
+                ))
+
     def test_rejects_hardcoded_google_api_key_pattern(self):
         files = self.valid_files()
         files["helpers.py"] = 'GOOGLE_API_KEY = "AIzaSyDUMMY0123456789abcdefghijkLMNOPQrstuv"\n'
@@ -4045,6 +4428,278 @@ async def ban(interaction, member):
                         and "dynamic __builtins__ lookup" in error
                         for error in errors
                     ), errors)
+
+class AppCommandRegistrationValidationTests(unittest.TestCase):
+    def test_module_level_app_commands_are_explicitly_registered(self):
+        files = {
+            "main.py": VALID_DISCORD_MAIN,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_unregistered_module_level_app_command_is_rejected(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "bot.tree.add_command(app_status_command)\n", "", 1
+        )
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "app_status_command()" in error and "реєстрації, яку цей validator може підтвердити" in error
+            for error in errors
+        ), errors)
+
+    def test_registration_inside_uninvoked_helper_is_not_accepted(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "bot.tree.add_command(app_status_command)\n", "", 1
+        ) + "\ndef register_later():\n    bot.tree.add_command(app_status_command)\n"
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "app_status_command()" in error and "реєстрації, яку цей validator може підтвердити" in error
+            for error in errors
+        ), errors)
+
+    def test_registration_on_unrelated_command_tree_is_not_accepted(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "bot.tree.add_command(app_status_command)",
+            "other.tree.add_command(app_status_command)",
+            1,
+        )
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "app_status_command()" in error
+            and "реєстрації, яку цей validator може підтвердити" in error
+            for error in errors
+        ), errors)
+
+    def test_slash_decorators_must_target_generated_bot(self):
+        cases = (
+            ('@bot.tree.command(name="count")', '@other.tree.command(name="count")'),
+            ('@bot.hybrid_command(name="hybrid-status")', '@other.hybrid_command(name="hybrid-status")'),
+        )
+        for original, replacement in cases:
+            with self.subTest(replacement=replacement):
+                source = VALID_DISCORD_MAIN.replace(original, replacement, 1)
+                files = {
+                    "main.py": source,
+                    "requirements.txt": "discord.py\naiohttp\n",
+                    "README.md": "# Test bot\n",
+                }
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "має бути зареєстрована саме на bot" in error
+                    for error in errors
+                ), errors)
+
+    def test_app_commands_method_outside_cog_is_rejected(self):
+        source = VALID_DISCORD_MAIN + """
+class StatusContainer:
+    @app_commands.command(name="status-container")
+    async def status_container(self, interaction):
+        await interaction.response.send_message("ready")
+"""
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "має бути методом класу commands.Cog або commands.GroupCog" in error
+            for error in errors
+        ), errors)
+
+    def test_foreign_app_commands_namespace_is_rejected(self):
+        module_source = VALID_DISCORD_MAIN.replace(
+            "@app_commands.command(name=\"app-status\")",
+            "@other.app_commands.command(name=\"app-status\")",
+            1,
+        )
+        cog_source = VALID_DISCORD_MAIN.replace(
+            "async def main():\n",
+            "async def main():\n    await bot.add_cog(StatusCog(bot))\n",
+            1,
+        )
+        cog_source = cog_source.replace(
+            "async def main():\n",
+            """class StatusCog(commands.Cog):
+    @other.app_commands.command(name="foreign-cog-status")
+    async def foreign_cog_status(self, interaction):
+        await interaction.response.send_message("ready")
+
+async def main():
+""",
+            1,
+        )
+        for source in (module_source, cog_source):
+            with self.subTest(source=source[-300:]):
+                files = {
+                    "main.py": source,
+                    "requirements.txt": "discord.py\naiohttp\n",
+                    "README.md": "# Test bot\n",
+                }
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "використовує чужий" in error
+                    and "app_commands namespace" in error
+                    or "використовує чужий namespace" in error
+                    for error in errors
+                ), errors)
+
+    def test_registered_app_commands_cog_method_is_accepted(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "async def main():\n",
+            "async def main():\n    await bot.add_cog(StatusCog(bot))\n",
+            1,
+        )
+        cog_source = """
+def cog_status_helper():
+    return "cog-ready"
+
+class StatusCog(commands.Cog):
+    @app_commands.command(name="cog-status")
+    async def cog_status(self, interaction):
+        await interaction.response.send_message(cog_status_helper())
+
+def test_cog_status_command():
+    assert cog_status_helper() == "cog-ready"
+"""
+        source = source.replace(
+            "async def main():\n",
+            cog_source + "\nasync def main():\n",
+            1,
+        )
+        source = source.replace(
+            "    test_normalize_count()\n",
+            "    test_normalize_count()\n    test_cog_status_command()\n",
+            1,
+        )
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_registered_discord_app_commands_group_cog_method_is_accepted(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "async def main():\n",
+            "async def main():\n    await bot.add_cog(StatusGroup(bot))\n",
+            1,
+        )
+        cog_source = """
+def group_cog_status_helper():
+    return "group-cog-ready"
+
+class StatusGroup(commands.GroupCog, name="status"):
+    @discord.app_commands.command(name="group-cog-status")
+    async def group_cog_status(self, interaction):
+        await interaction.response.send_message(group_cog_status_helper())
+
+def test_group_cog_status_command():
+    assert group_cog_status_helper() == "group-cog-ready"
+"""
+        source = source.replace(
+            "async def main():\n",
+            cog_source + "\nasync def main():\n",
+            1,
+        )
+        source = source.replace(
+            "    test_normalize_count()\n",
+            "    test_normalize_count()\n    test_group_cog_status_command()\n",
+            1,
+        )
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_unregistered_app_commands_cog_method_is_rejected(self):
+        source = VALID_DISCORD_MAIN + """
+class StatusCog(commands.Cog):
+    @app_commands.command(name="cog-status")
+    async def cog_status(self, interaction):
+        await interaction.response.send_message("ready")
+"""
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "StatusCog.cog_status()" in error
+            and "await bot.add_cog(StatusCog(...))" in error
+            for error in errors
+        ), errors)
+
+    def test_cog_registration_inside_uninvoked_helper_is_not_accepted(self):
+        source = VALID_DISCORD_MAIN + """
+class StatusCog(commands.Cog):
+    @app_commands.command(name="cog-status")
+    async def cog_status(self, interaction):
+        await interaction.response.send_message("ready")
+
+async def register_cog_later():
+    await bot.add_cog(StatusCog(bot))
+"""
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "StatusCog.cog_status()" in error
+            and "await bot.add_cog(StatusCog(...))" in error
+            for error in errors
+        ), errors)
+
+    def test_duplicate_cog_slash_handler_names_are_rejected(self):
+        source = VALID_DISCORD_MAIN.replace(
+            "async def main():\n",
+            "async def main():\n"
+            "    await bot.add_cog(StatusCog(bot))\n"
+            "    await bot.add_cog(AdminCog(bot))\n",
+            1,
+        ) + """
+class StatusCog(commands.Cog):
+    @app_commands.command(name="status")
+    async def status(self, interaction):
+        await interaction.response.send_message("status")
+
+class AdminCog(commands.Cog):
+    @app_commands.command(name="admin-status")
+    async def status(self, interaction):
+        await interaction.response.send_message("admin")
+"""
+        files = {
+            "main.py": source,
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Test bot\n",
+        }
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Slash-handler status() має неунікальне ім'я" in error
+            for error in errors
+        ), errors)
+
 
 class GeneratedOrder1049FixtureTests(unittest.TestCase):
     def test_existing_order_1049_project_satisfies_current_generator_contract(self):

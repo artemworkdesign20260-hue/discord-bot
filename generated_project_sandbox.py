@@ -427,6 +427,7 @@ async def wait_for_generated_project_sandbox(
                     if isinstance(run, dict)
                     and run.get("display_title") == expected_title
                     and run.get("event") == "workflow_dispatch"
+                    and run.get("head_branch") == SANDBOX_WORKFLOW_REF
                     and run.get("path") in {
                         WORKFLOW_PATH,
                         f"{WORKFLOW_PATH}@refs/heads/{SANDBOX_WORKFLOW_REF}",
@@ -526,6 +527,7 @@ async def wait_for_generated_project_sandbox(
             if isinstance(run, dict)
             and run.get("display_title") == expected_title
             and run.get("event") == "workflow_dispatch"
+            and run.get("head_branch") == SANDBOX_WORKFLOW_REF
             and run.get("path") in {
                 WORKFLOW_PATH,
                 f"{WORKFLOW_PATH}@refs/heads/{SANDBOX_WORKFLOW_REF}",

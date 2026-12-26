@@ -32,6 +32,7 @@ from order_leases import (
     finalize_order_lease,
     renew_order_lease,
     release_pre_render_token_reservation,
+    reserve_pre_render_token_reservation,
 )
 
 
@@ -122,6 +123,7 @@ class OrderLeaseContext:
         lease_seconds: int = 90,
         heartbeat_interval_seconds: float = 25.0,
         renew_timeout_seconds: float = 10.0,
+        expected_status: str | None = None,
     ) -> "OrderLeaseContext | None":
         """Atomically move a recoverable order to IN_PROGRESS and claim it."""
         return await cls._claim(
@@ -132,6 +134,7 @@ class OrderLeaseContext:
             heartbeat_interval_seconds=heartbeat_interval_seconds,
             renew_timeout_seconds=renew_timeout_seconds,
             resumable=True,
+            expected_status=expected_status,
         )
 
     @classmethod
@@ -145,6 +148,7 @@ class OrderLeaseContext:
         heartbeat_interval_seconds: float,
         renew_timeout_seconds: float,
         resumable: bool,
+        expected_status: str | None = None,
     ) -> "OrderLeaseContext | None":
         # Validate all local configuration before touching PostgreSQL. A bad
         # heartbeat setting must never leave behind a claimed lease.
@@ -159,12 +163,14 @@ class OrderLeaseContext:
         )
         async with pool.acquire() as connection:
             claim = claim_resumable_order_lease if resumable else claim_order_lease
-            generation = await claim(
-                connection,
-                order_id=order_id,
-                owner_id=owner_id,
-                lease_seconds=lease_seconds,
-            )
+            claim_arguments = {
+                "order_id": order_id,
+                "owner_id": owner_id,
+                "lease_seconds": lease_seconds,
+            }
+            if resumable:
+                claim_arguments["expected_status"] = expected_status
+            generation = await claim(connection, **claim_arguments)
         if generation is None:
             return None
         context.generation = generation
@@ -227,6 +233,41 @@ class OrderLeaseContext:
                     owner_id=self.owner_id,
                     generation=self.generation,
                 )
+
+
+    async def reserve_pre_render_token_reservation(
+        self, token_fingerprint: str, bot_id: str
+    ) -> bool:
+        """Reserve shared Discord identity only while this exact live lease is locked."""
+        async with self._write_lock:
+            if self._finalized or self._finalization_started:
+                raise RuntimeError("cannot reserve a token after finalization")
+            if self._heartbeat is None or not self._heartbeat_active or self.lost:
+                raise OrderLeaseOwnershipLost(
+                    "cannot prove active lease ownership for token reservation"
+                )
+            try:
+                async with self._pool.acquire() as connection:
+                    reserved = await reserve_pre_render_token_reservation(
+                        connection,
+                        order_id=self.order_id,
+                        token_fingerprint=token_fingerprint,
+                        bot_id=bot_id,
+                        owner_id=self.owner_id,
+                        generation=self.generation,
+                    )
+            except OrderLeaseOwnershipLost:
+                raise
+            except Exception as error:
+                raise OrderLeaseOwnershipLost(
+                    "could not verify lease ownership for token reservation"
+                ) from error
+
+            if reserved is None:
+                raise OrderLeaseOwnershipLost(
+                    "token reservation rejected by the order lease fence"
+                )
+            return reserved
 
 
     async def release_pre_render_token_reservation(self, token_fingerprint: str) -> bool:

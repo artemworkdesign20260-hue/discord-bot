@@ -21,8 +21,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install Gemini SDK for provider tests
-        run: pip install "google-genai==1.75.0"
+      - name: Install project Python dependencies
+        run: pip install -r requirements.txt
       - name: Run generated-project validation tests
         run: python -m unittest discover -s tests -v
 
@@ -121,3 +121,8 @@ jobs:
             --env HOME=/tmp \
             --env PYTHONDONTWRITEBYTECODE=1 \
             grox-order1049-ci python main.py --self-test
+
+concurrency:
+  # Push and pull_request events for the same branch share one CI lane.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true

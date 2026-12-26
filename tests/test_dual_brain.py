@@ -23,6 +23,26 @@ class DualBrainReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_review_response('{"issues": []}')
 
+    def test_rejects_duplicate_approval_key_that_could_override_rejection(self):
+        with self.assertRaisesRegex(ValueError, "повторним ключем"):
+            parse_review_response(
+                '{"approved": false, "issues": ["unsafe"], "approved": true}'
+            )
+
+    def test_rejects_duplicate_issues_key_that_could_hide_review_findings(self):
+        with self.assertRaisesRegex(ValueError, "повторним ключем"):
+            parse_review_response(
+                '{"approved": true, "issues": ["unsafe"], "issues": []}'
+            )
+
+    def test_rejects_missing_issues_field_even_when_approved(self):
+        with self.assertRaisesRegex(ValueError, "обов'язкове поле issues"):
+            parse_review_response('{"approved": true}')
+
+    def test_rejects_blank_issue_entries_even_when_approved(self):
+        with self.assertRaisesRegex(ValueError, "некоректний список issues"):
+            parse_review_response('{"approved": true, "issues": [" "]}')
+
     def test_contradictory_approval_becomes_rejection_with_actionable_issues(self):
         result = parse_review_response(
             '{"approved": true, "issues": ["Still broken"]}'
@@ -77,6 +97,22 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(result["approved"])
         self.assertIn("/ping works", prompts[0])
+        self.assertIn("ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД", prompts[0])
+        self.assertIn("у НАДАНОМУ ФРАГМЕНТІ main.py", prompts[0])
+        self.assertIn("видимого в поточному фрагменті", prompts[0])
+        self.assertIn("bot.tree.add_command(...)", prompts[0])
+        self.assertIn("bot.add_cog(...)", prompts[0])
+        self.assertIn("test_<ім’я_handler>()", prompts[0])
+        self.assertIn("handler → helper → test_<handler> → run_self_tests", prompts[0])
+        self.assertIn("module-level app_commands.command", prompts[0])
+        self.assertIn("await bot.add_cog(НазваCog(...))", prompts[0])
+        self.assertIn("commands.GroupCog", prompts[0])
+        self.assertIn("відхиляй app_commands.command методи в інших класах", prompts[0])
+        self.assertIn("self-test assertions test_...", prompts[0])
+        self.assertIn("залежності-виклики run_self_tests -> ...", prompts[0])
+        self.assertIn("сторонньому app_commands namespace", prompts[0])
+        self.assertIn("top-level bot.tree.add_command(handler)", prompts[0])
+        self.assertIn("approved=false", prompts[0])
 
 
     async def test_chunk_review_receives_whole_file_structure_map(self):
@@ -135,6 +171,11 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ВМІСТ ФАЙЛУ helper.py", prompts[1])
         self.assertIn("ВМІСТ ФАЙЛУ nested/worker.py", prompts[2])
         self.assertIn("ВМІСТ ФАЙЛУ requirements.txt", prompts[3])
+        self.assertIn("ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД", prompts[0])
+        self.assertFalse(any(
+            "ОБОВ’ЯЗКОВА ПЕРЕВІРКА ПОКРИТТЯ КОМАНД" in prompt
+            for prompt in prompts[1:]
+        ))
         self.assertFalse(any("README.md" in prompt for prompt in prompts))
 
     async def test_structure_map_includes_calls_between_class_methods(self):
@@ -153,6 +194,168 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Worker.start -> Worker.prepare", context)
         self.assertIn("Worker.prepare -> Worker.finish", context)
 
+    async def test_structure_map_includes_discord_command_registrations(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "import discord\n"
+            "from discord.ext import commands\n"
+            "from discord import app_commands\n"
+            "@bot.tree.command()\n"
+            "async def ping(interaction):\n"
+            "    return ping_helper()\n"
+            "@other.tree.command()\n"
+            "async def foreign_ping(interaction):\n"
+            "    return ping_helper()\n"
+            "@app_commands.command()\n"
+            "async def status(interaction):\n"
+            "    return status_helper()\n"
+            "@other.app_commands.command()\n"
+            "async def foreign_status(interaction):\n"
+            "    return status_helper()\n"
+            "@bot.hybrid_command()\n"
+            "async def hybrid_ping(ctx):\n"
+            "    return ping_helper()\n"
+            "@other.hybrid_command()\n"
+            "async def foreign_hybrid_ping(ctx):\n"
+            "    return ping_helper()\n"
+            "class StatusGroup(commands.GroupCog):\n"
+            "    @discord.app_commands.command()\n"
+            "    async def group_status(self, interaction):\n"
+            "        return status_helper()\n"
+            "bot.tree.add_command(status)\n"
+            "async def main():\n"
+            "    bot.tree.add_command(status)\n"
+            "    await bot.add_cog(StatusGroup(bot))\n"
+            "async def misplaced_registration():\n"
+            "    await bot.add_cog(StatusGroup(bot))\n"
+            "def ping_helper():\n"
+            "    return True\n"
+            "def test_ping():\n"
+            "    assert ping_helper() is True\n"
+            "def run_self_tests():\n"
+            "    test_ping()\n"
+            "def misleading_runner():\n"
+            "    def nested():\n"
+            "        test_ping()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn("Discord handler accepted ping decorator=bot.tree.command", context)
+        self.assertIn("Discord handler foreign/rejected foreign_ping decorator=other.tree.command", context)
+        self.assertIn("Discord handler accepted status decorator=app_commands.command", context)
+        self.assertIn("Discord handler foreign/rejected foreign_status decorator=other.app_commands.command", context)
+        self.assertIn("Discord handler accepted hybrid_ping decorator=bot.hybrid_command", context)
+        self.assertIn("Discord handler foreign/rejected foreign_hybrid_ping decorator=other.hybrid_command", context)
+        self.assertIn("Discord handler accepted group_status decorator=discord.app_commands.command", context)
+        self.assertIn("Discord tree registration module-level: bot.tree.add_command(status)", context)
+        self.assertIn("Discord Cog registration main(): bot.add_cog(StatusGroup(...))", context)
+        self.assertIn("Discord tree registration поза module-level: bot.tree.add_command(status)", context)
+        self.assertIn("Discord Cog registration поза підтвердженим main(): bot.add_cog(StatusGroup(...))", context)
+        self.assertIn("self-test assertions test_ping: count=1; helpers=ping_helper", context)
+        self.assertIn("залежності-виклики run_self_tests -> test_ping", context)
+        self.assertNotIn("залежності-виклики misleading_runner -> test_ping", context)
+
+    def test_app_command_methods_require_registered_discord_cog(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "from discord.ext import commands\n"
+            "from discord import app_commands\n"
+            "class PlainClass:\n"
+            "    @app_commands.command()\n"
+            "    async def plain_method(self, interaction):\n"
+            "        return True\n"
+            "class UnregisteredCog(commands.Cog):\n"
+            "    @app_commands.command()\n"
+            "    async def unregistered_method(self, interaction):\n"
+            "        return True\n"
+            "class RegisteredCog(commands.Cog):\n"
+            "    @app_commands.command()\n"
+            "    async def registered_method(self, interaction):\n"
+            "        return True\n"
+            "class RegisteredGroup(commands.GroupCog):\n"
+            "    @app_commands.command()\n"
+            "    async def group_method(self, interaction):\n"
+            "        return True\n"
+            "async def main():\n"
+            "    await bot.add_cog(RegisteredCog())\n"
+            "    await bot.add_cog(RegisteredGroup())\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "Discord handler foreign/rejected plain_method decorator=app_commands.command",
+            context,
+        )
+        self.assertIn(
+            "Discord handler foreign/rejected unregistered_method decorator=app_commands.command",
+            context,
+        )
+        self.assertIn(
+            "Discord handler accepted registered_method decorator=app_commands.command",
+            context,
+        )
+        self.assertIn(
+            "Discord handler accepted group_method decorator=app_commands.command",
+            context,
+        )
+        self.assertNotIn("залежності-виклики run_self_tests -> plain_method", context)
+        self.assertNotIn("залежності-виклики run_self_tests -> unregistered_method", context)
+
+    def test_module_app_command_requires_top_level_tree_registration(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "from discord import app_commands\n"
+            "@app_commands.command()\n"
+            "async def registered(interaction):\n"
+            "    return True\n"
+            "@app_commands.command()\n"
+            "async def missing_registration(interaction):\n"
+            "    return True\n"
+            "bot.tree.add_command(registered)\n"
+        )
+        context = _python_structure_context(source)
+        self.assertIn(
+            "Discord handler accepted registered decorator=app_commands.command",
+            context,
+        )
+        self.assertIn(
+            "Discord handler foreign/rejected missing_registration decorator=app_commands.command",
+            context,
+        )
+
+    def test_structure_map_prioritizes_command_coverage_beyond_map_limit(self):
+        from dual_brain import _python_structure_context
+
+        source = (
+            "@bot.tree.command()\n"
+            "async def ping(interaction):\n"
+            "    return ping_helper()\n"
+            "def ping_helper():\n"
+            "    return 'pong'\n"
+        )
+        source += "".join(
+            f"def filler_{index}():\n    return '{'x' * 120}'\n"
+            for index in range(100)
+        )
+        source += "".join(
+            f"bot.tree.add_command(dynamic_{index})\n"
+            for index in range(140)
+        )
+        source += (
+            "def test_ping():\n"
+            "    assert ping_helper() == 'pong'\n"
+            "def run_self_tests():\n"
+            "    test_ping()\n"
+        )
+        context = _python_structure_context(source)
+        self.assertLessEqual(len(context), 6000 + len("\n[структурну карту скорочено]"))
+        self.assertIn("Discord handler accepted ping decorator=bot.tree.command", context)
+        self.assertIn("рядок", context)
+        self.assertIn("залежності-виклики ping -> ping_helper", context)
+        self.assertIn("self-test assertions test_ping: count=1; helpers=ping_helper", context)
+        self.assertIn("залежності-виклики run_self_tests -> test_ping", context)
+
     async def test_truncated_but_valid_json_review_is_rejected(self):
         async def fake_groq(prompt, max_output_tokens, return_metadata):
             return {
@@ -163,7 +366,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "обрізав відповідь"):
             await review_generated_project(
                 client_task="Create a Discord bot.",
-                files={"main.py": "import discord\\n"},
+                files={"main.py": "import discord\n"},
                 bot2=False,
                 special_requirements="",
                 groq_request=fake_groq,

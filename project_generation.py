@@ -72,7 +72,30 @@ def _normalize_repair_context(repair_context):
         safe_tail,
     )
     safe_tail = re.sub(
-        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b",
+        r"(?i)(authorization\s*[:=]\s*basic\s+)\S+",
+        r"\1[REDACTED]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)(authorization\s*[:=]\s*[A-Za-z][A-Za-z0-9_-]*\s+)\S+",
+        r"\1[REDACTED]",
+        safe_tail,
+    )
+    # Match the sandbox and repair sanitizers: incomplete private-key blocks
+    # and generic JWTs must be redacted even if an artifact bypasses workflow filtering.
+    safe_tail = re.sub(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)",
+        "[REDACTED_PRIVATE_KEY]",
+        safe_tail,
+        flags=re.IGNORECASE,
+    )
+    safe_tail = re.sub(
+        r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])",
+        "[REDACTED_JWT]",
+        safe_tail,
+    )
+    safe_tail = re.sub(
+        r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9_-]{16,}|rk_(?:live|test)_[A-Za-z0-9_-]{16,}|whsec_[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,})\b",
         "[REDACTED]",
         safe_tail,
     )
@@ -86,13 +109,20 @@ def _normalize_repair_context(repair_context):
         "[REDACTED_AWS_KEY]",
         safe_tail,
     )
+    def _replace_secret_assignment(match):
+        if match.group(2) is not None:
+            return f'{match.group(1)}"[REDACTED]"'
+        if match.group(3) is not None:
+            return f"{match.group(1)}'[REDACTED]'"
+        return f"{match.group(1)}[REDACTED]"
+
     safe_tail = re.sub(
-        r"(?i)(token|password|secret|api[_-]?key)(\s*[:=]\s*)([^\s,;]+)",
-        r"\1\2[REDACTED]",
+        r"""(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\s,;}]+))""",
+        _replace_secret_assignment,
         safe_tail,
     )
     safe_tail = re.sub(
-        r"(https?://)[^/@\s:]+:[^/@\s]+@",
+        r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@",
         r"\1[REDACTED]@",
         safe_tail,
     )
@@ -336,6 +366,16 @@ def _readme(requirements, *, bot2=False, source=""):
     )
 
 
+def _unique_plan_json_object(pairs):
+    """Reject duplicate JSON keys that could override technical-plan fields."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Технічний план Groq містить повторний JSON-ключ.")
+        result[key] = value
+    return result
+
+
 def _parse_technical_plan(content):
     """Parse and bound Groq's structured implementation plan; fail closed."""
     if not isinstance(content, str) or not content.strip():
@@ -352,7 +392,7 @@ def _parse_technical_plan(content):
         if start < 0 or end <= start:
             raise ValueError("Технічний план Groq не є JSON.")
         candidate = candidate[start:end + 1]
-    data = json.loads(candidate)
+    data = json.loads(candidate, object_pairs_hook=_unique_plan_json_object)
     if not isinstance(data, dict):
         raise ValueError("Технічний план Groq має бути JSON-об'єктом.")
     summary = data.get("summary")
@@ -436,7 +476,24 @@ async def generate_discord_project(client_task, groq_request, validate_project,
 Створи async helper sync_guild_commands(guild), який:
     bot.tree.copy_global_to(guild=guild)
     synced = await bot.tree.sync(guild=guild)
-    повертає len(synced)
+    if not synced:
+        raise RuntimeError("No slash commands were synchronized")
+    expected_names = {command.name for command in bot.tree.get_commands(guild=guild)}
+    synced_names = {command.name for command in synced}
+    if expected_names != synced_names:
+        raise RuntimeError("Discord slash command registration mismatch")
+    повертає len(synced) лише після перевірки непорожнього списку
+    та повної відповідності назв очікуваних і зареєстрованих команд.
+Якщо Discord успішно відповів порожнім списком команд, це НЕ успіх:
+підніми помилку, не позначай сервер синхронізованим і не переходь до
+discord_ready=True. Не ковтай цю помилку.
+ЄДИНЕ місце повторів Discord API — helper sync_guild_commands:
+максимум 3 спроби лише для тимчасових discord.HTTPException зі статусами
+429, 500, 502, 503 або 504; використовуй retry_after з обмеженням до 15 секунд.
+Інші помилки та останню невдалу спробу повторно піднімай.
+on_ready НЕ повинен мати власного retry loop навколо sync_guild_commands:
+він один раз послідовно викликає helper для кожного guild. Це запобігає
+множенню запитів через вкладені повтори. Не ковтай помилки.
 НЕ викликай глобальний await bot.tree.sync() без аргументу guild.
 Він замінює глобальний набір команд усього Discord application і може
 перезаписувати команди інших екземплярів/проєктів із тим самим Application ID.
@@ -516,6 +573,19 @@ os.getenv("DISCORD_TOKEN").
   відсутній токен під час імпорту; читай токен лише всередині main(),
   після вибору звичайного режиму запуску.
 Для slash-команд дотримуйся таких правил:
+- Ніколи не оголошуй app_commands.command як метод звичайного класу: такі методи дозволені лише всередині commands.Cog або commands.GroupCog. Для app_commands.command усередині класу commands.Cog або commands.GroupCog обов'язково зареєструй Cog через await bot.add_cog(НазваCog(...)) безпосередньо всередині main(); кожен такий метод має власний test_<ім'я>() і перевірювану module-level helper-функцію. Не реєструй Cog лише в невикликаній функції або поза main(). Module-level @app_commands.command або @discord.app_commands.command реєструй через top-level bot.tree.add_command(handler); використовуй лише ці точні Discord app_commands namespace, не сторонні об'єкти на кшталт other.app_commands. Імена Python handler-ів slash-команд мають бути унікальними між усіма module-level командами та методами Cog.
+Для КОЖНОЇ slash-команди окремо забезпеч офлайн-перевірку її власної логіки:
+- Вважай slash-командами handler-и, оголошені через @bot.tree.command,
+  @app_commands.command, @discord.app_commands.command або @bot.hybrid_command.
+- Для кожного такого handler-а створи синхронну test_<ім'я_handler>() і викликай її з run_self_tests().
+- Кожен тестований production helper оголошуй як окрему верхньорівневу
+  синхронну def-функцію модуля; не ховай її в клас, closure або вкладену функцію.
+  Handler має викликати саме цей helper, а тест — assert-перевіряти його результат.
+- Винеси рішення цієї команди (валідацію аргументів, перевірки дозволів/ролей, вибір цілі та формування результату) в одну або кілька чистих детермінованих функцій без Discord API, мережі, БД, секретів чи зміни стану.
+- Handler ОБОВ'ЯЗКОВО використовує ці самі функції; відповідний test_<ім'я_handler>() через assert безпосередньо перевіряє кожну чисту helper-функцію, яку handler викликає безпосередньо, а не helper іншої команди. Helper-и, які викликаються лише всередині цих безпосередніх helper-функцій, перевіряються через результат assert-виклику батьківського helper-а.
+- Для кожного рішення перевір успішний випадок, відмову/недостатні права, некоректні дані та граничні значення, де це застосовно. Не тестуй лише наявність функції чи назву команди.
+- Тести не викликають Discord handler-и, interaction response/followup, Discord API, HTTP, базу або зовнішні сервіси; тестують чисті рішення, які handler викликає перед побічною дією. Не виконуй справжні kick/ban/unban/delete або інші деструктивні дії.
+- Якщо команда лише формує відповідь, винеси формування її тексту/структури в чисту функцію та перевір реальний результат.
 - Кожна команда має перевірити вхідні дані до будь-якої зміни стану.
 - Кожна гілка команди має завершитися рівно однією початковою відповіддю
   interaction.response або defer; після defer використовуй followup.

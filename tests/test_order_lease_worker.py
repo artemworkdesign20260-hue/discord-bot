@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
@@ -43,6 +44,82 @@ class OrderLeaseWriterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "after terminal"):
             await self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
         self.context.save_active.assert_not_awaited()
+
+    async def test_terminal_finalize_waits_for_in_flight_provider_operation(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause_plan(**operation):
+            entered.set()
+            await release.wait()
+            return "planned"
+
+        self.context.plan_provider_operation.side_effect = pause_plan
+        operation_task = asyncio.create_task(
+            self.writer.plan_provider_operation(
+                order_id=41,
+                operation_key="github_publish:project",
+                provider="github",
+                operation_kind="publish_repository",
+                provider_identity={"repository": "owner/repo"},
+                fingerprint_version="sha256-json-v1",
+                request_fingerprint="sha256:abc",
+            )
+        )
+        await entered.wait()
+        terminal_task = asyncio.create_task(
+            self.writer.save(type("Order", (), {"status": "COMPLETED"})())
+        )
+        await asyncio.sleep(0)
+        self.context.finalize.assert_not_awaited()
+        release.set()
+        self.assertEqual(await operation_task, "planned")
+        await terminal_task
+        self.context.finalize.assert_awaited_once()
+
+    async def test_terminal_finalize_waits_for_in_flight_active_snapshot(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause_active(order):
+            entered.set()
+            await release.wait()
+
+        self.context.save_active.side_effect = pause_active
+        active_task = asyncio.create_task(
+            self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
+        )
+        await entered.wait()
+        terminal_task = asyncio.create_task(
+            self.writer.save(type("Order", (), {"status": "COMPLETED"})())
+        )
+        await asyncio.sleep(0)
+        self.context.finalize.assert_not_awaited()
+        release.set()
+        await active_task
+        await terminal_task
+        self.context.save_active.assert_awaited_once()
+        self.context.finalize.assert_awaited_once()
+
+    async def test_active_snapshot_is_rejected_while_terminal_finalize_is_in_flight(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause_finalize(order):
+            entered.set()
+            await release.wait()
+
+        self.context.finalize.side_effect = pause_finalize
+        terminal_task = asyncio.create_task(
+            self.writer.save(type("Order", (), {"status": "COMPLETED"})())
+        )
+        await entered.wait()
+        with self.assertRaisesRegex(RuntimeError, "finalization has started"):
+            await self.writer.save(type("Order", (), {"status": "IN_PROGRESS"})())
+        self.context.save_active.assert_not_awaited()
+        release.set()
+        await terminal_task
+        self.context.finalize.assert_awaited_once()
 
     async def test_failed_finalize_is_not_marked_as_success(self):
         self.context.finalize.side_effect = RuntimeError("ambiguous commit")

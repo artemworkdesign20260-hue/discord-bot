@@ -39,16 +39,18 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read", self.source)
         self.assertIn("persist-credentials: false", self.source)
 
-    def test_registry_token_is_only_explicitly_mapped_in_publish_step(self):
-        before_publish = self.source.split(
-            "- name: Publish tested image to GitHub Container Registry", 1
-        )[0]
-        publish_step = self.source.split(
-            "- name: Publish tested image to GitHub Container Registry", 1
-        )[1].split("- name: Upload immutable image evidence", 1)[0]
-        self.assertNotIn("secrets.GITHUB_TOKEN", before_publish)
-        self.assertIn("GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}", publish_step)
-        self.assertIn("docker login ghcr.io --username \"$GITHUB_ACTOR\" --password-stdin", publish_step)
+    def test_registry_token_is_only_available_in_separate_publish_job(self):
+        test_job = self.source.split("  publish-tested-image:", 1)[0]
+        publish_job = self.source.split("  publish-tested-image:", 1)[1]
+        self.assertIn("permissions:\n  contents: read", self.source)
+        self.assertNotIn("packages: write", test_job)
+        self.assertIn("packages: write", publish_job)
+        self.assertIn("needs: isolated-smoke-test", publish_job)
+        self.assertNotIn("secrets.GITHUB_TOKEN", test_job)
+        self.assertIn("GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}", publish_job)
+        self.assertIn("docker login ghcr.io --username \"$GITHUB_ACTOR\" --password-stdin", publish_job)
+        self.assertIn("docker save grox-generated-smoke", test_job)
+        self.assertIn("docker load --input", publish_job)
 
     def test_manual_run_requires_and_verifies_exact_published_commit(self):
         dispatch = self.source.split("workflow_dispatch:", 1)[1].split("\npermissions:", 1)[0]
@@ -90,9 +92,26 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertIn('find "source/$PROJECT_ROOT" -type l', self.source)
         self.assertIn(r'find "source/$PROJECT_ROOT" -type f \(', self.source)
         self.assertNotIn(r'\\(', self.source)
-        self.assertIn("-name '.env'", self.source)
-        self.assertIn("-name '*.pem'", self.source)
-        self.assertIn("-name '*.key'", self.source)
+        self.assertIn("-iname '.env'", self.source)
+        self.assertIn("-iname '*.pem'", self.source)
+        self.assertIn("-iname '*.key'", self.source)
+        for credential_pattern in (
+            "-iname '.env'",
+            "-iname '*.p12'",
+            "-iname '*.pfx'",
+            "-iname '*.jks'",
+            "-iname '*.keystore'",
+            "-iname 'id_rsa'",
+            "-iname 'id_ed25519'",
+            "-iname 'credentials.json'",
+            "-iname 'service-account*.json'",
+            "-iname '.npmrc'",
+            "-iname '.pypirc'",
+            "-iname '*_credentials.*'",
+            "-iname '*_secrets.*'",
+        ):
+            with self.subTest(pattern=credential_pattern):
+                self.assertIn(credential_pattern, self.source)
         self.assertIn('rm -f "$RUNNER_TEMP/grox-project/.dockerignore"', self.source)
 
     def test_build_context_has_file_count_and_size_limits(self):
@@ -173,12 +192,12 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         )
 
     def test_successful_manual_run_publishes_digest_evidence_and_failure_diagnostics(self):
-        self.assertIn("packages: write", self.source)
-        self.assertIn("docker push", self.source)
+        self.assertIn("packages: write", self.source.split("  publish-tested-image:", 1)[1])
+        self.assertIn("docker push", self.source.split("  publish-tested-image:", 1)[1])
         self.assertIn('push_output="$(docker push "$image_name:$PROJECT_COMMIT_SHA" 2>&1)"', self.source)
         self.assertIn("matches = re.findall(", self.source)
         self.assertNotIn("docker buildx imagetools inspect", self.source)
-        self.assertIn("grox-image-evidence-${{ inputs.project_commit_sha }}", self.source)
+        self.assertIn("grox-image-evidence-${{ inputs.project_commit_sha }}", self.source.split("  publish-tested-image:", 1)[1])
         self.assertIn("grox-sandbox-diagnostics-${{ inputs.project_commit_sha }}-${{ github.run_attempt }}", self.source)
         self.assertIn("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", self.source)
         self.assertIn('"image_digest": digest', self.source)
@@ -194,6 +213,57 @@ class GeneratedProjectSandboxWorkflowTests(unittest.TestCase):
         self.assertNotIn("GROQ_API_KEY", self.source)
         self.assertNotIn("GEMINI_API_KEY", self.source)
 
+
+    def test_oversized_failure_diagnostics_omit_raw_tail(self):
+        self.assertIn("truncated = len(raw) > limit", self.source)
+        self.assertIn("Diagnostic output exceeded the safe capture limit; raw tail omitted.", self.source)
+        self.assertIn("if truncated", self.source)
+
+    def test_failure_diagnostics_redact_standalone_jwt_and_incomplete_private_keys(self):
+        self.assertIn("PRIVATE KEY(?: BLOCK)?", self.source)
+        self.assertIn("REDACTED_PRIVATE_KEY", self.source)
+        self.assertIn("REDACTED_JWT", self.source)
+        self.assertIn("Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.", self.source)
+
+    def test_self_test_output_is_not_streamed_to_public_workflow_logs(self):
+        self.assertIn(
+            'grox-generated-smoke python main.py --self-test > "$RUNNER_TEMP/grox-self-test.log" 2>&1',
+            self.source,
+        )
+        self.assertNotIn('| tee "$RUNNER_TEMP/grox-self-test.log"', self.source)
+        self.assertNotIn("PIPESTATUS[0]", self.source)
+
+    def test_failure_diagnostics_are_redacted_before_public_artifact_upload(self):
+        diagnostic_step = self.source.split(
+            "- name: Create bounded failure diagnostics", 1
+        )[1].split("- name: Upload bounded failure diagnostics", 1)[0]
+        for marker in (
+            "import re",
+            r"authorization\s*[:=]\s*bearer",
+            r"authorization\s*[:=]\s*basic",
+            r"authorization\s*[:=]\s*[A-Za-z][A-Za-z0-9_-]*",
+            r"BEGIN [A-Z0-9 ]*PRIVATE KEY",
+            "REDACTED_PRIVATE_KEY",
+            "gsk_",
+            "sk_(?:live|test)_",
+            "rk_(?:live|test)_",
+            "whsec_",
+            "AIza",
+            "rnd_",
+            r"mfa\.",
+            "AKIA",
+            r"api[_-]?key",
+            r"private[_-]?key",
+            r"access[_-]?key",
+            "A-Za-z0-9+.-]*://",
+            "[REDACTED]",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, diagnostic_step)
+        self.assertLess(
+            diagnostic_step.index("tail = re.sub"),
+            diagnostic_step.index('"diagnostic_tail": tail'),
+        )
 
     def test_pull_request_ci_checks_exact_embedded_dockerfile_with_buildkit(self):
         ci_workflow = (

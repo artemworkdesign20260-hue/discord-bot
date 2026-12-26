@@ -229,6 +229,12 @@ async def sync_guild_commands(guild: discord.Guild) -> int:
         try:
             bot.tree.copy_global_to(guild=guild)
             synced = await bot.tree.sync(guild=guild)
+            if not synced:
+                raise RuntimeError("No slash commands were synchronized")
+            expected_names = {command.name for command in bot.tree.get_commands(guild=guild)}
+            synced_names = {command.name for command in synced}
+            if expected_names != synced_names:
+                raise RuntimeError("Discord slash command registration mismatch")
             logging.info(
                 "Slash-команди синхронізовано для сервера %s (%s): %s команд",
                 guild.name, guild.id, len(synced)
@@ -253,17 +259,11 @@ async def sync_guild_commands(guild: discord.Guild) -> int:
 @bot.event
 async def on_guild_join(guild: discord.Guild) -> None:
     """Синхронізує slash-команди одразу після додавання бота на сервер."""
-    try:
-        count = await sync_guild_commands(guild)
-        logging.info(
-            "Новий сервер підключено; синхронізовано %s команд для %s (%s)",
-            count, guild.name, guild.id
-        )
-    except Exception:
-        logging.exception(
-            "Не вдалося синхронізувати команди після додавання на сервер %s (%s)",
-            guild.name, guild.id
-        )
+    count = await sync_guild_commands(guild)
+    logging.info(
+        "Новий сервер підключено; синхронізовано %s команд для %s (%s)",
+        count, guild.name, guild.id
+    )
 
 
 @bot.event
@@ -276,37 +276,18 @@ async def on_ready() -> None:
             logging.info("Перевірка параметра /userinfo.%s: required=%s", parameter.name, parameter.required)
     if not commands_synced:
         synced_total = 0
-        for attempt in range(1, 4):
-            try:
-                # Синхронізуємо команди безпосередньо з кожним сервером,
-                # щоб вони з'являлися одразу, а не чекали глобального поширення.
-                synced_total = 0
-                for guild in bot.guilds:
-                    synced_total += await sync_guild_commands(guild)
-                # Do not perform application-wide sync: other deployed projects
-                # may share this Discord Application ID. Guild-scoped sync above
-                # is sufficient and cannot overwrite the global command set.
-                commands_synced = True
-                logging.info(
-                    "Локальну синхронізацію завершено. Серверів: %s; команд: %s",
-                    len(bot.guilds), synced_total
-                )
-                break
-            except discord.HTTPException as error:
-                if getattr(error, "status", None) not in (429, 500, 502, 503, 504) or attempt == 3:
-                    logging.exception("Не вдалося синхронізувати slash-команди")
-                    return
-                delay = float(2 ** (attempt - 1))
-                logging.warning(
-                    "Тимчасова помилка синхронізації команд сервера; повтор %s/3 через %.1fs",
-                    attempt + 1, delay,
-                )
-                await asyncio.sleep(delay)
-            except Exception:
-                logging.exception("Не вдалося синхронізувати slash-команди")
-                return
-        if not commands_synced:
-            return
+        # Retry policy lives only in sync_guild_commands to avoid multiplying
+        # Discord API calls across nested retry loops.
+        for guild in bot.guilds:
+            synced_total += await sync_guild_commands(guild)
+        # Do not perform application-wide sync: other deployed projects
+        # may share this Discord Application ID. Guild-scoped sync above
+        # is sufficient and cannot overwrite the global command set.
+        commands_synced = True
+        logging.info(
+            "Локальну синхронізацію завершено. Серверів: %s; команд: %s",
+            len(bot.guilds), synced_total
+        )
     discord_ready = True
     logging.info(f"Бот готовий: {bot.user} (ID: {bot.user.id})")
 
@@ -426,13 +407,41 @@ async def on_app_command_error(
         logging.exception("Не вдалося надіслати повідомлення про помилку slash-команди")
 
 
+# ---------- Pure command logic (offline-testable) ----------
+def format_ping_status(latency_ms: float, ready: bool) -> str:
+    return f"Pong! Затримка: {latency_ms} ms. Ready: {ready}"
+
+
+def build_help_entries(command_data: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(str(name), description or "—") for name, description in command_data]
+
+
+def select_userinfo_target(member: object, fallback_user: object) -> object:
+    return member or fallback_user
+
+
+def format_server_member_count(member_count: int | None) -> str:
+    return str(member_count if member_count is not None else "Н/Д")
+
+
+def select_avatar_target(member: object, fallback_user: object) -> object:
+    return member or fallback_user
+
+
+def normalize_poll_question(question: object) -> str | None:
+    if not isinstance(question, str):
+        return None
+    normalized = question.strip()
+    return normalized if normalized and len(normalized) <= 1900 else None
+
+
 # ---------- Команди ----------
 @bot.tree.command(name="ping", description="Показує затримку бота та статус роботи.")
 async def ping(interaction: Interaction) -> None:
     logging.info("Початок /ping: interaction_id=%s guild_id=%s", interaction.id, interaction.guild_id)
     latency_ms = round(bot.latency * 1000, 2)
     await interaction.response.send_message(
-        f"Pong! Затримка: {latency_ms} ms. Ready: {discord_ready}"
+        format_ping_status(latency_ms, discord_ready)
     )
     logging.info("Команду /ping успішно виконано: interaction_id=%s", interaction.id)
 
@@ -441,8 +450,9 @@ async def ping(interaction: Interaction) -> None:
 async def help_cmd(interaction: Interaction) -> None:
     logging.info("Початок /help: interaction_id=%s guild_id=%s", interaction.id, interaction.guild_id)
     embed = discord.Embed(title="Доступні команди", color=discord.Color.blue())
-    for cmd in bot.tree.get_commands():
-        embed.add_field(name=f"/{cmd.name}", value=cmd.description or "—", inline=False)
+    command_data = [(cmd.name, cmd.description) for cmd in bot.tree.get_commands()]
+    for name, description in build_help_entries(command_data):
+        embed.add_field(name=f"/{name}", value=description, inline=False)
     await interaction.response.send_message(embed=embed)
     logging.info("Команду /help успішно виконано: interaction_id=%s", interaction.id)
 
@@ -667,7 +677,7 @@ async def userinfo(interaction: Interaction, member: discord.Member | None = Non
         interaction.id,
         member.id if member is not None else interaction.user.id,
     )
-    target = member or interaction.user
+    target = select_userinfo_target(member, interaction.user)
     embed = discord.Embed(title="Інформація про користувача", color=discord.Color.green())
     embed.set_thumbnail(url=target.display_avatar.url)
     embed.add_field(name="ID", value=str(target.id), inline=False)
@@ -698,7 +708,7 @@ async def serverinfo(interaction: Interaction) -> None:
     embed.add_field(name="ID", value=str(guild.id), inline=False)
     owner_mention = guild.owner.mention if guild.owner else f"<@{guild.owner_id}>"
     embed.add_field(name="Власник", value=owner_mention, inline=False)
-    embed.add_field(name="Кількість учасників", value=str(guild.member_count), inline=False)
+    embed.add_field(name="Кількість учасників", value=format_server_member_count(guild.member_count), inline=False)
     embed.add_field(
         name="Створено",
         value=guild.created_at.strftime("%Y-%m-%d %H:%M:%S"),
@@ -710,7 +720,7 @@ async def serverinfo(interaction: Interaction) -> None:
 @bot.tree.command(name="avatar", description="Показати аватар користувача.")
 @app_commands.describe(member="Користувач (за замовчуванням – ви)")
 async def avatar(interaction: Interaction, member: discord.User = None) -> None:
-    member = member or interaction.user
+    member = select_avatar_target(member, interaction.user)
     embed = discord.Embed(title=f"Аватар {member.display_name}", color=discord.Color.orange())
     embed.set_image(url=member.display_avatar.url)
     await interaction.response.send_message(embed=embed)
@@ -719,16 +729,10 @@ async def avatar(interaction: Interaction, member: discord.User = None) -> None:
 @bot.tree.command(name="poll", description="Створити опитування.")
 @app_commands.describe(question="Питання для опитування")
 async def poll(interaction: Interaction, question: str) -> None:
-    question = question.strip()
-    if not question:
+    question = normalize_poll_question(question)
+    if question is None:
         await interaction.response.send_message(
-            "❌ Введи текст питання для опитування.",
-            ephemeral=True,
-        )
-        return
-    if len(question) > 1900:
-        await interaction.response.send_message(
-            "❌ Питання має бути не довшим за 1900 символів.",
+            "❌ Введи текст питання довжиною від 1 до 1900 символів.",
             ephemeral=True,
         )
         return
@@ -809,6 +813,60 @@ def test_trim_chat_history() -> None:
     assert trim_chat_history([{"role": "user", "content": 42}]) is None
 
 
+def test_ping() -> None:
+    assert format_ping_status(42.5, True) == "Pong! Затримка: 42.5 ms. Ready: True"
+
+
+def test_help_cmd() -> None:
+    assert build_help_entries([("ping", "latency"), ("help", "")]) == [("ping", "latency"), ("help", "—")]
+
+
+def test_userinfo() -> None:
+    fallback = object()
+    member = object()
+    assert select_userinfo_target(member, fallback) is member
+    assert select_userinfo_target(None, fallback) is fallback
+
+
+def test_serverinfo() -> None:
+    assert format_server_member_count(12) == "12"
+    assert format_server_member_count(None) == "Н/Д"
+
+
+def test_avatar() -> None:
+    fallback = object()
+    member = object()
+    assert select_avatar_target(member, fallback) is member
+    assert select_avatar_target(None, fallback) is fallback
+
+
+def test_poll() -> None:
+    assert normalize_poll_question("  Питання  ") == "Питання"
+    assert normalize_poll_question("   ") is None
+    assert normalize_poll_question("x" * 1901) is None
+    assert normalize_poll_question(None) is None
+
+
+def test_clear() -> None:
+    assert is_valid_clear_count(10) is True
+    assert is_valid_clear_count(101) is False
+
+
+def test_kick() -> None:
+    assert is_valid_moderation_reason("valid reason") is True
+    assert is_valid_moderation_reason("x" * 451) is False
+
+
+def test_ban() -> None:
+    assert is_valid_moderation_reason("valid reason") is True
+    assert is_valid_moderation_reason("x" * 451) is False
+
+
+def test_unban() -> None:
+    assert is_valid_discord_user_id("12345678901234567") is True
+    assert is_valid_discord_user_id("invalid") is False
+
+
 def run_self_tests() -> None:
     """Run only deterministic local assertions; never start external services."""
     assert is_valid_clear_count(1) is True
@@ -816,6 +874,16 @@ def run_self_tests() -> None:
     test_is_valid_moderation_reason()
     test_is_valid_discord_user_id()
     test_trim_chat_history()
+    test_ping()
+    test_help_cmd()
+    test_clear()
+    test_kick()
+    test_ban()
+    test_unban()
+    test_userinfo()
+    test_serverinfo()
+    test_avatar()
+    test_poll()
 
 
 async def main() -> None:

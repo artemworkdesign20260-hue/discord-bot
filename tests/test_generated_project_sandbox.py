@@ -104,12 +104,13 @@ class FakeProviderWriter:
         self.result = kwargs["evidence"]
 
 
-def run(*, status="completed", conclusion="success", title=None):
+def run(*, status="completed", conclusion="success", title=None, head_branch="main"):
     return {
         "id": 123,
         "run_attempt": 1,
         "display_title": title or f"Grox sandbox {BRANCH} {PROJECT_ROOT} {SHA}",
         "event": "workflow_dispatch",
+        "head_branch": head_branch,
         "path": WORKFLOW_PATH,
         "status": status,
         "conclusion": conclusion,
@@ -222,6 +223,32 @@ class GeneratedProjectSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"/repos/{WORKFLOW_REPOSITORY}/actions/workflows/generated-project-sandbox.yml/dispatches", session.post_requests[0][0])
         self.assertEqual(session.post_requests[0][1]["json"]["ref"], "main")
         self.assertEqual(session.post_requests[0][1]["json"]["inputs"]["project_root"], PROJECT_ROOT)
+
+    async def test_ignores_matching_title_from_untrusted_workflow_branch(self):
+        untrusted = run(head_branch="attacker-branch")
+        session = FakeSession(
+            [(200, {"workflow_runs": [untrusted]})],
+            post_responses=[(204, {})],
+        )
+        ticks = iter([0.0, 1.0])
+        with self.assertRaises(SandboxWaitTimeout):
+            await wait_for_generated_project_sandbox(
+                session,
+                "https://api.github.com",
+                {},
+                REPOSITORY,
+                BRANCH,
+                SHA,
+                project_root=PROJECT_ROOT,
+                timeout_seconds=0.1,
+                poll_interval_seconds=0.1,
+                monotonic=lambda: next(ticks),
+            )
+        self.assertEqual(len(session.post_requests), 1)
+        self.assertEqual(
+            session.post_requests[0][1]["json"]["ref"],
+            "main",
+        )
 
     async def test_ignores_same_sha_dispatch_for_another_project_identity(self):
         other_identity = run(

@@ -123,7 +123,7 @@ async def _lock_live_order(connection, *, order_id: int, owner_id: UUID, generat
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
           AND lease_owner = $2
           AND lease_generation = $3
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
         FOR UPDATE
         """,
         order_id, owner_id, generation,

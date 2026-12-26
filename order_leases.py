@@ -87,13 +87,13 @@ async def claim_order_lease(
         UPDATE public.grox_orders
         SET lease_owner = $2,
             lease_generation = lease_generation + 1,
-            lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
+            lease_expires_at = clock_timestamp() + ($3 * INTERVAL '1 second')
         WHERE order_id = $1
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
           AND lease_generation >= 0
           AND (
               (lease_owner IS NULL AND lease_expires_at IS NULL)
-              OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
+              OR (lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())
           )
         RETURNING lease_generation
         """,
@@ -110,32 +110,38 @@ async def claim_resumable_order_lease(
     order_id: int,
     owner_id: uuid.UUID,
     lease_seconds: int = 90,
+    expected_status: str | None = None,
 ) -> int | None:
     """Atomically resume a recoverable order and claim its lease.
 
-    The status transition and fencing lease are one PostgreSQL statement, so
-    a crash cannot strand a recoverable order as IN_PROGRESS without an owner.
+    When expected_status is supplied, the status check is part of the same
+    UPDATE as the lease claim. Recovery callers can therefore avoid claiming
+    a different resumable state after a separate preflight status read races.
     """
     _validate_lease_arguments(order_id, owner_id, lease_seconds)
+    if expected_status not in {None, "INTERRUPTED", "IN_PROGRESS", "DEPLOYMENT_RECOVERED"}:
+        raise ValueError("expected_status must be a supported resumable order status")
     generation = await connection.fetchval(
         """
         UPDATE public.grox_orders
         SET status = 'IN_PROGRESS',
             lease_owner = $2,
             lease_generation = lease_generation + 1,
-            lease_expires_at = NOW() + ($3 * INTERVAL '1 second')
+            lease_expires_at = clock_timestamp() + ($3 * INTERVAL '1 second')
         WHERE order_id = $1
           AND status IN ('INTERRUPTED', 'IN_PROGRESS', 'DEPLOYMENT_RECOVERED')
+          AND ($4::text IS NULL OR status = $4)
           AND lease_generation >= 0
           AND (
               (lease_owner IS NULL AND lease_expires_at IS NULL)
-              OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
+              OR (lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())
           )
         RETURNING lease_generation
         """,
         order_id,
         owner_id,
         lease_seconds,
+        expected_status,
     )
     return int(generation) if generation is not None else None
 
@@ -155,11 +161,11 @@ async def renew_order_lease(
     renewed = await connection.fetchval(
         """
         UPDATE public.grox_orders
-        SET lease_expires_at = NOW() + ($4 * INTERVAL '1 second')
+        SET lease_expires_at = clock_timestamp() + ($4 * INTERVAL '1 second')
         WHERE order_id = $1
           AND lease_owner = $2
           AND lease_generation = $3
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
         RETURNING order_id
         """,
@@ -193,7 +199,7 @@ async def release_order_lease(
         WHERE order_id = $1
           AND lease_owner = $2
           AND lease_generation = $3
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
         RETURNING order_id
         """,
         order_id,
@@ -201,6 +207,83 @@ async def release_order_lease(
         generation,
     )
     return released is not None
+
+
+async def reserve_pre_render_token_reservation(
+    connection,
+    *,
+    order_id: int,
+    token_fingerprint: str,
+    bot_id: str,
+    owner_id: uuid.UUID,
+    generation: int,
+) -> bool | None:
+    """Reserve a Discord identity only while holding the exact live order fence.
+
+    None means lease ownership could not be proven; False means another order
+    or a different identity already owns the token, application, or order slot.
+    """
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
+        raise ValueError("order_id must be a positive integer")
+    if not isinstance(owner_id, uuid.UUID):
+        raise TypeError("owner_id must be a uuid.UUID")
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
+        raise ValueError("generation must be a positive integer")
+    if not isinstance(token_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", token_fingerprint):
+        raise ValueError("token_fingerprint must be a SHA-256 hex digest")
+    if not isinstance(bot_id, str) or not re.fullmatch(r"[0-9]{17,20}", bot_id):
+        raise ValueError("bot_id must be a Discord application ID")
+
+    async with connection.transaction():
+        owned_order = await connection.fetchval(
+            """
+            SELECT order_id
+            FROM public.grox_orders
+            WHERE order_id = $1
+              AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+              AND lease_owner = $2
+              AND lease_generation = $3
+              AND lease_expires_at > clock_timestamp()
+            FOR UPDATE
+            """,
+            order_id,
+            owner_id,
+            generation,
+        )
+        if owned_order is None:
+            return None
+
+        inserted = await connection.fetchval(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT DO NOTHING
+            RETURNING token_fingerprint
+            """,
+            token_fingerprint,
+            order_id,
+            bot_id,
+        )
+        if inserted is not None:
+            return True
+
+        # A retry may reuse only the exact identity already held by this order.
+        # Conflicts owned by another order intentionally resolve to False.
+        existing = await connection.fetchrow(
+            """
+            SELECT token_fingerprint, bot_id
+            FROM public.grox_discord_token_reservations
+            WHERE order_id = $1
+            FOR UPDATE
+            """,
+            order_id,
+        )
+        return (
+            existing is not None
+            and existing["token_fingerprint"] == token_fingerprint
+            and existing["bot_id"] == bot_id
+        )
 
 
 async def release_pre_render_token_reservation(
@@ -293,7 +376,7 @@ async def save_active_order_snapshot(
         WHERE order_id = $1
           AND lease_owner = $6
           AND lease_generation = $7
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
         RETURNING order_id
         """,
@@ -354,7 +437,7 @@ async def finalize_order_lease(
         WHERE order_id = $1
           AND lease_owner = $4
           AND lease_generation = $5
-          AND lease_expires_at > NOW()
+          AND lease_expires_at > clock_timestamp()
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
         RETURNING order_id
         """,
