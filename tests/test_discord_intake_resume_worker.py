@@ -15,6 +15,10 @@ SOURCE = Path(__file__).resolve().parents[1] / "main.py"
 
 class OrderLeaseFinalizationUncertain(RuntimeError):
     pass
+
+
+class OrderLeaseFinalizationPreparationFailed(RuntimeError):
+    pass
 TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
 WORKER = next(
     node for node in TREE.body
@@ -82,6 +86,7 @@ class IntakeResumeWorkerBehaviorTests(unittest.IsolatedAsyncioTestCase):
             "discover_requirements": discovery,
             "OrderLeaseOwnershipLost": type("OrderLeaseOwnershipLost", (RuntimeError,), {}),
             "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
+            "OrderLeaseFinalizationPreparationFailed": OrderLeaseFinalizationPreparationFailed,
             "ProviderOperationOutcomeUnknown": type("ProviderOperationOutcomeUnknown", (RuntimeError,), {}),
             "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (RuntimeError,), {}),
             "safe_exception": lambda error: type(error).__name__,
