@@ -536,10 +536,10 @@ async def initialize_database():
                 lease_expires_at = NULL,
                 updated_at = NOW()
             WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
-              AND (
-                  (lease_owner IS NULL AND lease_expires_at IS NULL)
-                  OR (lease_owner IS NOT NULL AND lease_expires_at <= NOW())
-              )
+              AND lease_owner IS NOT NULL
+              AND lease_generation >= 1
+              AND lease_expires_at IS NOT NULL
+              AND lease_expires_at <= NOW()
             """
         )
 
