@@ -334,3 +334,205 @@ async def publish_files_atomically(
         "branch": branch,
         "branch_created": not branch_exists,
     }
+
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class PreparedGitHubPublish:
+    """Immutable, read-only preflight snapshot for one exact GitHub publish."""
+
+    repo: str
+    branch: str
+    root_dir: str
+    commit_message: str
+    branch_exists: bool
+    base_branch: str
+    base_commit_sha: str
+    base_tree_sha: str
+    files: tuple[tuple[str, str], ...]
+    tree_entries: tuple[tuple[str, str, str, str], ...]
+    fingerprint_version: str
+    request_fingerprint: str
+
+
+async def _github_request_json(session, headers, method: str, url: str, *, payload=None):
+    """Make one GitHub JSON request without persisting or exposing its body."""
+    request = getattr(session, method.lower())
+    kwargs = {"headers": headers}
+    if payload is not None:
+        kwargs["json"] = payload
+    async with request(url, **kwargs) as response:
+        body = await response.text()
+        if response.status not in (200, 201):
+            request_id = response.headers.get("X-GitHub-Request-Id", "")
+            safe_id = request_id if request_id and len(request_id) <= 100 else "unavailable"
+            raise RuntimeError(
+                f"GitHub prepared publish failed at {method} ({response.status}); "
+                f"request ID: {safe_id}."
+            )
+        try:
+            return json.loads(body)
+        except (ValueError, TypeError) as error:
+            raise RuntimeError(
+                f"GitHub returned invalid JSON for {method}; reconcile provider state."
+            ) from error
+
+
+async def prepare_github_publish(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    repo: str,
+    branch: str,
+    root_dir: str,
+    files: dict[str, str],
+    commit_message: str,
+    *,
+    create_branch_if_missing: bool = False,
+    base_branch: str | None = None,
+) -> PreparedGitHubPublish:
+    """Perform read-only GitHub preflight and freeze the exact request identity.
+
+    No Git object is created and no ref is mutated by this function.
+    """
+    entries = build_github_tree_entries(root_dir, files)
+    branch = validate_git_branch_name(branch)
+    if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("Invalid GitHub repository.")
+    if not isinstance(commit_message, str) or not commit_message:
+        raise ValueError("Empty GitHub commit message.")
+
+    base_url = f"{api_url}/repos/{repo}/git"
+    branch_ref = quote(branch, safe="/")
+    branch_exists = True
+    try:
+        ref_data = await _github_request_json(
+            session, headers, "GET", f"{base_url}/ref/heads/{branch_ref}"
+        )
+        captured_base_branch = branch
+    except RuntimeError as error:
+        if not create_branch_if_missing or "(404)" not in str(error):
+            raise
+        if not isinstance(base_branch, str) or not base_branch.strip():
+            raise ValueError("base_branch is required when creating a project branch.") from error
+        captured_base_branch = validate_git_branch_name(base_branch)
+        branch_exists = False
+        ref_data = await _github_request_json(
+            session, headers, "GET",
+            f"{base_url}/ref/heads/{quote(captured_base_branch, safe='/')}",
+        )
+
+    base_sha = (ref_data.get("object") or {}).get("sha")
+    if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+        raise RuntimeError("GitHub did not return a valid captured base commit SHA.")
+    commit_data = await _github_request_json(
+        session, headers, "GET", f"{base_url}/commits/{base_sha}"
+    )
+    base_tree_sha = (commit_data.get("tree") or {}).get("sha")
+    if not isinstance(base_tree_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_tree_sha):
+        raise RuntimeError("GitHub did not return a valid captured base tree SHA.")
+
+    frozen_files = tuple(sorted(files.items()))
+    fingerprint = github_publish_fingerprint(
+        repo, branch, root_dir, dict(frozen_files), commit_message, base_sha
+    )
+    frozen_entries = tuple(
+        (entry["path"], entry["mode"], entry["type"], entry["content"])
+        for entry in entries
+    )
+    return PreparedGitHubPublish(
+        repo=repo,
+        branch=branch,
+        root_dir=root_dir,
+        commit_message=commit_message,
+        branch_exists=branch_exists,
+        base_branch=captured_base_branch,
+        base_commit_sha=base_sha,
+        base_tree_sha=base_tree_sha,
+        files=frozen_files,
+        tree_entries=frozen_entries,
+        fingerprint_version="github-publish-v1",
+        request_fingerprint=fingerprint,
+    )
+
+
+async def publish_prepared_github_plan(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    plan: PreparedGitHubPublish,
+) -> dict:
+    """Submit exactly one prepared request; never refresh or replace its base."""
+    if not isinstance(plan, PreparedGitHubPublish):
+        raise TypeError("plan must be a PreparedGitHubPublish")
+    recomputed = github_publish_fingerprint(
+        plan.repo, plan.branch, plan.root_dir, dict(plan.files),
+        plan.commit_message, plan.base_commit_sha,
+    )
+    if recomputed != plan.request_fingerprint:
+        raise ValueError("Prepared GitHub publish plan fingerprint mismatch.")
+    expected_entries = tuple(
+        (entry["path"], entry["mode"], entry["type"], entry["content"])
+        for entry in build_github_tree_entries(plan.root_dir, dict(plan.files))
+    )
+    if expected_entries != plan.tree_entries:
+        raise ValueError("Prepared GitHub publish tree manifest mismatch.")
+
+    base_url = f"{api_url}/repos/{plan.repo}/git"
+    entries = [
+        {"path": path, "mode": mode, "type": kind, "content": value}
+        for path, mode, kind, value in plan.tree_entries
+    ]
+    tree_data = await _github_request_json(
+        session, headers, "POST", f"{base_url}/trees",
+        payload={"base_tree": plan.base_tree_sha, "tree": entries},
+    )
+    tree_sha = tree_data.get("sha")
+    if not isinstance(tree_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", tree_sha):
+        raise RuntimeError("GitHub did not return a valid new tree SHA.")
+    commit_data = await _github_request_json(
+        session, headers, "POST", f"{base_url}/commits",
+        payload={
+            "message": plan.commit_message,
+            "tree": tree_sha,
+            "parents": [plan.base_commit_sha],
+        },
+    )
+    commit_sha = commit_data.get("sha")
+    if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+        raise RuntimeError("GitHub did not return a valid new commit SHA.")
+
+    branch_ref = quote(plan.branch, safe="/")
+    if plan.branch_exists:
+        method = "PATCH"
+        url = f"{base_url}/refs/heads/{branch_ref}"
+        payload = {"sha": commit_sha, "force": False}
+    else:
+        method = "POST"
+        url = f"{base_url}/refs"
+        payload = {"ref": f"refs/heads/{plan.branch}", "sha": commit_sha}
+
+    # Do not retry or reconcile here after cancellation/ambiguous outcomes.
+    # The durable Ledger successor owns read-only reconciliation.
+    await _github_request_json(session, headers, method, url, payload=payload)
+    current_ref = await _github_request_json(
+        session, headers, "GET", f"{base_url}/ref/heads/{branch_ref}"
+    )
+    observed_sha = (current_ref.get("object") or {}).get("sha")
+    if observed_sha != commit_sha:
+        raise RuntimeError(
+            "GitHub ref read-back did not confirm the prepared commit; "
+            "operation outcome requires Ledger reconciliation."
+        )
+    return {
+        "commit": commit_sha,
+        "tree": tree_sha,
+        "files": len(plan.tree_entries),
+        "branch": plan.branch,
+        "branch_created": not plan.branch_exists,
+        "base_commit": plan.base_commit_sha,
+        "request_fingerprint": plan.request_fingerprint,
+        "fingerprint_version": plan.fingerprint_version,
+    }
