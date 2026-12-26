@@ -56,7 +56,7 @@ from order_snapshot_persistence import (
 )
 from order_lease_context import OrderLeaseContext
 from order_lease_heartbeat import wait_for_detached_renewals
-from order_lease_persistence import OrderLeaseOwnershipLost, OrderLeasePersistenceUncertain
+from order_lease_persistence import OrderLeaseFinalizationUncertain, OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
 from sandbox_repair import (
     validate_sandbox_repair_order_state,
@@ -1929,7 +1929,7 @@ async def verify_recovered_render_orders():
                                     f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
                                     "after fenced Discord notice confirmation and Render verification."
                                 )
-                            except OrderLeasePersistenceUncertain as error:
+                            except OrderLeaseFinalizationUncertain as error:
                                 # The completion notice may already be visible and
                                 # the terminal CAS may have committed. Do not send a
                                 # contradictory notice or retry through this lease.
@@ -14282,7 +14282,7 @@ async def resume_interrupted_intake(
                 f"{safe_exception(error)}."
             )
 
-    except OrderLeasePersistenceUncertain as error:
+    except OrderLeaseFinalizationUncertain as error:
         print(
             f"[INTAKE RESUME PERSISTENCE UNCERTAIN] order_id={order.order_id}; "
             f"{type(error).__name__}; no retry or contradictory notification."
@@ -14433,7 +14433,7 @@ async def resume_interrupted_deployment(
                 f"{safe_exception(error)}."
             )
 
-    except OrderLeasePersistenceUncertain as error:
+    except OrderLeaseFinalizationUncertain as error:
         print(
             f"[ORDER RESUME PERSISTENCE UNCERTAIN] order_id={order.order_id}; "
             f"{type(error).__name__}; no retry or contradictory notification."
@@ -14965,7 +14965,7 @@ async def process_order(
             thread
         )
 
-    except OrderLeasePersistenceUncertain as error:
+    except OrderLeaseFinalizationUncertain as error:
         # The terminal CAS may have committed even if its acknowledgement was
         # lost. Preserve the in-memory terminal state and do not send a false
         # technical-failure notice; the next lease reconciles Neon.
