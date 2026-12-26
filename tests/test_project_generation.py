@@ -740,7 +740,7 @@ class StrictGeminiCodeResultTests(unittest.TestCase):
         self.assertEqual(result["finish_reason"], "length")
 
     def test_rejects_missing_or_unknown_finish_reason(self):
-        for reason in (None, "tool_calls", "unknown"):
+        for reason in (None, "tool_calls", "unknown", [], {}, 0):
             with self.subTest(reason=reason):
                 with self.assertRaisesRegex(RuntimeError, "не підтвердив коректне завершення"):
                     _normalize_gemini_code_result(
