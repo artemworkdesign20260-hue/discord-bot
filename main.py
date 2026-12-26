@@ -12685,7 +12685,7 @@ async def build_and_deploy_software_bot(
                         repo,
                         repair_branch,
                         repair_root_dir,
-                        repair_overlay,
+                        files,
                         commit_message,
                         expected_base_commit_sha=source_sha,
                     )
@@ -12705,7 +12705,7 @@ async def build_and_deploy_software_bot(
                         repo,
                         repair_branch,
                         repair_root_dir,
-                        repair_overlay,
+                        files,
                         commit_message,
                         persisted_repair_state["source_commit_sha"],
                     )
@@ -12724,7 +12724,7 @@ async def build_and_deploy_software_bot(
                         },
                         repo,
                         repair_root_dir,
-                        repair_overlay,
+                        files,
                         commit_message,
                         persisted_repair_state["source_commit_sha"],
                         commit_sha,
