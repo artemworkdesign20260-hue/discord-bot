@@ -14,6 +14,7 @@ from dataclasses import asdict, is_dataclass
 
 from order_lease_heartbeat import OrderLeaseHeartbeat
 from order_lease_persistence import (
+    OrderLeaseFinalizationUncertain,
     OrderLeaseOwnershipLost,
     OrderLeasePersistenceUncertain,
     persist_active_order_snapshot,
@@ -491,9 +492,12 @@ class OrderLeaseContext:
             raise OrderLeaseOwnershipLost("lease heartbeat lost ownership before finalization")
 
         payload = json.dumps(asdict(order), ensure_ascii=False, allow_nan=False)
-        async with self._write_lock:
-            async with self._pool.acquire() as connection:
-                try:
+        try:
+            async with self._write_lock:
+                # Connection acquisition is part of the terminal persistence
+                # attempt too: a failure here must not fall through to a generic
+                # worker error handler after the one-shot finalization right is used.
+                async with self._pool.acquire() as connection:
                     finalized = await finalize_order_lease(
                         connection,
                         order_id=self.order_id,
@@ -502,14 +506,16 @@ class OrderLeaseContext:
                         owner_id=self.owner_id,
                         generation=self.generation,
                     )
-                except (OrderLeaseOwnershipLost, OrderLeasePersistenceUncertain):
-                    raise
-                except Exception as error:
-                    # The terminal CAS may have committed even if its acknowledgement
-                    # was lost. Never retry it; let a new lease reconcile the row.
-                    raise OrderLeasePersistenceUncertain(
-                        "terminal order lease persistence outcome is uncertain"
-                    ) from error
+        except OrderLeaseOwnershipLost:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # The terminal CAS may have committed even if its acknowledgement
+            # was lost. Never retry it; let a new lease reconcile the row.
+            raise OrderLeaseFinalizationUncertain(
+                "terminal order lease finalization outcome is uncertain"
+            ) from error
         if not finalized:
             raise OrderLeaseOwnershipLost(
                 f"order #{self.order_id} terminal transition was rejected by the lease fence"
