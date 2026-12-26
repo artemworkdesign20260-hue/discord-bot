@@ -445,7 +445,7 @@ async def _verify_prepared_github_commit(
         item = observed.get(path)
         raw = content.encode("utf-8")
         expected_blob_sha = hashlib.sha1(
-            b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw
+            b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
         ).hexdigest()
         if (
             not isinstance(item, dict)
