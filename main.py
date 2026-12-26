@@ -7114,6 +7114,7 @@ async def process_order(
     lease_context = None
     order_writer = None
     lease_ownership_lost = False
+    finalization_blocked = False
 
     def release_active_client_slot():
         nonlocal active_slot_released
@@ -7495,7 +7496,7 @@ async def process_order(
     except OrderFinalizationBlocked as error:
         # Keep the worker fail-closed, but do not misreport an unresolved
         # provider operation as a lease ownership loss.
-        lease_ownership_lost = True
+        finalization_blocked = True
         print(
             f"[ORDER FINALIZATION BLOCKED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
             f"{type(error).__name__}; unresolved provider work remains; no shared cleanup or notification."
@@ -7563,6 +7564,7 @@ async def process_order(
             if (
                 order_writer is not None
                 and not lease_ownership_lost
+                and not finalization_blocked
                 and not (lease_context is not None and lease_context.lost)
             ):
                 try:
