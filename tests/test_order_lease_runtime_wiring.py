@@ -198,7 +198,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and isinstance(value.value, str)
             and "UPDATE grox_orders" in value.value
         ]
-        sql = "\\n".join(sql_literals).lower()
+        sql = "\n".join(sql_literals).lower()
         self.assertIn("not exists", sql)
         self.assertIn("public.grox_order_operations", sql)
         self.assertIn("'submission_possible'", sql)
