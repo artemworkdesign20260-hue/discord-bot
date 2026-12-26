@@ -824,6 +824,66 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["reconciled"])
         self.assertEqual([call[0] for call in session.calls], ["GET"] * 5)
 
+    async def test_reconciles_complete_project_with_regenerated_readme(self):
+        import hashlib
+        from github_atomic_publish import reconcile_published_project_overlay
+
+        root = "generated_projects/order_41_ab12cd"
+        source_sha = "a" * 40
+        child_sha = "b" * 40
+        files = {
+            "main.py": "print('fixed')\\n",
+            "requirements.txt": "discord.py\\naiohttp\\n",
+            "README.md": "# Updated dependencies\\n",
+        }
+
+        def blob(path, content):
+            raw = content.encode("utf-8")
+            return {
+                "path": path,
+                "type": "blob",
+                "mode": "100644",
+                "sha": hashlib.sha1(
+                    b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw
+                ).hexdigest(),
+            }
+
+        parent_files = {
+            f"{root}/main.py": "print('broken')\\n",
+            f"{root}/requirements.txt": "discord.py\\n",
+            f"{root}/README.md": "# Old dependencies\\n",
+            f"{root}/.gitignore": ".env\\n",
+        }
+        child_files = {**parent_files, **{
+            f"{root}/{name}": content for name, content in files.items()
+        }}
+        session = FakeSession([
+            FakeResponse(200, {"object": {"sha": child_sha}}),
+            FakeResponse(200, {
+                "message": "Grox: repair project for order #41 attempt 1",
+                "parents": [{"sha": source_sha}],
+                "tree": {"sha": "d" * 40},
+            }),
+            FakeResponse(200, {"tree": {"sha": "c" * 40}}),
+            FakeResponse(200, {"truncated": False, "tree": [
+                blob(path, content) for path, content in child_files.items()
+            ]}),
+            FakeResponse(200, {"truncated": False, "tree": [
+                blob(path, content) for path, content in parent_files.items()
+            ]}),
+        ])
+
+        result = await reconcile_published_project_overlay(
+            session, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "generated-projects/order_41_ab12cd", root, files,
+            "Grox: repair project for order #41 attempt 1", source_sha,
+        )
+
+        self.assertEqual(result["commit"], child_sha)
+        self.assertEqual(result["files"], 3)
+        self.assertEqual(result["changed_files"], 2)
+        self.assertTrue(result["reconciled"])
+
     async def test_repair_overlay_rejects_changes_outside_the_allowed_file_pair(self):
         import hashlib
         from github_atomic_publish import reconcile_published_project_overlay
