@@ -434,8 +434,12 @@ async def _verify_prepared_github_commit(
     tree = await _github_request_json(
         session, headers, "GET", f"{base_url}/trees/{tree_sha}?recursive=1"
     )
-    tree_items = tree.get("tree")
-    if tree.get("truncated") is not False or not isinstance(tree_items, list):
+    tree_items = tree.get("tree") if isinstance(tree, dict) else None
+    if (
+        not isinstance(tree, dict)
+        or tree.get("truncated") is not False
+        or not isinstance(tree_items, list)
+    ):
         raise RuntimeError(
             "GitHub tree read-back was incomplete; operation outcome requires "
             "Ledger reconciliation."
