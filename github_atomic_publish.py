@@ -80,6 +80,10 @@ def github_publish_fingerprint(
     files: dict[str, str],
     commit_message: str,
     base_commit_sha: str,
+    *,
+    base_branch: str | None = None,
+    base_tree_sha: str | None = None,
+    branch_exists: bool | None = None,
 ) -> str:
     """Return a versioned digest for the exact GitHub publish request.
 
@@ -105,6 +109,9 @@ def github_publish_fingerprint(
         "branch": branch,
         "root_dir": root_dir,
         "base_commit_sha": base_commit_sha,
+        "base_branch": validate_git_branch_name(base_branch) if base_branch is not None else None,
+        "base_tree_sha": base_tree_sha,
+        "branch_exists": branch_exists,
         "commit_message": commit_message,
         "files": manifest,
     }
@@ -436,7 +443,9 @@ async def prepare_github_publish(
 
     frozen_files = tuple(sorted(files.items()))
     fingerprint = github_publish_fingerprint(
-        repo, branch, root_dir, dict(frozen_files), commit_message, base_sha
+        repo, branch, root_dir, dict(frozen_files), commit_message, base_sha,
+        base_branch=captured_base_branch, base_tree_sha=base_tree_sha,
+        branch_exists=branch_exists,
     )
     frozen_entries = tuple(
         (entry["path"], entry["mode"], entry["type"], entry["content"])
@@ -470,6 +479,8 @@ async def publish_prepared_github_plan(
     recomputed = github_publish_fingerprint(
         plan.repo, plan.branch, plan.root_dir, dict(plan.files),
         plan.commit_message, plan.base_commit_sha,
+        base_branch=plan.base_branch, base_tree_sha=plan.base_tree_sha,
+        branch_exists=plan.branch_exists,
     )
     if recomputed != plan.request_fingerprint:
         raise ValueError("Prepared GitHub publish plan fingerprint mismatch.")
