@@ -656,15 +656,14 @@ async def reconcile_published_project_overlay(
     commit_message: str,
     source_commit_sha: str,
 ) -> dict | None:
-    """Prove an exact repair commit overlays only the permitted project files.
+    """Prove a repair commit is an exact overlay of its supplied project files.
 
-    The repair snapshot intentionally contains only main.py and
-    requirements.txt. Reconciliation therefore proves the child commit has
-    the exact source commit as its sole parent, that its complete repository
-    tree differs from that parent only at those paths, and that both resulting
-    blobs match the durable repair snapshot. This also proves every other
-    project file remained unchanged without persisting a second full project
-    copy in the order payload.
+    The durable repair snapshot contains main.py and requirements.txt. The
+    caller may supply that pair alone or the complete source-derived project
+    map when deterministic documentation (README.md) is regenerated. The
+    child must have the exact source commit as its sole parent; every changed
+    path must be in the supplied map, and every supplied blob must match.
+    This keeps unlisted project files and paths outside the project unchanged.
     """
     if not isinstance(repo, str) or not re.fullmatch(
         r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/"
@@ -679,8 +678,11 @@ async def reconcile_published_project_overlay(
         raise ValueError("source_commit_sha must be a lowercase 40-character SHA")
     if not isinstance(commit_message, str) or not commit_message.strip():
         raise ValueError("repair commit message is required")
-    if not isinstance(files, dict) or set(files) != {"main.py", "requirements.txt"}:
-        raise ValueError("repair overlay must contain exactly main.py and requirements.txt")
+    if (
+        not isinstance(files, dict)
+        or not {"main.py", "requirements.txt"}.issubset(files)
+    ):
+        raise ValueError("repair overlay must include main.py and requirements.txt")
 
     entries = build_github_tree_entries(root_dir, files)
     expected_paths = {entry["path"] for entry in entries}
