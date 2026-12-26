@@ -72,15 +72,15 @@ class ProviderOperationRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 submit=submit,
             )
         )
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=2)
         terminal_task = asyncio.create_task(
             writer.save(type("Order", (), {"status": "COMPLETED"})())
         )
         await asyncio.sleep(0)
         context.finalize.assert_not_awaited()
         release.set()
-        self.assertEqual(await operation_task, {"commit": "abc123"})
-        await terminal_task
+        self.assertEqual(await asyncio.wait_for(operation_task, timeout=2), {"commit": "abc123"})
+        await asyncio.wait_for(terminal_task, timeout=2)
         context.finalize.assert_awaited_once()
 
     async def test_fresh_operation_authorizes_once_and_records_confirmation(self):
