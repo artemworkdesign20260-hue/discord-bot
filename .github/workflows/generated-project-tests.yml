@@ -123,6 +123,6 @@ jobs:
             grox-order1049-ci python main.py --self-test
 
 concurrency:
-  # Push and pull_request events for the same branch share one CI lane.
+  # Keep push and pull_request events in separate CI lanes so one cannot cancel the other.
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
