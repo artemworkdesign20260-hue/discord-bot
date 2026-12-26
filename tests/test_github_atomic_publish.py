@@ -933,5 +933,113 @@ class PreparedGitHubPublishTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    async def test_prepared_publisher_rejects_missing_truncated_flag(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_60",
+            {"main.py": "print('missing flag')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {"tree": []}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "read-back was incomplete"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
+    async def test_prepared_publisher_rejects_malformed_recursive_tree_entry(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_61",
+            {"main.py": "print('malformed entry')"}, "publish",
+        )
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {"truncated": False, "tree": [{"path": "main.py"}]}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "malformed entry"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
+    async def test_prepared_publisher_rejects_duplicate_recursive_tree_paths(self):
+        from github_atomic_publish import prepare_github_publish, publish_prepared_github_plan
+
+        base_sha = "a" * 40
+        tree_sha = "c" * 40
+        commit_sha = "d" * 40
+        prepare = FakeSession([
+            FakeResponse(200, {"object": {"sha": base_sha}}),
+            FakeResponse(200, {"tree": {"sha": "b" * 40}}),
+        ])
+        plan = await prepare_github_publish(
+            prepare, "https://api.github.com", {"Authorization": "Bearer test"},
+            "owner/repo", "main", "generated/order_62",
+            {"main.py": "print('duplicate path')"}, "publish",
+        )
+        entry = {
+            "path": "generated/order_62/main.py",
+            "mode": "100644",
+            "type": "blob",
+            "sha": "0" * 40,
+        }
+        submit = FakeSession([
+            FakeResponse(201, {"sha": tree_sha}),
+            FakeResponse(201, {"sha": commit_sha}),
+            FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": commit_sha}}),
+            FakeResponse(200, {
+                "parents": [{"sha": base_sha}],
+                "tree": {"sha": tree_sha},
+            }),
+            FakeResponse(200, {
+                "truncated": False,
+                "tree": [entry, dict(entry)],
+            }),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "duplicate path"):
+            await publish_prepared_github_plan(
+                submit, "https://api.github.com",
+                {"Authorization": "Bearer test"}, plan,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
