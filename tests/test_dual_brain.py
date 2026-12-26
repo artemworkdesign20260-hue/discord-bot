@@ -73,7 +73,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
 
         result = await review_generated_project(
             client_task="Create a Discord bot.",
-            files={"main.py": "import discord\\n"},
+            files={"main.py": "import discord\n"},
             bot2=False,
             special_requirements="",
             groq_request=fake_groq,
@@ -434,7 +434,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "не підтвердив нормальне завершення"):
             await review_generated_project(
                 client_task="Create a Discord bot.",
-                files={"main.py": "import discord\\n"},
+                files={"main.py": "import discord\n"},
                 bot2=False,
                 special_requirements="",
                 groq_request=fake_groq,
@@ -450,7 +450,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "не підтвердив нормальне завершення"):
             await review_generated_project(
                 client_task="Create a Discord bot.",
-                files={"main.py": "import discord\\n"},
+                files={"main.py": "import discord\n"},
                 bot2=False,
                 special_requirements="",
                 groq_request=fake_groq,
@@ -463,7 +463,7 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "обов'язкові метадані"):
             await review_generated_project(
                 client_task="Create a Discord bot.",
-                files={"main.py": "import discord\\n"},
+                files={"main.py": "import discord\n"},
                 bot2=False,
                 special_requirements="",
                 groq_request=fake_groq,
