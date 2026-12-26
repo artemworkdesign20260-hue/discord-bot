@@ -832,9 +832,9 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         source_sha = "a" * 40
         child_sha = "b" * 40
         files = {
-            "main.py": "print('fixed')\\n",
-            "requirements.txt": "discord.py\\naiohttp\\n",
-            "README.md": "# Updated dependencies\\n",
+            "main.py": "print('fixed')\n",
+            "requirements.txt": "discord.py\naiohttp\n",
+            "README.md": "# Updated dependencies\n",
         }
 
         def blob(path, content):
@@ -844,15 +844,15 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
                 "type": "blob",
                 "mode": "100644",
                 "sha": hashlib.sha1(
-                    b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw
+                    b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw
                 ).hexdigest(),
             }
 
         parent_files = {
-            f"{root}/main.py": "print('broken')\\n",
-            f"{root}/requirements.txt": "discord.py\\n",
-            f"{root}/README.md": "# Old dependencies\\n",
-            f"{root}/.gitignore": ".env\\n",
+            f"{root}/main.py": "print('broken')\n",
+            f"{root}/requirements.txt": "discord.py\n",
+            f"{root}/README.md": "# Old dependencies\n",
+            f"{root}/.gitignore": ".env\n",
         }
         child_files = {**parent_files, **{
             f"{root}/{name}": content for name, content in files.items()
