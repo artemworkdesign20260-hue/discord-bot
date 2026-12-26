@@ -774,12 +774,10 @@ os.getenv("DISCORD_TOKEN").
                 + "\n- ".join(errors[:20])
             )
         try:
-            result = _normalize_gemini_code_result(
-                await bounded_code_request(
-                    current_prompt,
-                    max_output_tokens=3000,
-                    return_metadata=True,
-                )
+            raw_result = await bounded_code_request(
+                current_prompt,
+                max_output_tokens=3000,
+                return_metadata=True,
             )
         except (_CodeRequestBudgetExceeded, _CodeGenerationDeadlineExceeded):
             raise
@@ -790,7 +788,8 @@ os.getenv("DISCORD_TOKEN").
                 f"{code_provider_name} не зміг згенерувати main.py після вбудованих повторних спроб. "
                 "Проєкт не опубліковано."
             ) from error
-        source = _extract_python(result.get("content", ""))
+        result = _normalize_gemini_code_result(raw_result)
+        source = _extract_python(result["content"])
 
         # A length finish is recoverable: ask Gemini for the missing suffix in
         # bounded chunks instead of discarding the entire generated project.
@@ -814,12 +813,10 @@ os.getenv("DISCORD_TOKEN").
                 + source
             )
             try:
-                result = _normalize_gemini_code_result(
-                    await bounded_code_request(
-                        continuation_prompt,
-                        max_output_tokens=2200,
-                        return_metadata=True,
-                    )
+                raw_result = await bounded_code_request(
+                    continuation_prompt,
+                    max_output_tokens=2200,
+                    return_metadata=True,
                 )
             except (_CodeRequestBudgetExceeded, _CodeGenerationDeadlineExceeded):
                 raise
@@ -830,7 +827,8 @@ os.getenv("DISCORD_TOKEN").
                     f"{code_provider_name} не зміг продовжити обрізаний main.py після "
                     "вбудованих повторних спроб. Проєкт не опубліковано."
                 ) from error
-            raw_continuation = result.get("content") or ""
+            result = _normalize_gemini_code_result(raw_result)
+            raw_continuation = result["content"]
             if not isinstance(raw_continuation, str) or not raw_continuation.strip():
                 errors = [f"{code_provider_name} не повернув продовження обрізаного main.py."]
                 break
