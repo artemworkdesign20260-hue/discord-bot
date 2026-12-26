@@ -240,6 +240,11 @@ class TokenReservationStartupGuardTests(unittest.TestCase):
         )
         self.assertIn("grox_discord_token_reservations_order_id_key", source)
         self.assertIn("unique order_id reservation index", source)
+        self.assertIn("index_metadata.indisunique", source)
+        self.assertIn("index_metadata.indisvalid", source)
+        self.assertIn("index_metadata.indisready", source)
+        self.assertIn("index_metadata.indpred IS NULL", source)
+        self.assertIn("index_metadata.indnkeyatts = 1", source)
         self.assertIn(
             "2026-12-21-token-reservation-order-uniqueness.sql", source
         )
