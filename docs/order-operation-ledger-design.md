@@ -671,3 +671,74 @@ it does not execute the live GitHub/Render/Discord dispatch or recovery code in
 `main.py`. It proves the persistence-level fencing and retry-denial invariant,
 not provider-adapter/runtime integration. The production dispatch/recovery
 contract in section 13 remains an adoption requirement and is not yet satisfied.
+
+
+## 15. GitHub publication adapter review — 2026-12-26
+
+The current `github_atomic_publish.publish_files_atomically()` path was
+re-read together with its caller in `main.py` and the adapter tests.
+
+### Observed request sequence
+
+1. Read the target branch ref (or the configured base branch when creating a
+   new per-project branch).
+2. Read the base commit and tree.
+3. POST the complete Git tree.
+4. POST the commit whose parent is the captured base commit.
+5. PATCH the existing branch ref with `force: false`, or POST a new branch
+   ref pointing at the complete commit.
+6. For an ordinary exception during step 5, read the exact branch ref and
+   accept success only when it points at the exact new commit SHA. A mismatch
+   or failed read-back remains unresolved.
+
+Tree and commit creation can leave unreachable Git objects if publication
+never reaches the ref update. They do not by themselves make the project
+visible at the branch. The operation intent must nevertheless be durable
+before provider writes begin; the submission authorization must be committed
+before the first provider write that belongs to the logical publication.
+
+### Fencing limitations
+
+- The caller's `GITHUB_WRITE_LOCK` is an in-process asyncio lock. It does not
+  serialize two Render instances or fence a paused sender after lease expiry.
+- Existing-branch PATCH uses `force: false`; its request does not carry an
+  expected-old-SHA compare-and-swap token. GitHub's non-fast-forward rejection
+  is useful conflict protection, but it is not the PostgreSQL lease generation
+  and is not a remote fencing token.
+- Creating a new deterministic per-project branch gives a useful provider
+  uniqueness boundary: a second create cannot silently create a second ref
+  with the same name. The conflict must still be reconciled against the exact
+  expected commit and request fingerprint; a conflict is not automatically
+  proof that this attempt succeeded.
+- `asyncio.CancelledError` propagates through the final ref write without a
+  local read-back. The adapter test confirms this behavior. A successor must
+  perform reconciliation under its own live lease; cancellation must not be
+  translated into `REJECTED_NO_EFFECT`.
+- Ordinary timeout/HTTP exceptions trigger one immediate read-back. If that
+  read-back cannot establish the exact expected SHA, the operation remains
+  unresolved. A negative or mismatching read-back is not permission for a
+  successor to submit again while the old sender may still complete.
+
+### Required first-integration sequence
+
+1. Persist a deterministic PLANNED operation before the tree/commit provider
+   writes. Its immutable identity must include repository, target branch,
+   captured base commit, canonical file-manifest/content digest, commit
+   message policy/version, and fingerprint version.
+2. Commit SUBMISSION_POSSIBLE and the attempt record before the first GitHub
+   POST. This conservatively treats a crash during tree/commit creation as an
+   ambiguous attempt even if the branch was never advanced.
+3. Keep the provider call boundary and the final ref mutation inside one
+   explicitly tracked sender lifecycle. A successor may inspect the exact
+   branch/commit but must not submit again based only on absence.
+4. Record CONFIRMED only after exact branch-head and commit-content
+   verification. Record OUTCOME_UNKNOWN for cancellation, timeout, or
+   inconclusive reconciliation; do not infer no effect from local exceptions.
+5. Before any retry, require a proven old-sender drain/quiescence barrier or a
+   separately reviewed GitHub-specific uniqueness/idempotency guarantee.
+   The current process-local lock and `force: false` do not satisfy that gate.
+
+The existing adapter tests cover timeout/read-back and cancellation propagation,
+but they do not yet exercise the production Ledger dispatch/recovery lifecycle
+with two real lease owners. This review therefore does not authorize wiring the
+adapter into `main.py`, changing SQL, or deploying.
