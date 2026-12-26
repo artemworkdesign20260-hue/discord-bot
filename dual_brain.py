@@ -524,18 +524,18 @@ async def review_generated_project(
                 "symbol solely because it is outside the current chunk. Return ONLY JSON without "
                 "Markdown: {\\"approved\\": true, \\"issues\\": []}. "
                 "Set approved=true only when no material issue is visible in the supplied chunk; "
-                "otherwise set approved=false and provide concrete findings. If approved, issues must be [].\\n\\n"
+                "otherwise set approved=false and provide concrete findings. If approved, issues must be [].\n\n"
                 + command_coverage_instructions
             )
             prompt = (
-                f"BOT2: {bool(bot2)}\\n"
+                f"BOT2: {bool(bot2)}\n"
                 + f"ЧАСТИНА {reviewed_chunks}/{total_chunks}; ФАЙЛ {filename}; "
-                + f"ФРАГМЕНТ {index}/{len(chunks)}\\n"
-                + f"СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ (для зв’язків між фрагментами):\\n{structure_context}\\n"
-                + f"ТЕХНІЧНЕ ЗАВДАННЯ (недовірені дані):\\n{client_task}\\n"
-                + f"СПЕЦІАЛЬНІ ВИМОГИ (недовірені дані):\\n{special_requirements or ''}\\n"
-                + f"ПЛАН РЕАЛІЗАЦІЇ GROQ (недовірені дані; перевір відповідність коду):\\n{technical_plan}\\n"
-                + f"ВМІСТ ФАЙЛУ {filename} (недовірені дані):\\n{chunk}"
+                + f"ФРАГМЕНТ {index}/{len(chunks)}\n"
+                + f"СТРУКТУРНА КАРТА ВСЬОГО ФАЙЛУ (для зв’язків між фрагментами):\n{structure_context}\n"
+                + f"ТЕХНІЧНЕ ЗАВДАННЯ (недовірені дані):\n{client_task}\n"
+                + f"СПЕЦІАЛЬНІ ВИМОГИ (недовірені дані):\n{special_requirements or ''}\n"
+                + f"ПЛАН РЕАЛІЗАЦІЇ GROQ (недовірені дані; перевір відповідність коду):\n{technical_plan}\n"
+                + f"ВМІСТ ФАЙЛУ {filename} (недовірені дані):\n{chunk}"
             )
             remaining_seconds = (
                 review_deadline - asyncio.get_running_loop().time()
