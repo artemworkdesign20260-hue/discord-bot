@@ -107,8 +107,16 @@ def github_publish_fingerprint(
         raise ValueError("Ознака існування цільової гілки має бути логічною.")
     if (base_branch is None) != (base_tree_sha is None):
         raise ValueError("Базова гілка та SHA дерева мають задаватися разом.")
+    if branch_exists is not None and base_branch is None:
+        raise ValueError("Ознака існування гілки потребує повної зафіксованої основи.")
     if base_branch is not None and branch_exists is None:
         raise ValueError("Для зафіксованої основи потрібна ознака існування гілки.")
+    if base_branch is not None:
+        base_branch = validate_git_branch_name(base_branch)
+        if branch_exists and base_branch != branch:
+            raise ValueError("Для наявної цільової гілки базова гілка має збігатися з нею.")
+        if not branch_exists and base_branch == branch:
+            raise ValueError("Для нової цільової гілки потрібна окрема базова гілка.")
     entries = build_github_tree_entries(root_dir, files)
     manifest = [
         {"path": entry["path"], "mode": entry["mode"], "type": entry["type"], "content": entry["content"]}
