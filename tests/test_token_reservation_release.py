@@ -10,9 +10,9 @@ class FakeConnection:
         self.result = result
         self.calls = []
 
-    async def execute(self, query, fingerprint, order_id):
-        self.calls.append((query, fingerprint, order_id))
-        return self.result
+    async def fetchval(self, query, fingerprint, order_id, owner_id, generation):
+        self.calls.append((query, fingerprint, order_id, owner_id, generation))
+        return fingerprint if self.result.endswith(" 1") else None
 
 
 class FakeAcquire:
@@ -86,22 +86,29 @@ class TokenReservationReleaseTests(unittest.TestCase):
         connection = FakeConnection("DELETE 1")
         namespace["db_pool"] = FakePool(connection)
         token = "x" * 40
+        owner_id = __import__("uuid").uuid4()
+        lease = type("Lease", (), {"order_id": 1234, "owner_id": owner_id, "generation": 7})()
 
-        released = asyncio.run(namespace["release_generated_discord_token"](1234, token))
+        released = asyncio.run(namespace["release_generated_discord_token"](1234, token, lease))
 
         self.assertTrue(released)
-        query, fingerprint, order_id = connection.calls[0]
-        self.assertIn("token_fingerprint = $1 AND order_id = $2", query)
+        query, fingerprint, order_id, stored_owner, generation = connection.calls[0]
+        self.assertIn("orders.lease_owner = $3", query)
+        self.assertIn("orders.lease_generation = $4", query)
+        self.assertIn("orders.lease_expires_at > NOW()", query)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
         self.assertNotEqual(fingerprint, token)
         self.assertEqual(order_id, 1234)
+        self.assertEqual(stored_owner, owner_id)
+        self.assertEqual(generation, 7)
 
     def test_release_returns_false_when_no_reservation_was_deleted(self):
         namespace = load_release_function()
         connection = FakeConnection("DELETE 0")
         namespace["db_pool"] = FakePool(connection)
+        lease = type("Lease", (), {"order_id": 1234, "owner_id": __import__("uuid").uuid4(), "generation": 7})()
 
-        released = asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40))
+        released = asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40, lease))
 
         self.assertFalse(released)
 
@@ -110,14 +117,16 @@ class TokenReservationReleaseTests(unittest.TestCase):
         namespace["db_pool"] = None
 
         with self.assertRaises(RuntimeError):
-            asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40))
+            lease = type("Lease", (), {"order_id": 1234, "owner_id": __import__("uuid").uuid4(), "generation": 7})()
+            asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40, lease))
 
     def test_release_rejects_invalid_token(self):
         namespace = load_release_function()
         namespace["db_pool"] = FakePool(FakeConnection())
 
         with self.assertRaises(RuntimeError):
-            asyncio.run(namespace["release_generated_discord_token"](1234, "short"))
+            lease = type("Lease", (), {"order_id": 1234, "owner_id": __import__("uuid").uuid4(), "generation": 7})()
+            asyncio.run(namespace["release_generated_discord_token"](1234, "short", lease))
 
 
 
