@@ -27,12 +27,12 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
             if "Ти — технічний архітектор" in prompt:
                 events.append("groq_plan")
                 import json
-                return {"content": json.dumps(PLAN, ensure_ascii=False)}
+                return {"content": json.dumps(PLAN, ensure_ascii=False), "finish_reason": "stop"}
             if "Ти — незалежний старший Python/Discord code reviewer" in prompt:
                 events.append("groq_review")
                 response = reviewer_responses[review_index]
                 review_index += 1
-                return {"content": response}
+                return {"content": response, "finish_reason": "stop"}
             raise AssertionError("Groq отримав неочікуваний запит; він не повинен писати код.")
 
         async def gemini_request(prompt, max_output_tokens, return_metadata):
@@ -95,7 +95,7 @@ class GenerationPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         async def groq_plan(prompt, max_output_tokens, return_metadata):
             import json
-            return {"content": json.dumps(PLAN, ensure_ascii=False)}
+            return {"content": json.dumps(PLAN, ensure_ascii=False), "finish_reason": "stop"}
 
         async def gemini_request(prompt, max_output_tokens, return_metadata):
             gemini_prompts.append(prompt)
