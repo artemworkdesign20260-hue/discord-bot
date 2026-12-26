@@ -45,6 +45,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
+from discord_token_reservations import reserve_discord_token_under_lease
 
 from playwright.async_api import async_playwright
 
@@ -1266,35 +1267,20 @@ async def cleanup_runtime_resources(bot_close_task, health_runner):
                     )
 
 
-async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str) -> tuple[bool, str]:
-    """Reserve both token fingerprint and Discord bot identity without storing the token."""
+async def reserve_generated_discord_token(
+    order_id: int, token: str, bot_id: str, lease_context
+) -> tuple[bool, str]:
+    """Reserve a Discord token only under the caller's live PostgreSQL lease."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
-    if not isinstance(token, str) or len(token) < 30:
-        raise RuntimeError("Токен нового Discord-бота відсутній або має неправильний формат.")
-    if not isinstance(bot_id, str) or not bot_id.isdigit() or not 17 <= len(bot_id) <= 20:
-        raise RuntimeError("Discord application ID відсутній або має неправильний формат.")
-
-    fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
     async with db_pool.acquire() as connection:
-        inserted = await connection.fetchval(
-            """
-            INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id, bot_id)
-            VALUES ($1, $2, $3)
-            ON CONFLICT DO NOTHING
-            RETURNING token_fingerprint
-            """,
-            fingerprint,
-            order_id,
-            bot_id,
+        return await reserve_discord_token_under_lease(
+            connection,
+            order_id=order_id,
+            token=token,
+            bot_id=bot_id,
+            lease_context=lease_context,
         )
-        if inserted:
-            return True, fingerprint
-
-        # A reservation is permanent for this deployment attempt. Even a
-        # retry of the same order must not create a second Render service
-        # with the same token; that would start a second Gateway session.
-        return False, fingerprint
 
 
 async def release_orphaned_generated_discord_tokens() -> int:
@@ -6802,7 +6788,10 @@ async def build_and_deploy_software_bot(
     # The per-order token was supplied through a private modal and is held only
     # in memory here. Reserve its fingerprint before publishing or deploying.
     token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-        order.order_id, generated_discord_token, generated_bot_id
+        order.order_id,
+        generated_discord_token,
+        generated_bot_id,
+        order_writer.lease_context,
     )
     if not token_reserved:
         await retry_discord_request(thread.send,
