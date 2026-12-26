@@ -648,8 +648,13 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
             lease_seconds=90, heartbeat_interval_seconds=25,
             renew_timeout_seconds=10,
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(
+            OrderLeaseFinalizationPreparationFailed,
+            "preflight failed",
+        ) as raised:
             await context.finalize(FakeOrder(status="IN_PROGRESS"))
+        self.assertIsInstance(raised.exception.__cause__, ValueError)
+        self.assertFalse(context._finalization_started)
         self.assertEqual(self.pool.acquisitions, 0)
 
     async def test_rejected_terminal_cas_surfaces_ownership_lost(self):
@@ -670,6 +675,38 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         finalize.assert_awaited_once()
         with self.assertRaisesRegex(RuntimeError, "finalized or finalizing"):
             await context.save_active(FakeOrder())
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_finalize_heartbeat_shutdown_failure_is_preparation_failure_and_not_retried(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        with patch.object(
+            context,
+            "stop_heartbeat",
+            new=AsyncMock(side_effect=RuntimeError("heartbeat shutdown failed")),
+        ), patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(),
+        ) as finalize:
+            with self.assertRaisesRegex(
+                OrderLeaseFinalizationPreparationFailed,
+                "heartbeat shutdown failed",
+            ) as raised:
+                await context.finalize(FakeOrder(status="COMPLETED"))
+            self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+            with self.assertRaisesRegex(RuntimeError, "already finalized or finalizing"):
+                await context.finalize(FakeOrder(status="COMPLETED"))
+        finalize.assert_not_awaited()
+        self.assertEqual(self.pool.acquisitions, 0)
+        self.assertTrue(context._finalization_started)
+        self.assertFalse(context._finalized)
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
