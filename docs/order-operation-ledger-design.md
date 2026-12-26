@@ -863,3 +863,47 @@ Two small foundations are now proposed in dependent Draft pull requests:
 These are API and identity primitives only. Neither PR wires the production GitHub publisher to the Ledger. In particular, the current publisher still performs its initial provider reads and then submits tree/commit/ref writes without a durable operation authorization; main.py has no calls to the new context methods. There is still no production sender lifecycle/quiescence barrier, exact content reconciliation, bounded evidence contract, or two-lease production dispatch test.
 
 Do not enable provider dispatch through these helpers until the complete operation state machine is implemented and tested against the actual publisher with separate lease contexts and a shared barrier-controlled fake provider. The two PRs are Draft and have not been merged; CI results must be checked before relying on them.
+
+## 18. Lease-context Ledger API review — 2026-12-26
+
+PR #305 adds a narrow OrderLeaseContext façade for the three persistence
+transitions. The branch implementation was re-read together with its tests.
+
+### Verified behavior in the PR #305 branch
+
+- _run_ledger_operation() takes the same per-context _write_lock used by
+  active snapshots and terminal finalization. This prevents those writes
+  from being reordered within one context.
+- Before acquiring a database connection, it rejects a finalized/finalizing
+  context, a context without an active heartbeat, and a context whose
+  heartbeat has reported lease loss.
+- Each helper call receives the context's exact order_id, owner_id, and
+  generation; the underlying PostgreSQL helper remains responsible for the
+  authoritative live-lease/expiry check.
+- plan_operation(), authorize_operation_submission(), and
+  record_operation_observation() forward operation identity and transition
+  arguments to the corresponding persistence helpers.
+- PR #305 adds tests for exact fence/pool forwarding, shared-generation
+  authorization and observation, heartbeat requirements, and rejection
+  after finalization begins.
+
+### What this API does not provide
+
+- It is not a provider dispatch adapter and does not own any GitHub HTTP task.
+- Its lock is local to one Python context; it cannot drain or fence a sender
+  running in another Render process after lease takeover.
+- It does not validate provider-specific evidence fields, redact responses,
+  or impose encoded size limits. Those checks must occur before evidence is
+  passed to record_operation_observation().
+- It does not make an ambiguous provider request safe to retry. The sender
+  lifecycle/quiescence requirement in section 6 remains unchanged.
+- The PR #305 tests exercise the context façade with mocked persistence
+  helpers; they do not prove the real GitHub dispatch/recovery path across
+  two independently leased workers.
+
+Therefore PR #305 is a useful context API primitive, not completion of Ledger
+runtime adoption. The next safe implementation should introduce a production
+dispatch boundary with explicit sender ownership/lifecycle and provider-specific
+reconciliation, then test that boundary with two real lease contexts and
+separate PostgreSQL connections. Do not infer cross-process quiescence from
+_write_lock, heartbeat state, or a negative GitHub lookup.
