@@ -1218,6 +1218,67 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 planned.operation.operation_id,
             )
 
+    async def test_operation_ledger_observations_must_match_state_transition(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        key = "github_publish:observation-guard"
+        planned = await ensure_operation_planned(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=key,
+            provider="github",
+            operation_kind="publish_repository",
+            provider_identity={"repository": "owner/observation-guard"},
+            fingerprint_version="sha256-json-v1",
+            request_fingerprint="sha256:observation-guard",
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+        await authorize_operation_submission(
+            self.connection,
+            order_id=self.order_id,
+            operation_key=key,
+            owner_id=self.owner_a,
+            generation=generation,
+        )
+
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(
+                """
+                INSERT INTO public.grox_order_operation_observations (
+                    observation_id, operation_id, from_state, to_state,
+                    evidence, owner_generation
+                ) VALUES ($1, $2, 'OUTCOME_UNKNOWN', 'CONFIRMED', '{}'::jsonb, $3)
+                """,
+                uuid.uuid4(), planned.operation.operation_id, generation,
+            )
+
+        with self.assertRaises(asyncpg.PostgresError):
+            async with self.connection.transaction():
+                await self.connection.execute(
+                    """
+                    INSERT INTO public.grox_order_operation_observations (
+                        observation_id, operation_id, from_state, to_state,
+                        evidence, owner_generation
+                    ) VALUES ($1, $2, 'SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN',
+                              '{"lookup":"not_found"}'::jsonb, $3)
+                    """,
+                    uuid.uuid4(), planned.operation.operation_id, generation,
+                )
+
+        state = await self.connection.fetchval(
+            "SELECT state FROM public.grox_order_operations WHERE operation_id = $1",
+            planned.operation.operation_id,
+        )
+        observation_count = await self.connection.fetchval(
+            "SELECT COUNT(*) FROM public.grox_order_operation_observations WHERE operation_id = $1",
+            planned.operation.operation_id,
+        )
+        self.assertEqual(state, "SUBMISSION_POSSIBLE")
+        self.assertEqual(observation_count, 0)
+
+
     async def test_operation_ledger_rejects_stale_owner_and_identity_reuse(self):
         first_generation = await claim_order_lease(
             self.connection, order_id=self.order_id, owner_id=self.owner_a
