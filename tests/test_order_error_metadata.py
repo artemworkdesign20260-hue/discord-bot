@@ -121,8 +121,11 @@ class OrderErrorMetadataTests(unittest.TestCase):
             source_path.read_text(encoding="utf-8"),
             save_order,
         )
-        self.assertIn("ON CONFLICT (order_id) DO UPDATE SET", body)
-        self.assertIn("WHERE grox_orders.status NOT IN", body)
+        # save_order delegates SQL to the production persistence adapter.
+        adapter_path = Path(__file__).resolve().parents[1] / "order_snapshot_persistence.py"
+        adapter_source = adapter_path.read_text(encoding="utf-8")
+        self.assertIn("ON CONFLICT (order_id) DO UPDATE SET", adapter_source)
+        self.assertIn("WHERE grox_orders.status NOT IN", adapter_source)
         for protected_status in (
             "INTERRUPTED",
             "DEPLOYMENT_RECOVERED",
@@ -134,7 +137,26 @@ class OrderErrorMetadataTests(unittest.TestCase):
             "UNSUPPORTED",
         ):
             with self.subTest(status=protected_status):
-                self.assertIn(f"'{protected_status}'", body)
+                self.assertIn(f"'{protected_status}'", adapter_source)
+
+
+    def test_provider_side_effect_identity_snapshots_fail_closed(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        source = source_path.read_text(encoding="utf-8")
+        required_stages = (
+            "persist_project_identity",
+            "persist_published_commit",
+            "persist_render_service_name",
+            "persist_render_identity",
+        )
+        start = source.index("async def build_and_deploy_software_bot(")
+        end = source.index("async def create_order_thread_with_retry(", start)
+        deployment = source[start:end]
+        self.assertEqual(deployment.count("await order_writer.save(order)"), 4)
+        self.assertNotIn("require_order_snapshot_saved(await order_writer.save(order))", deployment)
+        for stage in required_stages:
+            with self.subTest(stage=stage):
+                self.assertIn(f'order.error_stage = "{stage}"', source)
 
     def test_false_build_result_is_not_saved_without_a_reason_code(self):
         process_order = next(

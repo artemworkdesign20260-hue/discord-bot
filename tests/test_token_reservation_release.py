@@ -10,9 +10,9 @@ class FakeConnection:
         self.result = result
         self.calls = []
 
-    async def execute(self, query, fingerprint, order_id):
-        self.calls.append((query, fingerprint, order_id))
-        return self.result
+    async def fetchval(self, query, fingerprint, order_id, owner_id, generation):
+        self.calls.append((query, fingerprint, order_id, owner_id, generation))
+        return fingerprint if self.result.endswith(" 1") else None
 
 
 class FakeAcquire:
@@ -59,11 +59,10 @@ class FakeCleanupConnection:
 
 
 class TokenReservationReleaseTests(unittest.TestCase):
-    def test_startup_releases_only_reservations_without_render_identity(self):
+    def test_orphan_cleanup_fails_closed_without_deleting_reservations(self):
         namespace = load_release_function()
         connection = FakeCleanupConnection("DELETE 2")
         namespace["db_pool"] = FakePool(connection)
-        namespace["release_orphaned_generated_discord_tokens"] = None
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         function = next(
@@ -74,35 +73,60 @@ class TokenReservationReleaseTests(unittest.TestCase):
         module = ast.Module(body=[function], type_ignores=[])
         exec(compile(module, str(source_path), "exec"), namespace)
 
-        released = asyncio.run(namespace["release_orphaned_generated_discord_tokens"]())
+        with self.assertRaisesRegex(
+            RuntimeError, "cleanup is disabled until worker ownership"
+        ):
+            asyncio.run(namespace["release_orphaned_generated_discord_tokens"]())
 
-        self.assertEqual(released, 2)
-        self.assertIn("orders.status IN ('INTERRUPTED', 'ERROR')", connection.query)
-        self.assertIn("render_service_name", connection.query)
-        self.assertIn("render_service_id", connection.query)
-        self.assertIn("reservations.order_id = orders.order_id", connection.query)
+        self.assertIsNone(connection.query)
+
 
     def test_release_is_scoped_to_matching_fingerprint_and_order(self):
         namespace = load_release_function()
         connection = FakeConnection("DELETE 1")
         namespace["db_pool"] = FakePool(connection)
         token = "x" * 40
+        owner_id = __import__("uuid").uuid4()
+        lease = type("Lease", (), {"order_id": 1234, "owner_id": owner_id, "generation": 7})()
 
-        released = asyncio.run(namespace["release_generated_discord_token"](1234, token))
+        released = asyncio.run(namespace["release_generated_discord_token"](1234, token, lease))
 
         self.assertTrue(released)
-        query, fingerprint, order_id = connection.calls[0]
-        self.assertIn("token_fingerprint = $1 AND order_id = $2", query)
+        query, fingerprint, order_id, stored_owner, generation = connection.calls[0]
+        self.assertIn("orders.lease_owner = $3", query)
+        self.assertIn("orders.lease_generation = $4", query)
+        self.assertIn("orders.lease_expires_at > NOW()", query)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
         self.assertNotEqual(fingerprint, token)
         self.assertEqual(order_id, 1234)
+        self.assertEqual(stored_owner, owner_id)
+        self.assertEqual(generation, 7)
+
+    def test_release_rejects_mismatched_lease_before_database(self):
+        namespace = load_release_function()
+        connection = FakeConnection()
+        namespace["db_pool"] = FakePool(connection)
+        lease = type("Lease", (), {
+            "order_id": 9999,
+            "owner_id": __import__("uuid").uuid4(),
+            "generation": 7,
+        })()
+
+        with self.assertRaisesRegex(RuntimeError, "matching live order lease"):
+            asyncio.run(
+                namespace["release_generated_discord_token"](
+                    1234, "x" * 40, lease
+                )
+            )
+        self.assertEqual(connection.calls, [])
 
     def test_release_returns_false_when_no_reservation_was_deleted(self):
         namespace = load_release_function()
         connection = FakeConnection("DELETE 0")
         namespace["db_pool"] = FakePool(connection)
+        lease = type("Lease", (), {"order_id": 1234, "owner_id": __import__("uuid").uuid4(), "generation": 7})()
 
-        released = asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40))
+        released = asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40, lease))
 
         self.assertFalse(released)
 
@@ -111,14 +135,16 @@ class TokenReservationReleaseTests(unittest.TestCase):
         namespace["db_pool"] = None
 
         with self.assertRaises(RuntimeError):
-            asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40))
+            lease = type("Lease", (), {"order_id": 1234, "owner_id": __import__("uuid").uuid4(), "generation": 7})()
+            asyncio.run(namespace["release_generated_discord_token"](1234, "x" * 40, lease))
 
     def test_release_rejects_invalid_token(self):
         namespace = load_release_function()
         namespace["db_pool"] = FakePool(FakeConnection())
 
         with self.assertRaises(RuntimeError):
-            asyncio.run(namespace["release_generated_discord_token"](1234, "short"))
+            lease = type("Lease", (), {"order_id": 1234, "owner_id": __import__("uuid").uuid4(), "generation": 7})()
+            asyncio.run(namespace["release_generated_discord_token"](1234, "short", lease))
 
 
 
@@ -225,6 +251,30 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
                     1236, "z" * 40, "not-a-discord-id"
                 )
             )
+
+
+class TokenReservationStartupGuardTests(unittest.TestCase):
+    def test_startup_requires_unique_order_id_reservation_index(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        initialize = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "initialize_database"
+        )
+        source = ast.get_source_segment(
+            source_path.read_text(encoding="utf-8"), initialize
+        )
+        self.assertIn("grox_discord_token_reservations_order_id_key", source)
+        self.assertIn("unique order_id reservation index", source)
+        self.assertIn("index_metadata.indisunique", source)
+        self.assertIn("index_metadata.indisvalid", source)
+        self.assertIn("index_metadata.indisready", source)
+        self.assertIn("index_metadata.indpred IS NULL", source)
+        self.assertIn("index_metadata.indnkeyatts = 1", source)
+        self.assertIn(
+            "2026-12-21-token-reservation-order-uniqueness.sql", source
+        )
 
 
 if __name__ == "__main__":
