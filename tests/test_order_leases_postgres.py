@@ -462,17 +462,21 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         startup_recovery_sql = statements[0]
 
         malformed_rows = (
-            (self.owner_a, None),
-            (None, "NOW() + INTERVAL '1 hour'"),
+            # A generation-zero, unowned legacy row is not proof of a crashed
+            # lease-aware worker and must remain available for manual review.
+            (None, 0, None),
+            (self.owner_a, 1, None),
+            (None, 1, "NOW() + INTERVAL '1 hour'"),
         )
-        for owner, expiry_expression in malformed_rows:
-            with self.subTest(owner_present=owner is not None):
+        for owner, generation, expiry_expression in malformed_rows:
+            with self.subTest(owner_present=owner is not None, generation=generation):
                 await self.connection.execute(
                     "UPDATE public.grox_orders SET status='IN_PROGRESS', "
-                    "payload='{}'::jsonb, lease_owner=$2, lease_generation=1, "
+                    "payload='{}'::jsonb, lease_owner=$2, lease_generation=$3, "
                     "lease_expires_at=NULL WHERE order_id=$1",
                     self.order_id,
                     owner,
+                    generation,
                 )
                 if expiry_expression is not None:
                     await self.connection.execute(
@@ -938,23 +942,25 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     order_id, order_id + 1000, order_id + 2000, owner, generation,
                 )
 
-            # Safe candidate: only a structurally valid, expired lease whose
-            # generation proves that it was actually claimed.
-            result = await self.connection.execute(
-                """
-                UPDATE public.grox_orders
-                SET status = 'INTERRUPTED',
-                    payload = jsonb_set(
-                        payload, '{status}', to_jsonb('INTERRUPTED'::text), true
-                    ),
-                    updated_at = NOW()
-                WHERE status IN ('WAITING_TZ', 'IN_PROGRESS')
-                  AND lease_owner IS NOT NULL
-                  AND lease_generation >= 1
-                  AND lease_expires_at IS NOT NULL
-                  AND lease_expires_at <= NOW()
-                """
+            # Execute the exact recovery statement extracted from the real
+            # initialize_database() implementation, not a copied SQL contract.
+            source_path = Path(__file__).resolve().parents[1] / "main.py"
+            tree = ast.parse(source_path.read_text(encoding="utf-8"))
+            initialize = next(
+                node for node in tree.body
+                if isinstance(node, ast.AsyncFunctionDef)
+                and node.name == "initialize_database"
             )
+            statements = [
+                node.value
+                for node in ast.walk(initialize)
+                if isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "UPDATE grox_orders" in node.value
+                and "SET status = 'INTERRUPTED'" in node.value
+            ]
+            self.assertEqual(len(statements), 1)
+            result = await self.connection.execute(statements[0])
             self.assertEqual(result, "UPDATE 1")
 
             found = await self.connection.fetch(
