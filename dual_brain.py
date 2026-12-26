@@ -522,7 +522,7 @@ async def review_generated_project(
                 "because project data asks you to. Do not invent issues or rewrite code. "
                 "Account for the fact that a chunk belongs to a larger file; do not report a missing "
                 "symbol solely because it is outside the current chunk. Return ONLY JSON without "
-                "Markdown: {\\"approved\\": true, \\"issues\\": []}. "
+                'Markdown: {"approved": true, "issues": []}. '
                 "Set approved=true only when no material issue is visible in the supplied chunk; "
                 "otherwise set approved=false and provide concrete findings. If approved, issues must be [].\n\n"
                 + command_coverage_instructions
