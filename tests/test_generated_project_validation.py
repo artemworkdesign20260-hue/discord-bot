@@ -91,8 +91,8 @@ def normalize_count(value):
 async def clear_messages(count):
     return normalize_count(count)
 
-@bot.tree.command(name="clear")
-async def clear_command(interaction: discord.Interaction, count: int):
+@bot.tree.command(name="count")
+async def count_command(interaction: discord.Interaction, count: int):
     await clear_messages(count)
 
 def test_normalize_count():
@@ -286,8 +286,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files["main.py"] = files["main.py"].replace(
             "def normalize_count(value):\n    return max(0, min(int(value), 100))\n\n"
             "async def clear_messages(count):\n    return normalize_count(count)\n\n"
-            "@bot.tree.command(name=\"clear\")\n"
-            "async def clear_command(interaction: discord.Interaction, count: int):\n"
+            "@bot.tree.command(name=\"count\")\n"
+            "async def count_command(interaction: discord.Interaction, count: int):\n"
             "    await clear_messages(count)\n\n"
             "def test_normalize_count():\n    assert normalize_count(5) == 5\n"
             "    assert normalize_count(-1) == 0\n    assert normalize_count(101) == 100\n\n"
@@ -1891,6 +1891,1721 @@ async def clear(interaction, count):
                 files["helpers.py"] = source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("імпортованої функції запуску процесів" in e or "імпортованої функції виконання коду" in e for e in errors))
+
+    def test_moderation_validation_traces_helper_call_chains(self):
+        cases = (
+            (
+                "async def perform_ban(member):\n"
+                "    await member.ban()\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await perform_ban(member)\n"
+            ),
+            (
+                "async def low_level_ban(member):\n"
+                "    await member.ban()\n"
+                "async def perform_ban(member):\n"
+                "    await low_level_ban(member)\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await perform_ban(member)\n"
+            ),
+            (
+                "async def perform_ban(member):\n"
+                "    await member.ban()\n"
+                "    await perform_ban(member)\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await perform_ban(member)\n"
+            ),
+            (
+                "async def first_helper(member):\n"
+                "    await second_helper(member)\n"
+                "async def second_helper(member):\n"
+                "    await first_helper(member)\n"
+                "    await member.ban()\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await first_helper(member)\n"
+            ),
+            (
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    async def perform_ban(target):\n"
+                "        await target.ban()\n"
+                "    await perform_ban(member)\n"
+            ),
+            (
+                "async def perform_ban(member):\n"
+                "    async def nested_ban(target):\n"
+                "        await target.ban()\n"
+                "    await nested_ban(member)\n"
+                "@bot.tree.command(name=\"ban\")\n"
+                "async def ban(interaction, member):\n"
+                "    await perform_ban(member)\n"
+            ),
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] = files["main.py"] + chr(10) + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_traces_local_action_aliases(self):
+        cases = (
+            "    action = member.ban\n"
+            "    await action()\n",
+            "    action = getattr(member, \"ban\")\n"
+            "    await action()\n",
+            "    action = member.ban\n"
+            "    next_action = action\n"
+            "    await next_action()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\n@bot.tree.command(name=\"ban\")\n"
+                    "async def ban(interaction, member):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_fails_closed_on_dynamic_member_getattr(self):
+        cases = (
+            "    await getattr(member, method_name)()\n",
+            "    action = getattr(member, method_name)\n"
+            "    await action()\n",
+            "    resolve = getattr\n"
+            "    await resolve(member, method_name)()\n",
+            "    target = member\n"
+            "    await getattr(target, method_name)()\n",
+            "    victim = member\n"
+            "    await getattr(victim, method_name)()\n",
+            "    await getattr(user, method_name)()\n",
+            "    async def invoke(victim, method_name):\n"
+            "        action = getattr(victim, method_name)\n"
+            "        await action()\n"
+            "    await invoke(member, method_name)\n",
+            "    async def invoke(victim, method_name):\n"
+            "        action = getattr(victim, method_name)\n"
+            "        callback = action\n"
+            "        await callback()\n"
+            "    await invoke(member, method_name)\n",
+            "    async def invoke(victim, method_name):\n"
+            "        action = getattr(victim, method_name)\n"
+            "        async def inner(callback):\n"
+            "            await callback()\n"
+            "        await inner(action)\n"
+            "    await invoke(member, method_name)\n",
+            "    async def forward(victim, method_name):\n"
+            "        async def inner(target, method_name):\n"
+            "            action = getattr(target, method_name)\n"
+            "            await action()\n"
+            "        await inner(victim, method_name)\n"
+            "    await forward(member, method_name)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\n@bot.tree.command(name='ban')\n"
+                    "async def ban(interaction, member, user, method_name):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_traces_operator_dispatch_inside_helpers(self):
+        cases = (
+            "import operator\n"
+            "async def perform(member):\n"
+            "    action = operator.methodcaller('ban')\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await perform(member)\n",
+            "import operator as op\n"
+            "async def perform(member):\n"
+            "    resolve = op.attrgetter('ban')\n"
+            "    await resolve(member)()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await perform(member)\n",
+            "from operator import methodcaller as dispatch\n"
+            "async def perform(member):\n"
+            "    action = dispatch('ban')\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await perform(member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_kick_validation_traces_operator_dispatch_inside_helpers(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nimport operator as op\n"
+            "async def perform(target):\n"
+            "    dispatch = op.methodcaller('kick')\n"
+            "    await dispatch(target)\n"
+            "@bot.tree.command(name='kick')\n"
+            "async def kick(interaction, member):\n"
+            "    await perform(member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_moderation_validation_traces_operator_action_dispatch(self):
+        cases = (
+            "    await operator.methodcaller('ban')(member)\n",
+            "    await operator.attrgetter('ban')(member)()\n",
+            "    import operator as op\n"
+            "    await op.methodcaller('ban')(member)\n",
+            "    import operator as op\n"
+            "    await op.attrgetter('ban')(member)()\n",
+            "    from operator import methodcaller as dispatch\n"
+            "    await dispatch('ban')(member)\n",
+            "    from operator import attrgetter as resolve\n"
+            "    await resolve('ban')(member)()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nimport operator\n"
+                    "@bot.tree.command(name='ban')\n"
+                    "async def ban(interaction, member):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_traces_builtins_getattr_action_aliases(self):
+        cases = (
+            "    action = builtins.getattr(member, 'ban')\n"
+            "    await action()\n",
+            "    from builtins import getattr as resolve\n"
+            "    action = resolve(member, 'ban')\n"
+            "    await action()\n",
+            "    get = builtins.getattr\n"
+            "    action = get(member, 'ban')\n"
+            "    await action()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nimport builtins\n"
+                    "@bot.tree.command(name='ban')\n"
+                    "async def ban(interaction, member):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_fails_closed_when_action_callable_is_passed_to_helper(self):
+        cases = (
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    await invoke(member.ban)
+""",
+            """import functools
+async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    await invoke(functools.partial(member.ban))
+""",
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    await invoke(getattr(member, "ban"))
+""",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] = files["main.py"].rstrip().removesuffix(chr(92)) + chr(10) + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_fails_closed_when_action_alias_is_passed_to_helper(self):
+        cases = (
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callback = member.ban
+    await invoke(callback)
+""",
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callback = member.ban
+    action = callback
+    await invoke(action)
+""",
+            """import functools
+async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callback = member.ban
+    await invoke(functools.partial(callback))
+""",
+            """async def invoke(callbacks):
+    await callbacks[0]()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callbacks = [member.ban]
+    await invoke(callbacks)
+""",
+            """async def invoke(callbacks):
+    await callbacks["ban"]()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callbacks = {"ban": member.ban}
+    await invoke(callbacks)
+""",
+            """async def invoke(callback):
+    await callback()
+@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callbacks = (member.ban,)
+    await invoke(callbacks[0])
+""",
+            """@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callbacks = [member.ban]
+    callbacks.pop()()
+""",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += chr(10) + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_traces_default_action_alias_inside_nested_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name=\"ban\")\n"
+            "async def ban(interaction, member):\n"
+            "    async def perform(action=member.ban):\n"
+            "        await action()\n"
+            "    await perform()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_moderation_validation_traces_action_alias_inside_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def perform_ban(member):\n"
+            "    action = member.ban\n"
+            "    await action()\n"
+            "@bot.tree.command(name=\"ban\")\n"
+            "async def ban(interaction, member):\n"
+            "    await perform_ban(member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_moderation_validation_traces_action_aliases_captured_by_nested_helpers(self):
+        cases = (
+            """@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    action = member.ban
+    async def invoke():
+        await action()
+    await invoke()
+""",
+            """@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    action = member.ban
+    async def outer():
+        async def inner():
+            await action()
+        await inner()
+    await outer()
+""",
+            """@bot.tree.command(name="ban")
+async def ban(interaction, member):
+    callbacks = [member.ban]
+    async def invoke():
+        await callbacks[0]()
+    await invoke()
+""",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += chr(10) + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_ignores_safe_helper_calls(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\ndef format_audit_entry(member):\n"
+            "    return str(member.id)\n"
+            "@bot.tree.command(name=\"ban\")\n"
+            "async def ban(interaction, member):\n"
+            "    async def unused_helper(target):\n"
+            "        await target.ban()\n"
+            "    format_audit_entry(member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_clear_validation_traces_dynamic_purge_dispatch(self):
+        cases = (
+            "    await getattr(interaction.channel, 'purge')(limit=count)\n",
+            "    purge = getattr(interaction.channel, 'purge')\n"
+            "    await purge(limit=count)\n",
+            "    purge = interaction.channel.purge\n"
+            "    await purge(limit=count)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\n@bot.tree.command(name='clear')\n"
+                    "async def clear(interaction, count):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_operator_attrgetter_purge(self):
+        cases = (
+            "    await operator.attrgetter('purge')(interaction.channel)(limit=count)\n",
+            "    purge = operator.attrgetter('purge')(interaction.channel)\n"
+            "    await purge(limit=count)\n",
+            "    from operator import attrgetter\n"
+            "    purge = attrgetter('purge')(interaction.channel)\n"
+            "    await purge(limit=count)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nimport operator\n"
+                    "@bot.tree.command(name='clear')\n"
+                    "async def clear(interaction, count):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_operator_methodcaller_purge(self):
+        cases = (
+            "    await operator.methodcaller('purge', limit=count)(interaction.channel)\n",
+            "    purge = operator.methodcaller('purge', limit=count)\n"
+            "    await purge(interaction.channel)\n",
+            "    from operator import methodcaller\n"
+            "    purge = methodcaller('purge', limit=count)\n"
+            "    await purge(interaction.channel)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nimport operator\n"
+                    "@bot.tree.command(name='clear')\n"
+                    "async def clear(interaction, count):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_functools_partial_purge(self):
+        cases = (
+            "    await functools.partial(interaction.channel.purge, limit=count)()\n",
+            "    purge = functools.partial(interaction.channel.purge, limit=count)\n"
+            "    await purge()\n",
+            "    from functools import partial\n"
+            "    purge = partial(interaction.channel.purge, limit=count)\n"
+            "    await purge()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nimport functools\n"
+                    "@bot.tree.command(name='clear')\n"
+                    "async def clear(interaction, count):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_purge_callbacks_stored_in_containers(self):
+        cases = (
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    callbacks = []\n"
+            "    callbacks.append(interaction.channel.purge)\n"
+            "    await callbacks.pop()(limit=count)\n",
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    callbacks = {}\n"
+            "    callbacks.update({'purge': interaction.channel.purge})\n"
+            "    await callbacks.get('purge')(limit=count)\n",
+            "async def perform(channel, count):\n"
+            "    callbacks = [channel.purge]\n"
+            "    await callbacks.pop()(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform(interaction.channel, count)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_dynamic_purge_alias_inside_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def perform_purge(channel, count):\n"
+            "    purge = getattr(channel, 'purge')\n"
+            "    await purge(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, channel, count):\n"
+            "    await perform_purge(channel, count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
+    def test_clear_validation_fails_closed_on_dynamic_channel_getattr_dispatch(self):
+        cases = (
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count, method_name):\n"
+            "    await getattr(interaction.channel, method_name)(limit=count)\n",
+            "async def clear(interaction, count, method_name):\n"
+            "    channel = getattr(interaction, 'channel')\n"
+            "    await getattr(channel, method_name)(limit=count)\n",
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count, method_name):\n"
+            "    resolve = getattr\n"
+            "    await resolve(interaction.channel, method_name)(limit=count)\n",
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count, method_name):\n"
+            "    channel = interaction.channel\n"
+            "    await getattr(channel, method_name)(limit=count)\n",
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, target: discord.TextChannel, count, method_name):\n"
+            "    await getattr(target, method_name)(limit=count)\n",
+            "async def perform_purge(callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count, method_name):\n"
+            "    await perform_purge(getattr(interaction.channel, method_name), count)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_builtin_getattr_purge_callbacks_forwarded_to_helpers(self):
+        cases = (
+            "async def perform_purge(callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    import builtins\n"
+            "    await perform_purge(builtins.getattr(interaction.channel, 'purge'), count)\n",
+            "async def perform_purge(callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    from builtins import getattr as resolve\n"
+            "    await perform_purge(resolve(interaction.channel, 'purge'), count)\n",
+            "async def perform_purge(callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    import builtins\n"
+            "    get = builtins.getattr\n"
+            "    await perform_purge(get(interaction.channel, 'purge'), count)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_getattr_purge_callbacks_forwarded_to_helpers(self):
+        cases = (
+            "async def perform_purge(callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform_purge(getattr(interaction.channel, 'purge'), count)\n",
+            "async def perform_purge(*, callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform_purge(callback=getattr(interaction.channel, 'purge'), count=count)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_purge_callbacks_forwarded_to_helpers(self):
+        cases = (
+            "async def perform_purge(callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform_purge(interaction.channel.purge, count)\n",
+            "async def perform_purge(*, callback, count):\n"
+            "    await callback(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform_purge(callback=interaction.channel.purge, count=count)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_purge_through_helper_calls(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def purge_messages(channel):\n"
+            "    await channel.purge(limit=10, bulk=True)\n"
+            "@bot.tree.command(name=\"clear\")\n"
+            "async def clear(interaction, channel):\n"
+            "    await purge_messages(channel)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
+    def test_clear_validation_traces_nested_purge_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name=\"clear\")\n"
+            "async def clear(interaction, channel, count):\n"
+            "    async def perform_purge(target):\n"
+            "        await target.purge(limit=count)\n"
+            "    await perform_purge(channel)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
+    def test_unban_validation_rejects_nested_helper_unban(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name=\"unban\")\n"
+            "async def unban(interaction, member):\n"
+            "    async def perform_unban(guild, target):\n"
+            "        await guild.unban(target)\n"
+            "    await perform_unban(interaction.guild, member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+            for error in errors
+        ), errors)
+
+    def test_unban_validation_rejects_helper_mediated_unban(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def perform_unban(guild, member):\n"
+            "    await guild.unban(member)\n"
+            "@bot.tree.command(name=\"unban\")\n"
+            "async def unban(interaction, member):\n"
+            "    await perform_unban(interaction.guild, member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+            for error in errors
+        ), errors)
+
+    def test_duplicate_registered_ban_handlers_fail_closed(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass FirstModerationCog:\n"
+            "    @bot.tree.command(name=\"ban\")\n"
+            "    async def first_ban(self, interaction, member):\n"
+            "        await member.ban()\n"
+            "class SecondModerationCog:\n"
+            "    @bot.tree.command(name=\"ban\")\n"
+            "    async def second_ban(self, interaction, member):\n"
+            "        await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban має неоднозначні обробники" in error
+            for error in errors
+        ), errors)
+
+    def test_nested_function_named_ban_is_not_a_registered_command(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def unrelated_wrapper():\n"
+            "    async def ban(interaction, member):\n"
+            "        await member.ban()\n"
+            "    return None\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_moderation_validation_uses_registered_command_name_not_python_name(self):
+        cases = (
+            (
+                'async def ban():\n'
+                '    return None\n'
+                '@bot.tree.command(name="ban")\n'
+                'async def remove_member(interaction, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                '@bot.tree.command(name="clear")\n'
+                'async def wipe_messages(interaction, channel, count):\n'
+                '    await channel.purge(limit=count, bulk=True)\n',
+                "Команда /clear",
+            ),
+            (
+                '@bot.command("ban")\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                'from discord.ext.commands import command\n'
+                '@command(name="ban")\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                'from discord.ext.commands import hybrid_command\n'
+                '@hybrid_command("ban")\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                'from discord.app_commands import command as slash_command\n'
+                '@slash_command(name="ban")\n'
+                'async def remove_member(interaction, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                'register_moderation = bot.tree.command\n'
+                '@register_moderation(name="ban")\n'
+                'async def remove_member(interaction, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                'register_moderation = bot.command\n'
+                'register_alias = register_moderation\n'
+                '@register_alias("ban")\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                'COMMAND_NAME = "ban"\n'
+                '@bot.tree.command(name=COMMAND_NAME)\n'
+                'async def remove_member(interaction, member):\n'
+                '    await member.ban()\n',
+                "динамічну назву неможливо безпечно перевірити",
+            ),
+            (
+                'COMMAND_NAME = "ban"\n'
+                '@bot.command(COMMAND_NAME)\n'
+                'async def remove_member(ctx, member):\n'
+                '    await member.ban()\n',
+                "динамічну назву неможливо безпечно перевірити",
+            ),
+            (
+                'class ModerationCog:\n'
+                '    register = bot.tree.command\n'
+                '    @register(name="ban")\n'
+                '    async def remove_member(self, interaction, member):\n'
+                '        await member.ban()\n',
+                "Команда /ban",
+            ),
+            (
+                '@bot.tree.command(name="unban")\n'
+                'async def restore_member(interaction, user_id):\n'
+                '    await interaction.guild.unban(user_id)\n',
+                "Команда /unban",
+            ),
+        )
+        for handler, expected_error in cases:
+            with self.subTest(expected_error=expected_error):
+                files = self.valid_files()
+                files["main.py"] += "\n" + handler
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(expected_error in error for error in errors), errors)
+
+
+
+    def test_moderation_validation_traces_class_method_helper_calls(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='ban')\n"
+            "    async def ban(self, interaction, member):\n"
+            "        await self.perform_ban(member)\n"
+            "    async def perform_ban(self, member):\n"
+            "        await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_clear_validation_traces_class_method_purge_helpers(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='clear')\n"
+            "    async def clear(self, interaction, channel, count):\n"
+            "        await self.perform_purge(channel, count)\n"
+            "    async def perform_purge(self, channel, count):\n"
+            "        await channel.purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
+    def test_unban_validation_traces_class_method_unban_helpers(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='unban')\n"
+            "    async def unban(self, interaction, member):\n"
+            "        await self.perform_unban(interaction.guild, member)\n"
+            "    async def perform_unban(self, guild, member):\n"
+            "        await guild.unban(member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+            for error in errors
+        ), errors)
+
+
+
+
+    def test_moderation_validation_traces_aliased_cog_helper_methods(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='ban')\n"
+            "    async def ban(self, interaction, member):\n"
+            "        helper = self.perform_ban\n"
+            "        await helper(member)\n"
+            "    async def perform_ban(self, member):\n"
+            "        await member.ban()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+
+
+    def test_moderation_validation_traces_getattr_cog_helper_methods(self):
+        cases = (
+            "        await getattr(self, 'perform_ban')(member)\n",
+            "        helper = getattr(self, 'perform_ban')\n"
+            "        await helper(member)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nclass ModerationCog:\n"
+                    "    @bot.tree.command(name='ban')\n"
+                    "    async def ban(self, interaction, member):\n"
+                    + body
+                    + "    async def perform_ban(self, member):\n"
+                    "        await member.ban()\n"
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+
+
+    def test_moderation_validation_fails_closed_on_dynamic_cog_dispatch(self):
+        cases = (
+            "        method_name = 'perform_ban'\n"
+            "        await getattr(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        await self.__getattribute__(method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        get_method = getattr\n"
+            "        await get_method(self, method_name)(member)\n",
+            "        import builtins\n"
+            "        method_name = 'perform_ban'\n"
+            "        await builtins.getattr(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        get_method = self.__getattribute__\n"
+            "        await get_method(method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = object.__getattribute__\n"
+            "        await resolve(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = type(self).__getattribute__\n"
+            "        await resolve(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = getattr(object, '__getattribute__')\n"
+            "        await resolve(self, method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = getattr(self, '__getattribute__')\n"
+            "        await resolve(method_name)(member)\n",
+            "        method_name = 'perform_ban'\n"
+            "        resolve = getattr(type(self), '__getattribute__')\n"
+            "        await resolve(self, method_name)(member)\n",
+            "        import operator\n"
+            "        attribute_name = 'ban'\n"
+            "        action = operator.attrgetter(attribute_name)(member)\n"
+            "        await action()\n",
+            "        import operator\n"
+            "        action = operator.attrgetter('moderation.ban')(member)\n"
+            "        await action()\n",
+            "        import operator\n"
+            "        await operator.methodcaller('ban')(member)\n",
+            "        import operator\n"
+            "        action = operator.methodcaller('ban')\n"
+            "        await action(member)\n",
+            "        from operator import methodcaller as call_method\n"
+            "        method_name = 'ban'\n"
+            "        action = call_method(method_name)\n"
+            "        await action(member)\n",
+            "        import operator\n"
+            "        action = operator.attrgetter('ban')(member)\n"
+            "        await action(reason='test')\n",
+            "        import operator\n"
+            "        get_action = operator.attrgetter('ban')\n"
+            "        action = get_action(member)\n"
+            "        await action(reason='test')\n",
+            "        from operator import attrgetter as get_attr\n"
+            "        get_action = get_attr('ban')\n"
+            "        await get_action(member)(reason='test')\n",
+            "        await type(self).perform_ban(member)\n",
+            "        import operator\n"
+            "        _name, action = operator.attrgetter('name', 'ban')(member)\n"
+            "        await action(reason='test')\n",
+            "        await ModerationCog.perform_ban(member)\n",
+            "        callbacks = [member.ban]\n"
+            "        await callbacks[0]()\n",
+            "        callbacks = {}\n"
+            "        callbacks['ban'] = member.ban\n"
+            "        await callbacks.pop('ban')()\n",
+            "        callbacks = []\n"
+            "        callbacks.append(member.ban)\n"
+            "        await callbacks.pop()()\n",
+            "        callbacks = []\n"
+            "        callbacks.extend([member.ban])\n"
+            "        await callbacks[0]()\n",
+            "        callbacks = []\n"
+            "        callbacks += [member.ban]\n"
+            "        await callbacks[0]()\n",
+            "        callbacks = {}\n"
+            "        callbacks |= {'ban': member.ban}\n"
+            "        await callbacks['ban']()\n",
+            "        callbacks = object()\n"
+            "        setattr(callbacks, 'handler', member.ban)\n"
+            "        await getattr(callbacks, 'handler')()\n",
+            "        callbacks = object()\n"
+            "        setattr(callbacks, dynamic_name, member.ban)\n"
+            "        await getattr(callbacks, dynamic_name)()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nclass ModerationCog:\n"
+                    "    @bot.tree.command(name='ban')\n"
+                    "    async def ban(self, interaction, member):\n"
+                    + body
+                    + "    async def perform_ban(self, member):\n"
+                    "        await member.ban()\n"
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_getattr_cog_purge_helpers(self):
+        cases = (
+            "        await getattr(self, 'perform_purge')(channel, count)\n",
+            "        helper = getattr(self, 'perform_purge')\n"
+            "        await helper(channel, count)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nclass ModerationCog:\n"
+                    "    @bot.tree.command(name='clear')\n"
+                    "    async def clear(self, interaction, channel, count):\n"
+                    + body
+                    + "    async def perform_purge(self, channel, count):\n"
+                    "        await channel.purge(limit=count)\n"
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_fails_closed_on_unknown_dynamic_guild_method(self):
+        cases = (
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await getattr(interaction.guild, method_name)(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    action = getattr(interaction.guild, method_name)\n"
+            "    await action(member)\n",
+            "async def perform(guild, member, method_name):\n"
+            "    action = getattr(guild, method_name)\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await perform(interaction.guild, member, method_name)\n",
+            "async def perform(server, member, method_name):\n"
+            "    action = getattr(server, method_name)\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await perform(interaction.guild, member, method_name)\n",
+            "async def first(guild, member, method_name):\n"
+            "    async def second(server, target, method_name):\n"
+            "        action = getattr(server, method_name)\n"
+            "        await action(target)\n"
+            "    await second(guild, member, method_name)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await first(interaction.guild, member, method_name)\n",
+            "async def perform(*, server, member, method_name):\n"
+            "    action = getattr(server, method_name)\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await perform(server=interaction.guild, member=member, method_name=method_name)\n",
+            "async def perform(guild, member, method_name):\n"
+            "    target = guild\n"
+            "    resolve = getattr\n"
+            "    await resolve(target, method_name)(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    await perform(interaction.guild, member, method_name)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_fails_closed_on_dynamic_guild_unban_dispatch(self):
+        cases = (
+            "    await getattr(interaction.guild, 'unban')(member)\n",
+            "    action = getattr(interaction.guild, 'unban')\n"
+            "    await action(member)\n",
+            "    import builtins\n"
+            "    await builtins.getattr(interaction.guild, 'unban')(member)\n",
+            "    from builtins import getattr as resolve\n"
+            "    action = resolve(interaction.guild, 'unban')\n"
+            "    await action(member)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\n@bot.tree.command(name='unban')\n"
+                    "async def unban(interaction, member):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_fails_closed_when_helper_receives_unban_callback(self):
+        cases = (
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    await invoke(interaction.guild.unban, member)\n",
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    action = interaction.guild.unban\n"
+            "    await invoke(action, member)\n",
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    await invoke(callbacks[0], member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_traces_getattr_cog_unban_helpers(self):
+        cases = (
+            "        await getattr(self, 'perform_unban')(interaction.guild, member)\n",
+            "        helper = getattr(self, 'perform_unban')\n"
+            "        await helper(interaction.guild, member)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nclass ModerationCog:\n"
+                    "    @bot.tree.command(name='unban')\n"
+                    "    async def unban(self, interaction, member):\n"
+                    + body
+                    + "    async def perform_unban(self, guild, member):\n"
+                    "        await guild.unban(member)\n"
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_traces_functools_partial_aliases(self):
+        cases = (
+            "        from functools import partial as defer\n"
+            "        action = defer(member.ban)\n"
+            "        await action()\n",
+            "        import functools as ft\n"
+            "        action = ft.partial(member.ban)\n"
+            "        await action()\n",
+            "        from functools import partial as defer\n"
+            "        await defer(member.ban)()\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\n@bot.tree.command(name='ban')\n"
+                    "async def ban(interaction, member):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+
+    def test_moderation_validation_traces_class_helper_container_iteration(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='ban')\n"
+            "    async def ban(self, interaction, member):\n"
+            "        await self.perform_ban(member)\n"
+            "    async def perform_ban(self, member):\n"
+            "        callbacks = [member.ban]\n"
+            "        for callback in callbacks:\n"
+            "            await callback()\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /ban не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_clear_validation_traces_class_helper_container_iteration(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass ModerationCog:\n"
+            "    @bot.tree.command(name='clear')\n"
+            "    async def clear(self, interaction, channel, count):\n"
+            "        await self.perform_purge(channel, count)\n"
+            "    async def perform_purge(self, channel, count):\n"
+            "        callbacks = [channel.purge]\n"
+            "        for purge in callbacks:\n"
+            "            await purge(limit=count)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /clear має блокувати кількість поза межами 1–100" in error
+            for error in errors
+        ), errors)
+
+    def test_moderation_validation_traces_callbacks_iterated_from_containers(self):
+        cases = (
+            "async def invoke(member):\n"
+            "    callbacks = [member.ban]\n"
+            "    for callback in callbacks:\n"
+            "        await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+            "async def invoke(member):\n"
+            "    callbacks = {'ban': member.ban}\n"
+            "    for callback in callbacks.values():\n"
+            "        await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+            "async def invoke(member):\n"
+            "    callbacks = dict(ban=member.ban)\n"
+            "    for callback in callbacks.values():\n"
+            "        await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_clear_validation_traces_purge_callbacks_iterated_from_containers(self):
+        cases = (
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    callbacks = [interaction.channel.purge]\n"
+            "    for purge in callbacks:\n"
+            "        await purge(limit=count)\n",
+            "async def perform(channel, count):\n"
+            "    callbacks = [channel.purge]\n"
+            "    for purge in callbacks:\n"
+            "        await purge(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform(interaction.channel, count)\n",
+            "async def perform(channel, count):\n"
+            "    callbacks = {'purge': channel.purge}\n"
+            "    for purge in callbacks.values():\n"
+            "        await purge(limit=count)\n"
+            "@bot.tree.command(name='clear')\n"
+            "async def clear(interaction, count):\n"
+            "    await perform(interaction.channel, count)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /clear має блокувати кількість поза межами 1–100" in error
+                    for error in errors
+                ), errors)
+
+    def test_moderation_validation_traces_callbacks_stored_in_containers(self):
+        cases = (
+            "async def invoke(member):\n"
+            "    callbacks = []\n"
+            "    callbacks.append(member.ban)\n"
+            "    await callbacks.pop()()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+            "async def invoke(member):\n"
+            "    callbacks = {}\n"
+            "    callbacks.update({'ban': member.ban})\n"
+            "    await callbacks.get('ban')()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+            "async def invoke(member):\n"
+            "    callbacks = ([member.ban],)\n"
+            "    await callbacks[0][0]()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+    def test_kick_validation_traces_callbacks_stored_in_containers(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nasync def invoke(member):\n"
+            "    callbacks = []\n"
+            "    callbacks.append(member.kick)\n"
+            "    await callbacks.pop()()\n"
+            "@bot.tree.command(name='kick')\n"
+            "async def kick(interaction, member):\n"
+            "    await invoke(member)\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any(
+            "Команда /kick не має повного захисту" in error
+            for error in errors
+        ), errors)
+
+    def test_moderation_validation_traces_callbacks_passed_to_helpers(self):
+        cases = (
+            "async def invoke(callback):\n"
+            "    await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member.ban)\n",
+            "async def invoke(*, callback):\n"
+            "    await callback()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(callback=member.ban)\n",
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    async def invoke(callback):\n"
+            "        await callback()\n"
+            "    await invoke(member.ban)\n",
+            "async def invoke(callback):\n"
+            "    action = callback\n"
+            "    await action()\n"
+            "@bot.tree.command(name='ban')\n"
+            "async def ban(interaction, member):\n"
+            "    await invoke(member.ban)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+
+    def test_moderation_validation_traces_builtins_getattr_aliases_inside_helpers(self):
+        cases = (
+            (
+                "import builtins\n"
+                "async def perform(member):\n"
+                "    action = builtins.getattr(member, 'ban')\n"
+                "    await action()\n"
+                "@bot.tree.command(name='ban')\n"
+                "async def ban(interaction, member):\n"
+                "    await perform(member)\n"
+            ),
+            (
+                "from builtins import getattr as resolve\n"
+                "async def perform(member):\n"
+                "    action = resolve(member, 'ban')\n"
+                "    await action()\n"
+                "@bot.tree.command(name='ban')\n"
+                "async def ban(interaction, member):\n"
+                "    await perform(member)\n"
+            ),
+            (
+                "import builtins\n"
+                "get = builtins.getattr\n"
+                "async def perform(member):\n"
+                "    action = get(member, 'ban')\n"
+                "    await action()\n"
+                "@bot.tree.command(name='ban')\n"
+                "async def ban(interaction, member):\n"
+                "    await perform(member)\n"
+            ),
+            (
+                "import builtins\n"
+                "@bot.tree.command(name='ban')\n"
+                "async def ban(interaction, member):\n"
+                "    async def perform():\n"
+                "        action = builtins.getattr(member, 'ban')\n"
+                "        await action()\n"
+                "    await perform()\n"
+            ),
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /ban не має повного захисту" in error
+                    for error in errors
+                ), errors)
+
+
+    def test_unban_validation_traces_dynamic_getattr_inside_reachable_helper(self):
+        cases = (
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    guild = getattr(interaction, 'guild')\n"
+            "    await getattr(guild, method_name)(member)\n",
+            "async def perform(guild, member):\n"
+            "    action = getattr(guild, 'unban')\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    await perform(interaction.guild, member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member, method_name):\n"
+            "    async def forward(guild, target):\n"
+            "        async def invoke(server, user, method):\n"
+            "            action = getattr(server, method)\n"
+            "            await action(user)\n"
+            "        await invoke(guild, target, method_name)\n"
+            "    await forward(interaction.guild, member)\n",
+            "import builtins\n"
+            "async def perform(guild, member):\n"
+            "    action = builtins.getattr(guild, 'unban')\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    await perform(interaction.guild, member)\n",
+            "async def perform(guild, member):\n"
+            "    resolve = getattr\n"
+            "    action = resolve(guild, 'unban')\n"
+            "    await action(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    await perform(interaction.guild, member)\n",
+            "import operator\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    action = operator.attrgetter('unban')(interaction.guild)\n"
+            "    await action(member)\n",
+            "import operator\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    action = operator.methodcaller('unban', member)\n"
+            "    await action(interaction.guild)\n",
+            "from operator import attrgetter as resolve\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    action = resolve('unban')(interaction.guild)\n"
+            "    await action(member)\n",
+            "import operator as op\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    action = op.methodcaller('unban', member)\n"
+            "    await action(interaction.guild)\n",
+            "from operator import methodcaller as dispatch\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    await dispatch('unban', member)(interaction.guild)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_fails_closed_on_dynamic_cog_helper_dispatch(self):
+        cases = (
+            "        await getattr(self, method_name)(interaction.guild, member)\n",
+            "        resolve = getattr\n"
+            "        await resolve(self, method_name)(interaction.guild, member)\n",
+            "        import builtins\n"
+            "        await builtins.getattr(self, method_name)(interaction.guild, member)\n",
+            "        await self.__getattribute__(method_name)(interaction.guild, member)\n",
+            "        await object.__getattribute__(self, method_name)(interaction.guild, member)\n",
+            "        await type(self).__getattribute__(self, method_name)(interaction.guild, member)\n",
+            "        resolve = self.__getattribute__\n"
+            "        await resolve(method_name)(interaction.guild, member)\n",
+            "        resolve = object.__getattribute__\n"
+            "        await resolve(self, method_name)(interaction.guild, member)\n",
+            "        resolve = type(self).__getattribute__\n"
+            "        await resolve(self, method_name)(interaction.guild, member)\n",
+            "        resolve = getattr(type(self), '__getattribute__')\n"
+            "        await resolve(self, method_name)(interaction.guild, member)\n",
+            "        resolve = self.__getattribute__\n"
+            "        lookup = resolve\n"
+            "        await lookup(method_name)(interaction.guild, member)\n",
+            "        resolve = getattr(self, '__getattribute__')\n"
+            "        await resolve(method_name)(interaction.guild, member)\n",
+            "        import builtins\n"
+            "        resolve = builtins.getattr(self, '__getattribute__')\n"
+            "        await resolve(method_name)(interaction.guild, member)\n",
+            "        resolve = getattr(object, '__getattribute__')\n"
+            "        await resolve(self, method_name)(interaction.guild, member)\n",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\nclass ModerationCog:\n"
+                    "    @bot.tree.command(name='unban')\n"
+                    "    async def unban(self, interaction, member, method_name):\n"
+                    + body
+                    + "    async def perform_unban(self, guild, member):\n"
+                    "        await guild.unban(member)\n"
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_traces_callbacks_iterated_from_containers(self):
+        cases = (
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    for callback in callbacks:\n"
+            "        await callback(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = {'unban': interaction.guild.unban}\n"
+            "    for callback in callbacks.values():\n"
+            "        await callback(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = dict(unban=interaction.guild.unban)\n"
+            "    for callback in callbacks.values():\n"
+            "        await callback(member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_traces_callbacks_added_to_containers(self):
+        cases = (
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = []\n"
+            "    callbacks.append(interaction.guild.unban)\n"
+            "    await invoke(callbacks[0], member)\n",
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = {}\n"
+            "    callbacks.update({'unban': interaction.guild.unban})\n"
+            "    await invoke(callbacks['unban'], member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_traces_callback_container_pop_and_get(self):
+        cases = (
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    await callbacks.pop()(member)\n",
+            "async def invoke(callbacks, member):\n"
+            "    await callbacks.pop()(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    await invoke(callbacks, member)\n",
+            "async def invoke(callbacks, member):\n"
+            "    callback = callbacks.get('unban')\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = {'unban': interaction.guild.unban}\n"
+            "    await invoke(callbacks, member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
+
+    def test_unban_validation_traces_nested_and_augmented_callback_containers(self):
+        cases = (
+            "async def invoke(callback, member):\n"
+            "    await callback(member)\n"
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = ([interaction.guild.unban],)\n"
+            "    await invoke(callbacks[0][0], member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = []\n"
+            "    callbacks += [interaction.guild.unban]\n"
+            "    await callbacks.pop()(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = {}\n"
+            "    callbacks |= {'unban': interaction.guild.unban}\n"
+            "    await callbacks.pop('unban')(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = set()\n"
+            "    callbacks.add(interaction.guild.unban)\n"
+            "    await callbacks.pop()(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = [interaction.guild.unban]\n"
+            "    await next(iter(callbacks))(member)\n",
+            "@bot.tree.command(name='unban')\n"
+            "async def unban(interaction, member):\n"
+            "    callbacks = {'unban': interaction.guild.unban}\n"
+            "    await callbacks.popitem()[1](member)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["main.py"] += "\n" + source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any(
+                    "Команда /unban має виконати interaction.guild.fetch_ban()" in error
+                    for error in errors
+                ), errors)
 
 if __name__ == "__main__":
     unittest.main()

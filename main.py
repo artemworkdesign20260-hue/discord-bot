@@ -4371,6 +4371,7 @@ def validate_generated_project(
         builtins_aliases = {"builtins"}
         operator_aliases = set()
         attrgetter_aliases = set()
+        methodcaller_aliases = set()
         importlib_aliases = set()
         import_module_aliases = set()
         for node in ast.walk(tree):
@@ -4388,6 +4389,8 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "attrgetter":
                         attrgetter_aliases.add(alias.asname or alias.name)
+                    elif alias.name == "methodcaller":
+                        methodcaller_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
                 for alias in node.names:
                     if alias.name == "import_module":
@@ -4522,6 +4525,7 @@ def validate_generated_project(
         frame_introspection_aliases = {"_getframe", "currentframe"}
         dynamic_getattr_aliases = {"getattr"}
         getattribute_aliases = set()
+        unbound_getattribute_aliases = set()
         changed = True
         while changed:
             changed = False
@@ -4552,9 +4556,78 @@ def validate_generated_project(
                         and isinstance(value.value, ast.Name)
                         and value.value.id in operator_aliases
                     )
+                    is_unbound_getattribute_alias = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "__getattribute__"
+                        and (
+                            (
+                                isinstance(value.value, ast.Name)
+                                and value.value.id == "object"
+                            )
+                            or (
+                                isinstance(value.value, ast.Call)
+                                and isinstance(value.value.func, ast.Name)
+                                and value.value.func.id == "type"
+                                and value.value.args
+                                and isinstance(value.value.args[0], ast.Name)
+                                and value.value.args[0].id in {"self", "cls"}
+                            )
+                        )
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == "__getattribute__"
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in dynamic_getattr_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in builtins_aliases
+                            )
+                        )
+                        and (
+                            (
+                                isinstance(value.args[0], ast.Name)
+                                and value.args[0].id == "object"
+                            )
+                            or (
+                                isinstance(value.args[0], ast.Call)
+                                and isinstance(value.args[0].func, ast.Name)
+                                and value.args[0].func.id == "type"
+                                and value.args[0].args
+                                and isinstance(value.args[0].args[0], ast.Name)
+                                and value.args[0].args[0].id in {"self", "cls"}
+                            )
+                        )
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in unbound_getattribute_aliases
+                    )
                     is_getattribute_alias = (
                         isinstance(value, ast.Attribute)
                         and value.attr == "__getattribute__"
+                    ) or (
+                        isinstance(value, ast.Call)
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == "__getattribute__"
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in dynamic_getattr_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in builtins_aliases
+                            )
+                        )
                     ) or (
                         isinstance(value, ast.Name)
                         and value.id in getattribute_aliases
@@ -4571,6 +4644,9 @@ def validate_generated_project(
                             changed = True
                         if is_getattribute_alias and target.id not in getattribute_aliases:
                             getattribute_aliases.add(target.id)
+                            changed = True
+                        if is_unbound_getattribute_alias and target.id not in unbound_getattribute_aliases:
+                            unbound_getattribute_aliases.add(target.id)
                             changed = True
                 if isinstance(candidate, ast.ImportFrom) and candidate.module in {"sys", "inspect"}:
                     for alias in candidate.names:
@@ -6158,10 +6234,148 @@ def validate_generated_project(
     # are not forced to implement unrelated commands.
     main_tree = python_trees.get("main.py")
     if main_tree is not None:
-        function_map = {
-            node.name: node for node in ast.walk(main_tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        parent_nodes = {
+            child: parent
+            for parent in ast.walk(main_tree)
+            for child in ast.iter_child_nodes(parent)
         }
+
+        def _has_callable_parent(node):
+            parent = parent_nodes.get(node)
+            while parent is not None:
+                if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    return True
+                parent = parent_nodes.get(parent)
+            return False
+
+        # Only module functions and class methods can be registered handlers.
+        # A nested helper named "ban" must never masquerade as /ban.
+        callable_nodes = [
+            node for node in ast.walk(main_tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and not _has_callable_parent(node)
+        ]
+        function_map = {node.name: node for node in callable_nodes}
+        registered_command_handlers = {}
+        moderation_command_names = {"kick", "ban", "clear", "unban"}
+
+        def _record_registered_handler(command_name, candidate):
+            if command_name not in moderation_command_names:
+                return
+            handlers = registered_command_handlers.setdefault(command_name, [])
+            if all(existing is not candidate for existing in handlers):
+                handlers.append(candidate)
+
+        for candidate in callable_nodes:
+            _record_registered_handler(candidate.name, candidate)
+        # Resolve handlers by their registered Discord command name as well as
+        # their Python function name. Generated code may legitimately call a
+        # handler "remove_member" while registering it as /ban; checking only
+        # the Python identifier would silently skip the moderation policy.
+        command_decorator_names = {"command", "hybrid_command"}
+        for import_node in main_tree.body:
+            if not isinstance(import_node, ast.ImportFrom):
+                continue
+            if import_node.module not in {
+                "discord.ext.commands",
+                "discord.app_commands",
+            }:
+                continue
+            for imported_name in import_node.names:
+                if imported_name.name in {"command", "hybrid_command"}:
+                    command_decorator_names.add(
+                        imported_name.asname or imported_name.name
+                    )
+
+        # Resolve module-level aliases of Discord command decorators too.
+        # Without this, @register_moderation(name="ban") could hide a handler
+        # whose Python function has an unrelated name from the policy checks.
+        decorator_aliases = set(command_decorator_names)
+        decorator_alias_scopes = [main_tree.body] + [
+            node.body for node in ast.walk(main_tree)
+            if isinstance(node, ast.ClassDef)
+        ]
+        for _ in range(sum(len(scope) for scope in decorator_alias_scopes) + 1):
+            aliases_before = len(decorator_aliases)
+            for scope in decorator_alias_scopes:
+                for statement in scope:
+                    if isinstance(statement, ast.Assign):
+                        targets, value = statement.targets, statement.value
+                    elif isinstance(statement, ast.AnnAssign):
+                        targets, value = [statement.target], statement.value
+                    else:
+                        continue
+                    is_command_factory = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr in {"command", "hybrid_command"}
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in decorator_aliases
+                    )
+                    if is_command_factory:
+                        decorator_aliases.update(
+                            target.id for target in targets
+                            if isinstance(target, ast.Name)
+                        )
+            if len(decorator_aliases) == aliases_before:
+                break
+        command_decorator_names.update(decorator_aliases)
+
+        for candidate in callable_nodes:
+            for decorator in candidate.decorator_list:
+                decorator_target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                is_command_decorator = (
+                    isinstance(decorator_target, ast.Attribute)
+                    and decorator_target.attr in {"command", "hybrid_command"}
+                ) or (
+                    isinstance(decorator_target, ast.Name)
+                    and decorator_target.id in command_decorator_names
+                )
+                if not is_command_decorator:
+                    continue
+                registered_name = candidate.name
+                if isinstance(decorator, ast.Call):
+                    name_keyword = next(
+                        (keyword for keyword in decorator.keywords if keyword.arg == "name"),
+                        None,
+                    )
+                    if name_keyword is not None:
+                        if (
+                            not isinstance(name_keyword.value, ast.Constant)
+                            or not isinstance(name_keyword.value.value, str)
+                        ):
+                            errors.append(
+                                "Назва зареєстрованої Discord-команди має бути "
+                                "статичним рядком; динамічну назву неможливо безпечно перевірити."
+                            )
+                            continue
+                        explicit_name = name_keyword.value.value
+                    elif decorator.args:
+                        first_argument = decorator.args[0]
+                        if (
+                            not isinstance(first_argument, ast.Constant)
+                            or not isinstance(first_argument.value, str)
+                        ):
+                            errors.append(
+                                "Назва зареєстрованої Discord-команди має бути "
+                                "статичним рядком; динамічну назву неможливо безпечно перевірити."
+                            )
+                            continue
+                        explicit_name = first_argument.value
+                    else:
+                        explicit_name = None
+                    if explicit_name:
+                        registered_name = explicit_name
+                function_map[registered_name] = candidate
+                _record_registered_handler(registered_name, candidate)
+
+        for command_name, handlers in registered_command_handlers.items():
+            if len(handlers) > 1:
+                errors.append(
+                    f"Команда /{command_name} має неоднозначні обробники: "
+                    "знайдено кілька зареєстрованих функцій з однаковою назвою."
+                )
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
@@ -6178,12 +6392,1074 @@ def validate_generated_project(
                         continue
                     pending.extend(ast.iter_child_nodes(node))
 
-            action_calls = [
-                node for node in _handler_nodes(handler)
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == action_name
-            ]
+            # Follow statically resolvable module-level helper calls so a
+            # moderation action cannot be hidden one or more functions away.
+            # Guards remain required in the registered handler before the
+            # helper call; this deliberately fails closed for indirect actions.
+            module_functions = {
+                node.name: node for node in main_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            handler_owner = parent_nodes.get(handler)
+            while handler_owner is not None and not isinstance(handler_owner, ast.ClassDef):
+                handler_owner = parent_nodes.get(handler_owner)
+            class_functions = {
+                node.name: node for node in handler_owner.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            } if handler_owner is not None else {}
+
+            def _class_method_from_value(value):
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in {"self", "cls"}
+                ):
+                    return class_functions.get(value.attr)
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Call)
+                    and isinstance(value.value.func, ast.Name)
+                    and value.value.func.id == "type"
+                    and value.value.args
+                    and isinstance(value.value.args[0], ast.Name)
+                    and value.value.args[0].id in {"self", "cls"}
+                ):
+                    return class_functions.get(value.attr)
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Name)
+                    and handler_owner is not None
+                    and value.value.id == handler_owner.name
+                ):
+                    return class_functions.get(value.attr)
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "getattr"
+                    and len(value.args) >= 2
+                    and isinstance(value.args[0], ast.Name)
+                    and value.args[0].id in {"self", "cls"}
+                    and isinstance(value.args[1], ast.Constant)
+                    and isinstance(value.args[1].value, str)
+                ):
+                    return class_functions.get(value.args[1].value)
+                return None
+
+            def _is_dynamic_class_dispatch(call):
+                # Unknown method names obtained dynamically from this Cog cannot
+                # be resolved safely by static analysis. Treat invocation as a
+                # moderation action site so required guards cannot be bypassed.
+                if not isinstance(call, ast.Call):
+                    return False
+                # A dynamically resolved method is commonly invoked as
+                # getattr(self, name)(...), so the outer call's func is itself
+                # the inner attribute-resolution Call. Inspect that resolver.
+                dispatch = call.func if isinstance(call.func, ast.Call) else call
+                target = dispatch.func
+                if (
+                    (
+                        isinstance(target, ast.Name)
+                        and target.id in dynamic_getattr_aliases
+                    )
+                    or (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "getattr"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id in builtins_aliases
+                    )
+                ) and (
+                    len(dispatch.args) >= 2
+                    and isinstance(dispatch.args[0], ast.Name)
+                    and dispatch.args[0].id in {"self", "cls"}
+                ):
+                    method_name = dispatch.args[1]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                if (
+                    (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "__getattribute__"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id in {"self", "cls"}
+                    )
+                    or (
+                        isinstance(target, ast.Name)
+                        and target.id in getattribute_aliases
+                    )
+                    or (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "__getattribute__"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "object"
+                        and len(dispatch.args) >= 2
+                        and isinstance(dispatch.args[0], ast.Name)
+                        and dispatch.args[0].id in {"self", "cls"}
+                    )
+                    or (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "__getattribute__"
+                        and isinstance(target.value, ast.Call)
+                        and isinstance(target.value.func, ast.Name)
+                        and target.value.func.id == "type"
+                        and target.value.args
+                        and isinstance(target.value.args[0], ast.Name)
+                        and target.value.args[0].id in {"self", "cls"}
+                        and call.args
+                        and isinstance(dispatch.args[0], ast.Name)
+                        and dispatch.args[0].id in {"self", "cls"}
+                    )
+                ) and dispatch.args:
+                    uses_explicit_receiver = (
+                        (
+                            isinstance(target, ast.Attribute)
+                            and (
+                                (
+                                    isinstance(target.value, ast.Name)
+                                    and target.value.id == "object"
+                                )
+                                or (
+                                    isinstance(target.value, ast.Call)
+                                    and isinstance(target.value.func, ast.Name)
+                                    and target.value.func.id == "type"
+                                )
+                            )
+                        )
+                        or (
+                            isinstance(target, ast.Name)
+                            and target.id in unbound_getattribute_aliases
+                        )
+                    )
+                    method_name = (
+                        dispatch.args[1]
+                        if uses_explicit_receiver
+                        else dispatch.args[0]
+                    )
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                return False
+
+            def _resolve_helper_call(call, local_functions):
+                if isinstance(call.func, ast.Name):
+                    return (
+                        local_functions.get(call.func.id)
+                        or module_functions.get(call.func.id)
+                    )
+                return _class_method_from_value(call.func)
+
+            def _local_functions(scope):
+                # Collect function definitions and statically assigned aliases
+                # in this lexical scope, without descending into nested bodies.
+                local = {}
+                assignments = []
+                pending = list(scope.body)
+                while pending:
+                    candidate = pending.pop()
+                    if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        local.setdefault(candidate.name, candidate)
+                        continue
+                    if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(candidate, ast.Assign):
+                        assignments.append((candidate.targets, candidate.value))
+                    elif isinstance(candidate, ast.AnnAssign):
+                        assignments.append(([candidate.target], candidate.value))
+                    elif isinstance(candidate, ast.NamedExpr):
+                        assignments.append(([candidate.target], candidate.value))
+                    pending.extend(ast.iter_child_nodes(candidate))
+
+                # Resolve aliases such as helper = self.perform_ban and
+                # chained aliases such as second = helper. Iterate to a fixed
+                # point so source ordering does not hide a statically known call.
+                changed = True
+                while changed:
+                    changed = False
+                    for targets, value in assignments:
+                        target_function = None
+                        if isinstance(value, ast.Name):
+                            target_function = (
+                                local.get(value.id)
+                                or module_functions.get(value.id)
+                            )
+                        else:
+                            target_function = _class_method_from_value(value)
+                        if target_function is None:
+                            continue
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in local
+                            ):
+                                local[target.id] = target_function
+                                changed = True
+                return local
+
+            def _aliased_action_calls(scope, inherited_action_aliases=None):
+                # Resolve simple local aliases such as:
+                # action = member.ban; await action()
+                # action = getattr(member, "ban"); await action()
+                # Alias chains are followed, but nested function bodies are
+                # analyzed independently when their helper is traversed.
+                nodes = sorted(
+                    _handler_nodes(scope),
+                    key=lambda node: (
+                        getattr(node, "lineno", 0),
+                        getattr(node, "col_offset", 0),
+                    ),
+                )
+                aliases = set(inherited_action_aliases or ())
+                calls = []
+
+                # Keep helper-local alias tracing consistent with the broader
+                # action resolver: builtins.getattr, imported aliases, and
+                # simple assignment aliases must not hide a moderation method.
+                getattr_names = {"getattr"}
+                for import_node in ast.walk(main_tree):
+                    if (
+                        isinstance(import_node, ast.ImportFrom)
+                        and import_node.module == "builtins"
+                    ):
+                        for imported in import_node.names:
+                            if imported.name == "getattr":
+                                getattr_names.add(imported.asname or imported.name)
+                changed_getattr_names = True
+                while changed_getattr_names:
+                    changed_getattr_names = False
+                    for alias_node in ast.walk(main_tree):
+                        if isinstance(alias_node, ast.Assign):
+                            targets, value = alias_node.targets, alias_node.value
+                        elif isinstance(alias_node, (ast.AnnAssign, ast.NamedExpr)):
+                            targets, value = [alias_node.target], alias_node.value
+                        else:
+                            continue
+                        is_getattr_alias = (
+                            isinstance(value, ast.Attribute)
+                            and value.attr == "getattr"
+                            and isinstance(value.value, ast.Name)
+                            and value.value.id in builtins_aliases
+                        ) or (
+                            isinstance(value, ast.Name)
+                            and value.id in getattr_names
+                        )
+                        if is_getattr_alias:
+                            for target in targets:
+                                if (
+                                    isinstance(target, ast.Name)
+                                    and target.id not in getattr_names
+                                ):
+                                    getattr_names.add(target.id)
+                                    changed_getattr_names = True
+
+                action_containers = set()
+
+                def _action_target_names(target):
+                    if isinstance(target, ast.Name):
+                        yield target.id
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for element in target.elts:
+                            yield from _action_target_names(element)
+
+                def _is_action_value(value):
+                    if (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ):
+                        return True
+                    is_getattr_call = (
+                        isinstance(value, ast.Call)
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == action_name
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in getattr_names
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in builtins_aliases
+                            )
+                        )
+                    )
+                    if is_getattr_call:
+                        return True
+                    if isinstance(value, ast.Name):
+                        return value.id in aliases or value.id in action_containers
+                    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+                        return any(_is_action_value(item) for item in value.elts)
+                    if isinstance(value, ast.Dict):
+                        return any(
+                            item is not None and _is_action_value(item)
+                            for item in value.values
+                        )
+                    if isinstance(value, ast.Subscript):
+                        return _is_action_value(value.value)
+                    if isinstance(value, ast.Call):
+                        if (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in {"list", "tuple", "set", "dict"}
+                            and (
+                                any(_is_action_value(argument) for argument in value.args)
+                                or any(
+                                    _is_action_value(keyword.value)
+                                    for keyword in value.keywords
+                                )
+                            )
+                        ):
+                            return True
+                        if (
+                            isinstance(value.func, ast.Attribute)
+                            and value.func.attr in {
+                                "pop", "popitem", "popleft", "get", "values", "items", "__getitem__"
+                            }
+                            and _is_action_value(value.func.value)
+                        ):
+                            return True
+                        if (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in {"iter", "next"}
+                        ):
+                            return any(_is_action_value(arg) for arg in value.args)
+                    return False
+
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    positional = [*scope.args.posonlyargs, *scope.args.args]
+                    if scope.args.defaults:
+                        for argument, default in zip(
+                            positional[-len(scope.args.defaults):],
+                            scope.args.defaults,
+                        ):
+                            if _is_action_value(default):
+                                aliases.add(argument.arg)
+                    for argument, default in zip(
+                        scope.args.kwonlyargs, scope.args.kw_defaults
+                    ):
+                        if default is not None and _is_action_value(default):
+                            aliases.add(argument.arg)
+
+                # Follow callbacks stored in list/dict/set containers and
+                # later recovered through indexing, pop/get, or iteration.
+                changed_container_aliases = True
+                while changed_container_aliases:
+                    changed_container_aliases = False
+                    for candidate in nodes:
+                        if isinstance(candidate, ast.Call) and (
+                            isinstance(candidate.func, ast.Attribute)
+                            and candidate.func.attr in {
+                                "append", "extend", "insert", "update", "setdefault",
+                                "add", "appendleft"
+                            }
+                            and isinstance(candidate.func.value, ast.Name)
+                            and any(
+                                _is_action_value(argument)
+                                for argument in (
+                                    list(candidate.args)
+                                    + [keyword.value for keyword in candidate.keywords]
+                                )
+                            )
+                        ):
+                            receiver = candidate.func.value.id
+                            if receiver not in action_containers:
+                                action_containers.add(receiver)
+                                changed_container_aliases = True
+                    for candidate in nodes:
+                        if isinstance(candidate, (ast.For, ast.AsyncFor, ast.comprehension)):
+                            if _is_action_value(candidate.iter):
+                                for name in _action_target_names(candidate.target):
+                                    if name not in aliases:
+                                        aliases.add(name)
+                                        changed_container_aliases = True
+                        if isinstance(candidate, ast.Assign):
+                            targets, value = candidate.targets, candidate.value
+                        elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                            targets, value = [candidate.target], candidate.value
+                        else:
+                            continue
+                        if _is_action_value(value):
+                            for target in targets:
+                                if isinstance(target, ast.Name) and target.id not in aliases:
+                                    aliases.add(target.id)
+                                    changed_container_aliases = True
+
+                for node in nodes:
+                    if isinstance(node, ast.Call) and _is_action_value(node.func):
+                        calls.append(node)
+                    if isinstance(node, ast.Assign):
+                        targets = node.targets
+                        value = node.value
+                    elif isinstance(node, ast.AnnAssign):
+                        targets = [node.target]
+                        value = node.value
+                    elif isinstance(node, ast.NamedExpr):
+                        targets = [node.target]
+                        value = node.value
+                    else:
+                        continue
+                    is_action_value = _is_action_value(value) or (
+                        isinstance(value, ast.Name)
+                        and value.id in aliases
+                    )
+                    if is_action_value:
+                        for target in targets:
+                            if isinstance(target, ast.Name):
+                                aliases.add(target.id)
+                return calls
+
+            def _helper_reaches_action(
+                helper, visiting=None, memo=None, inherited_action_aliases=None,
+                inherited_receiver_aliases=None,
+            ):
+                if visiting is None:
+                    visiting = set()
+                if memo is None:
+                    memo = {}
+                inherited_action_aliases = set(inherited_action_aliases or ())
+                inherited_receiver_aliases = set(inherited_receiver_aliases or ())
+                # Include callback and target-object environments in the key:
+                # the same helper can be reached with different arguments.
+                helper_key = (
+                    id(helper),
+                    tuple(sorted(inherited_action_aliases)),
+                    tuple(sorted(inherited_receiver_aliases)),
+                )
+                if helper_key in memo:
+                    return memo[helper_key]
+                if helper_key in visiting:
+                    return False
+                visiting.add(helper_key)
+                reaches_action = bool(
+                    _aliased_action_calls(helper, inherited_action_aliases)
+                )
+                receiver_aliases = set(inherited_receiver_aliases)
+                dynamic_action_aliases = set()
+                helper_nodes = sorted(
+                    _handler_nodes(helper),
+                    key=lambda node: (
+                        getattr(node, "lineno", 0),
+                        getattr(node, "col_offset", 0),
+                    ),
+                )
+
+                def _helper_target_names(target):
+                    if isinstance(target, ast.Name):
+                        yield target.id
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for element in target.elts:
+                            yield from _helper_target_names(element)
+
+                def _is_operator_action_factory(value):
+                    if not isinstance(value, ast.Call) or not value.args:
+                        return False
+                    is_methodcaller = (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in methodcaller_aliases
+                    ) or (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "methodcaller"
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id in operator_aliases
+                    )
+                    is_attrgetter = (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in attrgetter_aliases
+                    ) or (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "attrgetter"
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id in operator_aliases
+                    )
+                    if is_methodcaller:
+                        method_name = value.args[0]
+                        return not (
+                            isinstance(method_name, ast.Constant)
+                            and isinstance(method_name.value, str)
+                        ) or method_name.value == action_name
+                    if is_attrgetter:
+                        return any(
+                            not isinstance(argument, ast.Constant)
+                            or (
+                                isinstance(argument.value, str)
+                                and argument.value.split(".")[-1] == action_name
+                            )
+                            for argument in value.args
+                        )
+                    return False
+
+                def _dynamic_getattr_on_receiver(value):
+                    return (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in dynamic_getattr_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in builtins_aliases
+                            )
+                        )
+                        and len(value.args) >= 2
+                        and isinstance(value.args[0], ast.Name)
+                        and value.args[0].id in receiver_aliases
+                        and not (
+                            isinstance(value.args[1], ast.Constant)
+                            and isinstance(value.args[1].value, str)
+                        )
+                    )
+
+                for helper_node in helper_nodes:
+                    if isinstance(helper_node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+                        if isinstance(helper_node, ast.Assign):
+                            targets, value = helper_node.targets, helper_node.value
+                        else:
+                            targets, value = [helper_node.target], helper_node.value
+                        if isinstance(value, ast.Name) and value.id in receiver_aliases:
+                            for target in targets:
+                                receiver_aliases.update(_helper_target_names(target))
+                        elif (
+                            isinstance(value, ast.Name)
+                            and value.id in dynamic_action_aliases
+                        ):
+                            for target in targets:
+                                dynamic_action_aliases.update(_helper_target_names(target))
+                        elif (
+                            _dynamic_getattr_on_receiver(value)
+                            or _is_operator_action_factory(value)
+                        ):
+                            for target in targets:
+                                dynamic_action_aliases.update(_helper_target_names(target))
+                    elif isinstance(helper_node, ast.Call):
+                        if (
+                            isinstance(helper_node.func, ast.Name)
+                            and helper_node.func.id in dynamic_action_aliases
+                        ) or _dynamic_getattr_on_receiver(helper_node.func) or (
+                            _is_operator_action_factory(helper_node.func)
+                        ):
+                            reaches_action = True
+                            break
+
+                local_functions = _local_functions(helper)
+                for node in _handler_nodes(helper):
+                    if reaches_action:
+                        break
+                    if not isinstance(node, ast.Call):
+                        continue
+                    if any(
+                        isinstance(descendant, ast.Name)
+                        and descendant.id in inherited_action_aliases
+                        for descendant in ast.walk(node.func)
+                    ):
+                        # The call uses a captured action alias from an outer
+                        # command/helper scope; its exact dispatch is unknown.
+                        reaches_action = True
+                        break
+                    if (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == action_name
+                    ) or _is_dynamic_class_dispatch(node):
+                        reaches_action = True
+                        break
+                    target = _resolve_helper_call(node, local_functions)
+                    if target is not None:
+                        forwarded_aliases = set(inherited_action_aliases)
+                        positional = [*target.args.posonlyargs, *target.args.args]
+                        for index, argument in enumerate(node.args):
+                            if index >= len(positional):
+                                break
+                            is_action_callback = (
+                                isinstance(argument, ast.Attribute)
+                                and argument.attr == action_name
+                            ) or (
+                                isinstance(argument, ast.Name)
+                                and (
+                                    argument.id in inherited_action_aliases
+                                    or argument.id in dynamic_action_aliases
+                                )
+                            )
+                            if is_action_callback:
+                                forwarded_aliases.add(positional[index].arg)
+                        for keyword in node.keywords:
+                            if keyword.arg is None:
+                                continue
+                            parameter = next(
+                                (
+                                    argument for argument in [
+                                        *target.args.posonlyargs,
+                                        *target.args.args,
+                                        *target.args.kwonlyargs,
+                                    ]
+                                    if argument.arg == keyword.arg
+                                ),
+                                None,
+                            )
+                            if parameter is not None and (
+                                (
+                                    isinstance(keyword.value, ast.Attribute)
+                                    and keyword.value.attr == action_name
+                                )
+                                or (
+                                    isinstance(keyword.value, ast.Name)
+                                    and (
+                                        keyword.value.id in inherited_action_aliases
+                                        or keyword.value.id in dynamic_action_aliases
+                                    )
+                                )
+                            ):
+                                forwarded_aliases.add(parameter.arg)
+                        forwarded_receivers = set()
+                        target_parameters = [
+                            *target.args.posonlyargs,
+                            *target.args.args,
+                            *target.args.kwonlyargs,
+                        ]
+                        for index, argument in enumerate(node.args):
+                            if (
+                                index < len(target_parameters)
+                                and isinstance(argument, ast.Name)
+                                and argument.id in receiver_aliases
+                            ):
+                                forwarded_receivers.add(target_parameters[index].arg)
+                        for keyword in node.keywords:
+                            if keyword.arg is None or not (
+                                isinstance(keyword.value, ast.Name)
+                                and keyword.value.id in receiver_aliases
+                            ):
+                                continue
+                            parameter = next(
+                                (item for item in target_parameters if item.arg == keyword.arg),
+                                None,
+                            )
+                            if parameter is not None:
+                                forwarded_receivers.add(parameter.arg)
+                        if _helper_reaches_action(
+                            target, visiting, memo, forwarded_aliases,
+                            forwarded_receivers,
+                        ):
+                            reaches_action = True
+                            break
+                visiting.remove(helper_key)
+                # Cache positive reachability only. A negative result reached
+                # through a recursion cycle is provisional: another entry
+                # point into the same cycle may still reach a direct action.
+                if reaches_action:
+                    memo[helper_key] = True
+                return reaches_action
+
+            def _reachable_action_sites(entry_handler):
+                sites = []
+                memo = {}
+                local_functions = _local_functions(entry_handler)
+                aliased_action_calls = {
+                    id(node) for node in _aliased_action_calls(entry_handler)
+                }
+
+                action_aliases = set()
+                action_attrgetter_aliases = set()
+                partial_aliases = set()
+                functools_aliases = {"functools"}
+                for import_node in ast.walk(main_tree):
+                    if isinstance(import_node, ast.Import):
+                        for imported in import_node.names:
+                            if imported.name == "functools":
+                                functools_aliases.add(imported.asname or imported.name)
+                    elif isinstance(import_node, ast.ImportFrom) and import_node.module == "functools":
+                        for imported in import_node.names:
+                            if imported.name == "partial":
+                                partial_aliases.add(imported.asname or imported.name)
+
+                def _is_attrgetter_factory(value):
+                    if not isinstance(value, ast.Call) or not value.args:
+                        return False
+                    is_attrgetter = (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in attrgetter_aliases
+                    ) or (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "attrgetter"
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id in operator_aliases
+                    )
+                    return is_attrgetter and any(
+                        not isinstance(argument, ast.Constant)
+                        or (
+                            isinstance(argument.value, str)
+                            and argument.value.split(".")[-1] == action_name
+                        )
+                        for argument in value.args
+                    )
+
+                def _target_names(target):
+                    if isinstance(target, ast.Name):
+                        yield target.id
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for element in target.elts:
+                            yield from _target_names(element)
+                    elif isinstance(target, ast.Subscript):
+                        yield from _target_names(target.value)
+
+                def _is_attrgetter_action_result(value):
+                    if not isinstance(value, ast.Call):
+                        return False
+                    return _is_attrgetter_factory(value.func) or (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in action_attrgetter_aliases
+                    )
+
+                action_getattr_aliases = {"getattr"}
+                for import_node in ast.walk(main_tree):
+                    if (
+                        isinstance(import_node, ast.ImportFrom)
+                        and import_node.module == "builtins"
+                    ):
+                        for imported in import_node.names:
+                            if imported.name == "getattr":
+                                action_getattr_aliases.add(
+                                    imported.asname or imported.name
+                                )
+
+                changed_getattr_aliases = True
+                while changed_getattr_aliases:
+                    changed_getattr_aliases = False
+                    for alias_node in ast.walk(main_tree):
+                        if isinstance(alias_node, ast.Assign):
+                            targets, value = alias_node.targets, alias_node.value
+                        elif isinstance(alias_node, (ast.AnnAssign, ast.NamedExpr)):
+                            targets, value = [alias_node.target], alias_node.value
+                        else:
+                            continue
+                        is_getattr_alias = (
+                            isinstance(value, ast.Attribute)
+                            and value.attr == "getattr"
+                            and isinstance(value.value, ast.Name)
+                            and value.value.id in builtins_aliases
+                        ) or (
+                            isinstance(value, ast.Name)
+                            and value.id in action_getattr_aliases
+                        )
+                        if not is_getattr_alias:
+                            continue
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in action_getattr_aliases
+                            ):
+                                action_getattr_aliases.add(target.id)
+                                changed_getattr_aliases = True
+
+                action_receiver_names = {
+                    "member", "target", "user", "target_member", "moderated_member"
+                }
+                # Track simple aliases of the target object so renaming it
+                # cannot hide a dynamic ban/kick dispatch from validation.
+                changed_receiver_aliases = True
+                while changed_receiver_aliases:
+                    changed_receiver_aliases = False
+                    for receiver_node in _handler_nodes(entry_handler):
+                        if isinstance(receiver_node, ast.Assign):
+                            receiver_targets, receiver_value = (
+                                receiver_node.targets, receiver_node.value
+                            )
+                        elif isinstance(receiver_node, (ast.AnnAssign, ast.NamedExpr)):
+                            receiver_targets, receiver_value = (
+                                [receiver_node.target], receiver_node.value
+                            )
+                        else:
+                            continue
+                        if (
+                            isinstance(receiver_value, ast.Name)
+                            and receiver_value.id in action_receiver_names
+                        ):
+                            for receiver_target in receiver_targets:
+                                for receiver_name in _target_names(receiver_target):
+                                    if receiver_name not in action_receiver_names:
+                                        action_receiver_names.add(receiver_name)
+                                        changed_receiver_aliases = True
+
+                def _is_getattr_action_call(value):
+                    if not isinstance(value, ast.Call) or len(value.args) < 2:
+                        return False
+                    is_getattr = (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in action_getattr_aliases
+                    ) or (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr == "getattr"
+                        and isinstance(value.func.value, ast.Name)
+                        and value.func.value.id in builtins_aliases
+                    )
+                    if not is_getattr:
+                        return False
+                    method_name = value.args[1]
+                    if (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    ):
+                        return method_name.value == action_name
+                    # Dynamic method names on a member-like receiver may hide
+                    # ban/kick. Treat these as moderation actions and require
+                    # the same authorization and hierarchy guards.
+                    return (
+                        isinstance(value.args[0], ast.Name)
+                        and value.args[0].id in action_receiver_names
+                    )
+
+                def _is_direct_action_value(value):
+                    return (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ) or _is_getattr_action_call(value) or (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in methodcaller_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "methodcaller"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in operator_aliases
+                            )
+                        )
+                        and value.args
+                        and (
+                            not isinstance(value.args[0], ast.Constant)
+                            or value.args[0].value == action_name
+                        )
+                    )
+
+                alias_nodes = sorted(
+                    _handler_nodes(entry_handler),
+                    key=lambda node: (
+                        getattr(node, "lineno", 0),
+                        getattr(node, "col_offset", 0),
+                    ),
+                )
+                for alias_node in alias_nodes:
+                    if isinstance(alias_node, ast.Assign):
+                        alias_targets = alias_node.targets
+                        alias_value = alias_node.value
+                    elif isinstance(alias_node, ast.AnnAssign):
+                        alias_targets = [alias_node.target]
+                        alias_value = alias_node.value
+                    elif isinstance(alias_node, ast.NamedExpr):
+                        alias_targets = [alias_node.target]
+                        alias_value = alias_node.value
+                    elif isinstance(alias_node, ast.AugAssign):
+                        # Augmented container updates (+=, |=) can insert a
+                        # moderation callback just like append()/update().
+                        alias_targets = [alias_node.target]
+                        alias_value = alias_node.value
+                    else:
+                        continue
+                    if _is_attrgetter_factory(alias_value) or (
+                        isinstance(alias_value, ast.Name)
+                        and alias_value.id in action_attrgetter_aliases
+                    ):
+                        action_attrgetter_aliases.update(
+                            name for target in alias_targets
+                            for name in _target_names(target)
+                        )
+                for alias_node in alias_nodes:
+                    if isinstance(alias_node, ast.Assign):
+                        alias_targets = alias_node.targets
+                        alias_value = alias_node.value
+                        destination_targets = alias_targets
+                        source_values = [alias_value]
+                    elif isinstance(alias_node, ast.AnnAssign):
+                        destination_targets = [alias_node.target]
+                        source_values = [alias_node.value]
+                    elif isinstance(alias_node, ast.NamedExpr):
+                        destination_targets = [alias_node.target]
+                        source_values = [alias_node.value]
+                    elif isinstance(alias_node, ast.AugAssign):
+                        # Augmented container updates (+=, |=) can insert a
+                        # moderation callback just like append()/update().
+                        destination_targets = [alias_node.target]
+                        source_values = [alias_node.value]
+                    elif (
+                        isinstance(alias_node, ast.Call)
+                        and isinstance(alias_node.func, ast.Name)
+                        and alias_node.func.id == "setattr"
+                        and len(alias_node.args) >= 3
+                    ):
+                        # setattr(container, dynamic_name, callback) can hide
+                        # a moderation callable behind a later getattr().
+                        destination_targets = [alias_node.args[0]]
+                        source_values = list(alias_node.args[1:]) + [
+                            keyword.value for keyword in alias_node.keywords
+                        ]
+                    elif (
+                        isinstance(alias_node, ast.Call)
+                        and isinstance(alias_node.func, ast.Attribute)
+                        and alias_node.func.attr in {
+                            "append", "extend", "insert", "update", "setdefault",
+                        }
+                    ):
+                        # Track moderation callables inserted into lists/dicts,
+                        # including callbacks registered after container creation.
+                        destination_targets = [alias_node.func.value]
+                        source_values = list(alias_node.args) + [
+                            keyword.value for keyword in alias_node.keywords
+                        ]
+                    else:
+                        continue
+                    contains_action_alias = any(
+                        _is_direct_action_value(descendant)
+                        or _is_attrgetter_action_result(descendant)
+                        or (
+                            isinstance(descendant, ast.Name)
+                            and descendant.id in action_aliases
+                        )
+                        for source_value in source_values
+                        if source_value is not None
+                        for descendant in ast.walk(source_value)
+                    )
+                    if contains_action_alias:
+                        action_aliases.update(
+                            name for target in destination_targets
+                            for name in _target_names(target)
+                        )
+
+                def _is_action_callable(value):
+                    if isinstance(value, ast.Name) and value.id in action_aliases:
+                        return True
+                    if (
+                        isinstance(value, ast.Subscript)
+                        and isinstance(value.value, ast.Name)
+                        and value.value.id in action_aliases
+                    ):
+                        return True
+                    if (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == action_name
+                    ):
+                        return True
+                    if _is_attrgetter_action_result(value):
+                        return True
+                    if _is_getattr_action_call(value):
+                        return True
+                    if (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in methodcaller_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "methodcaller"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in operator_aliases
+                            )
+                        )
+                        and value.args
+                    ):
+                        method_name = value.args[0]
+                        if not isinstance(method_name, ast.Constant):
+                            return True
+                        if method_name.value == action_name:
+                            return True
+                    # functools.partial(member.ban) still creates a callable
+                    # that performs the moderation action when invoked.
+                    if (
+                        isinstance(value, ast.Call)
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in partial_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "partial"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in functools_aliases
+                            )
+                        )
+                        and value.args
+                    ):
+                        return _is_action_callable(value.args[0])
+                    # A callable may be extracted by a container operation
+                    # (pop/get/iter/next) rather than a direct subscript.
+                    # If the expression derives from a known action container,
+                    # reject it conservatively instead of guessing its result.
+                    if any(
+                        isinstance(descendant, ast.Name)
+                        and descendant.id in action_aliases
+                        for descendant in ast.walk(value)
+                    ):
+                        return True
+                    return False
+
+                for node in _handler_nodes(entry_handler):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    if id(node) in aliased_action_calls:
+                        sites.append(node)
+                        continue
+                    if _is_action_callable(node.func) or _is_dynamic_class_dispatch(node):
+                        sites.append(node)
+                        continue
+                    target = _resolve_helper_call(node, local_functions)
+                    if target is None:
+                        continue
+                    if isinstance(node.func, (ast.Name, ast.Attribute, ast.Call)):
+                        # Passing a moderation callable into a helper is
+                        # conservatively treated as an action site. The AST
+                        # cannot prove how arbitrary helper code uses it;
+                        # fail closed rather than let callback dispatch bypass
+                        # permission and hierarchy guards.
+                        passed_action = any(
+                            _is_action_callable(descendant)
+                            for argument in node.args
+                            for descendant in ast.walk(argument)
+                        ) or any(
+                            _is_action_callable(descendant)
+                            for keyword in node.keywords
+                            for descendant in ast.walk(keyword.value)
+                        )
+                        forwarded_receivers = set()
+                        target_parameters = [
+                            *target.args.posonlyargs,
+                            *target.args.args,
+                            *target.args.kwonlyargs,
+                        ]
+                        for index, argument in enumerate(node.args):
+                            if (
+                                index < len(target_parameters)
+                                and isinstance(argument, ast.Name)
+                                and argument.id in action_receiver_names
+                            ):
+                                forwarded_receivers.add(target_parameters[index].arg)
+                        for keyword in node.keywords:
+                            if keyword.arg is None or not (
+                                isinstance(keyword.value, ast.Name)
+                                and keyword.value.id in action_receiver_names
+                            ):
+                                continue
+                            parameter = next(
+                                (item for item in target_parameters if item.arg == keyword.arg),
+                                None,
+                            )
+                            if parameter is not None:
+                                forwarded_receivers.add(parameter.arg)
+                        if passed_action or _helper_reaches_action(
+                            target,
+                            memo=memo,
+                            inherited_action_aliases=action_aliases,
+                            inherited_receiver_aliases=forwarded_receivers,
+                        ):
+                            sites.append(node)
+                return sites
+
+            action_calls = _reachable_action_sites(handler)
             if not action_calls:
                 continue
 
@@ -6314,16 +7590,498 @@ def validate_generated_project(
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
-            clear_nodes = [
-                node for node in ast.walk(clear_handler)
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
-            ]
-            purge_calls = [
-                node for node in clear_nodes
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "purge"
-            ]
+            def _clear_handler_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    yield node
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(node))
+
+            clear_module_functions = {
+                node.name: node for node in main_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            clear_owner = parent_nodes.get(clear_handler)
+            while clear_owner is not None and not isinstance(clear_owner, ast.ClassDef):
+                clear_owner = parent_nodes.get(clear_owner)
+            clear_class_functions = {
+                node.name: node for node in clear_owner.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            } if clear_owner is not None else {}
+
+            def _clear_class_method_from_value(value):
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in {"self", "cls"}
+                ):
+                    return clear_class_functions.get(value.attr)
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "getattr"
+                    and len(value.args) >= 2
+                    and isinstance(value.args[0], ast.Name)
+                    and value.args[0].id in {"self", "cls"}
+                    and isinstance(value.args[1], ast.Constant)
+                    and isinstance(value.args[1].value, str)
+                ):
+                    return clear_class_functions.get(value.args[1].value)
+                return None
+
+            def _resolve_clear_helper(call, local_functions):
+                if isinstance(call.func, ast.Name):
+                    return (
+                        local_functions.get(call.func.id)
+                        or clear_module_functions.get(call.func.id)
+                    )
+                return _clear_class_method_from_value(call.func)
+
+            def _clear_local_functions(scope):
+                local = {}
+                assignments = []
+                pending = list(scope.body)
+                while pending:
+                    candidate = pending.pop()
+                    if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        local.setdefault(candidate.name, candidate)
+                        continue
+                    if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(candidate, ast.Assign):
+                        assignments.append((candidate.targets, candidate.value))
+                    elif isinstance(candidate, ast.AnnAssign):
+                        assignments.append(([candidate.target], candidate.value))
+                    elif isinstance(candidate, ast.NamedExpr):
+                        assignments.append(([candidate.target], candidate.value))
+                    pending.extend(ast.iter_child_nodes(candidate))
+                changed = True
+                while changed:
+                    changed = False
+                    for targets, value in assignments:
+                        target_function = (
+                            local.get(value.id) or clear_module_functions.get(value.id)
+                            if isinstance(value, ast.Name) else
+                            _clear_class_method_from_value(value)
+                        )
+                        if target_function is None:
+                            continue
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in local:
+                                local[target.id] = target_function
+                                changed = True
+                return local
+
+            clear_functools_aliases = {"functools"}
+            clear_partial_aliases = set()
+            for import_node in ast.walk(main_tree):
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        if imported.name == "functools":
+                            clear_functools_aliases.add(
+                                imported.asname or imported.name
+                            )
+                elif (
+                    isinstance(import_node, ast.ImportFrom)
+                    and import_node.module == "functools"
+                ):
+                    for imported in import_node.names:
+                        if imported.name == "partial":
+                            clear_partial_aliases.add(
+                                imported.asname or imported.name
+                            )
+
+            def _is_clear_partial_purge(value, aliases):
+                if not isinstance(value, ast.Call) or not value.args:
+                    return False
+                is_partial = (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in clear_partial_aliases
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "partial"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in clear_functools_aliases
+                )
+                return is_partial and _is_clear_purge_value(
+                    value.args[0], aliases
+                )
+
+            def _is_clear_methodcaller_purge(value):
+                if not isinstance(value, ast.Call) or not value.args:
+                    return False
+                is_methodcaller = (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in methodcaller_aliases
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "methodcaller"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in operator_aliases
+                )
+                return is_methodcaller and (
+                    not isinstance(value.args[0], ast.Constant)
+                    or value.args[0].value == "purge"
+                )
+
+            def _is_clear_attrgetter_purge(value):
+                if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Call):
+                    return False
+                factory = value.func
+                is_attrgetter = (
+                    isinstance(factory.func, ast.Name)
+                    and factory.func.id in attrgetter_aliases
+                ) or (
+                    isinstance(factory.func, ast.Attribute)
+                    and factory.func.attr == "attrgetter"
+                    and isinstance(factory.func.value, ast.Name)
+                    and factory.func.value.id in operator_aliases
+                )
+                return is_attrgetter and any(
+                    not isinstance(argument, ast.Constant)
+                    or (
+                        isinstance(argument.value, str)
+                        and argument.value.split(".")[-1] == "purge"
+                    )
+                    for argument in factory.args
+                )
+
+            clear_getattr_aliases = {"getattr"}
+            clear_builtins_aliases = {"builtins"}
+            for import_node in ast.walk(main_tree):
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        if imported.name == "builtins":
+                            clear_builtins_aliases.add(
+                                imported.asname or imported.name
+                            )
+                elif (
+                    isinstance(import_node, ast.ImportFrom)
+                    and import_node.module == "builtins"
+                ):
+                    for imported in import_node.names:
+                        if imported.name == "getattr":
+                            clear_getattr_aliases.add(
+                                imported.asname or imported.name
+                            )
+
+            changed_clear_getattr_aliases = True
+            while changed_clear_getattr_aliases:
+                changed_clear_getattr_aliases = False
+                for candidate in ast.walk(main_tree):
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_getattr_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in clear_getattr_aliases
+                    ) or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "getattr"
+                        and isinstance(value.value, ast.Name)
+                        and value.value.id in clear_builtins_aliases
+                    )
+                    if is_getattr_alias:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in clear_getattr_aliases
+                            ):
+                                clear_getattr_aliases.add(target.id)
+                                changed_clear_getattr_aliases = True
+
+            # Common slash-command parameter names can already represent a
+            # Discord channel even when no local assignment is present.
+            clear_channel_aliases = {
+                "channel", "target_channel", "text_channel", "guild_channel"
+            }
+            for argument in ast.walk(main_tree):
+                if not isinstance(argument, ast.arg) or argument.annotation is None:
+                    continue
+                try:
+                    annotation_name = ast.unparse(argument.annotation).lower()
+                except Exception:
+                    annotation_name = ""
+                if "channel" in annotation_name or "thread" in annotation_name:
+                    clear_channel_aliases.add(argument.arg)
+            changed_clear_channel_aliases = True
+            while changed_clear_channel_aliases:
+                changed_clear_channel_aliases = False
+                for candidate in ast.walk(main_tree):
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_channel_value = (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "channel"
+                    ) or (
+                        isinstance(value, ast.Name)
+                        and value.id in clear_channel_aliases
+                    )
+                    if is_channel_value:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in clear_channel_aliases
+                            ):
+                                clear_channel_aliases.add(target.id)
+                                changed_clear_channel_aliases = True
+
+            def _is_clear_channel_receiver(receiver):
+                return (
+                    isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "channel"
+                ) or (
+                    isinstance(receiver, ast.Name)
+                    and receiver.id in clear_channel_aliases
+                )
+
+            def _is_clear_getattr_purge(value):
+                is_getattr_call = (
+                    isinstance(value, ast.Call)
+                    and (
+                        (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in clear_getattr_aliases
+                        )
+                        or (
+                            isinstance(value.func, ast.Attribute)
+                            and value.func.attr == "getattr"
+                            and isinstance(value.func.value, ast.Name)
+                            and value.func.value.id in clear_builtins_aliases
+                        )
+                    )
+                )
+                if not is_getattr_call or len(value.args) < 2:
+                    return False
+                method_name = value.args[1]
+                if (
+                    isinstance(method_name, ast.Constant)
+                    and isinstance(method_name.value, str)
+                ):
+                    return (
+                        method_name.value == "purge"
+                        and _is_clear_channel_receiver(value.args[0])
+                    )
+                # Unknown methods resolved from a channel may be purge; fail
+                # closed when the returned callable is invoked or forwarded.
+                return _is_clear_channel_receiver(value.args[0])
+
+            def _is_clear_purge_value(value, aliases):
+                if (
+                    _is_clear_partial_purge(value, aliases)
+                    or _is_clear_methodcaller_purge(value)
+                    or _is_clear_attrgetter_purge(value)
+                    or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "purge"
+                    )
+                    or _is_clear_getattr_purge(value)
+                ):
+                    return True
+                if isinstance(value, ast.Name):
+                    return value.id in aliases
+                if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+                    return any(_is_clear_purge_value(item, aliases) for item in value.elts)
+                if isinstance(value, ast.Dict):
+                    return any(
+                        item is not None and _is_clear_purge_value(item, aliases)
+                        for item in value.values
+                    )
+                if isinstance(value, ast.Subscript):
+                    return _is_clear_purge_value(value.value, aliases)
+                if isinstance(value, ast.Call):
+                    if (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in {"list", "tuple", "set", "dict"}
+                        and (
+                            any(
+                                _is_clear_purge_value(argument, aliases)
+                                for argument in value.args
+                            )
+                            or any(
+                                _is_clear_purge_value(keyword.value, aliases)
+                                for keyword in value.keywords
+                            )
+                        )
+                    ):
+                        return True
+                    if (
+                        isinstance(value.func, ast.Attribute)
+                        and value.func.attr in {
+                            "pop", "popitem", "popleft", "get", "values", "items", "__getitem__"
+                        }
+                        and _is_clear_purge_value(value.func.value, aliases)
+                    ):
+                        return True
+                    if (
+                        isinstance(value.func, ast.Name)
+                        and value.func.id in {"iter", "next"}
+                    ):
+                        return any(
+                            _is_clear_purge_value(argument, aliases)
+                            for argument in value.args
+                        )
+                return False
+
+            def _clear_purge_aliases(scope, inherited_purge_aliases=None):
+                aliases = set(inherited_purge_aliases or ())
+                nodes = sorted(
+                    _clear_handler_nodes(scope),
+                    key=lambda node: (
+                        getattr(node, "lineno", 0),
+                        getattr(node, "col_offset", 0),
+                    ),
+                )
+                def _clear_target_names(target):
+                    if isinstance(target, ast.Name):
+                        yield target.id
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        for element in target.elts:
+                            yield from _clear_target_names(element)
+
+                changed = True
+                while changed:
+                    changed = False
+                    for node in nodes:
+                        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                            if _is_clear_purge_value(node.iter, aliases):
+                                for name in _clear_target_names(node.target):
+                                    if name not in aliases:
+                                        aliases.add(name)
+                                        changed = True
+                        if isinstance(node, ast.Assign):
+                            targets, value = node.targets, node.value
+                        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr, ast.AugAssign)):
+                            targets, value = [node.target], node.value
+                        else:
+                            continue
+                        if _is_clear_purge_value(value, aliases):
+                            for target in targets:
+                                if isinstance(target, ast.Name) and target.id not in aliases:
+                                    aliases.add(target.id)
+                                    changed = True
+                    for candidate in nodes:
+                        if not isinstance(candidate, ast.Call) or not (
+                            isinstance(candidate.func, ast.Attribute)
+                            and candidate.func.attr in {
+                                "append", "extend", "insert", "update", "setdefault",
+                                "add", "appendleft"
+                            }
+                            and isinstance(candidate.func.value, ast.Name)
+                        ):
+                            continue
+                        if any(
+                            _is_clear_purge_value(argument, aliases)
+                            for argument in (
+                                list(candidate.args)
+                                + [keyword.value for keyword in candidate.keywords]
+                            )
+                        ):
+                            receiver = candidate.func.value.id
+                            if receiver not in aliases:
+                                aliases.add(receiver)
+                                changed = True
+                return aliases
+
+            def _is_clear_purge_call(node, aliases):
+                if not isinstance(node, ast.Call):
+                    return False
+                return _is_clear_purge_value(node.func, aliases)
+
+            def _clear_forwarded_purge_aliases(call, target, inherited_aliases):
+                forwarded = set(inherited_aliases or ())
+                positional = [*target.args.posonlyargs, *target.args.args]
+                for index, argument in enumerate(call.args):
+                    if index >= len(positional):
+                        break
+                    if _is_clear_purge_value(argument, inherited_aliases or ()):
+                        forwarded.add(positional[index].arg)
+                parameters = [
+                    *target.args.posonlyargs,
+                    *target.args.args,
+                    *target.args.kwonlyargs,
+                ]
+                for keyword in call.keywords:
+                    if keyword.arg is None:
+                        continue
+                    parameter = next(
+                        (argument for argument in parameters if argument.arg == keyword.arg),
+                        None,
+                    )
+                    if parameter is not None and _is_clear_purge_value(
+                        keyword.value, inherited_aliases or ()
+                    ):
+                        forwarded.add(parameter.arg)
+                return forwarded
+
+            def _reachable_clear_helper_nodes(entry_helper, inherited_purge_aliases=None):
+                pending = [(entry_helper, set(inherited_purge_aliases or ()))]
+                visited = set()
+                reachable_nodes = []
+                reachable_purges = []
+                while pending:
+                    current, inherited_aliases = pending.pop()
+                    visit_key = (id(current), tuple(sorted(inherited_aliases)))
+                    if visit_key in visited:
+                        continue
+                    visited.add(visit_key)
+                    current_nodes = list(_clear_handler_nodes(current))
+                    reachable_nodes.extend(current_nodes)
+                    local_functions = _clear_local_functions(current)
+                    purge_aliases = _clear_purge_aliases(
+                        current, inherited_aliases
+                    )
+                    for node in current_nodes:
+                        if not isinstance(node, ast.Call):
+                            continue
+                        if _is_clear_purge_call(node, purge_aliases):
+                            reachable_purges.append(node)
+                        else:
+                            target = _resolve_clear_helper(node, local_functions)
+                            if target is not None:
+                                forwarded_aliases = _clear_forwarded_purge_aliases(
+                                    node, target, purge_aliases
+                                )
+                                pending.append((target, forwarded_aliases))
+                return reachable_nodes, reachable_purges
+
+            clear_nodes = list(_clear_handler_nodes(clear_handler))
+            clear_local_functions = _clear_local_functions(clear_handler)
+            purge_calls = []
+            purge_action_nodes = []
+            clear_purge_aliases = _clear_purge_aliases(clear_handler)
+            for node in list(clear_nodes):
+                if not isinstance(node, ast.Call):
+                    continue
+                if _is_clear_purge_call(node, clear_purge_aliases):
+                    purge_calls.append(node)
+                    purge_action_nodes.append(node)
+                else:
+                    helper = _resolve_clear_helper(node, clear_local_functions)
+                    if helper is None:
+                        continue
+                    initial_aliases = _clear_forwarded_purge_aliases(
+                        node, helper, clear_purge_aliases
+                    )
+                    helper_nodes, helper_purges = _reachable_clear_helper_nodes(
+                        helper, initial_aliases
+                    )
+                    if helper_purges:
+                        # Check guards at the handler's callsite, not at the
+                        # helper's definition line; inspect helper bodies for
+                        # the purge options and Discord fallback behavior.
+                        purge_calls.append(node)
+                        purge_action_nodes.extend(helper_purges)
+                        clear_nodes.extend(helper_nodes)
             if purge_calls:
                 def clear_guard_exits(statement):
                     return isinstance(statement, ast.If) and any(
@@ -6396,7 +8154,7 @@ def validate_generated_project(
                     )
 
                 bulk_calls = [
-                    node for node in purge_calls
+                    node for node in purge_action_nodes
                     if any(
                         keyword.arg == "bulk"
                         and isinstance(keyword.value, ast.Constant)
@@ -6471,15 +8229,769 @@ def validate_generated_project(
                         actions.append((index, action))
                 block_calls.append((block, fetches, actions))
 
-            unban_nodes = [
-                node for node in ast.walk(unban_handler)
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
-            ]
+            def _unban_handler_nodes(root):
+                pending = list(root.body)
+                while pending:
+                    node = pending.pop()
+                    yield node
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    pending.extend(ast.iter_child_nodes(node))
+
+            unban_module_functions = {
+                node.name: node for node in main_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            unban_owner = parent_nodes.get(unban_handler)
+            while unban_owner is not None and not isinstance(unban_owner, ast.ClassDef):
+                unban_owner = parent_nodes.get(unban_owner)
+            unban_class_functions = {
+                node.name: node for node in unban_owner.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            } if unban_owner is not None else {}
+
+            def _unban_class_method_from_value(value):
+                if (
+                    isinstance(value, ast.Attribute)
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in {"self", "cls"}
+                ):
+                    return unban_class_functions.get(value.attr)
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "getattr"
+                    and len(value.args) >= 2
+                    and isinstance(value.args[0], ast.Name)
+                    and value.args[0].id in {"self", "cls"}
+                    and isinstance(value.args[1], ast.Constant)
+                    and isinstance(value.args[1].value, str)
+                ):
+                    return unban_class_functions.get(value.args[1].value)
+                return None
+
+            def _resolve_unban_helper(call, local_functions):
+                if isinstance(call.func, ast.Name):
+                    return (
+                        local_functions.get(call.func.id)
+                        or unban_module_functions.get(call.func.id)
+                    )
+                return _unban_class_method_from_value(call.func)
+
+            def _unban_local_functions(scope):
+                local = {}
+                assignments = []
+                pending = list(scope.body)
+                while pending:
+                    candidate = pending.pop()
+                    if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        local.setdefault(candidate.name, candidate)
+                        continue
+                    if isinstance(candidate, (ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(candidate, ast.Assign):
+                        assignments.append((candidate.targets, candidate.value))
+                    elif isinstance(candidate, ast.AnnAssign):
+                        assignments.append(([candidate.target], candidate.value))
+                    elif isinstance(candidate, ast.NamedExpr):
+                        assignments.append(([candidate.target], candidate.value))
+                    pending.extend(ast.iter_child_nodes(candidate))
+                changed = True
+                while changed:
+                    changed = False
+                    for targets, value in assignments:
+                        target_function = (
+                            local.get(value.id) or unban_module_functions.get(value.id)
+                            if isinstance(value, ast.Name) else
+                            _unban_class_method_from_value(value)
+                        )
+                        if target_function is None:
+                            continue
+                        for target in targets:
+                            if isinstance(target, ast.Name) and target.id not in local:
+                                local[target.id] = target_function
+                                changed = True
+                return local
+
+            unban_nodes = list(_unban_handler_nodes(unban_handler))
+            pending_helpers = []
+            local_functions = _unban_local_functions(unban_handler)
+            unban_call_scopes = {
+                id(node): local_functions for node in unban_nodes
+            }
+            for node in unban_nodes:
+                if isinstance(node, ast.Call):
+                    helper = _resolve_unban_helper(node, local_functions)
+                    if helper is not None:
+                        pending_helpers.append(helper)
+            visited_helpers = set()
+            while pending_helpers:
+                helper = pending_helpers.pop()
+                if id(helper) in visited_helpers:
+                    continue
+                visited_helpers.add(id(helper))
+                helper_nodes = list(_unban_handler_nodes(helper))
+                unban_nodes.extend(helper_nodes)
+                local_functions = _unban_local_functions(helper)
+                for node in helper_nodes:
+                    unban_call_scopes[id(node)] = local_functions
+                for node in helper_nodes:
+                    if isinstance(node, ast.Call):
+                        target = _resolve_unban_helper(node, local_functions)
+                        if target is not None:
+                            pending_helpers.append(target)
+
+            unban_getattr_aliases = {"getattr"}
+            unban_builtins_aliases = {"builtins"}
+            unban_operator_aliases = {"operator"}
+            unban_attrgetter_aliases = {"attrgetter"}
+            unban_methodcaller_aliases = {"methodcaller"}
+            for import_node in ast.walk(main_tree):
+                if isinstance(import_node, ast.Import):
+                    for imported in import_node.names:
+                        if imported.name == "builtins":
+                            unban_builtins_aliases.add(
+                                imported.asname or imported.name
+                            )
+                        elif imported.name == "operator":
+                            unban_operator_aliases.add(
+                                imported.asname or imported.name
+                            )
+                elif isinstance(import_node, ast.ImportFrom):
+                    if import_node.module == "builtins":
+                        for imported in import_node.names:
+                            if imported.name == "getattr":
+                                unban_getattr_aliases.add(
+                                    imported.asname or imported.name
+                                )
+                    elif import_node.module == "operator":
+                        for imported in import_node.names:
+                            if imported.name == "attrgetter":
+                                unban_attrgetter_aliases.add(
+                                    imported.asname or imported.name
+                                )
+                            elif imported.name == "methodcaller":
+                                unban_methodcaller_aliases.add(
+                                    imported.asname or imported.name
+                                )
+
+            changed_unban_getattr_aliases = True
+            while changed_unban_getattr_aliases:
+                changed_unban_getattr_aliases = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_getattr_alias = (
+                        isinstance(value, ast.Name)
+                        and value.id in unban_getattr_aliases
+                    ) or (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "getattr"
+                        and isinstance(value.value, ast.Name)
+                        and value.value.id in unban_builtins_aliases
+                    )
+                    if is_getattr_alias:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in unban_getattr_aliases
+                            ):
+                                unban_getattr_aliases.add(target.id)
+                                changed_unban_getattr_aliases = True
+
+            def _is_unban_guild_receiver(value):
+                is_interaction_guild = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "guild"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id == "interaction"
+                )
+                is_getattr_guild = (
+                    isinstance(value, ast.Call)
+                    and len(value.args) >= 2
+                    and (
+                        (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in unban_getattr_aliases
+                        )
+                        or (
+                            isinstance(value.func, ast.Attribute)
+                            and value.func.attr == "getattr"
+                            and isinstance(value.func.value, ast.Name)
+                            and value.func.value.id in unban_builtins_aliases
+                        )
+                    )
+                    and isinstance(value.args[0], ast.Name)
+                    and value.args[0].id == "interaction"
+                    and isinstance(value.args[1], ast.Constant)
+                    and value.args[1].value == "guild"
+                )
+                return is_interaction_guild or is_getattr_guild or (
+                    isinstance(value, ast.Name)
+                    and value.id in unban_guild_aliases
+                )
+
+            unban_guild_aliases = {"guild"}
+            unban_root_functions = _unban_local_functions(unban_handler)
+            changed_unban_guild_aliases = True
+            while changed_unban_guild_aliases:
+                changed_unban_guild_aliases = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        targets, value = [], None
+                    is_guild_value = _is_unban_guild_receiver(value)
+                    if is_guild_value:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in unban_guild_aliases
+                            ):
+                                unban_guild_aliases.add(target.id)
+                                changed_unban_guild_aliases = True
+
+                    if not isinstance(candidate, ast.Call):
+                        continue
+                    helper = _resolve_unban_helper(
+                        candidate,
+                        unban_call_scopes.get(id(candidate), unban_root_functions),
+                    )
+                    if helper is None:
+                        continue
+                    parameters = [
+                        *helper.args.posonlyargs,
+                        *helper.args.args,
+                        *helper.args.kwonlyargs,
+                    ]
+                    offset = (
+                        1
+                        if isinstance(candidate.func, ast.Attribute)
+                        and isinstance(candidate.func.value, ast.Name)
+                        and candidate.func.value.id in {"self", "cls"}
+                        else 0
+                    )
+                    for index, argument in enumerate(candidate.args):
+                        parameter_index = index + offset
+                        if (
+                            parameter_index < len(parameters)
+                            and _is_unban_guild_receiver(argument)
+                            and parameters[parameter_index].arg not in unban_guild_aliases
+                        ):
+                            unban_guild_aliases.add(parameters[parameter_index].arg)
+                            changed_unban_guild_aliases = True
+                    for keyword in candidate.keywords:
+                        if keyword.arg is None or not _is_unban_guild_receiver(keyword.value):
+                            continue
+                        parameter = next(
+                            (item for item in parameters if item.arg == keyword.arg),
+                            None,
+                        )
+                        if parameter is not None and parameter.arg not in unban_guild_aliases:
+                            unban_guild_aliases.add(parameter.arg)
+                            changed_unban_guild_aliases = True
+
+            def _is_unban_attrgetter_call(value):
+                if not (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Call)
+                ):
+                    return False
+                factory = value.func
+                is_attrgetter = (
+                    isinstance(factory.func, ast.Name)
+                    and factory.func.id in unban_attrgetter_aliases
+                ) or (
+                    isinstance(factory.func, ast.Attribute)
+                    and factory.func.attr == "attrgetter"
+                    and isinstance(factory.func.value, ast.Name)
+                    and factory.func.value.id in unban_operator_aliases
+                )
+                return is_attrgetter and any(
+                    not isinstance(argument, ast.Constant)
+                    or (
+                        isinstance(argument.value, str)
+                        and argument.value.split(".")[-1] == "unban"
+                    )
+                    for argument in factory.args
+                )
+
+            def _is_unban_methodcaller_factory(value):
+                if not isinstance(value, ast.Call) or not value.args:
+                    return False
+                is_methodcaller = (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in unban_methodcaller_aliases
+                ) or (
+                    isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "methodcaller"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in unban_operator_aliases
+                )
+                return is_methodcaller and (
+                    not isinstance(value.args[0], ast.Constant)
+                    or value.args[0].value == "unban"
+                )
+
+            def _is_unban_getattr_call(value):
+                if _is_unban_attrgetter_call(value):
+                    return True
+                is_getattr_call = (
+                    isinstance(value, ast.Call)
+                    and (
+                        (
+                            isinstance(value.func, ast.Name)
+                            and value.func.id in unban_getattr_aliases
+                        )
+                        or (
+                            isinstance(value.func, ast.Attribute)
+                            and value.func.attr == "getattr"
+                            and isinstance(value.func.value, ast.Name)
+                            and value.func.value.id in unban_builtins_aliases
+                        )
+                    )
+                )
+                if not is_getattr_call or len(value.args) < 2:
+                    return False
+                method_name = value.args[1]
+                if (
+                    isinstance(method_name, ast.Constant)
+                    and isinstance(method_name.value, str)
+                ):
+                    return method_name.value == "unban"
+                # A non-constant method selected from the guild may resolve to
+                # unban. Fail closed for direct calls and forwarded callbacks.
+                return _is_unban_guild_receiver(value.args[0])
+
+            unban_bound_getattribute_aliases = set()
+            unban_unbound_getattribute_aliases = set()
+            changed_unban_getattribute_aliases = True
+            while changed_unban_getattribute_aliases:
+                changed_unban_getattribute_aliases = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    alias_kind = None
+                    if (
+                        isinstance(value, ast.Attribute)
+                        and value.attr == "__getattribute__"
+                    ):
+                        receiver = value.value
+                        if (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id in {"self", "cls"}
+                        ):
+                            alias_kind = "bound"
+                        elif (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id == "object"
+                        ) or (
+                            isinstance(receiver, ast.Call)
+                            and isinstance(receiver.func, ast.Name)
+                            and receiver.func.id == "type"
+                            and receiver.args
+                            and isinstance(receiver.args[0], ast.Name)
+                            and receiver.args[0].id in {"self", "cls"}
+                        ):
+                            alias_kind = "unbound"
+                    elif (
+                        isinstance(value, ast.Call)
+                        and len(value.args) >= 2
+                        and isinstance(value.args[1], ast.Constant)
+                        and value.args[1].value == "__getattribute__"
+                        and (
+                            (
+                                isinstance(value.func, ast.Name)
+                                and value.func.id in unban_getattr_aliases
+                            )
+                            or (
+                                isinstance(value.func, ast.Attribute)
+                                and value.func.attr == "getattr"
+                                and isinstance(value.func.value, ast.Name)
+                                and value.func.value.id in unban_builtins_aliases
+                            )
+                        )
+                    ):
+                        receiver = value.args[0]
+                        if (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id in {"self", "cls"}
+                        ):
+                            alias_kind = "bound"
+                        elif (
+                            isinstance(receiver, ast.Name)
+                            and receiver.id == "object"
+                        ) or (
+                            isinstance(receiver, ast.Call)
+                            and isinstance(receiver.func, ast.Name)
+                            and receiver.func.id == "type"
+                            and receiver.args
+                            and isinstance(receiver.args[0], ast.Name)
+                            and receiver.args[0].id in {"self", "cls"}
+                        ):
+                            alias_kind = "unbound"
+                    elif isinstance(value, ast.Name):
+                        if value.id in unban_bound_getattribute_aliases:
+                            alias_kind = "bound"
+                        elif value.id in unban_unbound_getattribute_aliases:
+                            alias_kind = "unbound"
+                    if alias_kind:
+                        destination = (
+                            unban_bound_getattribute_aliases
+                            if alias_kind == "bound"
+                            else unban_unbound_getattribute_aliases
+                        )
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in destination
+                            ):
+                                destination.add(target.id)
+                                changed_unban_getattribute_aliases = True
+
+            unban_action_aliases = set()
+            changed_unban_aliases = True
+            while changed_unban_aliases:
+                changed_unban_aliases = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    is_action = (
+                        _is_unban_getattr_call(value)
+                        or _is_unban_methodcaller_factory(value)
+                        or (
+                            isinstance(value, ast.Attribute)
+                            and value.attr == "unban"
+                            and isinstance(value.value, ast.Attribute)
+                            and value.value.attr == "guild"
+                            and isinstance(value.value.value, ast.Name)
+                            and value.value.value.id == "interaction"
+                        )
+                        or (
+                            isinstance(value, ast.Name)
+                            and value.id in unban_action_aliases
+                        )
+                    )
+                    if is_action:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in unban_action_aliases
+                            ):
+                                unban_action_aliases.add(target.id)
+                                changed_unban_aliases = True
+
+            def _is_unban_callback_source(value):
+                if (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "unban"
+                    and isinstance(value.value, ast.Attribute)
+                    and value.value.attr == "guild"
+                    and isinstance(value.value.value, ast.Name)
+                    and value.value.value.id == "interaction"
+                ):
+                    return True
+                if _is_unban_getattr_call(value):
+                    return True
+                if (
+                    isinstance(value, ast.Name)
+                    and (
+                        value.id in unban_action_aliases
+                        or value.id in unban_callback_containers
+                    )
+                ):
+                    return True
+                if isinstance(value, ast.Call) and (
+                    isinstance(value.func, ast.Name)
+                    and value.func.id in {"list", "tuple", "set", "dict"}
+                    and (
+                        any(_is_unban_callback_source(argument) for argument in value.args)
+                        or any(
+                            _is_unban_callback_source(keyword.value)
+                            for keyword in value.keywords
+                        )
+                    )
+                ):
+                    return True
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Attribute)
+                    and value.func.attr in {
+                        "pop", "popitem", "popleft", "get", "values", "items", "__getitem__"
+                    }
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id in unban_callback_containers
+                ):
+                    return True
+                # Iteration is another common way to extract a callback:
+                # next(iter(callbacks))(...).
+                if (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id in {"iter", "next"}
+                    and any(_is_unban_callback_source(arg) for arg in value.args)
+                ):
+                    return True
+                if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+                    return any(_is_unban_callback_source(item) for item in value.elts)
+                if isinstance(value, ast.Dict):
+                    return any(
+                        _is_unban_callback_source(item)
+                        for item in value.values
+                        if item is not None
+                    )
+                if isinstance(value, ast.Subscript) and _is_unban_callback_source(value.value):
+                    return True
+                if isinstance(value, ast.Subscript) or (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Attribute)
+                    and value.func.attr in {
+                        "pop", "popitem", "popleft", "get", "__getitem__"
+                    }
+                ):
+                    container = (
+                        value.value if isinstance(value, ast.Subscript)
+                        else value.func.value
+                    )
+                    while isinstance(container, ast.Subscript):
+                        container = container.value
+                    if (
+                        isinstance(container, ast.Name)
+                        and container.id in unban_callback_containers
+                    ):
+                        return True
+                return False
+
+            unban_callback_containers = set()
+
+            def _unban_target_names(target):
+                if isinstance(target, ast.Name):
+                    yield target.id
+                elif isinstance(target, (ast.Tuple, ast.List)):
+                    for element in target.elts:
+                        yield from _unban_target_names(element)
+
+            changed_unban_containers = True
+            while changed_unban_containers:
+                changed_unban_containers = False
+                for candidate in unban_nodes:
+                    if isinstance(candidate, (ast.For, ast.AsyncFor, ast.comprehension)):
+                        if _is_unban_callback_source(candidate.iter):
+                            for name in _unban_target_names(candidate.target):
+                                if name not in unban_action_aliases:
+                                    unban_action_aliases.add(name)
+                                    changed_unban_containers = True
+                    if isinstance(candidate, ast.Assign):
+                        targets, value = candidate.targets, candidate.value
+                    elif isinstance(candidate, (ast.AnnAssign, ast.NamedExpr)):
+                        targets, value = [candidate.target], candidate.value
+                    elif isinstance(candidate, ast.AugAssign):
+                        targets, value = [candidate.target], candidate.value
+                    else:
+                        continue
+                    # Recurse through nested containers and recognize augmented
+                    # assignments (+= / |=), not just direct list/dict literals.
+                    contains_callback = _is_unban_callback_source(value)
+                    if contains_callback:
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id not in unban_callback_containers
+                            ):
+                                unban_callback_containers.add(target.id)
+                                changed_unban_containers = True
+
+                for call in (
+                    child
+                    for root in unban_nodes
+                    for child in ast.walk(root)
+                    if isinstance(child, ast.Call)
+                ):
+                    if not (
+                        isinstance(call.func, ast.Attribute)
+                        and call.func.attr in {
+                            "append", "extend", "insert", "update", "setdefault",
+                            "add", "appendleft"
+                        }
+                        and isinstance(call.func.value, ast.Name)
+                    ):
+                        continue
+                    receiver = call.func.value.id
+                    if any(
+                        _is_unban_callback_source(argument)
+                        for argument in (
+                            list(call.args)
+                            + [keyword.value for keyword in call.keywords]
+                        )
+                    ) and receiver not in unban_callback_containers:
+                        unban_callback_containers.add(receiver)
+                        changed_unban_containers = True
+
+            def _contains_unban_callback_value(value):
+                if (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "unban"
+                    and isinstance(value.value, ast.Attribute)
+                    and value.value.attr == "guild"
+                    and isinstance(value.value.value, ast.Name)
+                    and value.value.value.id == "interaction"
+                ):
+                    return True
+                if _is_unban_getattr_call(value):
+                    return True
+                if (
+                    isinstance(value, ast.Name)
+                    and value.id in unban_action_aliases
+                ):
+                    return True
+                if (
+                    isinstance(value, ast.Name)
+                    and value.id in unban_callback_containers
+                ):
+                    return True
+                if _is_unban_callback_source(value):
+                    return True
+                return False
+
+            def _is_dynamic_unban_class_dispatch(call):
+                # An unresolved method selected dynamically from the Cog can
+                # reach a helper containing guild.unban; fail closed rather
+                # than assuming the unknown target is harmless.
+                if not isinstance(call, ast.Call):
+                    return False
+                target = call.func
+                if (
+                    (
+                        isinstance(target, ast.Name)
+                        and target.id in unban_getattr_aliases
+                    )
+                    or (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "getattr"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id in unban_builtins_aliases
+                    )
+                ) and len(call.args) >= 2:
+                    receiver, method_name = call.args[:2]
+                    if (
+                        isinstance(receiver, ast.Name)
+                        and receiver.id in {"self", "cls"}
+                    ):
+                        return not (
+                            isinstance(method_name, ast.Constant)
+                            and isinstance(method_name.value, str)
+                        )
+                if (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "__getattribute__"
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id in {"self", "cls"}
+                    and call.args
+                ):
+                    method_name = call.args[0]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id in unban_bound_getattribute_aliases
+                    and call.args
+                ):
+                    method_name = call.args[0]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                if (
+                    isinstance(target, ast.Name)
+                    and target.id in unban_unbound_getattribute_aliases
+                    and len(call.args) >= 2
+                    and isinstance(call.args[0], ast.Name)
+                    and call.args[0].id in {"self", "cls"}
+                ):
+                    method_name = call.args[1]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                if (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "__getattribute__"
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "object"
+                    and len(call.args) >= 2
+                    and isinstance(call.args[0], ast.Name)
+                    and call.args[0].id in {"self", "cls"}
+                ):
+                    method_name = call.args[1]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                if (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "__getattribute__"
+                    and isinstance(target.value, ast.Call)
+                    and isinstance(target.value.func, ast.Name)
+                    and target.value.func.id == "type"
+                    and target.value.args
+                    and isinstance(target.value.args[0], ast.Name)
+                    and target.value.args[0].id in {"self", "cls"}
+                    and len(call.args) >= 2
+                    and isinstance(call.args[0], ast.Name)
+                    and call.args[0].id in {"self", "cls"}
+                ):
+                    method_name = call.args[1]
+                    return not (
+                        isinstance(method_name, ast.Constant)
+                        and isinstance(method_name.value, str)
+                    )
+                return False
+
             all_unban_calls = [
                 node for node in unban_nodes
                 if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "unban"
+                and (
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "unban"
+                    )
+                    or _is_unban_getattr_call(node.func)
+                    or _is_unban_methodcaller_factory(node.func)
+                    or _is_unban_callback_source(node.func)
+                    or _is_dynamic_unban_class_dispatch(node)
+                    or (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in unban_action_aliases
+                    )
+                    or (
+                        _resolve_unban_helper(
+                            node, _unban_local_functions(unban_handler)
+                        ) is not None
+                        and any(
+                            _contains_unban_callback_value(argument)
+                            for argument in (
+                                list(node.args)
+                                + [keyword.value for keyword in node.keywords]
+                            )
+                        )
+                    )
+                )
             ]
             def _call_argument_name(call):
                 if not call.args:
