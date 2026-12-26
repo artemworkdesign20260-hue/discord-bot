@@ -426,28 +426,35 @@ class DualBrainPlanReviewTests(unittest.IsolatedAsyncioTestCase):
                 groq_request=fake_groq,
             )
 
-    async def test_total_review_deadline_cancels_stalled_groq_request(self):
+    async def test_total_review_deadline_cancels_stalled_later_chunk(self):
+        calls = 0
         cancelled = asyncio.Event()
 
-        async def stalled_groq(prompt, max_output_tokens, return_metadata):
+        async def delayed_groq(prompt, max_output_tokens, return_metadata):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await asyncio.sleep(0.12)
+                return {"content": '{"approved": true, "issues": []}'}
             try:
                 await asyncio.Event().wait()
             finally:
                 cancelled.set()
 
-        with patch("dual_brain.REVIEW_DEADLINE_SECONDS", 0.01):
+        with patch("dual_brain.REVIEW_DEADLINE_SECONDS", 0.2):
             with self.assertRaisesRegex(TimeoutError, "часовий ліміт"):
                 await asyncio.wait_for(
                     review_generated_project(
                         client_task="Create a Discord bot.",
-                        files={"main.py": "import discord\\n"},
+                        files={"main.py": "x" * 6000},
                         bot2=False,
                         special_requirements="",
-                        groq_request=stalled_groq,
+                        groq_request=delayed_groq,
                     ),
-                    timeout=1,
+                    timeout=2,
                 )
 
+        self.assertEqual(calls, 2)
         self.assertTrue(cancelled.is_set())
 
     async def test_empty_negative_review_fails_closed_in_project_review(self):
