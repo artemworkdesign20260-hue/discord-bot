@@ -213,9 +213,11 @@ async def publish_files_atomically(
     if not isinstance(new_commit_sha, str) or not new_commit_sha:
         raise RuntimeError("GitHub не повернув SHA нового коміту.")
 
-    # Publish only after the complete commit exists. Existing branches use a
-    # non-forced compare-and-swap update; new project branches are created at
-    # the finished commit, so no empty/partial branch becomes visible.
+    # Publish only after the complete commit exists. Existing branches use
+    # a non-forced fast-forward update, which rejects many stale-base writes
+    # but is not a provider-side lease token or an expected-old-SHA CAS.
+    # New project branches are created at the finished commit, so no
+    # empty/partial branch becomes visible.
     ref_write_method = "PATCH" if branch_exists else "POST"
     ref_write_url = (
         f"{base_url}/refs/heads/{branch_ref}"
