@@ -16,7 +16,7 @@ class OrderLeaseOwnershipLost(RuntimeError):
     """Raised when an active snapshot is rejected by the lease fence."""
 
 
-class OrderFinalizationBlocked(OrderLeaseOwnershipLost):
+class OrderFinalizationBlocked(RuntimeError):
     """Raised when terminal finalization is blocked by unresolved provider work."""
 
 
