@@ -660,6 +660,12 @@ async def initialize_database():
               AND lease_generation >= 1
               AND lease_expires_at IS NOT NULL
               AND lease_expires_at <= clock_timestamp()
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM public.grox_order_operations AS operation
+                  WHERE operation.order_id = grox_orders.order_id
+                    AND operation.state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN')
+              )
             """
         )
 
