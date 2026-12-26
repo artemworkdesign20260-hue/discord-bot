@@ -186,7 +186,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             self.assertIn(trigger, source)
         self.assertIn("has_table_privilege", source)
         self.assertIn("2026-12-22-order-operation-ledger.sql", source)
-        self.assertIn("operation-ledger triggers are missing or disabled", source)
+        self.assertIn("operation-ledger triggers are missing, disabled, or wired to the wrong function", source)
 
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
         node = self.functions["initialize_database"]
