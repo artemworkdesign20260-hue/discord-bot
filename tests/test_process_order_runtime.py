@@ -429,5 +429,157 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(active_clients[123], 0)
 
 
+    async def test_uncertain_terminal_cas_after_completion_notice_does_not_retry_or_send_contradictory_notice(self):
+        message = self.make_message()
+        thread = SimpleNamespace(id=901, sent=[])
+        order = SimpleNamespace(
+            order_id=82,
+            client_id=123,
+            source_channel_id=456,
+            status="WAITING_TZ",
+            error_type=None,
+            error_stage=None,
+            intake_state=None,
+            site_url=None,
+            task="Create a Discord bot",
+        )
+        active_orders = set()
+        active_clients = {123: 1}
+        released = []
+        sent_completion_notices = []
+        saved_statuses = []
+        heartbeat_events = []
+
+        class FakeLeaseContext:
+            lost = False
+
+            def start_heartbeat(self, worker_task):
+                heartbeat_events.append(("started", worker_task is asyncio.current_task()))
+
+            async def stop_heartbeat(self):
+                heartbeat_events.append(("stopped",))
+
+        lease_context = FakeLeaseContext()
+
+        class FakeWriter:
+            def __init__(self, _lease):
+                self.finalization_attempted = False
+
+            async def save(self, saved_order):
+                saved_statuses.append(saved_order.status)
+                if saved_order.status == "COMPLETED":
+                    self.finalization_attempted = True
+                    raise OrderLeaseFinalizationUncertain(
+                        "terminal commit acknowledgement lost"
+                    )
+
+        async def create_order(_message):
+            return order, lease_context
+
+        async def create_thread(_message, _order):
+            return thread
+
+        async def create_or_recover_thread(*_args, **_kwargs):
+            return thread
+
+        async def wait_for_message(*_args, **_kwargs):
+            return SimpleNamespace(
+                status="found",
+                message=SimpleNamespace(
+                    id=790,
+                    content="Create a Discord bot",
+                ),
+            )
+
+        async def discover(_order, _thread, task, *, order_writer):
+            return task
+
+        async def build_success(_order, _thread, *, order_writer):
+            return True
+
+        async def retry_discord_request(request, *args, **kwargs):
+            return await request(*args, **kwargs)
+
+        async def send_once(_thread, content, nonce):
+            sent_completion_notices.append((content, nonce))
+            return {"message_id": "notice-82", "channel_id": str(thread.id)}
+
+        async def completion_notice(
+            _writer, *, order_id, channel, bot_user_id, content, send_once,
+            definitive_no_effect,
+        ):
+            self.assertEqual(order_id, order.order_id)
+            self.assertIs(channel, thread)
+            self.assertEqual(bot_user_id, 555)
+            return await send_once(content, "nonce-82-901")
+
+        def release_order_slot(message_id, client_id, orders, clients):
+            released.append((message_id, client_id))
+            orders.discard(message_id)
+            clients[client_id] -= 1
+
+        async def forbidden_follow_up(*_args, **_kwargs):
+            raise AssertionError("post-delivery follow-up must not run after uncertain CAS")
+
+        namespace = {
+            "asyncio": asyncio,
+            "discord": SimpleNamespace(Message=object),
+            "GROX_OWNER_ID": 123,
+            "active_orders": active_orders,
+            "active_clients": active_clients,
+            "create_order": create_order,
+            "OrderLeaseWriter": FakeWriter,
+            "OrderLeaseOwnershipLost": OrderLeaseOwnershipLost,
+            "OrderLeaseFinalizationUncertain": OrderLeaseFinalizationUncertain,
+            "OrderLeaseFinalizationPreparationFailed": OrderLeaseFinalizationPreparationFailed,
+            "DiscordRetryAfterUnrepresentable": type("DiscordRetryAfterUnrepresentable", (Exception,), {}),
+            "ProviderOperationOutcomeUnknown": type("ProviderOperationOutcomeUnknown", (Exception,), {}),
+            "ProviderOperationRecoveryRequired": type("ProviderOperationRecoveryRequired", (Exception,), {}),
+            "ProviderOperationRejectedNoEffect": type("ProviderOperationRejectedNoEffect", (Exception,), {}),
+            "new_intake_state": lambda message_id: {
+                "phase": "AWAITING_INITIAL",
+                "last_message_id": message_id,
+            },
+            "validate_intake_state": lambda state: state,
+            "record_client_message": lambda state, **kwargs: (
+                {**state, "last_message_id": kwargs["message_id"]},
+                "accepted",
+            ),
+            "create_or_recover_order_thread": create_or_recover_thread,
+            "create_order_thread_with_retry": create_thread,
+            "wait_for_next_client_message": wait_for_message,
+            "discover_requirements": discover,
+            "extract_budget": lambda _task: 0,
+            "is_website_project": lambda _task: False,
+            "is_software_bot_project": lambda _task: True,
+            "detect_bot_platform": lambda _task: "Discord",
+            "build_and_deploy_software_bot": build_success,
+            "retry_discord_request": retry_discord_request,
+            "send_order_completion_notice": completion_notice,
+            "send_discord_message_once": send_once,
+            "discord_notification_definitive_no_effect": lambda _error: False,
+            "completed_message": lambda saved_order: f"completed {saved_order.order_id}",
+            "bot": SimpleNamespace(user=SimpleNamespace(id=555)),
+            "release_order_slot": release_order_slot,
+            "post_delivery_conversation": forbidden_follow_up,
+            "MAX_TASK_LENGTH": 5000,
+            "CLIENT_TIMEOUT": 10,
+            "RECOVERABLE_DEPLOYMENT_ERROR_STAGES": set(),
+        }
+        process_order = load_process_order(namespace)
+
+        await process_order(message)
+
+        self.assertEqual(saved_statuses[-1], "COMPLETED")
+        self.assertEqual(saved_statuses.count("COMPLETED"), 1)
+        self.assertEqual(sent_completion_notices, [("completed 82", "nonce-82-901")])
+        self.assertEqual(released, [(message.id, message.author.id)])
+        self.assertEqual(heartbeat_events.count(("started", True)), 1)
+        self.assertEqual(heartbeat_events.count(("stopped",)), 1)
+        self.assertEqual(active_orders, set())
+        self.assertEqual(active_clients[123], 0)
+        self.assertEqual(order.status, "COMPLETED")
+
+
 if __name__ == "__main__":
     unittest.main()
