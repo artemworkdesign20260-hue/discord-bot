@@ -1066,3 +1066,25 @@ The GitHub adapter now exposes two explicit phases:
 
 - Fingerprint metadata now also rejects partial branch snapshots and inconsistent target/base relationships: an existing target must be its own captured base; a not-yet-created target must use a distinct base branch. This prevents a caller from constructing a digest that claims branch-existence state without the complete captured base identity.
 - Regression tests cover a branch-existence flag without a base snapshot, an existing target paired with a different base branch, and a new target paired with itself as the base.
+
+## 23. Prepared GitHub publication read-back evidence
+
+The prepared GitHub publisher now treats a successful ref read-back as only
+the first confirmation step. Before returning a confirmed publish result, it
+also reads the created commit and its recursive tree:
+
+- the commit must have exactly one parent, equal to the base commit captured
+  during read-only preparation;
+- the commit tree SHA must equal the tree SHA returned when the commit was
+  created;
+- the recursive tree response must be complete (not truncated);
+- every generated manifest path must exist with the expected mode and blob
+  type, and its Git blob SHA-1 must match the exact UTF-8 content in the
+  immutable prepared plan.
+
+A failed or incomplete read-back raises an error that requires Ledger
+reconciliation. It does not retry the provider write or claim success. This
+verifies the generated files' exact content without downloading or logging
+ their contents. The check is scoped to the prepared publisher primitive;
+main.py has not adopted that primitive or the Operation Ledger dispatch
+protocol, and no production runtime behavior is changed by this PR.
