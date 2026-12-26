@@ -36,12 +36,20 @@ def _retry_after_seconds(error: Exception, *, now: datetime | None = None) -> in
             return None
         if not number.is_finite() or number < 0:
             return None
+        # Compare before integer conversion. For millisecond headers, avoid
+        # Decimal division: context rounding could erase a tiny excess over
+        # the 24-hour boundary and permit an early retry.
+        limit = Decimal(_MAX_RETRY_AFTER_SECONDS)
         if milliseconds:
-            number /= Decimal(1000)
-        # Compare as Decimal before converting to int. An attacker-controlled
-        # exponent such as 1e1000000000 must fail closed without allocating an
-        # enormous Python integer merely to discover that it exceeds the cap.
-        if number > Decimal(_MAX_RETRY_AFTER_SECONDS):
+            if number > limit * Decimal(1000):
+                raise ValueError(
+                    "Gemini Retry-After exceeds the supported 24-hour wait; refusing an early retry."
+                )
+            rounded_milliseconds = int(
+                number.to_integral_value(rounding=ROUND_CEILING)
+            )
+            return (rounded_milliseconds + 999) // 1000
+        if number > limit:
             raise ValueError(
                 "Gemini Retry-After exceeds the supported 24-hour wait; refusing an early retry."
             )
