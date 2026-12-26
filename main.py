@@ -538,7 +538,7 @@ async def initialize_database():
               ON trigger.tgrelid = relation.oid
              AND trigger.tgname = required.trigger_name
              AND NOT trigger.tgisinternal
-             AND trigger.tgenabled <> 'D'
+             AND trigger.tgenabled IN ('O', 'A')
             JOIN pg_proc AS function
               ON function.oid = trigger.tgfoid
              AND function.proname = required.function_name
