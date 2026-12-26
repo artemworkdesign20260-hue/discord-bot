@@ -98,6 +98,24 @@ async def reserve_discord_token_under_lease(
             generation,
         )
         if inserted is not None:
+            still_live_after_insert = await connection.fetchval(
+                """
+                SELECT 1
+                FROM public.grox_orders
+                WHERE order_id = $1
+                  AND lease_owner = $2
+                  AND lease_generation = $3
+                  AND lease_expires_at > clock_timestamp()
+                  AND status IN ('WAITING_TZ', 'IN_PROGRESS')
+                """,
+                order_id,
+                owner_id,
+                generation,
+            )
+            if still_live_after_insert is None:
+                raise OrderLeaseOwnershipLost(
+                    "Discord token reservation rejected because the live order lease expired during the transaction"
+                )
             return True, fingerprint
 
         # Distinguish a uniqueness conflict from expiry during the transaction.
