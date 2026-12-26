@@ -474,12 +474,27 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         ) from error
     except Exception as error:
         raise RuntimeError("Groq не зміг скласти технічний план; Gemini не запускався, проєкт не створено.") from error
-    if isinstance(response, dict) and response.get("finish_reason") == "length":
+    if not isinstance(response, dict):
+        raise RuntimeError(
+            "Groq не повернув метадані завершення технічного плану; "
+            "Gemini не запускався, проєкт не створено."
+        )
+    finish_reason = response.get("finish_reason")
+    if finish_reason == "length":
         raise RuntimeError(
             "Groq обрізав технічний план за лімітом токенів; "
             "неповний план відхилено, Gemini не запускався."
         )
-    content = response.get("content") if isinstance(response, dict) else response
+    if finish_reason != "stop":
+        raise RuntimeError(
+            "Groq не підтвердив нормальне завершення технічного плану; "
+            "Gemini не запускався, проєкт не створено."
+        )
+    content = response.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError(
+            "Groq не повернув текст технічного плану; Gemini не запускався, проєкт не створено."
+        )
     try:
         return _parse_technical_plan(content)
     except Exception as error:
