@@ -174,6 +174,7 @@ class GeminiProviderTests(unittest.IsolatedAsyncioTestCase):
             ("retry-after-ms", "86400001"),
             ("retry-after-ms", "1e1000"),
             ("retry-after", "1e1000"),
+            ("retry-after", "1e1000000000"),
         ):
             error = RuntimeError("429 RESOURCE_EXHAUSTED")
             error.response = SimpleNamespace(headers={header_name: header_value})
