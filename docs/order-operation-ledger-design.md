@@ -1063,3 +1063,6 @@ The GitHub adapter now exposes two explicit phases:
 
 - A follow-up hardening pass validates captured tree SHA format and the relationship between base branch, target-branch existence, and fingerprint metadata before submission. The publisher rejects unknown fingerprint versions and inconsistent branch snapshots before any POST.
 - Additional tests verify malformed captured-base metadata is rejected, a prepared ref-write cancellation propagates without retry or local read-back, and a mismatching final ref read-back is not reported as success. The `unittest.main()` entry point remains after all test classes so direct execution discovers the prepared-plan tests too.
+
+- Fingerprint metadata now also rejects partial branch snapshots and inconsistent target/base relationships: an existing target must be its own captured base; a not-yet-created target must use a distinct base branch. This prevents a caller from constructing a digest that claims branch-existence state without the complete captured base identity.
+- Regression tests cover a branch-existence flag without a base snapshot, an existing target paired with a different base branch, and a new target paired with itself as the base.
