@@ -194,6 +194,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(200, {"ref": "refs/heads/main"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
         ])
         result = await publish_files_atomically(
             session, "https://api.github.com", {"Authorization": "Bearer test"},
@@ -206,7 +207,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["commit"], "commit-new")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "POST", "POST", "PATCH"],
+            ["GET", "GET", "POST", "POST", "PATCH", "GET"],
         )
         tree_payload = session.calls[2][2]["json"]
         self.assertEqual(len(tree_payload["tree"]), 2)
@@ -226,6 +227,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             FakeResponse(201, {"sha": "tree-new"}),
             FakeResponse(201, {"sha": "commit-new"}),
             FakeResponse(201, {"ref": "refs/heads/generated-projects/order_1_ab12cd"}),
+            FakeResponse(200, {"object": {"sha": "commit-new"}}),
         ])
         result = await publish_files_atomically(
             session,
@@ -244,7 +246,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["branch"], "generated-projects/order_1_ab12cd")
         self.assertEqual(
             [call[0] for call in session.calls],
-            ["GET", "GET", "GET", "POST", "POST", "POST"],
+            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
         self.assertEqual(
             session.calls[-1][2]["json"],
