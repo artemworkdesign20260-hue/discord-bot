@@ -431,7 +431,16 @@ class ProcessOrderRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_uncertain_terminal_cas_after_completion_notice_does_not_retry_or_send_contradictory_notice(self):
         message = self.make_message()
-        thread = SimpleNamespace(id=901, sent=[])
+        class FakeThread:
+            id = 901
+
+            def __init__(self):
+                self.sent = []
+
+            async def send(self, content):
+                self.sent.append(content)
+
+        thread = FakeThread()
         order = SimpleNamespace(
             order_id=82,
             client_id=123,
