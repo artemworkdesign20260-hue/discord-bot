@@ -1091,8 +1091,8 @@ Every recursive tree item must have a non-empty path and string mode, type,
 and SHA fields. Duplicate paths and malformed entries fail closed rather than
 being silently discarded or overwritten in the lookup map. Regression tests
 cover a missing completeness flag, malformed entries, and duplicate paths.
- This
-verifies the generated files' exact content without downloading or logging
- their contents. The check is scoped to the prepared publisher primitive;
-main.py has not adopted that primitive or the Operation Ledger dispatch
-protocol, and no production runtime behavior is changed by this PR.
+
+This verifies the generated files' exact content without downloading or
+logging their contents. The check is scoped to the prepared publisher
+primitive; `main.py` has not adopted that primitive or the Operation Ledger
+dispatch protocol, and no production runtime behavior is changed by this PR.
