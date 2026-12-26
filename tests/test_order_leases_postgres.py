@@ -771,6 +771,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ledger_commit_before_waiting_finalizer_is_observed(self):
         worker = await asyncpg.connect(DATABASE_URL)
+        finalizer_connection = await asyncpg.connect(DATABASE_URL)
         observer = await asyncpg.connect(DATABASE_URL)
         tx = worker.transaction()
         finalizer_task = None
@@ -778,7 +779,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             generation = await claim_order_lease(
                 self.connection, order_id=self.order_id, owner_id=self.owner_a
             )
-            backend_pid = await observer.fetchval("SELECT pg_backend_pid()")
+            backend_pid = await finalizer_connection.fetchval("SELECT pg_backend_pid()")
             await tx.start()
             kwargs = await self._operation_kwargs(generation)
             await ensure_operation_planned(worker, **kwargs)
@@ -803,7 +804,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             # while this outer transaction still owns the parent order lock.
             finalizer_task = asyncio.create_task(
                 finalize_order_lease(
-                    observer,
+                    finalizer_connection,
                     order_id=self.order_id,
                     status="COMPLETED",
                     payload='{"status":"COMPLETED"}',
@@ -828,6 +829,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 finalizer_task.cancel()
                 await asyncio.gather(finalizer_task, return_exceptions=True)
             await observer.close()
+            await finalizer_connection.close()
             await worker.close()
 
     async def test_finalizer_commit_before_waiting_ledger_writer_rejects_writer(self):
