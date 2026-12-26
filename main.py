@@ -6811,8 +6811,8 @@ async def build_and_deploy_software_bot(
         order.error_type = "InvalidPublishedCommitSHA"
         order.error_stage = "github_publish_verification"
         await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer.lease_context
-            )
+            order.order_id, generated_discord_token, order_writer.lease_context
+        )
         await retry_discord_request(
             thread.send,
             "❌ GitHub не повернув коректний SHA опублікованого коміту. "
@@ -6901,8 +6901,8 @@ async def build_and_deploy_software_bot(
         if not error.creation_uncertain:
             try:
                 await release_generated_discord_token(
-                order.order_id, generated_discord_token, order_writer.lease_context
-            )
+                    order.order_id, generated_discord_token, order_writer.lease_context
+                )
             except Exception as release_error:
                 print(
                     f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
