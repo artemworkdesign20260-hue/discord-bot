@@ -187,6 +187,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(calls[0][0], "https://generated.example.onrender.com")
         self.assertTrue(calls[0][1]["require_discord_ready"])
+        self.assertEqual(calls[0][1]["health_path"], "/")
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
