@@ -99,6 +99,9 @@ Grox requires a dedicated `GROX_DATABASE_URL` connection string. The database st
 3. `migrations/2026-12-21-active-order-leases.sql` adds the lease owner, generation, and expiry columns to `grox_orders`. This migration deliberately grants no privileges: verify that the configured runtime role can read and update the lease columns before starting the service.
 4. `migrations/2026-12-21-token-reservation-order-uniqueness.sql` enforces one token reservation per order. It stops if duplicate `order_id` reservations exist; review those rows manually rather than deleting them automatically.
 5. `migrations/2026-12-22-order-operation-ledger.sql` creates the durable provider-operation ledger, attempt history, observations, and integrity triggers. It deliberately does not grant runtime-role privileges.
+6. `migrations/2026-12-26-order-operation-ledger-json-bounds.sql` adds database-side size checks for provider identity, operation result, and observation evidence. It does not grant privileges or apply itself at runtime; inspect existing ledger rows first because the migration intentionally fails if any stored JSONB value exceeds its 16 KiB textual representation limit.
+
+The Python Ledger helper separately caps canonical UTF-8 JSON objects at 8 KiB before database I/O. PostgreSQL's JSONB text representation has different formatting, so the database applies a 16 KiB representation ceiling as a second guard for alternate writers. These size bounds do not replace provider-specific field allowlists or secret redaction; those remain required before production Ledger dispatch is enabled.
 
 The current startup guard requires all three operation-ledger tables, all seven expected enabled triggers wired to their expected functions, and the runtime privileges checked by `initialize_database()`. For the default runtime role `grox_runtime`, grant exactly the table privileges checked by the current code (substitute the actual role name if different):
 

@@ -5,21 +5,44 @@ from pathlib import Path
 from order_leases import (
     claim_order_lease,
     finalize_order_lease,
+    UnresolvedOrderOperations,
     release_order_lease,
     renew_order_lease,
     save_active_order_snapshot,
 )
 
 
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
 class FakeConnection:
-    def __init__(self, result=None):
+    def __init__(self, result=None, unresolved=False):
         self.result = result
+        self.unresolved = unresolved
         self.calls = []
+
+    def transaction(self):
+        return FakeTransaction()
 
     async def fetchval(self, query, *args):
         self.calls.append((query, args))
+        normalized = " ".join(query.split()).upper()
+        if normalized.startswith("SHOW TRANSACTION_ISOLATION"):
+            return "read committed"
+        if "SELECT EXISTS" in normalized and "GROX_ORDER_OPERATIONS" in normalized:
+            return self.unresolved
+        if "UPDATE PUBLIC.GROX_ORDERS" in normalized:
+            return self.result
         return self.result
 
+    async def fetchrow(self, query, *args):
+        self.calls.append((query, args))
+        return {"order_id": args[0]} if self.result is not None else None
 
 class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -34,9 +57,9 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("UPDATE public.grox_orders", query)
         self.assertIn("lease_generation = lease_generation + 1", query)
-        self.assertIn("lease_expires_at <= NOW()", query)
+        self.assertIn("lease_expires_at <= clock_timestamp()", query)
         self.assertIn("(lease_owner IS NULL AND lease_expires_at IS NULL)", query)
-        self.assertIn("(lease_owner IS NOT NULL AND lease_expires_at <= NOW())", query)
+        self.assertIn("(lease_owner IS NOT NULL AND lease_expires_at <= clock_timestamp())", query)
         self.assertIn("RETURNING lease_generation", query)
         self.assertEqual(args, (1040, self.owner, 90))
 
@@ -56,7 +79,7 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("lease_owner = $2", query)
         self.assertIn("lease_generation = $3", query)
-        self.assertIn("lease_expires_at > NOW()", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertEqual(args, (1040, self.owner, 4, 90))
 
     async def test_expired_or_superseded_owner_cannot_renew(self):
@@ -100,7 +123,7 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.calls[0]
         self.assertIn("lease_owner = $6", query)
         self.assertIn("lease_generation = $7", query)
-        self.assertIn("lease_expires_at > NOW()", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertEqual(args[-2:], (self.owner, 4))
 
     async def test_active_snapshot_fails_closed_after_lease_loss(self):
@@ -147,15 +170,36 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
             generation=4,
         )
         self.assertTrue(finalized)
-        query, args = connection.calls[0]
+        query, args = next(call for call in connection.calls if "UPDATE public.grox_orders" in call[0])
         self.assertIn("lease_owner = $4", query)
         self.assertIn("lease_generation = $5", query)
-        self.assertIn("lease_expires_at > NOW()", query)
+        self.assertIn("lease_expires_at > clock_timestamp()", query)
         self.assertIn("status IN ('WAITING_TZ', 'IN_PROGRESS')", query)
         self.assertIn("lease_owner = NULL", query)
         self.assertIn("lease_expires_at = NULL", query)
         self.assertEqual(args, (1040, "COMPLETED", '{"status":"COMPLETED"}', self.owner, 4))
+        self.assertTrue(any("FOR UPDATE" in query for query, _ in connection.calls))
+        self.assertTrue(any("GROX_ORDER_OPERATIONS" in query.upper() for query, _ in connection.calls))
 
+    async def test_terminal_finalize_blocks_unresolved_provider_operations(self):
+        connection = FakeConnection(1040, unresolved=True)
+        with self.assertRaises(UnresolvedOrderOperations):
+            await finalize_order_lease(
+                connection,
+                order_id=1040,
+                status="COMPLETED",
+                payload='{"status":"COMPLETED"}',
+                owner_id=self.owner,
+                generation=4,
+            )
+        self.assertFalse(any(
+            "UPDATE PUBLIC.GROX_ORDERS" in query.upper()
+            for query, _ in connection.calls
+        ))
+        self.assertTrue(any(
+            "GROX_ORDER_OPERATIONS" in query.upper()
+            for query, _ in connection.calls
+        ))
     async def test_terminal_finalize_rejects_recovery_only_state(self):
         with self.assertRaisesRegex(ValueError, "terminal"):
             await finalize_order_lease(

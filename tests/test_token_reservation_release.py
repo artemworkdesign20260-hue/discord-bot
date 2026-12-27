@@ -95,7 +95,7 @@ class TokenReservationReleaseTests(unittest.TestCase):
         query, fingerprint, order_id, stored_owner, generation = connection.calls[0]
         self.assertIn("orders.lease_owner = $3", query)
         self.assertIn("orders.lease_generation = $4", query)
-        self.assertIn("orders.lease_expires_at > NOW()", query)
+        self.assertIn("orders.lease_expires_at > clock_timestamp()", query)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
         self.assertNotEqual(fingerprint, token)
         self.assertEqual(order_id, 1234)

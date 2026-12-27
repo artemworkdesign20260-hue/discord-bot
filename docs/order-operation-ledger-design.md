@@ -794,10 +794,13 @@ passed.
 3. **No production end-to-end sender test:** the two-connection late-sender
    regression exercises real lease/Ledger helpers but a test-local delayed
    provider coroutine, not the actual production dispatch and recovery path.
-4. **No bounded evidence/identity contract:** `_identity_json()` validates
-   JSON shape/serializability but has no maximum encoded size or provider
-   allowlist/redaction policy. Provider responses must not be copied wholesale
-   into durable evidence.
+4. **Generic payload bounds are now present, but evidence policy is incomplete:**
+   PR #309 adds an 8 KiB canonical UTF-8 limit in the Python serializer used
+   for provider identity and observation evidence, plus 16 KiB PostgreSQL
+   JSONB text-representation checks for identity, result, and evidence.
+   Provider-specific field allowlists, schema versions, and secret redaction
+   are still absent. Provider responses must not be copied wholesale into
+   durable evidence.
 5. **Startup schema verification is partial:** it checks table existence,
    trigger names/function wiring/enabled state, and selected table privileges,
    but does not validate every required CHECK constraint, index definition,
@@ -1066,3 +1069,41 @@ The GitHub adapter now exposes two explicit phases:
 
 - Fingerprint metadata now also rejects partial branch snapshots and inconsistent target/base relationships: an existing target must be its own captured base; a not-yet-created target must use a distinct base branch. This prevents a caller from constructing a digest that claims branch-existence state without the complete captured base identity.
 - Regression tests cover a branch-existence flag without a base snapshot, an existing target paired with a different base branch, and a new target paired with itself as the base.
+
+## 22. Generic Ledger JSON bounds — 2026-12-26
+
+PR #309 adds two distinct layers of payload-size protection:
+
+- The Python `_identity_json()` serializer canonicalizes JSON with sorted
+  keys, compact separators, finite-number enforcement, and UTF-8 encoding.
+  It rejects values larger than 8 KiB before the Ledger helper opens a
+  database transaction. The helper is used for immutable provider identity
+  and observation evidence; the same serialized observation evidence is
+  persisted as the operation result.
+- The owner-run PostgreSQL migration
+  `2026-12-26-order-operation-ledger-json-bounds.sql` adds independent
+  16 KiB limits using `octet_length(jsonb_column::text)` for provider
+  identity, operation result, and immutable observation evidence. This is a
+  JSONB rendered-text limit, not the same byte representation as Python's
+  compact UTF-8 serialization.
+- The migration adds constraints as NOT VALID and validates them before
+  commit. Existing oversized rows cause migration failure rather than being
+  silently changed. Reapplying the migration is safe only when existing
+  same-name constraints have the expected normalized expression; a conflicting
+  definition fails closed instead of being accepted by name alone. PostgreSQL
+  integration coverage deliberately installs each conflicting definition,
+  verifies rejection, rolls back the failed migration transaction, restores
+  the intended constraint, and reapplies the migration.
+- PostgreSQL integration coverage rejects oversized direct writes to all
+  three JSONB columns. Python unit coverage checks exact limit, over-limit,
+  multibyte UTF-8 accounting, circular values, non-string keys, and invalid
+  Unicode surrogates.
+
+These are generic size ceilings, not a provider evidence schema. They do not
+prove that evidence is minimal, non-sensitive, or semantically sufficient.
+Before production dispatch, each provider adapter still needs versioned
+allowlisted evidence fields, explicit secret/token redaction, bounded
+provider identifiers, and tests proving raw response bodies and credentials
+cannot enter the Ledger. PR #309 remains a draft; CI must pass before its
+changes can be treated as verified. No production migration is authorized by
+this design note.

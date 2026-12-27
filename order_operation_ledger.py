@@ -69,6 +69,7 @@ class SubmissionAuthorization:
 
 _PROVIDERS = frozenset({"github", "render", "discord"})
 _OBSERVATIONS = frozenset({"CONFIRMED", "OUTCOME_UNKNOWN", "REJECTED_NO_EFFECT"})
+_MAX_LEDGER_JSON_BYTES = 8 * 1024
 
 
 def _positive_int(value: int, name: str) -> None:
@@ -101,9 +102,22 @@ def _identity_json(value: dict[str, Any]) -> str:
             pending.extend(item)
 
     try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    except (TypeError, ValueError) as error:
+        encoded = json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        encoded_size = len(encoded.encode("utf-8"))
+    except (TypeError, ValueError, RecursionError, UnicodeEncodeError) as error:
         raise ValueError("provider_identity must be finite JSON data") from error
+
+    if encoded_size > _MAX_LEDGER_JSON_BYTES:
+        raise ValueError(
+            f"ledger JSON object exceeds {_MAX_LEDGER_JSON_BYTES} UTF-8 bytes"
+        )
+    return encoded
 
 
 def _record(row) -> OperationRecord:
@@ -130,20 +144,37 @@ async def _lock_live_order(connection, *, order_id: int, owner_id: UUID, generat
     _positive_int(generation, "generation")
     if not isinstance(owner_id, UUID):
         raise TypeError("owner_id must be a uuid.UUID")
+
+    # Acquire the parent-row lock without a time-sensitive predicate. A
+    # SELECT ... FOR UPDATE can wait behind another transaction; checking
+    # clock_timestamp() in that same statement risks evaluating the lease
+    # predicate before the wait has completed. Recheck ownership and expiry
+    # in a fresh READ COMMITTED statement after the lock is held.
     row = await connection.fetchrow(
         """
         SELECT order_id
+        FROM public.grox_orders
+        WHERE order_id = $1
+        FOR UPDATE
+        """,
+        order_id,
+    )
+    if row is None:
+        raise OperationLeaseLost(f"order #{order_id} lease row is missing")
+
+    live = await connection.fetchval(
+        """
+        SELECT 1
         FROM public.grox_orders
         WHERE order_id = $1
           AND status IN ('WAITING_TZ', 'IN_PROGRESS')
           AND lease_owner = $2
           AND lease_generation = $3
           AND lease_expires_at > clock_timestamp()
-        FOR UPDATE
         """,
         order_id, owner_id, generation,
     )
-    if row is None:
+    if live is None:
         raise OperationLeaseLost(f"order #{order_id} lease is not owned by this generation")
 
 
