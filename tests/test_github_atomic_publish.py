@@ -249,7 +249,7 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
         self.assertEqual(
-            session.calls[-1][2]["json"],
+            session.calls[-2][2]["json"],
             {
                 "ref": "refs/heads/generated-projects/order_1_ab12cd",
                 "sha": "commit-new",
