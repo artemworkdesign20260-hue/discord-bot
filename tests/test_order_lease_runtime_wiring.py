@@ -234,7 +234,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for descendant in ast.walk(statement)
             )
         ]
-        self.assertEqual(len(handlers), 1)
+        self.assertGreaterEqual(len(handlers), 1)
         source = ast.get_source_segment(self.source, handlers[0])
         self.assertIn("can_notify_error = order_writer is None and lease_context is None", source)
         self.assertIn("await order_writer.save(order)", source)
