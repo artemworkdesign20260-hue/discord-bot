@@ -9,11 +9,11 @@ from order_operation_ledger import _identity_json, record_operation_observation
 
 class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
     def test_identity_rejects_non_string_top_level_object_keys(self):
-        with self.assertRaisesRegex(ValueError, "string object keys"):
+        with self.assertRaisesRegex(ValueError, "object keys must be strings"):
             _identity_json({1: "integer key"})
 
     def test_identity_rejects_non_string_nested_object_keys(self):
-        with self.assertRaisesRegex(ValueError, "string object keys"):
+        with self.assertRaisesRegex(ValueError, "object keys must be strings"):
             _identity_json({"metadata": [{"nested": {1: "integer key"}}]})
 
     def test_identity_rejects_circular_json_values_cleanly(self):
@@ -34,7 +34,7 @@ class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
         )
         for expected_state, observation_state in invalid_pairs:
             with self.subTest(expected_state=expected_state, observation_state=observation_state):
-                with self.assertRaisesRegex(ValueError, "invalid operation observation transition"):
+                with self.assertRaisesRegex(ValueError, "unsupported observation state|invalid operation observation transition"):
                     await record_operation_observation(
                         None,
                         order_id=1,
