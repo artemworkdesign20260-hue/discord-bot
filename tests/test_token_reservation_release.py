@@ -3,6 +3,17 @@ import asyncio
 import hashlib
 from pathlib import Path
 import unittest
+import uuid
+
+from discord_token_reservations import release_discord_token_under_lease, reserve_discord_token_under_lease
+
+
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
 
 
 class FakeConnection:
@@ -10,9 +21,21 @@ class FakeConnection:
         self.result = result
         self.calls = []
 
-    async def fetchval(self, query, fingerprint, order_id, owner_id, generation):
-        self.calls.append((query, fingerprint, order_id, owner_id, generation))
-        return fingerprint if self.result.endswith(" 1") else None
+    def transaction(self):
+        return FakeTransaction()
+
+    async def fetchval(self, query, *args):
+        self.calls.append((query, args))
+        normalized = " ".join(query.split()).upper()
+        if "SELECT ORDER_ID" in normalized and "FOR UPDATE" in normalized:
+            return args[0]
+        if "SELECT 1" in normalized and "FROM PUBLIC.GROX_ORDERS" in normalized:
+            return 1
+        if "DELETE FROM PUBLIC.GROX_DISCORD_TOKEN_RESERVATIONS" in normalized:
+            return args[0] if self.result.endswith(" 1") else None
+        if "INSERT INTO PUBLIC.GROX_DISCORD_TOKEN_RESERVATIONS" in normalized:
+            return args[0] if self.result else None
+        return None
 
 
 class FakeAcquire:
@@ -43,7 +66,7 @@ def load_release_function():
         and node.name == "release_generated_discord_token"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    namespace = {"hashlib": hashlib, "db_pool": None}
+    namespace = {"hashlib": hashlib, "db_pool": None, "release_discord_token_under_lease": release_discord_token_under_lease}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace
 
@@ -167,7 +190,7 @@ def load_reserve_function():
         and node.name == "reserve_generated_discord_token"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    namespace = {"hashlib": hashlib, "db_pool": None}
+    namespace = {"hashlib": hashlib, "db_pool": None, "reserve_discord_token_under_lease": reserve_discord_token_under_lease}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace
 
