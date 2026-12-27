@@ -388,6 +388,46 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(validated)
 
+    async def test_token_reservation_migration_rejects_same_name_wrong_index(self):
+        await self.connection.execute(
+            """
+            DROP INDEX public.grox_discord_token_reservations_order_id_key
+            """
+        )
+        await self.connection.execute(
+            """
+            CREATE INDEX grox_discord_token_reservations_order_id_key
+            ON public.grox_discord_token_reservations (order_id)
+            """
+        )
+        with self.assertRaises(asyncpg.PostgresError):
+            await self.connection.execute(TOKEN_RESERVATION_MIGRATION)
+
+        if self.connection.is_in_transaction():
+            await self.connection.execute("ROLLBACK")
+
+        await self.connection.execute(
+            "DROP INDEX public.grox_discord_token_reservations_order_id_key"
+        )
+        await self.connection.execute(TOKEN_RESERVATION_MIGRATION)
+        valid = await self.connection.fetchval(
+            """
+            SELECT indisunique AND indisvalid AND indisready
+                   AND indpred IS NULL AND indnkeyatts = 1 AND indnatts = 1
+                   AND indkey[0] = (
+                       SELECT attnum FROM pg_attribute
+                       WHERE attrelid = indrelid
+                         AND attname = 'order_id'
+                         AND NOT attisdropped
+                   )
+            FROM pg_index
+            WHERE indexrelid =
+                'public.grox_discord_token_reservations_order_id_key'::regclass
+            """
+        )
+        self.assertTrue(valid)
+
+
     async def test_two_connections_racing_different_tokens_for_one_order_reserve_once(self):
         second = await asyncpg.connect(DATABASE_URL)
         try:
