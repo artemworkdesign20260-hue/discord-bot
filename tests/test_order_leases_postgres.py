@@ -2334,7 +2334,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.connection,
                 order_id=self.order_id,
                 token="discord-token-for-stale-lease-" + ("x" * 30),
-                bot_id=str(self.order_id + 101),
+                bot_id="123456789012345101",
                 lease_context=stale_lease,
             )
         count = await self.connection.fetchval(
@@ -2457,7 +2457,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.connection,
                 order_id=self.order_id,
                 token=token,
-                bot_id=str(self.order_id + 601),
+                bot_id="123456789012345601",
                 lease_context=lease,
             )
             self.assertFalse(reserved)
