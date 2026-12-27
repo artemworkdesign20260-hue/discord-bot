@@ -86,6 +86,10 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         return None
 
     class FakeOrderWriter:
+        lease_context = SimpleNamespace(
+            order_id=2001, owner_id=__import__("uuid").uuid4(), generation=1
+        )
+
         async def save(self, order):
             return await save_order(order)
 
@@ -93,7 +97,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("generate",))
         return {"main.py": "print('bot')", "requirements.txt": "discord.py\n"}
 
-    async def reserve(_order_id, _token, _bot_id):
+    async def reserve(_order_id, _token, _bot_id, *_lease_context):
         state["events"].append(("reserve_token",))
         return True, "fingerprint"
 
@@ -101,7 +105,7 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("request_token",))
         return request_token_value
 
-    async def release(_order_id, _token):
+    async def release(_order_id, _token, *_lease_context):
         state["events"].append(("release_token",))
 
     async def publish(*args, **kwargs):
