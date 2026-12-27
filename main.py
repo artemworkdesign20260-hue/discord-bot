@@ -5169,6 +5169,57 @@ def validate_generated_project(
             node.name: node for node in ast.walk(main_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+        def attribute_path(node):
+            if isinstance(node, ast.Name):
+                return node.id
+            if isinstance(node, ast.Attribute):
+                parent = attribute_path(node.value)
+                return f"{parent}.{node.attr}" if parent else None
+            return None
+
+        def has_attribute(handler_node, expected_path):
+            return any(
+                attribute_path(node) == expected_path
+                for node in ast.walk(handler_node)
+            )
+
+        def has_protection_tuple(handler_node):
+            required = {"guild.owner_id", "bot.user.id", "interaction.user.id"}
+            for node in ast.walk(handler_node):
+                if not isinstance(node, ast.Compare) or not any(
+                    isinstance(op, ast.In) for op in node.ops
+                ):
+                    continue
+                if attribute_path(node.left) != "member.id":
+                    continue
+                for comparator in node.comparators:
+                    if isinstance(comparator, (ast.Tuple, ast.List, ast.Set)):
+                        present = {
+                            attribute_path(item)
+                            for item in ast.walk(comparator)
+                            if isinstance(item, (ast.Name, ast.Attribute))
+                        }
+                        if required.issubset(present):
+                            return True
+            return False
+
+        def has_role_hierarchy_guard(handler_node, left_path, right_path):
+            for node in ast.walk(handler_node):
+                if not isinstance(node, ast.Compare) or len(node.ops) != 1:
+                    continue
+                op = node.ops[0]
+                left = attribute_path(node.left)
+                right = attribute_path(node.comparators[0])
+                if (
+                    isinstance(op, (ast.Gt, ast.GtE))
+                    and left == left_path and right == right_path
+                ) or (
+                    isinstance(op, (ast.Lt, ast.LtE))
+                    and left == right_path and right == left_path
+                ):
+                    return True
+            return False
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
@@ -5176,7 +5227,6 @@ def validate_generated_project(
             handler = function_map.get(command_name)
             if handler is None:
                 continue
-            handler_source = ast.get_source_segment(main_code, handler) or ""
             performs_action = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -5185,32 +5235,33 @@ def validate_generated_project(
             )
             if not performs_action:
                 continue
-            required_guards = {
-                "actor permission": f"interaction.user.guild_permissions.{permission_name}",
-                "bot permission": f"bot_member.guild_permissions.{permission_name}",
-                "bot role hierarchy": "member.top_role >= bot_member.top_role",
-                "actor role hierarchy": "member.top_role >= interaction.user.top_role",
-                "self/owner/bot protection": "member.id in (",
-            }
-            missing = [
-                label for label, token in required_guards.items()
-                if token not in handler_source
-            ]
-            if (
-                "guild.owner_id" not in handler_source
-                or "bot.user.id" not in handler_source
-                or "interaction.user.id" not in handler_source
+            missing = []
+            if not has_attribute(
+                handler, f"interaction.user.guild_permissions.{permission_name}"
             ):
-                missing.append("owner/bot protection")
+                missing.append("actor permission")
+            if not has_attribute(
+                handler, f"bot_member.guild_permissions.{permission_name}"
+            ):
+                missing.append("bot permission")
+            if not has_role_hierarchy_guard(
+                handler, "member.top_role", "bot_member.top_role"
+            ):
+                missing.append("bot role hierarchy")
+            if not has_role_hierarchy_guard(
+                handler, "member.top_role", "interaction.user.top_role"
+            ):
+                missing.append("actor role hierarchy")
+            if not has_protection_tuple(handler):
+                missing.append("self/owner/bot protection")
             if missing:
                 errors.append(
                     f"Команда /{command_name} не має повного захисту: "
-                    + ", ".join(sorted(set(missing))) + "."
+                    + ", ".join(missing) + "."
                 )
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
-            clear_source = ast.get_source_segment(main_code, clear_handler) or ""
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -5218,14 +5269,78 @@ def validate_generated_project(
                 for node in ast.walk(clear_handler)
             )
             if performs_purge:
-                for guard in ("count < 1", "count > 100", "manage_messages"):
-                    if guard not in clear_source:
-                        errors.append(
-                            "Команда /clear має перевіряти межі кількості 1–100 "
-                            "та право Manage Messages."
-                        )
-                        break
-                if "bulk=True" in clear_source and "50034" not in clear_source:
+                comparisons = [
+                    node for node in ast.walk(clear_handler)
+                    if isinstance(node, ast.Compare)
+                ]
+                has_lower_bound = any(
+                    isinstance(node.left, ast.Name)
+                    and node.left.id == "count"
+                    and any(
+                        isinstance(op, (ast.Lt, ast.LtE))
+                        and isinstance(value, ast.Constant)
+                        and isinstance(value.value, int)
+                        and value.value <= 1
+                        for op, value in zip(node.ops, node.comparators)
+                    )
+                    or any(
+                        isinstance(value, ast.Name)
+                        and value.id == "count"
+                        and isinstance(op, (ast.Gt, ast.GtE))
+                        and isinstance(node.left, ast.Constant)
+                        and isinstance(node.left.value, int)
+                        and node.left.value <= 1
+                        for op, value in zip(node.ops, node.comparators)
+                    )
+                    for node in comparisons
+                )
+                has_upper_bound = any(
+                    isinstance(node.left, ast.Name)
+                    and node.left.id == "count"
+                    and any(
+                        isinstance(op, (ast.Gt, ast.GtE))
+                        and isinstance(value, ast.Constant)
+                        and isinstance(value.value, int)
+                        and value.value >= 100
+                        for op, value in zip(node.ops, node.comparators)
+                    )
+                    or any(
+                        isinstance(value, ast.Name)
+                        and value.id == "count"
+                        and isinstance(op, (ast.Lt, ast.LtE))
+                        and isinstance(node.left, ast.Constant)
+                        and isinstance(node.left.value, int)
+                        and node.left.value >= 100
+                        for op, value in zip(node.ops, node.comparators)
+                    )
+                    for node in comparisons
+                )
+                if (
+                    not has_lower_bound
+                    or not has_upper_bound
+                    or not has_attribute(
+                        clear_handler, "interaction.user.guild_permissions.manage_messages"
+                    )
+                ):
+                    errors.append(
+                        "Команда /clear має перевіряти межі кількості 1–100 "
+                        "та право Manage Messages."
+                    )
+                has_bulk_delete = any(
+                    isinstance(node, ast.Call)
+                    and any(
+                        keyword.arg == "bulk"
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True
+                        for keyword in node.keywords
+                    )
+                    for node in ast.walk(clear_handler)
+                )
+                handles_old_message_error = any(
+                    isinstance(node, ast.Constant) and node.value == 50034
+                    for node in ast.walk(clear_handler)
+                )
+                if has_bulk_delete and not handles_old_message_error:
                     errors.append(
                         "Команда /clear має повторювати видалення по одному "
                         "лише для Discord error 50034 (повідомлення старші за 14 днів)."
@@ -5233,16 +5348,19 @@ def validate_generated_project(
 
         unban_handler = function_map.get("unban")
         if unban_handler is not None:
-            unban_source = ast.get_source_segment(main_code, unban_handler) or ""
             performs_unban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
                 for node in ast.walk(unban_handler)
             )
-            if performs_unban and not (
-                "fetch_ban" in unban_source or ".bans(" in unban_source
-            ):
+            checks_existing_ban = any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"fetch_ban", "bans"}
+                for node in ast.walk(unban_handler)
+            )
+            if performs_unban and not checks_existing_ban:
                 errors.append(
                     "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
                 )
