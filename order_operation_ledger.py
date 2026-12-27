@@ -296,9 +296,9 @@ async def authorize_operation_submission(
             UPDATE public.grox_order_operations
             SET state = 'SUBMISSION_POSSIBLE',
                 attempt_count = $2,
-                submission_possible_at = NOW(),
+                submission_possible_at = clock_timestamp(),
                 last_owner_generation = $3,
-                updated_at = NOW()
+                updated_at = clock_timestamp()
             WHERE operation_id = $1 AND state = 'PLANNED'
             RETURNING *
             """,
@@ -388,9 +388,9 @@ async def record_operation_observation(
             UPDATE public.grox_order_operations
             SET state = $3,
                 result = $4::jsonb,
-                confirmed_at = CASE WHEN $3 = 'CONFIRMED' THEN NOW() ELSE NULL END,
+                confirmed_at = CASE WHEN $3 = 'CONFIRMED' THEN clock_timestamp() ELSE NULL END,
                 last_owner_generation = $5,
-                updated_at = NOW()
+                updated_at = clock_timestamp()
             WHERE operation_id = $1 AND state = $2
             RETURNING *
             """,
