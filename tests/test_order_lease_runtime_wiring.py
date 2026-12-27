@@ -88,11 +88,12 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for statement in child.body
             )
         ]
-        self.assertEqual(len(handlers), 1)
-        handler_source = ast.get_source_segment(self.source, handlers[0])
-        self.assertIn("lease_ownership_lost = True", handler_source)
-        self.assertNotIn("retry_discord_request", handler_source)
-        self.assertNotIn("save_order", handler_source)
+        self.assertEqual(len(handlers), 2)
+        for handler in handlers:
+            handler_source = ast.get_source_segment(self.source, handler)
+            self.assertIn("lease_ownership_lost = True", handler_source)
+            self.assertNotIn("retry_discord_request", handler_source)
+            self.assertNotIn("save_order", handler_source)
 
         finalizer = ast.get_source_segment(self.source, node)
         self.assertIn("not lease_ownership_lost", finalizer)
@@ -225,6 +226,11 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 isinstance(descendant, ast.Call)
                 and isinstance(descendant.func, ast.Name)
                 and descendant.func.id == "safe_error_detail"
+                for statement in child.body
+                for descendant in ast.walk(statement)
+            )
+            and any(
+                isinstance(descendant, ast.Name) and descendant.id == "can_notify_error"
                 for statement in child.body
                 for descendant in ast.walk(statement)
             )
