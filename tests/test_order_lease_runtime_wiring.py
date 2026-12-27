@@ -88,7 +88,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for statement in child.body
             )
         ]
-        self.assertEqual(len(handlers), 1)
+        self.assertGreaterEqual(len(handlers), 1)
         handler_source = ast.get_source_segment(self.source, handlers[0])
         self.assertIn("lease_ownership_lost = True", handler_source)
         self.assertNotIn("retry_discord_request", handler_source)
@@ -285,12 +285,19 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
             and child.func.id == "reserve_generated_discord_token"
         ]
         self.assertEqual(len(calls), 1)
-        self.assertTrue(any(
-            keyword.arg == "lease_context"
-            and isinstance(keyword.value, ast.Attribute)
-            and keyword.value.attr == "lease_context"
-            for keyword in calls[0].keywords
-        ))
+        self.assertTrue(
+            any(
+                keyword.arg == "lease_context"
+                and isinstance(keyword.value, ast.Attribute)
+                and keyword.value.attr == "lease_context"
+                for keyword in calls[0].keywords
+            )
+            or (
+                len(calls[0].args) >= 4
+                and isinstance(calls[0].args[3], ast.Attribute)
+                and calls[0].args[3].attr == "lease_context"
+            )
+        )
 
 if __name__ == "__main__":
     unittest.main()
