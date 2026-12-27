@@ -2,9 +2,10 @@ name: Generated project validation tests
 
 on:
   push:
-    branches: ["fix/**", "feat/**"]
+    branches: [main, "grox/**", "fix/**", "feat/**"]
   pull_request:
     branches: [main, "fix/**", "feat/**"]
+  workflow_dispatch:
 
 jobs:
   generated-project-tests:
