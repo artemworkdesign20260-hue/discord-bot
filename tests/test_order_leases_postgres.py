@@ -885,6 +885,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         holder = await asyncpg.connect(DATABASE_URL)
         observer = await asyncpg.connect(DATABASE_URL)
         lock_tx = holder.transaction()
+        lock_tx_started = False
         task = None
         try:
             generation = await claim_order_lease(
@@ -894,6 +895,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             backend_pid = await self.connection.fetchval("SELECT pg_backend_pid()")
             await lock_tx.start()
+            lock_tx_started = True
             await holder.fetchrow(
                 "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
                 self.order_id,
@@ -922,7 +924,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.order_id,
             )
             await lock_tx.commit()
-            with self.assertRaises(OperationLeaseLost):
+            lock_tx_started = False
+            with self.assertRaises(OperationLeaseLost): 
                 await asyncio.wait_for(task, timeout=5)
             count = await observer.fetchval(
                 "SELECT COUNT(*) FROM public.grox_order_operations WHERE order_id=$1",
@@ -930,7 +933,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(count, 0)
         finally:
-            if lock_tx.is_active:
+            if lock_tx_started:
                 await lock_tx.rollback()
             if task is not None and not task.done():
                 task.cancel()
@@ -957,7 +960,6 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         tx = self.connection.transaction(isolation="repeatable_read")
         await tx.start()
-            tx_started = True
         try:
             with self.assertRaisesRegex(RuntimeError, "requires READ COMMITTED"):
                 await finalize_order_lease(
@@ -1065,6 +1067,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             backend_pid = await finalizer_connection.fetchval("SELECT pg_backend_pid()")
             await tx.start()
+            tx_started = True
             kwargs = await self._operation_kwargs(generation)
             await ensure_operation_planned(worker, **kwargs)
             await authorize_operation_submission(
@@ -1130,6 +1133,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             backend_pid = await worker.fetchval("SELECT pg_backend_pid()")
             await tx.start()
+            tx_started = True
             finalized = await finalize_order_lease(
                 self.connection,
                 order_id=self.order_id,
@@ -1143,6 +1147,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ledger_task = asyncio.create_task(ensure_operation_planned(worker, **kwargs))
             await self._wait_for_backend_lock_wait(observer, backend_pid)
             await tx.commit()
+            tx_started = False
             with self.assertRaises(OperationLeaseLost):
                 await asyncio.wait_for(ledger_task, timeout=5)
             self.assertEqual(
@@ -1160,7 +1165,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 0,
             )
         finally:
-            if tx.is_active:
+            if tx_started:
                 await tx.rollback()
             if ledger_task is not None and not ledger_task.done():
                 ledger_task.cancel()
