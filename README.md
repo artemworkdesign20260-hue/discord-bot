@@ -92,18 +92,30 @@ Grox ignores messages from every Discord account except the configured owner ID.
 
 Grox requires a dedicated `GROX_DATABASE_URL` connection string. The database stores task details, requirement conversations, statuses, thread IDs, deployment metadata, and SHA-256 fingerprints of reserved Discord bot tokens. Raw bot tokens are never stored in Neon.
 
-**Before connecting a new Neon database**, run both migrations in order in the Neon SQL Editor as the database owner:
+**Before deploying the current lease-aware runtime to a new Neon database**, run these owner-run migrations in order in the Neon SQL Editor:
 
-1. `migrations/001_grox_database.sql` creates the order tables and ID sequence, sets the sequence default, and grants the runtime role its required table/sequence permissions.
-2. `migrations/2026-12-17-discord-application-identity.sql` adds the `bot_id` column and its unique partial index, which the current runtime requires when reserving generated Discord bots. Its legacy backfill affects only the existing order `1049` if that row is present.
+1. `migrations/001_grox_database.sql` creates the order tables and ID sequence, sets the sequence default, and grants the runtime role its base table/sequence permissions.
+2. `migrations/2026-12-17-discord-application-identity.sql` adds `bot_id` and its unique partial index. Its legacy backfill affects only order `1049` if that row exists.
+3. `migrations/2026-12-21-active-order-leases.sql` adds the lease owner, generation, and expiry columns to `grox_orders`. This migration deliberately grants no privileges: verify that the configured runtime role can read and update the lease columns before starting the service.
+4. `migrations/2026-12-21-token-reservation-order-uniqueness.sql` enforces one token reservation per order. It stops if duplicate `order_id` reservations exist; review those rows manually rather than deleting them automatically.
+5. `migrations/2026-12-22-order-operation-ledger.sql` creates the durable provider-operation ledger, attempt history, observations, and integrity triggers. It deliberately does not grant runtime-role privileges.
 
-Both migrations are safe to rerun. The first never moves an already-used sequence backwards. The scripts grant access to the production role `grox_runtime`; change that role name in the GRANT statements of the first migration if your runtime connection uses a different role.
+The current startup guard requires all three operation-ledger tables, all seven expected enabled triggers wired to their expected functions, and the runtime privileges checked by `initialize_database()`. For the default runtime role `grox_runtime`, grant exactly the table privileges checked by the current code (substitute the actual role name if different):
 
-The runtime allocates IDs with PostgreSQL `nextval()` and does not run privileged ALTER TABLE or ALTER SEQUENCE commands during startup. Set `GROX_DATABASE_URL` to the connection string for the runtime role, not the database owner.
+```sql
+GRANT SELECT, INSERT, UPDATE
+    ON public.grox_order_operations TO grox_runtime;
+GRANT INSERT
+    ON public.grox_order_operation_attempts TO grox_runtime;
+GRANT SELECT, INSERT
+    ON public.grox_order_operation_observations TO grox_runtime;
+```
 
-Keep the connection string private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
+The active-order lease migration also grants no privileges. Confirm that the runtime role already has the required access to `grox_orders` and its lease columns; do not give the runtime role schema-owner or migration privileges merely to make startup pass.
 
-On startup, Grox validates that the owner-run migration created an order-ID sequence that is not behind saved records, counts saved records, and marks unfinished orders as INTERRUPTED. The runtime role performs no privileged ALTER operations; if the sequence is missing or behind, startup stops with instructions to rerun the migration. Grox does not reload interrupted orders into active tasks or automatically resume generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
+The runtime allocates IDs with PostgreSQL `nextval()` and does not run privileged ALTER TABLE or ALTER SEQUENCE commands during startup. Set `GROX_DATABASE_URL` to the connection string for the runtime role, not the database owner. Keep the connection string private and add it only to the Grox Render service's Environment settings. Do not use Bot 2's `DATABASE_URL` or `BOT2_DATABASE_URL` for Grox.
+
+At startup, Grox fails closed if the order-ID sequence is missing or behind, lease columns are missing, the ledger tables/triggers are incomplete or disabled, or required runtime privileges are absent. Startup recovery marks only expired active orders with no unresolved `SUBMISSION_POSSIBLE` or `OUTCOME_UNKNOWN` provider operation as `INTERRUPTED`; orders with unresolved provider work are preserved for reconciliation. Grox does not automatically resume interrupted generation. Neon Free also has usage limits, and compute can be suspended when monthly quotas are exhausted.
 
 ## Local syntax check
 

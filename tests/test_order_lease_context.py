@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, patch
 
 import order_lease_context
 from order_lease_context import OrderLeaseContext
-from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_persistence import OrderFinalizationBlocked, OrderLeaseOwnershipLost
+from order_leases import UnresolvedOrderOperations
 
 
 @dataclass
@@ -340,6 +341,30 @@ class OrderLeaseContextTests(unittest.IsolatedAsyncioTestCase):
         finalize.assert_awaited_once()
         with self.assertRaisesRegex(RuntimeError, "finalized or finalizing"):
             await context.save_active(FakeOrder())
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_unresolved_provider_work_has_distinct_finalization_error(self):
+        context = OrderLeaseContext(
+            self.pool, order_id=41, owner_id=self.owner, generation=3,
+            lease_seconds=90, heartbeat_interval_seconds=25,
+            renew_timeout_seconds=10,
+        )
+        worker = asyncio.create_task(asyncio.sleep(60))
+        context.start_heartbeat(worker)
+        with patch.object(
+            order_lease_context,
+            "finalize_order_lease",
+            new=AsyncMock(side_effect=UnresolvedOrderOperations("pending provider work")),
+        ) as finalize:
+            with self.assertRaises(OrderFinalizationBlocked) as raised:
+                await context.finalize(FakeOrder(status="ERROR"))
+        self.assertIsInstance(raised.exception.__cause__, UnresolvedOrderOperations)
+        self.assertNotIsInstance(raised.exception, OrderLeaseOwnershipLost)
+        self.assertIn("provider work is unresolved", str(raised.exception))
+        self.assertFalse(context._finalized)
+        self.assertTrue(context._finalization_started)
+        finalize.assert_awaited_once()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 

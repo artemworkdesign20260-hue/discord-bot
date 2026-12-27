@@ -88,11 +88,12 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for statement in child.body
             )
         ]
-        self.assertEqual(len(handlers), 1)
-        handler_source = ast.get_source_segment(self.source, handlers[0])
-        self.assertIn("lease_ownership_lost = True", handler_source)
-        self.assertNotIn("retry_discord_request", handler_source)
-        self.assertNotIn("save_order", handler_source)
+        self.assertEqual(len(handlers), 2)
+        for handler in handlers:
+            handler_source = ast.get_source_segment(self.source, handler)
+            self.assertIn("lease_ownership_lost = True", handler_source)
+            self.assertNotIn("retry_discord_request", handler_source)
+            self.assertNotIn("save_order", handler_source)
 
         finalizer = ast.get_source_segment(self.source, node)
         self.assertIn("not lease_ownership_lost", finalizer)
@@ -159,6 +160,95 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("missing active-order lease columns", source)
         self.assertIn("2026-12-21-active-order-leases.sql", source)
 
+    def test_token_reservation_release_uses_wall_clock_lease_guard(self):
+        node = self.functions["release_generated_discord_token"]
+        source = ast.get_source_segment(self.source, node).lower()
+        self.assertIn("orders.lease_expires_at > clock_timestamp()", source)
+        self.assertNotIn("orders.lease_expires_at > now()", source)
+
+    def test_startup_fails_closed_without_complete_operation_ledger(self):
+        node = self.functions["initialize_database"]
+        source = ast.get_source_segment(self.source, node).lower()
+        for table in (
+            "grox_order_operations",
+            "grox_order_operation_attempts",
+            "grox_order_operation_observations",
+        ):
+            self.assertIn(table, source)
+        for trigger in (
+            "grox_order_operations_record_attempt",
+            "grox_order_operation_observations_guard_insert",
+            "grox_order_operation_observations_commit_guard",
+            "grox_order_operation_observations_no_update",
+            "grox_order_operations_immutable_update",
+            "grox_order_operations_no_delete",
+            "grox_order_operation_attempts_no_update",
+        ):
+            self.assertIn(trigger, source)
+        self.assertIn("has_table_privilege", source)
+        self.assertIn("2026-12-22-order-operation-ledger.sql", source)
+        self.assertIn("operation-ledger triggers are missing, disabled, or wired to the wrong function", source)
+        self.assertIn("trigger.tgenabled in ('o', 'a')", source)
+
+    def test_startup_recovery_preserves_orders_with_unresolved_provider_operations(self):
+        node = self.functions["initialize_database"]
+        sql_literals = [
+            ast.literal_eval(value)
+            for value in ast.walk(node)
+            if isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+            and "UPDATE grox_orders" in value.value
+        ]
+        sql = "\n".join(sql_literals).lower()
+        self.assertIn("not exists", sql)
+        self.assertIn("public.grox_order_operations", sql)
+        self.assertIn("'submission_possible'", sql)
+        self.assertIn("'outcome_unknown'", sql)
+
+    def test_runtime_distinguishes_unresolved_finalization_from_lease_loss(self):
+        node = self.functions["process_order"]
+        source = ast.get_source_segment(self.source, node)
+        blocked = source.rindex("except OrderFinalizationBlocked")
+        lost = source.rindex("except OrderLeaseOwnershipLost")
+        self.assertLess(blocked, lost)
+        self.assertIn("[ORDER FINALIZATION BLOCKED]", source)
+        self.assertIn("finalization_blocked = True", source[blocked:lost])
+        self.assertIn("not finalization_blocked", source)
+
+    def test_error_notification_waits_for_confirmed_terminal_persistence(self):
+        node = self.functions["process_order"]
+        handlers = [
+            child for child in ast.walk(node)
+            if isinstance(child, ast.ExceptHandler)
+            and isinstance(child.type, ast.Name)
+            and child.type.id == "Exception"
+            and any(
+                isinstance(descendant, ast.Call)
+                and isinstance(descendant.func, ast.Name)
+                and descendant.func.id == "safe_error_detail"
+                for statement in child.body
+                for descendant in ast.walk(statement)
+            )
+            and any(
+                isinstance(descendant, ast.Name) and descendant.id == "can_notify_error"
+                for statement in child.body
+                for descendant in ast.walk(statement)
+            )
+        ]
+        self.assertEqual(len(handlers), 1)
+        source = ast.get_source_segment(self.source, handlers[0])
+        self.assertIn("can_notify_error = order_writer is None and lease_context is None", source)
+        self.assertIn("await order_writer.save(order)", source)
+        self.assertIn('can_notify_error = order.status == "ERROR"', source)
+        self.assertIn("except OrderFinalizationBlocked", source)
+        self.assertIn("except OrderLeaseOwnershipLost", source)
+        self.assertIn("if can_notify_error:", source)
+        self.assertLess(
+            source.index("await order_writer.save(order)"),
+            source.index("await retry_discord_request(message.channel.send"),
+        )
+        self.assertIn("failure notification suppressed", source)
+
     def test_startup_only_interrupts_orders_without_a_live_lease(self):
         node = self.functions["initialize_database"]
         sql_literals = [
@@ -174,7 +264,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("lease_owner is not null", sql)
         self.assertIn("lease_generation >= 1", sql)
         self.assertIn("lease_expires_at is not null", sql)
-        self.assertIn("lease_expires_at <= now()", sql)
+        self.assertIn("lease_expires_at <= clock_timestamp()", sql)
         self.assertNotIn("lease_owner is null", sql)
         self.assertNotIn("lease_expires_at is null", sql)
         self.assertIn("status in ('waiting_tz', 'in_progress')", sql)

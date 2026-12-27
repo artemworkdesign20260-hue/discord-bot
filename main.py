@@ -36,7 +36,7 @@ from order_snapshot_persistence import (
 )
 from order_lease_context import OrderLeaseContext
 from order_lease_heartbeat import wait_for_detached_renewals
-from order_lease_persistence import OrderLeaseOwnershipLost
+from order_lease_persistence import OrderFinalizationBlocked, OrderLeaseOwnershipLost
 from order_lease_worker import OrderLeaseWriter
 import asyncpg
 from aiohttp import web
@@ -489,6 +489,90 @@ async def initialize_database():
                 "Grox database is missing active-order lease columns. "
                 "Run migrations/2026-12-21-active-order-leases.sql as the database owner."
             )
+        ledger_tables = [
+            "grox_order_operations",
+            "grox_order_operation_attempts",
+            "grox_order_operation_observations",
+        ]
+        existing_ledger_tables = await connection.fetchval(
+            """
+            SELECT COUNT(*)
+            FROM pg_class AS relation
+            JOIN pg_namespace AS namespace
+              ON namespace.oid = relation.relnamespace
+            WHERE namespace.nspname = 'public'
+              AND relation.relkind = 'r'
+              AND relation.relname = ANY($1::text[])
+            """,
+            ledger_tables,
+        )
+        if int(existing_ledger_tables or 0) != len(ledger_tables):
+            raise RuntimeError(
+                "Grox database is missing operation-ledger tables. "
+                "Run migrations/2026-12-22-order-operation-ledger.sql "
+                "as the database owner."
+            )
+
+        required_ledger_triggers = [
+            ("grox_order_operations", "grox_order_operations_record_attempt", "grox_record_order_operation_attempt"),
+            ("grox_order_operation_observations", "grox_order_operation_observations_guard_insert", "grox_guard_order_operation_observation_insert"),
+            ("grox_order_operation_observations", "grox_order_operation_observations_commit_guard", "grox_check_operation_observation_commit"),
+            ("grox_order_operation_observations", "grox_order_operation_observations_no_update", "grox_reject_operation_observation_mutation"),
+            ("grox_order_operations", "grox_order_operations_immutable_update", "grox_guard_order_operation_update"),
+            ("grox_order_operations", "grox_order_operations_no_delete", "grox_reject_order_operation_delete"),
+            ("grox_order_operation_attempts", "grox_order_operation_attempts_no_update", "grox_reject_order_operation_delete"),
+        ]
+        valid_ledger_triggers = await connection.fetchval(
+            """
+            WITH required(table_name, trigger_name, function_name) AS (
+                SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
+            )
+            SELECT COUNT(*)
+            FROM required
+            JOIN pg_class AS relation
+              ON relation.relname = required.table_name
+            JOIN pg_namespace AS namespace
+              ON namespace.oid = relation.relnamespace
+             AND namespace.nspname = 'public'
+            JOIN pg_trigger AS trigger
+              ON trigger.tgrelid = relation.oid
+             AND trigger.tgname = required.trigger_name
+             AND NOT trigger.tgisinternal
+             AND trigger.tgenabled IN ('O', 'A')
+            JOIN pg_proc AS function
+              ON function.oid = trigger.tgfoid
+             AND function.proname = required.function_name
+            JOIN pg_namespace AS function_namespace
+              ON function_namespace.oid = function.pronamespace
+             AND function_namespace.nspname = 'public'
+            """,
+            [item[0] for item in required_ledger_triggers],
+            [item[1] for item in required_ledger_triggers],
+            [item[2] for item in required_ledger_triggers],
+        )
+        if int(valid_ledger_triggers or 0) != len(required_ledger_triggers):
+            raise RuntimeError(
+                "Grox operation-ledger triggers are missing, disabled, or wired to the wrong function. "
+                "Re-run migrations/2026-12-22-order-operation-ledger.sql "
+                "as the database owner."
+            )
+
+        ledger_privileges = await connection.fetchval(
+            """
+            SELECT
+                has_table_privilege(current_user, 'public.grox_order_operations', 'SELECT')
+                AND has_table_privilege(current_user, 'public.grox_order_operations', 'INSERT')
+                AND has_table_privilege(current_user, 'public.grox_order_operations', 'UPDATE')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_attempts', 'INSERT')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_observations', 'SELECT')
+                AND has_table_privilege(current_user, 'public.grox_order_operation_observations', 'INSERT')
+            """
+        )
+        if not ledger_privileges:
+            raise RuntimeError(
+                "Grox runtime database role lacks required operation-ledger privileges. "
+                "Grant the documented SELECT/INSERT/UPDATE permissions to the runtime role."
+            )
         has_bot_id_column = await connection.fetchval(
             """
             SELECT EXISTS (
@@ -575,7 +659,13 @@ async def initialize_database():
               AND lease_owner IS NOT NULL
               AND lease_generation >= 1
               AND lease_expires_at IS NOT NULL
-              AND lease_expires_at <= NOW()
+              AND lease_expires_at <= clock_timestamp()
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM public.grox_order_operations AS operation
+                  WHERE operation.order_id = grox_orders.order_id
+                    AND operation.state IN ('SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN')
+              )
             """
         )
 
@@ -1254,7 +1344,7 @@ async def release_generated_discord_token(
               AND orders.order_id = reservation.order_id
               AND orders.lease_owner = $3
               AND orders.lease_generation = $4
-              AND orders.lease_expires_at > NOW()
+              AND orders.lease_expires_at > clock_timestamp()
             RETURNING reservation.token_fingerprint
             """,
             fingerprint,
@@ -7024,6 +7114,7 @@ async def process_order(
     lease_context = None
     order_writer = None
     lease_ownership_lost = False
+    finalization_blocked = False
 
     def release_active_client_slot():
         nonlocal active_slot_released
@@ -7402,6 +7493,14 @@ async def process_order(
             thread
         )
 
+    except OrderFinalizationBlocked as error:
+        # Keep the worker fail-closed, but do not misreport an unresolved
+        # provider operation as a lease ownership loss.
+        finalization_blocked = True
+        print(
+            f"[ORDER FINALIZATION BLOCKED] order_id={getattr(locals().get('order'), 'order_id', message.id)}; "
+            f"{type(error).__name__}; unresolved provider work remains; no shared cleanup or notification."
+        )
     except OrderLeaseOwnershipLost as error:
         lease_ownership_lost = True
         print(
@@ -7440,15 +7539,44 @@ async def process_order(
             "========================================"
         )
 
-        try:
-            await retry_discord_request(message.channel.send,
-                f"{message.author.mention}, "
-                f"під час обробки замовлення сталася технічна помилка.\n"
-                f"Безпечна причина: `{safe_error}`"
-            )
+        # Persist the terminal error (or confirm an already-terminal state)
+        # before telling the client the order failed. If the lease is lost or
+        # provider work is unresolved, suppress the notification: the remote
+        # outcome must not be represented as a definitive failure.
+        can_notify_error = order_writer is None and lease_context is None
+        if order_writer is not None:
+            try:
+                await order_writer.save(order)
+                can_notify_error = order.status == "ERROR"
+            except OrderFinalizationBlocked as finalization_error:
+                finalization_blocked = True
+                print(
+                    f"[ORDER FINALIZATION BLOCKED] order_id={order.order_id}; "
+                    f"{type(finalization_error).__name__}; failure notification suppressed."
+                )
+            except OrderLeaseOwnershipLost as lease_error:
+                lease_ownership_lost = True
+                print(
+                    f"[ORDER LEASE LOST] order_id={order.order_id}; "
+                    f"{type(lease_error).__name__}; failure notification suppressed."
+                )
+            except Exception as persistence_error:
+                print(
+                    f"[DATABASE ERROR] Could not confirm terminal state for order "
+                    f"#{order.order_id}: {type(persistence_error).__name__}; "
+                    "failure notification suppressed."
+                )
 
-        except Exception:
-            pass
+        if can_notify_error:
+            try:
+                await retry_discord_request(message.channel.send,
+                    f"{message.author.mention}, "
+                    f"під час обробки замовлення сталася технічна помилка.\n"
+                    f"Безпечна причина: `{safe_error}`"
+                )
+
+            except Exception:
+                pass
 
     finally:
         if "order" in locals() and order is not None:
@@ -7465,6 +7593,7 @@ async def process_order(
             if (
                 order_writer is not None
                 and not lease_ownership_lost
+                and not finalization_blocked
                 and not (lease_context is not None and lease_context.lost)
             ):
                 try:
