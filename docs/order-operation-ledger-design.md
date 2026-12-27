@@ -134,7 +134,7 @@ Every ledger mutation must run in a short PostgreSQL transaction:
 
 1. Lock the matching `grox_orders` row with `SELECT ... FOR UPDATE`.
 2. Verify active status, exact `lease_owner`, exact
-   `lease_generation`, and `lease_expires_at > NOW()`.
+   `lease_generation`, and `lease_expires_at > clock_timestamp()`.
 3. Verify the operation key, expected prior state, and immutable provider
    identity.
 4. Update the operation row and set `last_owner_generation` to the current
