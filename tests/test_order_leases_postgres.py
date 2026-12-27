@@ -934,6 +934,102 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await observer.close()
             await holder.close()
 
+    async def test_ledger_event_timestamps_use_wall_clock_after_parent_lock_wait(self):
+        holder = await asyncpg.connect(DATABASE_URL)
+        observer = await asyncpg.connect(DATABASE_URL)
+        task = None
+        lock_tx = holder.transaction()
+        lock_tx_started = False
+        try:
+            generation = await claim_order_lease(
+                self.connection,
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+            )
+            kwargs = await self._operation_kwargs(generation)
+            await ensure_operation_planned(self.connection, **kwargs)
+
+            backend_pid = await self.connection.fetchval("SELECT pg_backend_pid()")
+            await lock_tx.start()
+            lock_tx_started = True
+            await holder.fetchrow(
+                "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
+                self.order_id,
+            )
+            task = asyncio.create_task(
+                authorize_operation_submission(
+                    self.connection,
+                    order_id=self.order_id,
+                    operation_key=kwargs["operation_key"],
+                    owner_id=self.owner_a,
+                    generation=generation,
+                )
+            )
+            await self._wait_for_backend_lock_wait(observer, backend_pid)
+            await asyncio.sleep(1.1)
+            released_at = await holder.fetchval("SELECT clock_timestamp()")
+            await lock_tx.commit()
+            lock_tx_started = False
+            authorization = await asyncio.wait_for(task, timeout=5)
+            self.assertIsNotNone(authorization)
+            row = await observer.fetchrow(
+                """
+                SELECT submission_possible_at, updated_at
+                FROM public.grox_order_operations
+                WHERE order_id=$1 AND operation_key=$2
+                """,
+                self.order_id,
+                kwargs["operation_key"],
+            )
+            self.assertGreaterEqual(row["submission_possible_at"], released_at)
+            self.assertGreaterEqual(row["updated_at"], released_at)
+
+            task = None
+            lock_tx = holder.transaction()
+            await lock_tx.start()
+            lock_tx_started = True
+            await holder.fetchrow(
+                "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
+                self.order_id,
+            )
+            task = asyncio.create_task(
+                record_operation_observation(
+                    self.connection,
+                    order_id=self.order_id,
+                    operation_key=kwargs["operation_key"],
+                    expected_state="SUBMISSION_POSSIBLE",
+                    observation_state="CONFIRMED",
+                    evidence={"provider_lookup": "confirmed"},
+                    owner_id=self.owner_a,
+                    generation=generation,
+                )
+            )
+            await self._wait_for_backend_lock_wait(observer, backend_pid)
+            await asyncio.sleep(1.1)
+            released_at = await holder.fetchval("SELECT clock_timestamp()")
+            await lock_tx.commit()
+            lock_tx_started = False
+            await asyncio.wait_for(task, timeout=5)
+            row = await observer.fetchrow(
+                """
+                SELECT confirmed_at, updated_at
+                FROM public.grox_order_operations
+                WHERE order_id=$1 AND operation_key=$2
+                """,
+                self.order_id,
+                kwargs["operation_key"],
+            )
+            self.assertGreaterEqual(row["confirmed_at"], released_at)
+            self.assertGreaterEqual(row["updated_at"], released_at)
+        finally:
+            if lock_tx_started:
+                await lock_tx.rollback()
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await observer.close()
+            await holder.close()
+
     async def _operation_kwargs(self, generation):
         return dict(
             order_id=self.order_id,
