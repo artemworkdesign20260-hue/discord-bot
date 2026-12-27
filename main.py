@@ -5371,9 +5371,6 @@ def validate_generated_project(
     checks = [
         (r"import\s+discord|from\s+discord", "Discord.py"),
         (r"on_message|wait_for\s*\(|message_content", "обробка повідомлень Discord"),
-        (r"member_count|BOT2_MIN_GUILD_MEMBERS|MIN_GUILD_MEMBERS", "фільтр серверів за кількістю учасників"),
-        (r"\b500\b|BOT2_MIN_GUILD_MEMBERS", "мінімум 500 учасників"),
-        (r"moderator|модератор|approval|approve|погодж", "модерація та ручне підтвердження"),
 
         (r"europe|european|eu\b|європ", "пріоритет європейських спільнот"),
         (r"website|web\s*site|discord\s*bot|application|software|сайт|застосунок|розроб", "пошук IT-замовлень"),
@@ -5556,6 +5553,26 @@ def validate_generated_project(
             if helper_name not in function_nodes:
                 errors.append(
                     f"Bot 2 має реалізувати функцію {helper_name}() для перевірюваної логіки."
+                )
+        # Require the production handlers to call the real policy helpers;
+        # comments, README text, or a test-only implementation are not enough.
+        for helper_name, label in (
+            ("meets_minimum_member_filter", "фільтр мінімальної кількості учасників"),
+            ("is_authorized_moderator", "перевірка повноважень модератора"),
+        ):
+            used_by_runtime = any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == helper_name
+                for function_name, function_node in function_nodes.items()
+                if not function_name.startswith("test_")
+                and function_name != "run_self_tests"
+                for node in ast.walk(function_node)
+            )
+            if helper_name in function_nodes and not used_by_runtime:
+                errors.append(
+                    f"Bot 2 має реально застосовувати {label} у робочій логіці, "
+                    "а не лише згадувати її в тексті або тестах."
                 )
         for test_name, helper_name in self_test_helpers.items():
             test_node = function_nodes.get(test_name)
