@@ -166,7 +166,7 @@ class TokenReservationReleaseTests(unittest.TestCase):
         namespace = load_release_function()
         namespace["db_pool"] = FakePool(FakeConnection())
 
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             lease = type("Lease", (), {"order_id": 1234, "owner_id": __import__("uuid").uuid4(), "generation": 7})()
             asyncio.run(namespace["release_generated_discord_token"](1234, "short", lease))
 
@@ -239,7 +239,8 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
         )
 
         self.assertFalse(reserved)
-        query, _, order_id, _ = connection.calls[0]
+        query, args = next(call for call in connection.calls if "INSERT INTO" in call[0])
+        order_id = args[1]
         self.assertIn("ON CONFLICT DO NOTHING", query)
         self.assertEqual(order_id, 1234)
 
