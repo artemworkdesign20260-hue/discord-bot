@@ -50,11 +50,11 @@ from order_leases import (
 )
 
 
-@dataclass
 def valid_discord_application_id(order_id: int, offset: int = 0) -> str:
     """Return a deterministic, valid-length snowflake-shaped test identifier."""
     return str(100_000_000_000_000_000 + (order_id % 10_000_000_000_000_000) + offset)
 
+@dataclass
 class LeaseTestOrder:
     order_id: int
     discord_message_id: int
