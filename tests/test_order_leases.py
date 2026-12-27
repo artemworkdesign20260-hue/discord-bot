@@ -5,6 +5,7 @@ from pathlib import Path
 from order_leases import (
     claim_order_lease,
     finalize_order_lease,
+    UnresolvedOrderOperations,
     release_order_lease,
     renew_order_lease,
     save_active_order_snapshot,
@@ -178,8 +179,27 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lease_expires_at = NULL", query)
         self.assertEqual(args, (1040, "COMPLETED", '{"status":"COMPLETED"}', self.owner, 4))
         self.assertTrue(any("FOR UPDATE" in query for query, _ in connection.calls))
-        self.assertTrue(any("GROX_ORDER_OPERATIONS" in query for query, _ in connection.calls))
+        self.assertTrue(any("GROX_ORDER_OPERATIONS" in query.upper() for query, _ in connection.calls))
 
+    async def test_terminal_finalize_blocks_unresolved_provider_operations(self):
+        connection = FakeConnection(1040, unresolved=True)
+        with self.assertRaises(UnresolvedOrderOperations):
+            await finalize_order_lease(
+                connection,
+                order_id=1040,
+                status="COMPLETED",
+                payload='{"status":"COMPLETED"}',
+                owner_id=self.owner,
+                generation=4,
+            )
+        self.assertFalse(any(
+            "UPDATE PUBLIC.GROX_ORDERS" in query.upper()
+            for query, _ in connection.calls
+        ))
+        self.assertTrue(any(
+            "GROX_ORDER_OPERATIONS" in query.upper()
+            for query, _ in connection.calls
+        ))
     async def test_terminal_finalize_rejects_recovery_only_state(self):
         with self.assertRaisesRegex(ValueError, "terminal"):
             await finalize_order_lease(
