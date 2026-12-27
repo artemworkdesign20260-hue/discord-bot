@@ -288,11 +288,19 @@ class TokenReservationStartupGuardTests(unittest.TestCase):
         )
         self.assertIn("grox_discord_token_reservations_order_id_key", source)
         self.assertIn("unique order_id reservation index", source)
-        self.assertIn("index_metadata.indisunique", source)
-        self.assertIn("index_metadata.indisvalid", source)
-        self.assertIn("index_metadata.indisready", source)
+        self.assertIn("grox_discord_token_reservations_bot_id_key", source)
+        self.assertIn("unique bot_id reservation index", source)
+        self.assertGreaterEqual(source.count("index_metadata.indisunique"), 2)
+        self.assertGreaterEqual(source.count("index_metadata.indisvalid"), 2)
+        self.assertGreaterEqual(source.count("index_metadata.indisready"), 2)
         self.assertIn("index_metadata.indpred IS NULL", source)
-        self.assertIn("index_metadata.indnkeyatts = 1", source)
+        self.assertIn("index_metadata.indpred IS NOT NULL", source)
+        self.assertIn("pg_get_expr(index_metadata.indpred, index_metadata.indrelid)", source)
+        self.assertIn("= '(bot_id IS NOT NULL)'", source)
+        self.assertGreaterEqual(source.count("index_metadata.indnkeyatts = 1"), 2)
+        self.assertIn(
+            "2026-12-17-discord-application-identity.sql", source
+        )
         self.assertIn(
             "2026-12-21-token-reservation-order-uniqueness.sql", source
         )
