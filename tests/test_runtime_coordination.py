@@ -163,7 +163,11 @@ class OrderIdSequenceTests(unittest.IsolatedAsyncioTestCase):
             "2026-12-17-discord-application-identity.sql",
             source,
         )
-        self.assertIn("pg_indexes", source)
+        self.assertIn("pg_index", source)
+        self.assertIn("pg_get_expr(index_metadata.indpred, index_metadata.indrelid)", source)
+        self.assertIn("index_metadata.indisvalid", source)
+        self.assertIn("index_metadata.indisready", source)
+        self.assertIn("= '(bot_id IS NOT NULL)'", source)
         self.assertIn("grox_discord_token_reservations_bot_id_key", source)
 
 if __name__ == "__main__":
