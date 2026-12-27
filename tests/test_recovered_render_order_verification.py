@@ -194,7 +194,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_bot2_recovery_uses_health_endpoint(self):
         row = valid_row()
         row["payload"]["task"] = "Create Bot 2 Discord bot"
-        function, _pool, _bot, calls, _notifications = self.make_namespace(
+        function, pool, _bot, calls, notifications = self.make_namespace(
             [row], readiness=True
         )
 
