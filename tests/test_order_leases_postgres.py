@@ -51,6 +51,10 @@ from order_leases import (
 
 
 @dataclass
+def valid_discord_application_id(order_id: int, offset: int = 0) -> str:
+    """Return a deterministic, valid-length snowflake-shaped test identifier."""
+    return str(100_000_000_000_000_000 + (order_id % 10_000_000_000_000_000) + offset)
+
 class LeaseTestOrder:
     order_id: int
     discord_message_id: int
@@ -2294,7 +2298,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.connection,
             order_id=self.order_id,
             token=token,
-            bot_id=str(self.order_id + 100),
+            bot_id=valid_discord_application_id(self.order_id, 100),
             lease_context=lease,
         )
         self.assertTrue(reserved)
@@ -2378,7 +2382,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.connection,
                     order_id=self.order_id,
                     token="discord-token-waited-for-lock-" + ("x" * 30),
-                    bot_id=str(self.order_id + 103),
+                    bot_id=valid_discord_application_id(self.order_id, 103),
                     lease_context=lease,
                 )
             )
@@ -2424,7 +2428,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.connection,
                 order_id=self.order_id,
                 token="discord-token-for-expired-lease-" + ("x" * 30),
-                bot_id=str(self.order_id + 102),
+                bot_id=valid_discord_application_id(self.order_id, 102),
                 lease_context=expired_lease,
             )
         count = await self.connection.fetchval(
@@ -2443,7 +2447,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         token = "discord-token-existing-fingerprint-" + ("x" * 30)
         fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
         other_order_id = self.order_id + 500
-        other_bot_id = str(self.order_id + 600)
+        other_bot_id = valid_discord_application_id(self.order_id, 600)
         await self.connection.execute(
             """
             INSERT INTO public.grox_discord_token_reservations
@@ -2615,7 +2619,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.connection,
             order_id=self.order_id,
             token=token,
-            bot_id=str(self.order_id + 120),
+            bot_id=valid_discord_application_id(self.order_id, 120),
             lease_context=lease,
         )
         self.assertTrue(reserved)
@@ -2644,7 +2648,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.connection,
             order_id=self.order_id,
             token=token,
-            bot_id=str(self.order_id + 121),
+            bot_id=valid_discord_application_id(self.order_id, 121),
             lease_context=lease_a,
         )
         self.assertTrue(reserved)
@@ -2685,7 +2689,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.connection,
             order_id=self.order_id,
             token=token,
-            bot_id=str(self.order_id + 122),
+            bot_id=valid_discord_application_id(self.order_id, 122),
             lease_context=lease,
         )
         self.assertTrue(reserved)
