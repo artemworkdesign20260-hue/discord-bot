@@ -115,7 +115,8 @@ class TokenReservationReleaseTests(unittest.TestCase):
         released = asyncio.run(namespace["release_generated_discord_token"](1234, token, lease))
 
         self.assertTrue(released)
-        query, fingerprint, order_id, stored_owner, generation = connection.calls[0]
+        query, args = next(call for call in connection.calls if "DELETE FROM" in call[0])
+        fingerprint, order_id, stored_owner, generation = args
         self.assertIn("orders.lease_owner = $3", query)
         self.assertIn("orders.lease_generation = $4", query)
         self.assertIn("orders.lease_expires_at > clock_timestamp()", query)
@@ -135,7 +136,7 @@ class TokenReservationReleaseTests(unittest.TestCase):
             "generation": 7,
         })()
 
-        with self.assertRaisesRegex(RuntimeError, "matching live order lease"):
+        with self.assertRaisesRegex(ValueError, "matching order lease"):
             asyncio.run(
                 namespace["release_generated_discord_token"](
                     1234, "x" * 40, lease
@@ -171,14 +172,9 @@ class TokenReservationReleaseTests(unittest.TestCase):
 
 
 
-class FakeReservationConnection:
+class FakeReservationConnection(FakeConnection):
     def __init__(self, result="INSERT 0 1"):
-        self.result = result
-        self.calls = []
-
-    async def fetchval(self, query, fingerprint, order_id, bot_id):
-        self.calls.append((query, fingerprint, order_id, bot_id))
-        return fingerprint if self.result else None
+        super().__init__(result)
 
 
 def load_reserve_function():
@@ -204,12 +200,13 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
         bot_id = "123456789012345678"
 
         reserved, fingerprint = asyncio.run(
-            namespace["reserve_generated_discord_token"](1234, token, bot_id)
+            namespace["reserve_generated_discord_token"](1234, token, bot_id, type("Lease", (), {"order_id": 1234, "owner_id": uuid.uuid4(), "generation": 7})())
         )
 
         self.assertTrue(reserved)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
-        query, stored_fingerprint, order_id, stored_bot_id = connection.calls[0]
+        query, args = next(call for call in connection.calls if "INSERT INTO" in call[0])
+        stored_fingerprint, order_id, stored_bot_id = args[:3]
         self.assertIn("token_fingerprint, order_id, bot_id", query)
         self.assertIn("ON CONFLICT DO NOTHING", query)
         self.assertEqual(stored_fingerprint, fingerprint)
@@ -224,7 +221,7 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
 
         reserved, _ = asyncio.run(
             namespace["reserve_generated_discord_token"](
-                1235, "y" * 40, "123456789012345678"
+                1235, "y" * 40, "123456789012345678", type("Lease", (), {"order_id": 1235, "owner_id": uuid.uuid4(), "generation": 7})()
             )
         )
 
@@ -237,7 +234,7 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
 
         reserved, _ = asyncio.run(
             namespace["reserve_generated_discord_token"](
-                1234, "different-token-value-" * 3, "123456789012345679"
+                1234, "different-token-value-" * 3, "123456789012345679", type("Lease", (), {"order_id": 1234, "owner_id": uuid.uuid4(), "generation": 7})()
             )
         )
 
@@ -268,10 +265,10 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
         namespace = load_reserve_function()
         namespace["db_pool"] = FakePool(FakeReservationConnection())
 
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             asyncio.run(
                 namespace["reserve_generated_discord_token"](
-                    1236, "z" * 40, "not-a-discord-id"
+                    1236, "z" * 40, "not-a-discord-id", type("Lease", (), {"order_id": 1236, "owner_id": uuid.uuid4(), "generation": 7})()
                 )
             )
 
