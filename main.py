@@ -774,6 +774,7 @@ async def verify_recovered_render_orders():
                     thread,
                     service_id=service_id,
                     require_discord_ready=True,
+                    health_path="/health" if is_bot2_project(order.task) else "/",
                     expected_bot_id=bot_id,
                 )
                 if not ready:
@@ -6681,56 +6682,40 @@ async def process_order(
         # INITIAL CLIENT MESSAGE
         # ====================================================
 
-        def check_initial_task(
-            msg: discord.Message
-        ):
-            return (
-                msg.author.id == order.client_id
-                and msg.channel.id == thread.id
-                and not msg.author.bot
-            )
-
-        current_stage = "wait_initial_task"
-        try:
-            initial_message = await bot.wait_for(
-                "message",
-                check=check_initial_task,
-                timeout=CLIENT_TIMEOUT
-            )
-        except asyncio.TimeoutError:
-            await retry_discord_request(thread.send,
-                "⏰ Час очікування ТЗ минув.\n\n"
-                "Якщо ви все ще хочете "
-                "продовжити замовлення — "
-                "створіть нове замовлення."
-            )
-
-            order.status = "EXPIRED"
-            await save_order(order)
-            return
-
-        first_task = initial_message.content.strip()
-
+        # The message that triggered this order is already the client's first
+        # task. Reuse it instead of waiting for a second message in the new
+        # thread; only fall back to wait_for when the trigger has no text.
+        first_task = (message.content or "").strip()
         if not first_task:
-            await retry_discord_request(thread.send,
-                "❌ ТЗ не може бути порожнім."
-            )
-            order.status = "ERROR"
-            order.error_type = "EmptyTask"
-            order.error_stage = "validate_initial_task"
-            await save_order(order)
-            return
+            def check_initial_task(
+                msg: discord.Message
+            ):
+                return (
+                    msg.author.id == order.client_id
+                    and msg.channel.id == thread.id
+                    and not msg.author.bot
+                )
 
-        if len(first_task) > MAX_TASK_LENGTH:
-            await retry_discord_request(thread.send,
-                "❌ ТЗ занадто велике.\n"
-                f"Максимум: {MAX_TASK_LENGTH} символів."
-            )
-            order.status = "ERROR"
-            order.error_type = "InitialTaskTooLong"
-            order.error_stage = "validate_initial_task"
-            await save_order(order)
-            return
+            current_stage = "wait_initial_task"
+            try:
+                initial_message = await bot.wait_for(
+                    "message",
+                    check=check_initial_task,
+                    timeout=CLIENT_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                await retry_discord_request(thread.send,
+                    "⏰ Час очікування ТЗ минув.\\n\\n"
+                    "Якщо ви все ще хочете "
+                    "продовжити замовлення — "
+                    "створіть нове замовлення."
+                )
+
+                order.status = "EXPIRED"
+                await save_order(order)
+                return
+
+            first_task = (initial_message.content or "").strip()
 
         # ====================================================
         # CONVERSATIONAL REQUIREMENT DISCOVERY
