@@ -6574,6 +6574,11 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
 # PROCESS ONE ORDER
 # ============================================================
 
+def initial_task_from_trigger_message(message: discord.Message) -> str:
+    """Return the text from the Discord message that created this order."""
+    return (getattr(message, "content", None) or "").strip()
+
+
 async def process_order(
     message: discord.Message
 ):
@@ -6685,7 +6690,7 @@ async def process_order(
         # The message that triggered this order is already the client's first
         # task. Reuse it instead of waiting for a second message in the new
         # thread; only fall back to wait_for when the trigger has no text.
-        first_task = (message.content or "").strip()
+        first_task = initial_task_from_trigger_message(message)
         if not first_task:
             def check_initial_task(
                 msg: discord.Message
