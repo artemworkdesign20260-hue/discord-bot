@@ -9,11 +9,11 @@ from order_operation_ledger import _identity_json, record_operation_observation
 
 class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
     def test_identity_rejects_non_string_top_level_object_keys(self):
-        with self.assertRaisesRegex(ValueError, "string object keys"):
+        with self.assertRaisesRegex(ValueError, "JSON object keys must be strings"):
             _identity_json({1: "integer key"})
 
     def test_identity_rejects_non_string_nested_object_keys(self):
-        with self.assertRaisesRegex(ValueError, "string object keys"):
+        with self.assertRaisesRegex(ValueError, "JSON object keys must be strings"):
             _identity_json({"metadata": [{"nested": {1: "integer key"}}]})
 
     def test_identity_rejects_circular_json_values_cleanly(self):
@@ -27,24 +27,32 @@ class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(encoded, '{"metadata":[{"branch":"main","enabled":true}]}')
 
     async def test_observation_rejects_invalid_state_pairs_before_io(self):
-        invalid_pairs = (
-            ("SUBMISSION_POSSIBLE", "PLANNED"),
-            ("SUBMISSION_POSSIBLE", "SUBMISSION_POSSIBLE"),
-            ("OUTCOME_UNKNOWN", "OUTCOME_UNKNOWN"),
-        )
-        for expected_state, observation_state in invalid_pairs:
-            with self.subTest(expected_state=expected_state, observation_state=observation_state):
-                with self.assertRaisesRegex(ValueError, "invalid operation observation transition"):
+        unsupported_states = ("PLANNED", "SUBMISSION_POSSIBLE")
+        for observation_state in unsupported_states:
+            with self.subTest(observation_state=observation_state):
+                with self.assertRaisesRegex(ValueError, "unsupported observation state"):
                     await record_operation_observation(
                         None,
                         order_id=1,
                         operation_key="valid-key",
-                        expected_state=expected_state,
+                        expected_state="SUBMISSION_POSSIBLE",
                         observation_state=observation_state,
                         evidence={"lookup": "not_found"},
                         owner_id=uuid.uuid4(),
                         generation=1,
                     )
+
+        with self.assertRaisesRegex(ValueError, "invalid operation observation transition"):
+            await record_operation_observation(
+                None,
+                order_id=1,
+                operation_key="valid-key",
+                expected_state="OUTCOME_UNKNOWN",
+                observation_state="OUTCOME_UNKNOWN",
+                evidence={"lookup": "not_found"},
+                owner_id=uuid.uuid4(),
+                generation=1,
+            )
 
     async def test_observation_rejects_unhashable_state_values_cleanly(self):
         with self.assertRaisesRegex(ValueError, "expected_state"):
