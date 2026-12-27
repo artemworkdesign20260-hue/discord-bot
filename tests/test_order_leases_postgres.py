@@ -410,6 +410,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "DROP INDEX public.grox_discord_token_reservations_order_id_key"
         )
         await self.connection.execute(TOKEN_RESERVATION_MIGRATION)
+        # Reapplying the migration with the correct index must be harmless.
+        await self.connection.execute(TOKEN_RESERVATION_MIGRATION)
         valid = await self.connection.fetchval(
             """
             SELECT indisunique AND indisvalid AND indisready
