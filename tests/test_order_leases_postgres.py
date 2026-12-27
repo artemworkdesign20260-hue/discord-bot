@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import ast
+import hashlib
 import os
 import unittest
 import uuid
 import json
 from dataclasses import dataclass
+from types import SimpleNamespace
 from pathlib import Path
 
 try:
@@ -20,6 +22,11 @@ except ImportError:  # PostgreSQL integration dependency is optional for unit-te
     asyncpg = None
 
 from order_lease_context import OrderLeaseContext
+from order_lease_persistence import OrderLeaseOwnershipLost
+from discord_token_reservations import (
+    release_discord_token_under_lease,
+    reserve_discord_token_under_lease,
+)
 from order_operation_ledger import (
     OperationIdentityConflict,
     OperationLeaseLost,
@@ -42,6 +49,10 @@ from order_leases import (
     save_active_order_snapshot,
 )
 
+
+def valid_discord_application_id(order_id: int, offset: int = 0) -> str:
+    """Return a deterministic, valid-length snowflake-shaped test identifier."""
+    return str(100_000_000_000_000_000 + (order_id % 10_000_000_000_000_000) + offset)
 
 @dataclass
 class LeaseTestOrder:
@@ -821,6 +832,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         holder = await asyncpg.connect(DATABASE_URL)
         observer = await asyncpg.connect(DATABASE_URL)
         lock_tx = holder.transaction()
+        lock_tx_started = False
         task = None
         try:
             generation = await claim_order_lease(
@@ -830,6 +842,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             backend_pid = await self.connection.fetchval("SELECT pg_backend_pid()")
             await lock_tx.start()
+            lock_tx_started = True
             await holder.fetchrow(
                 "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
                 self.order_id,
@@ -854,6 +867,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.order_id,
             )
             await lock_tx.commit()
+            lock_tx_started = False
             self.assertFalse(await asyncio.wait_for(task, timeout=5))
             row = await observer.fetchrow(
                 "SELECT status, lease_owner, lease_generation FROM public.grox_orders WHERE order_id=$1",
@@ -863,7 +877,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["lease_owner"], self.owner_a)
             self.assertEqual(row["lease_generation"], generation)
         finally:
-            if lock_tx.is_active:
+            if lock_tx_started:
                 await lock_tx.rollback()
             if task is not None and not task.done():
                 task.cancel()
@@ -875,6 +889,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         holder = await asyncpg.connect(DATABASE_URL)
         observer = await asyncpg.connect(DATABASE_URL)
         lock_tx = holder.transaction()
+        lock_tx_started = False
         task = None
         try:
             generation = await claim_order_lease(
@@ -884,6 +899,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             backend_pid = await self.connection.fetchval("SELECT pg_backend_pid()")
             await lock_tx.start()
+            lock_tx_started = True
             await holder.fetchrow(
                 "SELECT order_id FROM public.grox_orders WHERE order_id=$1 FOR UPDATE",
                 self.order_id,
@@ -912,7 +928,8 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.order_id,
             )
             await lock_tx.commit()
-            with self.assertRaises(OperationLeaseLost):
+            lock_tx_started = False
+            with self.assertRaises(OperationLeaseLost): 
                 await asyncio.wait_for(task, timeout=5)
             count = await observer.fetchval(
                 "SELECT COUNT(*) FROM public.grox_order_operations WHERE order_id=$1",
@@ -920,7 +937,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(count, 0)
         finally:
-            if lock_tx.is_active:
+            if lock_tx_started:
                 await lock_tx.rollback()
             if task is not None and not task.done():
                 task.cancel()
@@ -1046,6 +1063,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         finalizer_connection = await asyncpg.connect(DATABASE_URL)
         observer = await asyncpg.connect(DATABASE_URL)
         tx = worker.transaction()
+        tx_started = False
         finalizer_task = None
         try:
             generation = await claim_order_lease(
@@ -1053,6 +1071,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             backend_pid = await finalizer_connection.fetchval("SELECT pg_backend_pid()")
             await tx.start()
+            tx_started = True
             kwargs = await self._operation_kwargs(generation)
             await ensure_operation_planned(worker, **kwargs)
             await authorize_operation_submission(
@@ -1086,6 +1105,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await self._wait_for_backend_lock_wait(observer, backend_pid)
             await tx.commit()
+            tx_started = False
             with self.assertRaises(UnresolvedOrderOperations):
                 await asyncio.wait_for(finalizer_task, timeout=5)
             self.assertEqual(
@@ -1096,7 +1116,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "WAITING_TZ",
             )
         finally:
-            if tx.is_active:
+            if tx_started:
                 await tx.rollback()
             if finalizer_task is not None and not finalizer_task.done():
                 finalizer_task.cancel()
@@ -1109,6 +1129,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         worker = await asyncpg.connect(DATABASE_URL)
         observer = await asyncpg.connect(DATABASE_URL)
         tx = self.connection.transaction()
+        tx_started = False
         ledger_task = None
         try:
             generation = await claim_order_lease(
@@ -1116,6 +1137,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             backend_pid = await worker.fetchval("SELECT pg_backend_pid()")
             await tx.start()
+            tx_started = True
             finalized = await finalize_order_lease(
                 self.connection,
                 order_id=self.order_id,
@@ -1129,6 +1151,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ledger_task = asyncio.create_task(ensure_operation_planned(worker, **kwargs))
             await self._wait_for_backend_lock_wait(observer, backend_pid)
             await tx.commit()
+            tx_started = False
             with self.assertRaises(OperationLeaseLost):
                 await asyncio.wait_for(ledger_task, timeout=5)
             self.assertEqual(
@@ -1146,7 +1169,7 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 0,
             )
         finally:
-            if tx.is_active:
+            if tx_started:
                 await tx.rollback()
             if ledger_task is not None and not ledger_task.done():
                 ledger_task.cancel()
@@ -2260,6 +2283,468 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await worker_a.close()
             await worker_b.close()
 
+
+    async def test_token_reservation_requires_the_exact_live_lease(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        self.assertEqual(generation, 1)
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        token = "discord-token-for-live-lease-" + ("x" * 30)
+
+        reserved, fingerprint = await reserve_discord_token_under_lease(
+            self.connection,
+            order_id=self.order_id,
+            token=token,
+            bot_id=valid_discord_application_id(self.order_id, 100),
+            lease_context=lease,
+        )
+        self.assertTrue(reserved)
+        self.assertEqual(
+            fingerprint,
+            hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        )
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
+            self.order_id,
+        )
+        self.assertEqual(count, 1)
+
+    async def test_stale_generation_cannot_reserve_after_lease_takeover(self):
+        generation_a = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        self.assertEqual(generation_a, 1)
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        generation_b = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(generation_b, 2)
+
+        stale_lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation_a
+        )
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await reserve_discord_token_under_lease(
+                self.connection,
+                order_id=self.order_id,
+                token="discord-token-for-stale-lease-" + ("x" * 30),
+                bot_id="123456789012345101",
+                lease_context=stale_lease,
+            )
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
+            self.order_id,
+        )
+        self.assertEqual(count, 0)
+
+    async def test_reservation_rechecks_expiry_after_waiting_for_parent_row_lock(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        blocker = await asyncpg.connect(DATABASE_URL)
+        transaction = blocker.transaction()
+        await transaction.start()
+        reservation_task = None
+        transaction_finished = False
+        try:
+            await blocker.fetchval(
+                """
+                SELECT order_id
+                FROM public.grox_orders
+                WHERE order_id = $1
+                FOR UPDATE
+                """,
+                self.order_id,
+            )
+            await blocker.execute(
+                """
+                UPDATE public.grox_orders
+                SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            reservation_task = asyncio.create_task(
+                reserve_discord_token_under_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    token="discord-token-waited-for-lock-" + ("x" * 30),
+                    bot_id=valid_discord_application_id(self.order_id, 103),
+                    lease_context=lease,
+                )
+            )
+            await asyncio.sleep(0.05)
+            self.assertFalse(
+                reservation_task.done(),
+                "reservation must wait for the order row lock before checking lease expiry",
+            )
+            await transaction.commit()
+            transaction_finished = True
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await asyncio.wait_for(reservation_task, timeout=2)
+            count = await self.connection.fetchval(
+                "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
+                self.order_id,
+            )
+            self.assertEqual(count, 0)
+        finally:
+            if reservation_task is not None and not reservation_task.done():
+                reservation_task.cancel()
+                await asyncio.gather(reservation_task, return_exceptions=True)
+            if not transaction_finished:
+                await transaction.rollback()
+            await blocker.close()
+
+    async def test_expired_current_generation_cannot_reserve_token(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        expired_lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await reserve_discord_token_under_lease(
+                self.connection,
+                order_id=self.order_id,
+                token="discord-token-for-expired-lease-" + ("x" * 30),
+                bot_id=valid_discord_application_id(self.order_id, 102),
+                lease_context=expired_lease,
+            )
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
+            self.order_id,
+        )
+        self.assertEqual(count, 0)
+
+    async def test_existing_token_fingerprint_conflict_preserves_original_reservation(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        token = "discord-token-existing-fingerprint-" + ("x" * 30)
+        fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        other_order_id = self.order_id + 500
+        other_bot_id = valid_discord_application_id(self.order_id, 600)
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            """,
+            fingerprint, other_order_id, other_bot_id,
+        )
+        try:
+            reserved, returned_fingerprint = await reserve_discord_token_under_lease(
+                self.connection,
+                order_id=self.order_id,
+                token=token,
+                bot_id="123456789012345601",
+                lease_context=lease,
+            )
+            self.assertFalse(reserved)
+            self.assertEqual(returned_fingerprint, fingerprint)
+            row = await self.connection.fetchrow(
+                """
+                SELECT order_id, bot_id
+                FROM public.grox_discord_token_reservations
+                WHERE token_fingerprint = $1
+                """,
+                fingerprint,
+            )
+            self.assertEqual(row["order_id"], other_order_id)
+            self.assertEqual(row["bot_id"], other_bot_id)
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE token_fingerprint = $1",
+                fingerprint,
+            )
+
+    async def test_existing_bot_identity_conflict_preserves_original_reservation(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        existing_token = "discord-token-existing-bot-" + ("x" * 30)
+        existing_fingerprint = hashlib.sha256(existing_token.encode("utf-8")).hexdigest()
+        other_order_id = self.order_id + 700
+        bot_id = str(self.order_id + 800)
+        await self.connection.execute(
+            """
+            INSERT INTO public.grox_discord_token_reservations
+                (token_fingerprint, order_id, bot_id)
+            VALUES ($1, $2, $3)
+            """,
+            existing_fingerprint, other_order_id, bot_id,
+        )
+        try:
+            reserved, attempted_fingerprint = await reserve_discord_token_under_lease(
+                self.connection,
+                order_id=self.order_id,
+                token="discord-token-different-for-same-bot-" + ("x" * 30),
+                bot_id=bot_id,
+                lease_context=lease,
+            )
+            self.assertFalse(reserved)
+            row = await self.connection.fetchrow(
+                """
+                SELECT token_fingerprint, order_id, bot_id
+                FROM public.grox_discord_token_reservations
+                WHERE bot_id = $1
+                """,
+                bot_id,
+            )
+            self.assertEqual(row["token_fingerprint"], existing_fingerprint)
+            self.assertEqual(row["order_id"], other_order_id)
+            self.assertEqual(row["bot_id"], bot_id)
+            self.assertNotEqual(row["token_fingerprint"], attempted_fingerprint)
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE token_fingerprint = $1",
+                existing_fingerprint,
+            )
+
+    async def test_two_orders_racing_same_bot_identity_reserve_once(self):
+        second = await asyncpg.connect(DATABASE_URL)
+        second_order_id = self.order_id + 900
+        second_owner = uuid.uuid4()
+        try:
+            await self.connection.execute(
+                """
+                INSERT INTO public.grox_orders
+                    (order_id, discord_message_id, client_id, status, payload)
+                VALUES ($1, $2, $3, 'WAITING_TZ', '{}'::jsonb)
+                """,
+                second_order_id,
+                second_order_id + 1,
+                second_order_id + 2,
+            )
+            first_generation, second_generation = await asyncio.gather(
+                claim_order_lease(
+                    self.connection, order_id=self.order_id, owner_id=self.owner_a
+                ),
+                claim_order_lease(
+                    second, order_id=second_order_id, owner_id=second_owner
+                ),
+            )
+            first_lease = SimpleNamespace(
+                order_id=self.order_id,
+                owner_id=self.owner_a,
+                generation=first_generation,
+            )
+            second_lease = SimpleNamespace(
+                order_id=second_order_id,
+                owner_id=second_owner,
+                generation=second_generation,
+            )
+            bot_id = str(self.order_id + 901)
+            results = await asyncio.gather(
+                reserve_discord_token_under_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    token="discord-token-first-order-" + ("x" * 30),
+                    bot_id=bot_id,
+                    lease_context=first_lease,
+                ),
+                reserve_discord_token_under_lease(
+                    second,
+                    order_id=second_order_id,
+                    token="discord-token-second-order-" + ("y" * 30),
+                    bot_id=bot_id,
+                    lease_context=second_lease,
+                ),
+            )
+            self.assertEqual(sum(reserved for reserved, _ in results), 1)
+            rows = await self.connection.fetch(
+                """
+                SELECT order_id, token_fingerprint
+                FROM public.grox_discord_token_reservations
+                WHERE bot_id = $1
+                """,
+                bot_id,
+            )
+            self.assertEqual(len(rows), 1)
+            winning_index = next(
+                index for index, (reserved, _) in enumerate(results) if reserved
+            )
+            expected_order_id = (
+                self.order_id if winning_index == 0 else second_order_id
+            )
+            self.assertEqual(rows[0]["order_id"], expected_order_id)
+        finally:
+            await self.connection.execute(
+                "DELETE FROM public.grox_discord_token_reservations WHERE order_id = $1",
+                second_order_id,
+            )
+            await self.connection.execute(
+                "DELETE FROM public.grox_orders WHERE order_id = $1",
+                second_order_id,
+            )
+            await second.close()
+
+
+    async def test_token_reservation_release_requires_exact_live_lease(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        token = "discord-token-release-live-" + ("x" * 30)
+        reserved, _ = await reserve_discord_token_under_lease(
+            self.connection,
+            order_id=self.order_id,
+            token=token,
+            bot_id=valid_discord_application_id(self.order_id, 120),
+            lease_context=lease,
+        )
+        self.assertTrue(reserved)
+        released = await release_discord_token_under_lease(
+            self.connection, order_id=self.order_id, token=token, lease_context=lease
+        )
+        self.assertTrue(released)
+        self.assertFalse(await release_discord_token_under_lease(
+            self.connection, order_id=self.order_id, token=token, lease_context=lease
+        ))
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
+            self.order_id,
+        )
+        self.assertEqual(count, 0)
+
+    async def test_stale_generation_cannot_release_token_after_lease_takeover(self):
+        generation_a = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease_a = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation_a
+        )
+        token = "discord-token-stale-release-" + ("y" * 30)
+        reserved, _ = await reserve_discord_token_under_lease(
+            self.connection,
+            order_id=self.order_id,
+            token=token,
+            bot_id=valid_discord_application_id(self.order_id, 121),
+            lease_context=lease_a,
+        )
+        self.assertTrue(reserved)
+        await self.connection.execute(
+            """
+            UPDATE public.grox_orders
+            SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+            WHERE order_id = $1
+            """,
+            self.order_id,
+        )
+        generation_b = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_b
+        )
+        self.assertEqual(generation_b, generation_a + 1)
+        with self.assertRaises(OrderLeaseOwnershipLost):
+            await release_discord_token_under_lease(
+                self.connection,
+                order_id=self.order_id,
+                token=token,
+                lease_context=lease_a,
+            )
+        count = await self.connection.fetchval(
+            "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
+            self.order_id,
+        )
+        self.assertEqual(count, 1)
+
+    async def test_release_rechecks_expiry_after_waiting_for_parent_row_lock(self):
+        generation = await claim_order_lease(
+            self.connection, order_id=self.order_id, owner_id=self.owner_a
+        )
+        lease = SimpleNamespace(
+            order_id=self.order_id, owner_id=self.owner_a, generation=generation
+        )
+        token = "discord-token-release-lock-wait-" + ("z" * 30)
+        reserved, _ = await reserve_discord_token_under_lease(
+            self.connection,
+            order_id=self.order_id,
+            token=token,
+            bot_id=valid_discord_application_id(self.order_id, 122),
+            lease_context=lease,
+        )
+        self.assertTrue(reserved)
+        blocker = await asyncpg.connect(DATABASE_URL)
+        transaction = blocker.transaction()
+        await transaction.start()
+        release_task = None
+        transaction_finished = False
+        try:
+            await blocker.fetchval(
+                """
+                SELECT order_id
+                FROM public.grox_orders
+                WHERE order_id = $1
+                FOR UPDATE
+                """,
+                self.order_id,
+            )
+            await blocker.execute(
+                """
+                UPDATE public.grox_orders
+                SET lease_expires_at = clock_timestamp() - INTERVAL '1 second'
+                WHERE order_id = $1
+                """,
+                self.order_id,
+            )
+            release_task = asyncio.create_task(
+                release_discord_token_under_lease(
+                    self.connection,
+                    order_id=self.order_id,
+                    token=token,
+                    lease_context=lease,
+                )
+            )
+            await asyncio.sleep(0.05)
+            self.assertFalse(
+                release_task.done(),
+                "release must wait for the order row lock before checking lease expiry",
+            )
+            await transaction.commit()
+            transaction_finished = True
+            with self.assertRaises(OrderLeaseOwnershipLost):
+                await asyncio.wait_for(release_task, timeout=2)
+            count = await self.connection.fetchval(
+                "SELECT count(*) FROM public.grox_discord_token_reservations WHERE order_id = $1",
+                self.order_id,
+            )
+            self.assertEqual(count, 1)
+        finally:
+            if release_task is not None and not release_task.done():
+                release_task.cancel()
+                await asyncio.gather(release_task, return_exceptions=True)
+            if not transaction_finished:
+                await transaction.rollback()
+            await blocker.close()
 
 if __name__ == "__main__":
     unittest.main()

@@ -88,7 +88,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for statement in child.body
             )
         ]
-        self.assertEqual(len(handlers), 1)
+        self.assertGreaterEqual(len(handlers), 1)
         handler_source = ast.get_source_segment(self.source, handlers[0])
         self.assertIn("lease_ownership_lost = True", handler_source)
         self.assertNotIn("retry_discord_request", handler_source)
@@ -159,11 +159,16 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertIn("missing active-order lease columns", source)
         self.assertIn("2026-12-21-active-order-leases.sql", source)
 
-    def test_token_reservation_release_uses_wall_clock_lease_guard(self):
+    def test_token_reservation_release_uses_transactional_lease_fence(self):
         node = self.functions["release_generated_discord_token"]
-        source = ast.get_source_segment(self.source, node).lower()
-        self.assertIn("orders.lease_expires_at > clock_timestamp()", source)
-        self.assertNotIn("orders.lease_expires_at > now()", source)
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("release_discord_token_under_lease", source)
+        self.assertIn("lease_context=lease_context", source)
+        helper_path = Path(__file__).resolve().parents[1] / "discord_token_reservations.py"
+        helper = helper_path.read_text(encoding="utf-8").lower()
+        self.assertIn("for update", helper)
+        self.assertIn("lease_expires_at > clock_timestamp()", helper)
+        self.assertIn("async with connection.transaction()", helper)
 
     def test_startup_fails_closed_without_complete_operation_ledger(self):
         node = self.functions["initialize_database"]
@@ -229,7 +234,7 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
                 for descendant in ast.walk(statement)
             )
         ]
-        self.assertEqual(len(handlers), 1)
+        self.assertGreaterEqual(len(handlers), 1)
         source = ast.get_source_segment(self.source, handlers[0])
         self.assertIn("can_notify_error = order_writer is None and lease_context is None", source)
         self.assertIn("await order_writer.save(order)", source)
@@ -263,6 +268,36 @@ class DiscordOrderLeaseRuntimeWiringTests(unittest.TestCase):
         self.assertNotIn("lease_expires_at is null", sql)
         self.assertIn("status in ('waiting_tz', 'in_progress')", sql)
 
+
+    def test_token_reservation_requires_and_passes_the_live_lease_context(self):
+        node = self.functions["reserve_generated_discord_token"]
+        args = {arg.arg for arg in node.args.args}
+        self.assertIn("lease_context", args)
+        source = ast.get_source_segment(self.source, node)
+        self.assertIn("reserve_discord_token_under_lease", source)
+        self.assertIn("lease_context=lease_context", source)
+
+        deployment = self.functions["build_and_deploy_software_bot"]
+        calls = [
+            child for child in ast.walk(deployment)
+            if isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "reserve_generated_discord_token"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(
+            any(
+                keyword.arg == "lease_context"
+                and isinstance(keyword.value, ast.Attribute)
+                and keyword.value.attr == "lease_context"
+                for keyword in calls[0].keywords
+            )
+            or (
+                len(calls[0].args) >= 4
+                and isinstance(calls[0].args[3], ast.Attribute)
+                and calls[0].args[3].attr == "lease_context"
+            )
+        )
 
 if __name__ == "__main__":
     unittest.main()

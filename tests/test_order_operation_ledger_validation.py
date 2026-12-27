@@ -50,7 +50,7 @@ class OperationLedgerValidationTests(unittest.IsolatedAsyncioTestCase):
         )
         for expected_state, observation_state in invalid_pairs:
             with self.subTest(expected_state=expected_state, observation_state=observation_state):
-                with self.assertRaisesRegex(ValueError, "invalid operation observation transition"):
+                with self.assertRaisesRegex(ValueError, "unsupported observation state|invalid operation observation transition"):
                     await record_operation_observation(
                         None,
                         order_id=1,

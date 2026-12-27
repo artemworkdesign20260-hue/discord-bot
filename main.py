@@ -45,6 +45,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from discord_token_flow import PendingDiscordTokenRequests, normalize_submitted_token
+from discord_token_reservations import (
+    release_discord_token_under_lease,
+    reserve_discord_token_under_lease,
+)
 
 from playwright.async_api import async_playwright
 
@@ -594,12 +598,30 @@ async def initialize_database():
             """
             SELECT EXISTS (
                 SELECT 1
-                FROM pg_indexes
-                WHERE schemaname = 'public'
-                  AND tablename = 'grox_discord_token_reservations'
-                  AND indexname = 'grox_discord_token_reservations_bot_id_key'
-                  AND indexdef ILIKE '%UNIQUE%'
-                  AND indexdef ILIKE '%(bot_id)%'
+                FROM pg_class AS index_class
+                JOIN pg_namespace AS index_namespace
+                  ON index_namespace.oid = index_class.relnamespace
+                JOIN pg_index AS index_metadata
+                  ON index_metadata.indexrelid = index_class.oid
+                JOIN pg_class AS table_class
+                  ON table_class.oid = index_metadata.indrelid
+                JOIN pg_namespace AS table_namespace
+                  ON table_namespace.oid = table_class.relnamespace
+                JOIN pg_attribute AS indexed_column
+                  ON indexed_column.attrelid = table_class.oid
+                 AND indexed_column.attnum = index_metadata.indkey[0]
+                WHERE index_namespace.nspname = 'public'
+                  AND index_class.relname = 'grox_discord_token_reservations_bot_id_key'
+                  AND table_namespace.nspname = 'public'
+                  AND table_class.relname = 'grox_discord_token_reservations'
+                  AND index_metadata.indisunique
+                  AND index_metadata.indisvalid
+                  AND index_metadata.indisready
+                  AND index_metadata.indpred IS NOT NULL
+                  AND pg_get_expr(index_metadata.indpred, index_metadata.indrelid)
+                      = '(bot_id IS NOT NULL)'
+                  AND index_metadata.indnkeyatts = 1
+                  AND indexed_column.attname = 'bot_id'
             )
             """
         )
@@ -1266,35 +1288,20 @@ async def cleanup_runtime_resources(bot_close_task, health_runner):
                     )
 
 
-async def reserve_generated_discord_token(order_id: int, token: str, bot_id: str) -> tuple[bool, str]:
-    """Reserve both token fingerprint and Discord bot identity without storing the token."""
+async def reserve_generated_discord_token(
+    order_id: int, token: str, bot_id: str, lease_context
+) -> tuple[bool, str]:
+    """Reserve a Discord token only under the caller's live PostgreSQL lease."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
-    if not isinstance(token, str) or len(token) < 30:
-        raise RuntimeError("Токен нового Discord-бота відсутній або має неправильний формат.")
-    if not isinstance(bot_id, str) or not bot_id.isdigit() or not 17 <= len(bot_id) <= 20:
-        raise RuntimeError("Discord application ID відсутній або має неправильний формат.")
-
-    fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
     async with db_pool.acquire() as connection:
-        inserted = await connection.fetchval(
-            """
-            INSERT INTO grox_discord_token_reservations (token_fingerprint, order_id, bot_id)
-            VALUES ($1, $2, $3)
-            ON CONFLICT DO NOTHING
-            RETURNING token_fingerprint
-            """,
-            fingerprint,
-            order_id,
-            bot_id,
+        return await reserve_discord_token_under_lease(
+            connection,
+            order_id=order_id,
+            token=token,
+            bot_id=bot_id,
+            lease_context=lease_context,
         )
-        if inserted:
-            return True, fingerprint
-
-        # A reservation is permanent for this deployment attempt. Even a
-        # retry of the same order must not create a second Render service
-        # with the same token; that would start a second Gateway session.
-        return False, fingerprint
 
 
 async def release_orphaned_generated_discord_tokens() -> int:
@@ -1320,40 +1327,16 @@ async def release_orphaned_generated_discord_tokens() -> int:
 async def release_generated_discord_token(
     order_id: int, token: str, lease_context
 ) -> bool:
-    """Release a reservation only while this worker still owns the live order lease."""
+    """Release a reservation only while this worker owns the live order lease."""
     if db_pool is None:
         raise RuntimeError("Grox database is not initialized.")
-    if not isinstance(token, str) or len(token) < 30:
-        raise RuntimeError("Discord token cannot be normalized for reservation release.")
-    if (
-        lease_context is None
-        or getattr(lease_context, "order_id", None) != order_id
-        or getattr(lease_context, "owner_id", None) is None
-        or getattr(lease_context, "generation", None) is None
-    ):
-        raise RuntimeError("A matching live order lease is required to release a token reservation.")
-
-    fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()
     async with db_pool.acquire() as connection:
-        released = await connection.fetchval(
-            """
-            DELETE FROM grox_discord_token_reservations AS reservation
-            USING grox_orders AS orders
-            WHERE reservation.token_fingerprint = $1
-              AND reservation.order_id = $2
-              AND orders.order_id = reservation.order_id
-              AND orders.lease_owner = $3
-              AND orders.lease_generation = $4
-              AND orders.lease_expires_at > clock_timestamp()
-            RETURNING reservation.token_fingerprint
-            """,
-            fingerprint,
-            order_id,
-            lease_context.owner_id,
-            lease_context.generation,
+        return await release_discord_token_under_lease(
+            connection,
+            order_id=order_id,
+            token=token,
+            lease_context=lease_context,
         )
-    return released == fingerprint
-
 
 async def save_order(order: Order):
     """Persist a complete order snapshot without retrying ambiguous SQL outcomes."""
@@ -6802,7 +6785,10 @@ async def build_and_deploy_software_bot(
     # The per-order token was supplied through a private modal and is held only
     # in memory here. Reserve its fingerprint before publishing or deploying.
     token_reserved, _token_fingerprint = await reserve_generated_discord_token(
-        order.order_id, generated_discord_token, generated_bot_id
+        order.order_id,
+        generated_discord_token,
+        generated_bot_id,
+        order_writer.lease_context,
     )
     if not token_reserved:
         await retry_discord_request(thread.send,

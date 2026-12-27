@@ -3,6 +3,17 @@ import asyncio
 import hashlib
 from pathlib import Path
 import unittest
+import uuid
+
+from discord_token_reservations import release_discord_token_under_lease, reserve_discord_token_under_lease
+
+
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
 
 
 class FakeConnection:
@@ -10,9 +21,21 @@ class FakeConnection:
         self.result = result
         self.calls = []
 
-    async def fetchval(self, query, fingerprint, order_id, owner_id, generation):
-        self.calls.append((query, fingerprint, order_id, owner_id, generation))
-        return fingerprint if self.result.endswith(" 1") else None
+    def transaction(self):
+        return FakeTransaction()
+
+    async def fetchval(self, query, *args):
+        self.calls.append((query, args))
+        normalized = " ".join(query.split()).upper()
+        if "SELECT ORDER_ID" in normalized and "FOR UPDATE" in normalized:
+            return args[0]
+        if "SELECT 1" in normalized and "FROM PUBLIC.GROX_ORDERS" in normalized:
+            return 1
+        if "DELETE FROM PUBLIC.GROX_DISCORD_TOKEN_RESERVATIONS" in normalized:
+            return args[0] if self.result.endswith(" 1") else None
+        if "INSERT INTO PUBLIC.GROX_DISCORD_TOKEN_RESERVATIONS" in normalized:
+            return args[0] if self.result else None
+        return None
 
 
 class FakeAcquire:
@@ -43,7 +66,7 @@ def load_release_function():
         and node.name == "release_generated_discord_token"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    namespace = {"hashlib": hashlib, "db_pool": None}
+    namespace = {"hashlib": hashlib, "db_pool": None, "release_discord_token_under_lease": release_discord_token_under_lease}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace
 
@@ -92,10 +115,11 @@ class TokenReservationReleaseTests(unittest.TestCase):
         released = asyncio.run(namespace["release_generated_discord_token"](1234, token, lease))
 
         self.assertTrue(released)
-        query, fingerprint, order_id, stored_owner, generation = connection.calls[0]
+        query, args = next(call for call in connection.calls if "DELETE FROM" in call[0])
+        fingerprint, order_id, stored_owner, generation = args
         self.assertIn("orders.lease_owner = $3", query)
         self.assertIn("orders.lease_generation = $4", query)
-        self.assertIn("orders.lease_expires_at > NOW()", query)
+        self.assertIn("orders.lease_expires_at > clock_timestamp()", query)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
         self.assertNotEqual(fingerprint, token)
         self.assertEqual(order_id, 1234)
@@ -112,7 +136,7 @@ class TokenReservationReleaseTests(unittest.TestCase):
             "generation": 7,
         })()
 
-        with self.assertRaisesRegex(RuntimeError, "matching live order lease"):
+        with self.assertRaisesRegex(ValueError, "matching order lease"):
             asyncio.run(
                 namespace["release_generated_discord_token"](
                     1234, "x" * 40, lease
@@ -142,20 +166,15 @@ class TokenReservationReleaseTests(unittest.TestCase):
         namespace = load_release_function()
         namespace["db_pool"] = FakePool(FakeConnection())
 
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             lease = type("Lease", (), {"order_id": 1234, "owner_id": __import__("uuid").uuid4(), "generation": 7})()
             asyncio.run(namespace["release_generated_discord_token"](1234, "short", lease))
 
 
 
-class FakeReservationConnection:
+class FakeReservationConnection(FakeConnection):
     def __init__(self, result="INSERT 0 1"):
-        self.result = result
-        self.calls = []
-
-    async def fetchval(self, query, fingerprint, order_id, bot_id):
-        self.calls.append((query, fingerprint, order_id, bot_id))
-        return fingerprint if self.result else None
+        super().__init__(result)
 
 
 def load_reserve_function():
@@ -167,7 +186,7 @@ def load_reserve_function():
         and node.name == "reserve_generated_discord_token"
     )
     module = ast.Module(body=[function], type_ignores=[])
-    namespace = {"hashlib": hashlib, "db_pool": None}
+    namespace = {"hashlib": hashlib, "db_pool": None, "reserve_discord_token_under_lease": reserve_discord_token_under_lease}
     exec(compile(module, str(source_path), "exec"), namespace)
     return namespace
 
@@ -181,12 +200,13 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
         bot_id = "123456789012345678"
 
         reserved, fingerprint = asyncio.run(
-            namespace["reserve_generated_discord_token"](1234, token, bot_id)
+            namespace["reserve_generated_discord_token"](1234, token, bot_id, type("Lease", (), {"order_id": 1234, "owner_id": uuid.uuid4(), "generation": 7})())
         )
 
         self.assertTrue(reserved)
         self.assertEqual(fingerprint, hashlib.sha256(token.encode("utf-8")).hexdigest())
-        query, stored_fingerprint, order_id, stored_bot_id = connection.calls[0]
+        query, args = next(call for call in connection.calls if "INSERT INTO" in call[0])
+        stored_fingerprint, order_id, stored_bot_id = args[:3]
         self.assertIn("token_fingerprint, order_id, bot_id", query)
         self.assertIn("ON CONFLICT DO NOTHING", query)
         self.assertEqual(stored_fingerprint, fingerprint)
@@ -201,7 +221,7 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
 
         reserved, _ = asyncio.run(
             namespace["reserve_generated_discord_token"](
-                1235, "y" * 40, "123456789012345678"
+                1235, "y" * 40, "123456789012345678", type("Lease", (), {"order_id": 1235, "owner_id": uuid.uuid4(), "generation": 7})()
             )
         )
 
@@ -214,12 +234,13 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
 
         reserved, _ = asyncio.run(
             namespace["reserve_generated_discord_token"](
-                1234, "different-token-value-" * 3, "123456789012345679"
+                1234, "different-token-value-" * 3, "123456789012345679", type("Lease", (), {"order_id": 1234, "owner_id": uuid.uuid4(), "generation": 7})()
             )
         )
 
         self.assertFalse(reserved)
-        query, _, order_id, _ = connection.calls[0]
+        query, args = next(call for call in connection.calls if "INSERT INTO" in call[0])
+        order_id = args[1]
         self.assertIn("ON CONFLICT DO NOTHING", query)
         self.assertEqual(order_id, 1234)
 
@@ -245,10 +266,10 @@ class TokenApplicationIdentityReservationTests(unittest.TestCase):
         namespace = load_reserve_function()
         namespace["db_pool"] = FakePool(FakeReservationConnection())
 
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             asyncio.run(
                 namespace["reserve_generated_discord_token"](
-                    1236, "z" * 40, "not-a-discord-id"
+                    1236, "z" * 40, "not-a-discord-id", type("Lease", (), {"order_id": 1236, "owner_id": uuid.uuid4(), "generation": 7})()
                 )
             )
 
@@ -267,11 +288,19 @@ class TokenReservationStartupGuardTests(unittest.TestCase):
         )
         self.assertIn("grox_discord_token_reservations_order_id_key", source)
         self.assertIn("unique order_id reservation index", source)
-        self.assertIn("index_metadata.indisunique", source)
-        self.assertIn("index_metadata.indisvalid", source)
-        self.assertIn("index_metadata.indisready", source)
+        self.assertIn("grox_discord_token_reservations_bot_id_key", source)
+        self.assertIn("unique bot_id reservation index", source)
+        self.assertGreaterEqual(source.count("index_metadata.indisunique"), 2)
+        self.assertGreaterEqual(source.count("index_metadata.indisvalid"), 2)
+        self.assertGreaterEqual(source.count("index_metadata.indisready"), 2)
         self.assertIn("index_metadata.indpred IS NULL", source)
-        self.assertIn("index_metadata.indnkeyatts = 1", source)
+        self.assertIn("index_metadata.indpred IS NOT NULL", source)
+        self.assertIn("pg_get_expr(index_metadata.indpred, index_metadata.indrelid)", source)
+        self.assertIn("= '(bot_id IS NOT NULL)'", source)
+        self.assertGreaterEqual(source.count("index_metadata.indnkeyatts = 1"), 2)
+        self.assertIn(
+            "2026-12-17-discord-application-identity.sql", source
+        )
         self.assertIn(
             "2026-12-21-token-reservation-order-uniqueness.sql", source
         )
