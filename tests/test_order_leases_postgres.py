@@ -967,9 +967,9 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await self._wait_for_backend_lock_wait(observer, backend_pid)
             await asyncio.sleep(1.1)
+            released_at = await holder.fetchval("SELECT clock_timestamp()")
             await lock_tx.commit()
             lock_tx_started = False
-            released_at = await observer.fetchval("SELECT clock_timestamp()")
             authorization = await asyncio.wait_for(task, timeout=5)
             self.assertIsNotNone(authorization)
             row = await observer.fetchrow(
@@ -1006,9 +1006,9 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await self._wait_for_backend_lock_wait(observer, backend_pid)
             await asyncio.sleep(1.1)
+            released_at = await holder.fetchval("SELECT clock_timestamp()")
             await lock_tx.commit()
             lock_tx_started = False
-            released_at = await observer.fetchval("SELECT clock_timestamp()")
             await asyncio.wait_for(task, timeout=5)
             row = await observer.fetchrow(
                 """
