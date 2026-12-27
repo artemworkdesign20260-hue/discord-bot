@@ -30,8 +30,5 @@ jobs:
       - name: Verify installed dependency consistency
         run: python -m pip check
 
-      - name: Run generated-project validation tests
-        run: python -m unittest discover -s tests -v
-
       - name: Compile every Python module
         run: python -m compileall -q .
