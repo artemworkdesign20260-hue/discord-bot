@@ -22,6 +22,7 @@ from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
+from order_intent import has_order_intent
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
@@ -1279,7 +1280,7 @@ def contains_service_keyword(text: str) -> bool:
 
 
 def is_order_message(text: str) -> bool:
-    return contains_service_keyword(text)
+    return contains_service_keyword(text) and has_order_intent(text)
 
 
 # ============================================================
