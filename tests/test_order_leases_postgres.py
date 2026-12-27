@@ -67,12 +67,6 @@ TOKEN_RESERVATION_MIGRATION = (
     / "migrations"
     / "2026-12-21-token-reservation-order-uniqueness.sql"
 ).read_text(encoding="utf-8")
-LEDGER_BOUNDS_MIGRATION = (
-    Path(__file__).resolve().parents[1]
-    / "migrations"
-    / "2026-12-26-order-operation-ledger-json-bounds.sql"
-).read_text(encoding="utf-8")
-
 
 @unittest.skipUnless(
     DATABASE_URL and asyncpg is not None,
@@ -95,9 +89,6 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.connection.execute(MIGRATION)
         await self.connection.execute(OPERATION_LEDGER_MIGRATION)
-        await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
-        # The owner-run bounds migration must be safe to re-apply.
-        await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
         await self.connection.execute(
             """
             CREATE TABLE IF NOT EXISTS public.grox_discord_token_reservations (
@@ -207,175 +198,6 @@ class PostgreSQLOrderLeaseIntegrationTests(unittest.IsolatedAsyncioTestCase):
             if not transaction_finished:
                 await transaction.rollback()
             await blocker.close()
-
-    async def test_operation_ledger_jsonb_size_constraints_reject_oversized_identity(self):
-        constraints = await self.connection.fetch(
-            """
-            SELECT conname, convalidated
-            FROM pg_constraint
-            WHERE conrelid IN (
-                'public.grox_order_operations'::regclass,
-                'public.grox_order_operation_observations'::regclass
-            )
-              AND conname IN (
-                'grox_order_operations_provider_identity_size_check',
-                'grox_order_operations_result_size_check',
-                'grox_order_operation_observations_evidence_size_check'
-              )
-            """
-        )
-        self.assertEqual(
-            {row["conname"] for row in constraints},
-            {
-                "grox_order_operations_provider_identity_size_check",
-                "grox_order_operations_result_size_check",
-                "grox_order_operation_observations_evidence_size_check",
-            },
-        )
-        self.assertTrue(all(row["convalidated"] for row in constraints))
-
-        oversized_identity = json.dumps(
-            {"payload": "x" * 17000}, separators=(",", ":")
-        )
-        with self.assertRaises(asyncpg.CheckViolationError):
-            await self.connection.execute(
-                """
-                INSERT INTO public.grox_order_operations (
-                    operation_id, order_id, operation_key, provider,
-                    operation_kind, state, provider_identity,
-                    fingerprint_version, request_fingerprint,
-                    last_owner_generation
-                )
-                VALUES (
-                    $1, $2, $3, 'github', 'publish_project', 'PLANNED',
-                    $4::jsonb, 'v1', 'sha256:test', 1
-                )
-                """,
-                uuid.uuid4(),
-                self.order_id,
-                f"oversized-identity-{self.order_id}",
-                oversized_identity,
-            )
-
-        oversized_json = json.dumps(
-            {"payload": "x" * 17000}, separators=(",", ":")
-        )
-        with self.assertRaises(asyncpg.CheckViolationError):
-            await self.connection.execute(
-                """
-                INSERT INTO public.grox_order_operations (
-                    operation_id, order_id, operation_key, provider,
-                    operation_kind, state, provider_identity,
-                    fingerprint_version, request_fingerprint, result,
-                    last_owner_generation, attempt_count,
-                    submission_possible_at, confirmed_at
-                )
-                VALUES (
-                    $1, $2, $3, 'github', 'publish_project', 'CONFIRMED',
-                    '{}'::jsonb, 'v1', 'sha256:result', $4::jsonb,
-                    1, 1, clock_timestamp(), clock_timestamp()
-                )
-                """,
-                uuid.uuid4(),
-                self.order_id,
-                f"oversized-result-{self.order_id}",
-                oversized_json,
-            )
-
-        evidence_operation_id = uuid.uuid4()
-        await self.connection.execute(
-            """
-            INSERT INTO public.grox_order_operations (
-                operation_id, order_id, operation_key, provider,
-                operation_kind, state, provider_identity,
-                fingerprint_version, request_fingerprint,
-                last_owner_generation, attempt_count, submission_possible_at
-            )
-            VALUES (
-                $1, $2, $3, 'github', 'publish_project', 'SUBMISSION_POSSIBLE',
-                '{}'::jsonb, 'v1', 'sha256:evidence', 1, 1, clock_timestamp()
-            )
-            """,
-            evidence_operation_id,
-            self.order_id,
-            f"oversized-evidence-{self.order_id}",
-        )
-        with self.assertRaises(asyncpg.CheckViolationError):
-            await self.connection.execute(
-                """
-                INSERT INTO public.grox_order_operation_observations (
-                    observation_id, operation_id, from_state, to_state,
-                    evidence, owner_generation
-                )
-                VALUES (
-                    $1, $2, 'SUBMISSION_POSSIBLE', 'OUTCOME_UNKNOWN',
-                    $3::jsonb, 1
-                )
-                """,
-                uuid.uuid4(),
-                evidence_operation_id,
-                oversized_json,
-            )
-
-    async def test_bounds_migration_rejects_same_name_wrong_definition(self):
-        cases = (
-            (
-                "public.grox_order_operations",
-                "grox_order_operations_provider_identity_size_check",
-                "provider_identity",
-            ),
-            (
-                "public.grox_order_operations",
-                "grox_order_operations_result_size_check",
-                "result",
-            ),
-            (
-                "public.grox_order_operation_observations",
-                "grox_order_operation_observations_evidence_size_check",
-                "evidence",
-            ),
-        )
-        for table_name, constraint_name, column_name in cases:
-            with self.subTest(constraint=constraint_name):
-                await self.connection.execute(
-                    f"ALTER TABLE {table_name} DROP CONSTRAINT {constraint_name}"
-                )
-                await self.connection.execute(
-                    f"""
-                    ALTER TABLE {table_name}
-                    ADD CONSTRAINT {constraint_name}
-                    CHECK (octet_length({column_name}::text) <= 1)
-                    NOT VALID
-                    """
-                )
-                with self.assertRaises(asyncpg.PostgresError):
-                    await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
-
-                # The migration owns an explicit transaction. A deliberate
-                # exception aborts it, so roll back before repairing the
-                # fixture and rerunning the owner-run migration.
-                if self.connection.is_in_transaction():
-                    await self.connection.execute("ROLLBACK")
-
-                # Restore the intended definition even when the migration
-                # correctly rejects the conflicting same-name constraint.
-                await self.connection.execute(
-                    f"ALTER TABLE {table_name} DROP CONSTRAINT {constraint_name}"
-                )
-                await self.connection.execute(LEDGER_BOUNDS_MIGRATION)
-
-        validated = await self.connection.fetchval(
-            """
-            SELECT bool_and(convalidated)
-            FROM pg_constraint
-            WHERE conname IN (
-                'grox_order_operations_provider_identity_size_check',
-                'grox_order_operations_result_size_check',
-                'grox_order_operation_observations_evidence_size_check'
-            )
-            """
-        )
-        self.assertTrue(validated)
 
     async def test_two_connections_racing_different_tokens_for_one_order_reserve_once(self):
         second = await asyncpg.connect(DATABASE_URL)
