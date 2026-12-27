@@ -134,7 +134,7 @@ Every ledger mutation must run in a short PostgreSQL transaction:
 
 1. Lock the matching `grox_orders` row with `SELECT ... FOR UPDATE`.
 2. Verify active status, exact `lease_owner`, exact
-   `lease_generation`, and `lease_expires_at > NOW()`.
+   `lease_generation`, and `lease_expires_at > clock_timestamp()`.
 3. Verify the operation key, expected prior state, and immutable provider
    identity.
 4. Update the operation row and set `last_owner_generation` to the current
@@ -687,9 +687,12 @@ re-read together with its caller in `main.py` and the adapter tests.
 4. POST the commit whose parent is the captured base commit.
 5. PATCH the existing branch ref with `force: false`, or POST a new branch
    ref pointing at the complete commit.
-6. For an ordinary exception during step 5, read the exact branch ref and
-   accept success only when it points at the exact new commit SHA. A mismatch
-   or failed read-back remains unresolved.
+6. After a successful ref-write response, read the exact branch ref and
+   require the exact new commit SHA before returning success. For an ordinary
+   exception during step 5, perform the same read-back and accept success only
+   when it points at the exact new commit SHA. A mismatch or failed read-back
+   remains unresolved. Cancellation still propagates without a sender-local
+   read-back, leaving reconciliation to a successor.
 
 Tree and commit creation can leave unreachable Git objects if publication
 never reaches the ref update. They do not by themselves make the project
@@ -710,14 +713,21 @@ before the first provider write that belongs to the logical publication.
   with the same name. The conflict must still be reconciled against the exact
   expected commit and request fingerprint; a conflict is not automatically
   proof that this attempt succeeded.
-- `asyncio.CancelledError` propagates through the final ref write without a
-  local read-back. The adapter test confirms this behavior. A successor must
-  perform reconciliation under its own live lease; cancellation must not be
-  translated into `REJECTED_NO_EFFECT`.
-- Ordinary timeout/HTTP exceptions trigger one immediate read-back. If that
-  read-back cannot establish the exact expected SHA, the operation remains
-  unresolved. A negative or mismatching read-back is not permission for a
-  successor to submit again while the old sender may still complete.
+- `asyncio.CancelledError` propagates through the final ref write or the
+  subsequent successful-response read-back. The adapter tests cover both
+  cancellation boundaries. A successor must perform reconciliation under its
+  own live lease; cancellation must not be translated into
+  `REJECTED_NO_EFFECT`.
+- Ordinary timeout/HTTP exceptions during the ref write trigger one immediate
+  read-back. A successful ref-write response is also followed by read-back.
+  If either read-back cannot establish the exact expected SHA, the operation
+  remains unresolved. A negative or mismatching read-back is not permission
+  for a successor to submit again while the old sender may still complete.
+- PR #308 ports the successful-response read-back and its four tests onto the
+  feature-branch CI chain. PR #304 contains the corresponding clean port on
+  the direct PR #302 base. These are alternate integration routes for the
+  same behavior; do not merge both ports independently. PR #308 is still
+  Draft and its CI was queued at the last checkpoint.
 
 ### Required first-integration sequence
 
@@ -792,10 +802,12 @@ passed.
    trigger names/function wiring/enabled state, and selected table privileges,
    but does not validate every required CHECK constraint, index definition,
    or a versioned schema fingerprint.
-6. **Successful GitHub ref read-back is a separate dependent change:** PR #304
-   ports that check cleanly onto the current PR #302 head (2 commits ahead,
-   0 behind at its last comparison). Its CI was still queued at the last
-   checkpoint; the read-back behavior must not be treated as CI-verified yet.
+6. **Successful GitHub ref read-back is a separate dependent change:** PR
+   #304 contains a clean port directly onto PR #302; PR #308 contains the same
+   behavior on the PR #305 → #306 → #307 feature chain. These are alternate
+   integration routes, not two independent fixes to merge. PR #308 CI was
+   queued at the last checkpoint; neither route should be treated as
+   CI-verified until its checks complete.
 
 ### Required next implementation order
 
@@ -828,8 +840,10 @@ E. Test the actual production dispatch/recovery functions with two independently
    stale owner, negative lookup while the old sender remains pending, and
    successor confirmation. Do not substitute helper-only simulations.
 
-F. Reconcile PR #303's read-back change onto the current PR #302 head without
-   blindly merging the diverged branch, then rerun the complete CI matrix.
+F. Select one read-back integration route: use PR #304 on the direct
+   PR #302 base, or the equivalent PR #308 port after the PR #305 → #306 → #307
+   chain. Do not merge both ports. Rerun the complete CI matrix on the chosen
+   final ancestry.
 
 G. Only after the GitHub lifecycle is proven, consider Render and Discord
    adapters independently.
@@ -849,3 +863,206 @@ Two small foundations are now proposed in dependent Draft pull requests:
 These are API and identity primitives only. Neither PR wires the production GitHub publisher to the Ledger. In particular, the current publisher still performs its initial provider reads and then submits tree/commit/ref writes without a durable operation authorization; main.py has no calls to the new context methods. There is still no production sender lifecycle/quiescence barrier, exact content reconciliation, bounded evidence contract, or two-lease production dispatch test.
 
 Do not enable provider dispatch through these helpers until the complete operation state machine is implemented and tested against the actual publisher with separate lease contexts and a shared barrier-controlled fake provider. The two PRs are Draft and have not been merged; CI results must be checked before relying on them.
+
+## 18. Lease-context Ledger API review — 2026-12-26
+
+PR #305 adds a narrow OrderLeaseContext façade for the three persistence
+transitions. The branch implementation was re-read together with its tests.
+
+### Verified behavior in the PR #305 branch
+
+- _run_ledger_operation() takes the same per-context _write_lock used by
+  active snapshots and terminal finalization. This prevents those writes
+  from being reordered within one context.
+- Before acquiring a database connection, it rejects a finalized/finalizing
+  context, a context without an active heartbeat, and a context whose
+  heartbeat has reported lease loss.
+- Each helper call receives the context's exact order_id, owner_id, and
+  generation; the underlying PostgreSQL helper remains responsible for the
+  authoritative live-lease/expiry check.
+- plan_operation(), authorize_operation_submission(), and
+  record_operation_observation() forward operation identity and transition
+  arguments to the corresponding persistence helpers.
+- PR #305 adds tests for exact fence/pool forwarding, shared-generation
+  authorization and observation, heartbeat requirements, and rejection
+  after finalization begins.
+
+### What this API does not provide
+
+- It is not a provider dispatch adapter and does not own any GitHub HTTP task.
+- Its lock is local to one Python context; it cannot drain or fence a sender
+  running in another Render process after lease takeover.
+- It does not validate provider-specific evidence fields, redact responses,
+  or impose encoded size limits. Those checks must occur before evidence is
+  passed to record_operation_observation().
+- It does not make an ambiguous provider request safe to retry. The sender
+  lifecycle/quiescence requirement in section 6 remains unchanged.
+- The PR #305 tests exercise the context façade with mocked persistence
+  helpers; they do not prove the real GitHub dispatch/recovery path across
+  two independently leased workers.
+
+Therefore PR #305 is a useful context API primitive, not completion of Ledger
+runtime adoption. The next safe implementation should introduce a production
+dispatch boundary with explicit sender ownership/lifecycle and provider-specific
+reconciliation, then test that boundary with two real lease contexts and
+separate PostgreSQL connections. Do not infer cross-process quiescence from
+_write_lock, heartbeat state, or a negative GitHub lookup.
+
+## 19. GitHub dispatch evidence and retry gate — 2026-12-26
+
+This section narrows the first provider adapter contract. It is a design
+constraint, not a claim that runtime integration exists.
+
+### Immutable planned identity
+
+The logical operation key must be deterministic for one order and one target
+project branch, for example github_publish:<target-branch>. The immutable
+provider identity must bind:
+
+- provider=github and operation_kind=publish_project;
+- repository owner/name and exact target branch;
+- whether the target branch is expected to exist, plus the captured base
+  branch and base commit SHA;
+- project root and commit-message policy/version (not a token or credential);
+- fingerprint_version and the digest returned by
+  github_publish_fingerprint() for the canonical sorted manifest.
+
+Preflight branch/commit reads may happen before PLANNED because they are
+read-only. The implementation must then use the exact captured base SHA when
+building the commit; it must not silently re-read a different base and submit
+a request whose payload no longer matches the persisted fingerprint.
+
+### Bounded evidence allowlist
+
+Never persist raw aiohttp responses, request/response headers, access tokens,
+Discord bot tokens, generated environment files, or arbitrary exception text.
+Evidence should be constructed from an explicit allowlist, serialized with
+the same finite canonical JSON rules as identity, and rejected before the DB
+write if it exceeds a small fixed byte budget (initial proposal: 8 KiB per
+observation). The byte limit must be enforced in Python and by a matching SQL
+constraint so alternate writers cannot bypass it.
+
+Allowed CONFIRMED evidence fields for the first GitHub adapter:
+
+- evidence_version;
+- verification_kind (branch_head_and_commit_tree);
+- repository and target_branch;
+- expected_commit_sha and observed_commit_sha;
+- observed_tree_sha and captured_base_commit_sha;
+- request_fingerprint and fingerprint_version;
+- manifest_file_count and verification_result (must be exact_match).
+
+Keep timestamps in the database observation column. Do not copy complete
+provider payloads into evidence. OUTCOME_UNKNOWN evidence should contain only
+a bounded reason_code enum, the last completed request stage, and safe
+provider request ID when present and length-validated. Do not store exception
+messages, arbitrary URLs, or response bodies.
+
+### Confirmation and retry semantics
+
+CONFIRMED requires a read-back of the exact target ref, a commit read proving
+the expected parent/base and tree, and a tree/manifest comparison proving
+every expected path and blob content hash. A matching branch SHA alone is
+necessary but the adapter contract should retain the manifest verification
+so future code cannot accidentally weaken confirmation to a branch-name check.
+
+OUTCOME_UNKNOWN is terminal for automatic submission attempts. A successor
+may perform read-only reconciliation under its own live lease. A negative
+lookup is not REJECTED_NO_EFFECT while an earlier sender/request may still
+complete. Cancellation, timeout, connection reset, and ambiguous 5xx are
+unknown outcomes, not proof of no effect.
+
+Do not implement an automatic transition from REJECTED_NO_EFFECT back to
+PLANNED. A retry requires either a provider-specific idempotency/uniqueness
+guarantee proven for the exact operation identity, or an explicit barrier
+that proves every prior sender is quiescent and every request has a definitive
+no-effect outcome. Local task cancellation, a process-local asyncio lock,
+lease expiry, and an empty current branch lookup do not satisfy that proof.
+
+### Required production test matrix
+
+The production dispatch function (not a test-only imitation) must be run
+against two independent lease contexts and separate PostgreSQL connections.
+A shared barrier-controlled fake GitHub provider must cover: pause before the
+first POST; acceptance followed by response loss; cancellation during ref
+write; cancellation during successful-response read-back; stale owner resume
+after successor takeover; negative lookup while old sender is still pending;
+successor read-only confirmation; fingerprint mismatch; truncated/missing
+tree evidence; oversized evidence rejection; and proof that Render is never
+called until GitHub confirmation and commit SHA persistence both succeed.
+
+Until this matrix and CI pass on the final chosen PR ancestry, keep the
+production publisher unwired from the Ledger and do not enable retries for
+ambiguous GitHub operations.
+
+## 20. Captured-base publish plan boundary — 2026-12-26
+
+A follow-up source-to-source check found an additional prerequisite that must
+be resolved before the Section 19 sequence can be implemented safely.
+
+`github_publish_fingerprint()` accepts `base_commit_sha`, but
+`publish_files_atomically()` currently performs its own branch-ref and base
+commit reads internally. It does not accept a captured base SHA, and the
+runtime caller cannot currently guarantee that the SHA used for the
+fingerprint is the same SHA used as the new commit's parent. Computing a
+fingerprint from a preliminary read and then calling the current publisher
+would therefore leave a time-of-check/time-of-use gap and could persist an
+operation identity for a different request than the provider actually
+receives.
+
+The first integration must split publication into two explicit phases:
+
+1. `prepare_github_publish(...)` performs only read-only provider requests,
+   validates the manifest, captures target-branch existence and the exact
+   base branch/commit/tree identity, and returns an immutable prepared-plan
+   value. It must not create Git objects or mutate refs.
+2. The caller computes the canonical fingerprint from that prepared plan,
+   persists PLANNED through the live `OrderLeaseContext`, and commits
+   SUBMISSION_POSSIBLE before invoking the first provider POST.
+3. `publish_prepared_github_plan(...)` accepts the prepared plan and uses
+   only its captured base commit/tree; it must not silently repeat preflight
+   reads or substitute a newer base. The final ref mutation and read-back
+   remain within the tracked sender lifecycle.
+
+The prepared plan should bind the repository, target branch, whether it
+already existed, captured base branch/ref, base commit SHA, base tree SHA,
+validated tree entries, root directory, commit message, and fingerprint
+version. Treat it as immutable; recompute/validate the fingerprint from its
+contents immediately before PLANNED is persisted. Keep credentials outside
+the plan and its serialized identity.
+
+### Runtime call-site confirmation
+
+The current `main.py` publisher call site was re-read on the PR #302 base.
+It still calls `publish_files_atomically()` directly under the process-local
+`GITHUB_WRITE_LOCK`; it does not call `OrderLeaseContext.plan_operation()`,
+`authorize_operation_submission()`, `record_operation_observation()`, or
+`github_publish_fingerprint()`. The current path also clears
+`order.project_commit_sha` before publication and persists the new SHA only
+after the publisher returns. These snapshots are not substitutes for a
+durable provider operation state machine.
+
+No runtime source change is included in this checkpoint. Do not wire the
+fingerprint helper directly around the existing publisher until the
+captured-base prepare/submit split exists and its concurrency/cancellation
+tests pass. This prevents a false sense of safety from recording a digest
+that may not describe the exact provider request.
+
+## 21. Captured-base preparation primitive — 2026-12-26
+
+The GitHub adapter now exposes two explicit phases:
+
+- `prepare_github_publish(...)` performs only GET requests, validates the manifest and branch, captures the exact base commit and tree, and returns a frozen `PreparedGitHubPublish`.
+- `publish_prepared_github_plan(...)` verifies the frozen plan's fingerprint and manifest, then creates the tree and commit using only the captured base tree/commit. It does not repeat preflight reads or silently adopt a newer base.
+- The plan fingerprint now binds repository, target branch, root, content manifest, commit message, captured base branch, base commit SHA, base tree SHA, and whether the target branch existed during preparation.
+- The plan contains no credentials, headers, session, or token. File entries are immutable tuples; request payloads are reconstructed only at submission time.
+- New branch preparation captures the configured base branch using read-only GETs. Existing branch preparation captures the target branch's current head and tree.
+- The new adapter tests cover read-only preparation, immutable plan attributes, exact captured-base submission without preflight GETs, and new-branch base capture.
+
+**Adoption remains intentionally incomplete.** `main.py` still calls the legacy `publish_files_atomically(...)` wrapper and does not invoke these prepared-plan functions or the OrderLeaseContext Ledger methods. The prepared publisher does not itself persist `PLANNED` or `SUBMISSION_POSSIBLE`; a future runtime caller must do so before its first POST. Its ref-write exception/cancellation path is deliberately not treated as proof of no effect; the durable successor/reconciler must own resolution. Do not wire this into production until sender lifecycle/quiescence and the two-owner reconciliation tests are implemented.
+
+- A follow-up hardening pass validates captured tree SHA format and the relationship between base branch, target-branch existence, and fingerprint metadata before submission. The publisher rejects unknown fingerprint versions and inconsistent branch snapshots before any POST.
+- Additional tests verify malformed captured-base metadata is rejected, a prepared ref-write cancellation propagates without retry or local read-back, and a mismatching final ref read-back is not reported as success. The `unittest.main()` entry point remains after all test classes so direct execution discovers the prepared-plan tests too.
+
+- Fingerprint metadata now also rejects partial branch snapshots and inconsistent target/base relationships: an existing target must be its own captured base; a not-yet-created target must use a distinct base branch. This prevents a caller from constructing a digest that claims branch-existence state without the complete captured base identity.
+- Regression tests cover a branch-existence flag without a base snapshot, an existing target paired with a different base branch, and a new target paired with itself as the base.
