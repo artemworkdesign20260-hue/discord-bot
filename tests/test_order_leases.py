@@ -11,15 +11,37 @@ from order_leases import (
 )
 
 
+class FakeTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
 class FakeConnection:
-    def __init__(self, result=None):
+    def __init__(self, result=None, unresolved=False):
         self.result = result
+        self.unresolved = unresolved
         self.calls = []
+
+    def transaction(self):
+        return FakeTransaction()
 
     async def fetchval(self, query, *args):
         self.calls.append((query, args))
+        normalized = " ".join(query.split()).upper()
+        if normalized.startswith("SHOW TRANSACTION_ISOLATION"):
+            return "read committed"
+        if "SELECT EXISTS" in normalized and "GROX_ORDER_OPERATIONS" in normalized:
+            return self.unresolved
+        if "UPDATE PUBLIC.GROX_ORDERS" in normalized:
+            return self.result
         return self.result
 
+    async def fetchrow(self, query, *args):
+        self.calls.append((query, args))
+        return {"order_id": args[0]} if self.result is not None else None
 
 class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -147,7 +169,7 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
             generation=4,
         )
         self.assertTrue(finalized)
-        query, args = connection.calls[0]
+        query, args = next(call for call in connection.calls if "UPDATE public.grox_orders" in call[0])
         self.assertIn("lease_owner = $4", query)
         self.assertIn("lease_generation = $5", query)
         self.assertIn("lease_expires_at > clock_timestamp()", query)
@@ -155,6 +177,8 @@ class OrderLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lease_owner = NULL", query)
         self.assertIn("lease_expires_at = NULL", query)
         self.assertEqual(args, (1040, "COMPLETED", '{"status":"COMPLETED"}', self.owner, 4))
+        self.assertTrue(any("FOR UPDATE" in query for query, _ in connection.calls))
+        self.assertTrue(any("GROX_ORDER_OPERATIONS" in query for query, _ in connection.calls))
 
     async def test_terminal_finalize_rejects_recovery_only_state(self):
         with self.assertRaisesRegex(ValueError, "terminal"):
