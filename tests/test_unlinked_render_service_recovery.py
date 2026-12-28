@@ -181,6 +181,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
     async def test_recovered_service_is_persisted_and_does_not_request_retry(self):
         row = {
             "order_id": 3011,
+            "claim_until_epoch": "12345.0",
             "payload": {
                 "render_service_name": "grox-order-3011-abcdef",
                 "project_branch": "generated-projects/order_3011_abcdef",
@@ -195,8 +196,11 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         needs_retry = await function()
 
         self.assertFalse(needs_retry)
-        self.assertEqual(len(pool.connection.executed), 1)
+        self.assertEqual(len(pool.connection.executed), 2)
         self.assertIn("DEPLOYMENT_RECOVERED", pool.connection.executed[0][0])
+        release_query, release_args = pool.connection.executed[1]
+        self.assertIn("render_recovery_claim_until_epoch", release_query)
+        self.assertEqual(release_args, (3011, "12345.0"))
         query, args = pool.connection.executed[0]
         self.assertIn("AND status = 'INTERRUPTED'", query)
         self.assertIn("COALESCE(payload->>'render_service_id', '') = ''", query)
