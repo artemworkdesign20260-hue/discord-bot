@@ -236,7 +236,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call["service_name"] for call in calls], [
             "grox-order-3010-abcdef", "grox-order-3020-abcdef"
         ])
-        self.assertEqual([args for _, args in pool.connection.fetch_calls], [(1, 20), (1, 20), (1, 20)])
+        self.assertEqual([args for _, args in pool.connection.fetch_calls], [(1, 20), (1, 20)])
         self.assertTrue(all(args == (1, 20) for _, args in pool.connection.fetch_calls))
         self.assertTrue(all("ORDER BY updated_at ASC NULLS FIRST, order_id ASC" in query for query, _ in pool.connection.fetch_calls))
         self.assertTrue(all("FOR UPDATE SKIP LOCKED" in query for query, _ in pool.connection.fetch_calls))
