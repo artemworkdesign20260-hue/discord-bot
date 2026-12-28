@@ -179,6 +179,7 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(update_args[3], 9876)
         self.assertEqual(update_args[6], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
         self.assertIn("sandbox_recovery_claim_until_epoch' = $7", update_sql)
+        self.assertIn("sandbox_recovery_manual_review' IS DISTINCT FROM 'true'", update_sql)
         self.assertIn("deployment_not_resumed_token_unavailable", update_args[5])
 
     async def test_unfinished_or_unavailable_run_releases_claim_and_retries_observation(self):
@@ -262,6 +263,8 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         query, args = connection.execute_calls[0]
         self.assertIn("invalid_persisted_sandbox_checkpoint", query)
         self.assertIn("sandbox_recovery_manual_review", query)
+        self.assertIn("AND status IN ('INTERRUPTED', 'ERROR')", query)
+        self.assertIn("sandbox_recovery_manual_review' IS DISTINCT FROM 'true'", query)
         self.assertEqual(
             args,
             (41, "a" * 32, str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"])),
