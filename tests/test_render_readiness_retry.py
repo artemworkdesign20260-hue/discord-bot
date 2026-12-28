@@ -29,6 +29,42 @@ def load_transition():
 
 
 class RenderReadinessRetryStateTests(unittest.TestCase):
+    def test_pending_order_is_saved_before_retry_is_scheduled(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "persist_render_readiness_retry"
+        )
+        namespace = {"mark_render_readiness_pending": lambda order: setattr(order, "status", "DEPLOYMENT_RECOVERED")}
+        events = []
+
+        async def save_order(order):
+            events.append(("save", order.status))
+
+        def schedule():
+            events.append(("schedule", None))
+
+        namespace.update({"save_order": save_order, "schedule_recovered_order_verification": schedule})
+        module = ast.Module(
+            body=[
+                ast.ImportFrom(
+                    module="__future__",
+                    names=[ast.alias(name="annotations")],
+                    level=0,
+                ),
+                function,
+            ],
+            type_ignores=[],
+        )
+        exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+        order = SimpleNamespace(status="IN_PROGRESS")
+        import asyncio
+        asyncio.run(namespace[function.name](order))
+
+        self.assertEqual(events, [("save", "DEPLOYMENT_RECOVERED"), ("schedule", None)])
+
     def test_retry_backoff_matches_bounded_attempt_count(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
