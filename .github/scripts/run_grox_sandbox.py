@@ -171,8 +171,6 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="grox-sandbox-") as temp_dir:
         temp_root = Path(temp_dir)
         wheelhouse = temp_root / "wheelhouse"
-        # The sandbox runs as UID 65532 and needs read/traverse access only.
-        wheelhouse.mkdir(mode=0o755)
         # Dependency resolution and downloads run inside the exact pinned image.
         # Generated project source is deliberately not mounted into this networked phase.
         work_root = temp_root / "dependency-work"
