@@ -229,6 +229,61 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
 
+    async def test_verification_candidate_query_claims_only_structurally_valid_orders(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_verify_candidates_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, discord_message_id BIGINT, "
+                "client_id BIGINT, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await connection.execute(
+                "CREATE TABLE grox_discord_token_reservations ("
+                "order_id BIGINT NOT NULL, bot_id TEXT)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders "
+                "(order_id, discord_message_id, client_id, status, payload) VALUES "
+                "(1, 11, 21, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 1, 'discord_message_id', 11, 'client_id', 21, "
+                "'client_name', 'valid', 'thread_id', '31', "
+                "'render_service_id', 'srv_valid', "
+                "'deployment_url', 'https://valid.onrender.com')), "
+                "(2, 12, 22, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 999, 'discord_message_id', 12, 'client_id', 22, "
+                "'client_name', 'mismatch', 'thread_id', '32', "
+                "'render_service_id', 'srv_mismatch', "
+                "'deployment_url', 'https://mismatch.onrender.com')), "
+                "(3, 13, 23, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 3, 'discord_message_id', 13, 'client_id', 23, "
+                "'client_name', 'multiple', 'thread_id', '33', "
+                "'render_service_id', 'srv_multiple', "
+                "'deployment_url', 'https://multiple.onrender.com')), "
+                "(4, 14, 24, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 4, 'discord_message_id', 14, 'client_id', 24, "
+                "'client_name', 'bad bot id', 'thread_id', '34', "
+                "'render_service_id', 'srv_bad_bot', "
+                "'deployment_url', 'https://bad-bot.onrender.com'))"
+            )
+            await connection.execute(
+                "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
+                "(1, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric')"
+            )
+
+            claim_sql = production_query("verify_recovered_render_orders", "fetch")
+            claimed = await connection.fetch(claim_sql, 0, 10, 20)
+
+            self.assertEqual([row["order_id"] for row in claimed], [1])
+            self.assertEqual(claimed[0]["reservation_count"], 1)
+            self.assertEqual(claimed[0]["bot_id"], "123456789")
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
     async def test_verification_pending_probe_excludes_manual_review_rows(self):
         connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
         schema = f"grox_verify_probe_{uuid.uuid4().hex}"
@@ -238,16 +293,18 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(f'SET search_path TO "{schema}", public')
             await connection.execute(
                 "CREATE TABLE grox_orders ("
-                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, payload JSONB NOT NULL)"
+                "order_id BIGINT PRIMARY KEY, discord_message_id BIGINT, "
+                "client_id BIGINT, status TEXT NOT NULL, payload JSONB NOT NULL)"
             )
             await connection.execute(
                 "CREATE TABLE grox_discord_token_reservations ("
                 "order_id BIGINT NOT NULL, bot_id TEXT)"
             )
             await connection.execute(
-                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
-                "(1, 'DEPLOYMENT_RECOVERED', '{}'::jsonb), "
-                "(2, 'DEPLOYMENT_RECOVERED', "
+                "INSERT INTO grox_orders "
+                "(order_id, discord_message_id, client_id, status, payload) VALUES "
+                "(1, 10, 20, 'DEPLOYMENT_RECOVERED', '{}'::jsonb), "
+                "(2, 20, 30, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('order_id', 2, 'discord_message_id', 20, "
                 "'client_id', 30, 'client_name', 'test', 'thread_id', '40', "
                 "'render_service_id', 'srv_test', "
