@@ -205,7 +205,11 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "(3, 'INTERRUPTED', jsonb_build_object("
                 "'render_service_name', 123, "
                 "'project_repo_path', 'generated_projects/order_3', "
-                "'project_branch', 'generated-projects/order_3'))"
+                "'project_branch', 'generated-projects/order_3')), "
+                "(4, 'INTERRUPTED', jsonb_build_object("
+                "'render_service_name', ' grox-order-4 ', "
+                "'project_repo_path', 'generated_projects/order_4', "
+                "'project_branch', 'generated-projects/order_4'))"
             )
 
             claim_sql = production_query("recover_unlinked_render_services", "fetch")
@@ -223,6 +227,14 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "UPDATE grox_orders SET payload = payload || "
                 "jsonb_build_object('render_recovery_manual_review', TRUE) "
                 "WHERE order_id = 1"
+            )
+            self.assertTrue(await connection.fetchval(pending_sql))
+            malformed_claim = await connection.fetch(claim_sql, 1, 20)
+            self.assertEqual([row["order_id"] for row in malformed_claim], [4])
+            await connection.execute(
+                "UPDATE grox_orders SET payload = payload || "
+                "jsonb_build_object('render_recovery_manual_review', TRUE) "
+                "WHERE order_id = 4"
             )
             self.assertFalse(await connection.fetchval(pending_sql))
         finally:
