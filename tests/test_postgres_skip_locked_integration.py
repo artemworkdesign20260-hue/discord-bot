@@ -112,7 +112,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(partial)
             third_batch = await connection.fetch(quarantine_sql, 1)
-            self.assertEqual([row["order_id"] for row in third_batch], [5])
+            self.assertEqual([row["order_id"] for row in third_batch], [4])
             self.assertEqual(third_batch[0]["review_reason"], "interrupted_before_render_identity")
             self.assertEqual(third_batch[0]["order_id"], 4)
             no_render_identity = await connection.fetchval(
