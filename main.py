@@ -6603,19 +6603,48 @@ async def reconcile_render_service(
     root_dir: str,
 ) -> dict | None:
     """Find one exact Render service after an ambiguous create response; never create."""
-    async with session.get(
-        f"{api_url}/services",
-        headers=headers,
-        params={"name": service_name, "ownerId": owner_id, "limit": 100},
-    ) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
-        listed = await response.json()
+    # Render list endpoints are cursor-paginated (maximum 100 items per page).
+    # Search every page before accepting a match so a duplicate name later in
+    # the list cannot be mistaken for a unique service.
+    cursor = None
+    candidate = None
+    while True:
+        params = {"name": service_name, "ownerId": owner_id, "limit": 100}
+        if cursor is not None:
+            params["cursor"] = cursor
+        async with session.get(
+            f"{api_url}/services",
+            headers=headers,
+            params=params,
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"Render reconciliation list returned HTTP {response.status}."
+                )
+            listed = await response.json()
 
-    if not isinstance(listed, list):
-        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+        if not isinstance(listed, list):
+            raise RuntimeError("Render reconciliation list returned an unexpected payload.")
 
-    candidate = select_render_service_candidate(listed, service_name)
+        page_candidate = select_render_service_candidate(listed, service_name)
+        if page_candidate is not None:
+            if candidate is not None:
+                raise RuntimeError(
+                    "Render reconciliation found multiple services with the same exact name."
+                )
+            candidate = page_candidate
+
+        if len(listed) < 100:
+            break
+
+        last_item = listed[-1]
+        next_cursor = last_item.get("cursor") if isinstance(last_item, dict) else None
+        if not isinstance(next_cursor, str) or not next_cursor.strip() or next_cursor == cursor:
+            raise RuntimeError(
+                "Render reconciliation pagination returned no advancing cursor."
+            )
+        cursor = next_cursor
+
     if candidate is None:
         return None
 
