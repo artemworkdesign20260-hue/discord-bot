@@ -142,6 +142,9 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         async def notify(thread, message):
             notifications.append(message)
 
+        async def quarantine_invalid_recovered_orders():
+            return 0
+
         namespace = {
             "asyncio": asyncio,
             "json": json,
@@ -157,6 +160,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "notify_order_progress": notify,
             "completed_message": lambda order: f"completed {order.order_id}",
             "is_bot2_project": lambda task: "bot 2" in task.casefold(),
+            "mark_invalid_recovered_render_orders_for_manual_review": quarantine_invalid_recovered_orders,
         }
         function = load_verification_function(namespace)
         return function, pool, bot, readiness_calls, notifications
@@ -275,17 +279,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(needs_retry)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.pending_query)
-        self.assertIn("jsonb_typeof(candidate.payload) = 'object'", pool.connection.pending_query)
-        self.assertIn("payload ?& ARRAY[", pool.connection.pending_query)
-        self.assertIn("COUNT(*)", pool.connection.pending_query)
-        self.assertIn("COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'", pool.connection.pending_query)
-        self.assertIn("candidate.payload->>'render_service_id'", pool.connection.pending_query)
-        self.assertIn("candidate.payload->>'deployment_url'", pool.connection.pending_query)
-        self.assertIn("candidate.payload->>'order_id' = candidate.order_id::text", pool.connection.pending_query)
-        self.assertIn("candidate.payload->>'discord_message_id' = candidate.discord_message_id::text", pool.connection.pending_query)
-        self.assertIn("candidate.payload->>'client_id' = candidate.client_id::text", pool.connection.pending_query)
-        self.assertIn("CROSS JOIN LATERAL", pool.connection.pending_query)
-        self.assertIn("reservation.reservation_count = 1", pool.connection.pending_query)
+        self.assertIn("recovered_verify_manual_review", pool.connection.pending_query)
+        self.assertNotIn("recovered_verify_claim_until_epoch", pool.connection.pending_query)
         self.assertNotIn("> EXTRACT(EPOCH FROM NOW())", pool.connection.pending_query)
         self.assertEqual(pool.connection.pending_args, ())
         self.assertEqual(bot.fetched, [])
