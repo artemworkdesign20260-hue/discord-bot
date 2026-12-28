@@ -592,7 +592,17 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                           -- recovery worker and must not be quarantined as malformed Render rows.
                           AND NOT (
                               candidate.payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
-                              AND COALESCE(candidate.payload->>'sandbox_request_id', '') ~ '^[a-f0-9]{32}
+                              AND COALESCE(candidate.payload->>'sandbox_request_id', '') ~ '^[a-f0-9]{32}$'
+                              AND COALESCE(candidate.payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                              AND jsonb_typeof(candidate.payload->'project_repo_path') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'project_repo_path'), '') <> ''
+                              AND candidate.payload->>'project_repo_path' = BTRIM(candidate.payload->>'project_repo_path')
+                              AND jsonb_typeof(candidate.payload->'project_branch') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'project_branch'), '') <> ''
+                              AND candidate.payload->>'project_branch' = BTRIM(candidate.payload->>'project_branch')
+                          )
+                      )
+                      OR (
                           jsonb_typeof(candidate.payload) = 'object'
                           AND candidate.payload ?| ARRAY[
                               'render_service_name', 'render_service_id', 'project_repo_path', 'project_branch'
