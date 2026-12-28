@@ -1496,7 +1496,8 @@ async def save_order(order: Order):
                         END,
                         -- Recovery claims and manual-review decisions are DB-owned state.
                         -- Preserve them when an older Order dataclass snapshot is saved.
-                        payload = EXCLUDED.payload || jsonb_strip_nulls(jsonb_build_object(
+                        payload = jsonb_set(
+                            EXCLUDED.payload || jsonb_strip_nulls(jsonb_build_object(
                             'render_recovery_manual_review',
                                 grox_orders.payload->'render_recovery_manual_review',
                             'render_recovery_manual_review_reason',
@@ -1519,7 +1520,21 @@ async def save_order(order: Order):
                                 grox_orders.payload->'recovered_verify_original_payload',
                             'recovered_verify_claim_until_epoch',
                                 grox_orders.payload->'recovered_verify_claim_until_epoch'
-                        )),
+                            )),
+                            '{status}',
+                            to_jsonb(CASE
+                                WHEN grox_orders.status = 'COMPLETED'
+                                     AND EXCLUDED.status <> 'COMPLETED'
+                                    THEN grox_orders.status
+                                WHEN grox_orders.status = 'DEPLOYMENT_RECOVERED'
+                                     AND EXCLUDED.status IN (
+                                         'WAITING_TZ', 'IN_PROGRESS', 'ERROR', 'INTERRUPTED'
+                                     )
+                                    THEN grox_orders.status
+                                ELSE EXCLUDED.status
+                            END),
+                            TRUE
+                        ),
                         updated_at = NOW()
                     """,
                     order.order_id,
