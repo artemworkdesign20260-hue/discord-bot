@@ -828,6 +828,19 @@ async def verify_recovered_render_orders():
                             FROM grox_orders
                             WHERE status = 'DEPLOYMENT_RECOVERED'
                               AND order_id > $1
+                              AND jsonb_typeof(payload) = 'object'
+                              AND payload ?& ARRAY[
+                                  'order_id', 'discord_message_id', 'client_id', 'client_name'
+                              ]
+                              AND payload->>'order_id' = grox_orders.order_id::text
+                              AND payload->>'discord_message_id' = grox_orders.discord_message_id::text
+                              AND payload->>'client_id' = grox_orders.client_id::text
+                              AND jsonb_typeof(payload->'client_name') = 'string'
+                              AND COALESCE(payload->>'client_name', '') <> ''
+                              AND COALESCE(payload->>'thread_id', '') <> ''
+                              AND COALESCE(payload->>'thread_id', '') !~ '[^0-9]'
+                              AND COALESCE(payload->>'render_service_id', '') <> ''
+                              AND COALESCE(payload->>'deployment_url', '') LIKE 'https://%'
                               AND CASE
                                     WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
                                     THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
@@ -849,6 +862,9 @@ async def verify_recovered_render_orders():
                             WHERE order_id = candidates.order_id
                         ) AS r ON TRUE
                         WHERE o.order_id = candidates.order_id
+                          AND r.reservation_count = 1
+                          AND COALESCE(r.bot_id, '') <> ''
+                          AND r.bot_id !~ '[^0-9]'
                         RETURNING o.order_id, o.payload, r.reservation_count, r.bot_id, o.payload->>'recovered_verify_claim_until_epoch' AS claim_until_epoch
                         """,
                         last_order_id, RECOVERED_ORDER_VERIFY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
@@ -874,6 +890,11 @@ async def verify_recovered_render_orders():
                                   AND payload ?& ARRAY[
                                       'order_id', 'discord_message_id', 'client_id', 'client_name'
                                   ]
+                                  AND payload->>'order_id' = grox_orders.order_id::text
+                                  AND payload->>'discord_message_id' = grox_orders.discord_message_id::text
+                                  AND payload->>'client_id' = grox_orders.client_id::text
+                                  AND jsonb_typeof(payload->'client_name') = 'string'
+                                  AND COALESCE(payload->>'client_name', '') <> ''
                                   AND COALESCE(payload->>'thread_id', '') <> ''
                                   AND COALESCE(payload->>'thread_id', '') !~ '[^0-9]'
                                   AND COALESCE(payload->>'render_service_id', '') <> ''
