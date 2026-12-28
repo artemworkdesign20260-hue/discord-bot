@@ -32,6 +32,12 @@ class SandboxRuntimeValidationTests(unittest.TestCase):
         (project / "README.md").write_text("# Bot\n", encoding="utf-8")
         return project
 
+    def test_numpy_and_opencv_pins_are_compatible(self):
+        requirements = _requirements("import numpy\nimport cv2\n")
+        self.assertIn("numpy==2.2.6", requirements)
+        self.assertIn("opencv-python-headless==4.12.0.88", requirements)
+        self.assertNotIn("numpy==2.3.5", requirements)
+
     def test_accepts_generated_project_with_exact_trusted_requirements(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
