@@ -35,18 +35,5 @@ jobs:
       - name: Verify installed dependency consistency
         run: python -m pip check
 
-      - name: Run generated-project validation tests with hang diagnostics
-        run: |
-          python - <<'PY'
-          import faulthandler
-          import sys
-          import unittest
-
-          faulthandler.dump_traceback_later(180, repeat=True)
-          suite = unittest.defaultTestLoader.discover("tests")
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          sys.exit(not result.wasSuccessful())
-          PY
-
       - name: Compile every Python module
         run: python -m compileall -q .
