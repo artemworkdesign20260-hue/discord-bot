@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import unittest
 
+from render_deploy import render_recovery_identity_from_order
+
 
 def load_function(name, namespace):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
@@ -392,6 +394,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             },
         ]
         function, _, pool, calls = self.make_recovery_namespace(rows, recovered=None)
+        function.__globals__["render_recovery_identity_from_order"] = render_recovery_identity_from_order
         function.__globals__["RENDER_RECOVERY_MAX_ORDERS_PER_PASS"] = 2
 
         needs_retry = await function()
@@ -529,6 +532,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "RECOVERED_ORDER_VERIFY_RETRY_DELAYS": (0, 0),
             "discord_ready": True,
             "db_pool": object(),
+            "recover_interrupted_sandbox_checkpoints": lambda: asyncio.sleep(0, result=False),
             "recover_unlinked_render_services": recover,
             "verify_recovered_render_orders": verify,
             "asyncio": FakeAsyncio(),

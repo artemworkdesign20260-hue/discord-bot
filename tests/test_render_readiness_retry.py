@@ -116,6 +116,7 @@ class RenderReadinessRetryStateTests(unittest.TestCase):
         )
         exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
         task = object()
+        namespace["recovered_order_verification_task"] = task
         namespace["order_tasks"].add(task)
 
         namespace[function.name](task)

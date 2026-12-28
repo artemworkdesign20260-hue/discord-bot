@@ -144,7 +144,8 @@ class RenderReconciliationPaginationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.calls[0][1]["limit"], 100)
         self.assertNotIn("cursor", session.calls[0][1])
         self.assertEqual(session.calls[1][1]["cursor"], "cursor-page-1")
-        self.assertTrue(session.calls[1][0].endswith("/services/srv-expected"))
+        self.assertEqual(len(session.calls), 3)
+        self.assertTrue(session.calls[2][0].endswith("/services/srv-expected"))
 
     async def test_duplicate_exact_name_across_pages_fails_closed(self):
         first_page = [
