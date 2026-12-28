@@ -619,11 +619,9 @@ async def recover_unlinked_render_services():
                               AND COALESCE(payload->>'render_service_name', '') <> ''
                               AND COALESCE(payload->>'project_repo_path', '') <> ''
                               AND COALESCE(payload->>'project_branch', '') <> ''
-                              AND CASE
-                                    WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
-                                    THEN (payload->>'render_recovery_claim_until_epoch')::numeric
-                                    ELSE 0
-                                  END > EXTRACT(EPOCH FROM NOW())
+                              -- Keep retrying while any eligible recovery row remains.
+                              -- A row locked by an uncommitted SKIP LOCKED claim is still
+                              -- visible here without its not-yet-committed lease.
                         )
                         """,
                     )
@@ -802,11 +800,8 @@ async def verify_recovered_render_orders():
                                 SELECT 1
                                 FROM grox_orders
                                 WHERE status = 'DEPLOYMENT_RECOVERED'
-                                  AND CASE
-                                        WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
-                                        THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
-                                        ELSE 0
-                                      END > EXTRACT(EPOCH FROM NOW())
+                                  -- Include rows temporarily locked before a lease commits.
+                                  -- This prevents a false empty-queue result during contention.
                             )
                             """,
                         )
