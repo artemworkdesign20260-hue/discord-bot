@@ -7022,8 +7022,16 @@ async def build_and_deploy_software_bot(
         expected_bot_id=generated_bot_id,
     )
     if not ready:
-        order.error_type = "RenderReadinessFailed"
-        order.error_stage = "render_readiness"
+        # Keep the already-created regular Discord service linked to this
+        # order and retry readiness checks instead of leaving it IN_PROGRESS
+        # or creating another Render service on a future attempt.
+        await persist_render_readiness_retry(order)
+        await notify_order_progress(
+            thread,
+            "🕒 **Замовлення збережено для повторної перевірки.** "
+            "Render-сервіс уже створено; додай бота на Discord-сервер. "
+            "Grox повторно перевірить його готовність без створення дубліката."
+        )
         return False
 
     message = (
