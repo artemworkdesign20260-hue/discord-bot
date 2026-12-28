@@ -202,6 +202,37 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("page=1", session.calls[0][1])
         self.assertIn("page=2", session.calls[1][1])
 
+    async def test_polls_identified_run_by_id_after_full_scan(self):
+        clock = FakeClock()
+        in_progress = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "in_progress",
+            "id": 795,
+            "html_url": "https://github.com/owner/repo/actions/runs/795",
+        }
+        completed = dict(
+            in_progress,
+            status="completed",
+            conclusion="success",
+        )
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": [in_progress]}),
+            FakeResponse(200, completed),
+        ])
+
+        result = await run_generated_project_self_test(
+            session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+            dispatch=False, sleep=clock.sleep, monotonic=clock.monotonic,
+        )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["run_id"], 795)
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET"])
+        self.assertIn("/actions/runs/795", session.calls[1][1])
+
     async def test_observe_only_rejects_duplicate_request_id_on_later_page(self):
         clock = FakeClock()
         first_page = [
