@@ -224,6 +224,15 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("змістовні" in error or "константу" in error for error in errors))
 
+    def test_rejects_runner_that_hides_a_test_in_a_conditional(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "def run_self_tests():\\n    test_bot_status_label()",
+            "def run_self_tests():\\n    if False:\\n        test_bot_status_label()",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("run_self_tests()" in error for error in errors))
+
     def test_rejects_self_test_branch_that_does_not_exit(self):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
