@@ -354,6 +354,45 @@ class GitHubAtomicPublishApiTests(unittest.IsolatedAsyncioTestCase):
             ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
         )
 
+    async def test_uncertain_new_branch_creation_with_unavailable_readback_fails_closed(self):
+        from github_atomic_publish import publish_files_atomically
+
+        session = FakeSession([
+            FakeResponse(404, {"message": "Not Found"}),
+            FakeResponse(200, {"object": {"sha": "base123"}}),
+            FakeResponse(200, {"tree": {"sha": "treebase"}}),
+            FakeResponse(201, {"sha": "tree-new"}),
+            FakeResponse(201, {"sha": "commit-new"}),
+            TimeoutError("simulated lost response after branch creation"),
+            TimeoutError("read-back temporarily unavailable"),
+        ])
+
+        with self.assertRaisesRegex(RuntimeError, "outcome is uncertain"):
+            await publish_files_atomically(
+                session,
+                "https://api.github.com",
+                {"Authorization": "Bearer test"},
+                "owner/repo",
+                "generated-projects/order_4_ab12cd",
+                "generated/order_4_ab12cd",
+                {"main.py": "print('ok')"},
+                "publish isolated project",
+                create_branch_if_missing=True,
+                base_branch="main",
+            )
+
+        self.assertEqual(
+            [call[0] for call in session.calls],
+            ["GET", "GET", "GET", "POST", "POST", "POST", "GET"],
+        )
+        self.assertEqual(
+            sum(
+                1 for method, url, _ in session.calls
+                if method == "POST" and url.endswith("/refs")
+            ),
+            1,
+        )
+
     async def test_does_not_claim_success_when_ref_still_points_elsewhere(self):
         from github_atomic_publish import publish_files_atomically
 
