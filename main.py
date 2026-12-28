@@ -5532,8 +5532,11 @@ def validate_generated_project(
                 errors.append("Кожен Discord-бот має містити run_self_tests().")
             else:
                 called_tests = {
-                    child.func.id for child in ast.walk(runner)
-                    if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                    statement.value.func.id
+                    for statement in runner.body
+                    if isinstance(statement, ast.Expr)
+                    and isinstance(statement.value, ast.Call)
+                    and isinstance(statement.value.func, ast.Name)
                 }
                 missing_tests = sorted(set(generated_tests) - called_tests)
                 if missing_tests:
