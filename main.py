@@ -6399,6 +6399,13 @@ def mark_render_readiness_pending(order: Order) -> None:
     order.error_stage = "render_readiness"
 
 
+async def persist_render_readiness_retry(order: Order) -> None:
+    """Persist the pending state before scheduling checks of the existing service."""
+    mark_render_readiness_pending(order)
+    await save_order(order)
+    schedule_recovered_order_verification()
+
+
 async def build_and_deploy_software_bot(
     order: Order,
     thread: discord.Thread
@@ -6658,9 +6665,7 @@ async def build_and_deploy_software_bot(
             # Keep the already-created service linked to this order. A
             # readiness timeout (especially guild_count == 0) is retryable:
             # the owner may invite the bot after the initial wait expires.
-            mark_render_readiness_pending(order)
-            await save_order(order)
-            schedule_recovered_order_verification()
+            await persist_render_readiness_retry(order)
             await notify_order_progress(
                 thread,
                 "🕒 **Замовлення збережено для повторної перевірки.** "
