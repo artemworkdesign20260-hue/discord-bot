@@ -362,6 +362,19 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pool.connection.executed[0][1], (3001,))
         self.assertEqual(notifications, ["completed 3001"])
 
+
+    async def test_manual_review_marker_added_concurrently_prevents_completion(self):
+        function, pool, _bot, _calls, notifications = self.make_namespace(
+            [valid_row()], readiness=True, execute_result="UPDATE 0"
+        )
+
+        await function()
+
+        completion_query = pool.connection.executed[0][0]
+        self.assertIn("recovered_verify_manual_review", completion_query)
+        self.assertIn(") <> 'true'::jsonb", completion_query)
+        self.assertEqual(notifications, [])
+
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
         function, pool, _bot, _calls, notifications = self.make_namespace(
             [valid_row()], readiness=True, execute_result="UPDATE 0"
