@@ -1459,11 +1459,11 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_process_pool_executor_import_and_aliases(self):
         blocked_sources = (
-            "from concurrent.futures import ProcessPoolExecutor\\nexecutor = ProcessPoolExecutor()\\n",
-            "from concurrent.futures import ProcessPoolExecutor as Pool\\nexecutor = Pool()\\n",
-            "import concurrent.futures\\nexecutor = concurrent.futures.ProcessPoolExecutor()\\n",
-            "import concurrent.futures as futures\\nexecutor = futures.ProcessPoolExecutor()\\n",
-            "from concurrent.futures.process import ProcessPoolExecutor\\nexecutor = ProcessPoolExecutor()\\n",
+            "from concurrent.futures import ProcessPoolExecutor\nexecutor = ProcessPoolExecutor()\n",
+            "from concurrent.futures import ProcessPoolExecutor as Pool\nexecutor = Pool()\n",
+            "import concurrent.futures\nexecutor = concurrent.futures.ProcessPoolExecutor()\n",
+            "import concurrent.futures as futures\nexecutor = futures.ProcessPoolExecutor()\n",
+            "from concurrent.futures.process import ProcessPoolExecutor\nexecutor = ProcessPoolExecutor()\n",
         )
         for source in blocked_sources:
             with self.subTest(source=source):
