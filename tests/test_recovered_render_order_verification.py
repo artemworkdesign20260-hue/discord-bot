@@ -298,6 +298,17 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
 
+    async def test_short_reserved_bot_id_fails_closed(self):
+        function, pool, bot, calls, _notifications = self.make_namespace([
+            valid_row(bot_id="1234567890123456")
+        ])
+
+        await function()
+
+        self.assertEqual(bot.fetched, [])
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.executed, [])
+
     async def test_missing_discord_thread_does_not_complete_order(self):
         function, pool, bot, calls, _notifications = self.make_namespace(
             [valid_row()], fetch_error=FakeDiscord.NotFound()
