@@ -88,7 +88,11 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
 
             claim_sql = production_query("recover_unlinked_render_services", "fetch")
-            pending_sql = production_query("recover_unlinked_render_services", "fetchval")
+            pending_sql = production_query_containing(
+                "recover_unlinked_render_services",
+                "fetchval",
+                "Keep retrying while any eligible recovery row remains.",
+            )
 
             await first.execute("BEGIN")
             claimed = await first.fetch(claim_sql, 1, 20)
@@ -205,7 +209,11 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
 
             claim_sql = production_query("recover_unlinked_render_services", "fetch")
-            pending_sql = production_query("recover_unlinked_render_services", "fetchval")
+            pending_sql = production_query_containing(
+                "recover_unlinked_render_services",
+                "fetchval",
+                "Keep retrying while any eligible recovery row remains.",
+            )
 
             claimed = await connection.fetch(claim_sql, 1, 20)
             self.assertEqual([row["order_id"] for row in claimed], [1])
