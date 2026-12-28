@@ -1439,8 +1439,7 @@ async def recover_interrupted_sandbox_checkpoints():
             await connection.execute(
                 """
                 UPDATE grox_orders
-                SET payload = payload - 'sandbox_recovery_claim_until_epoch',
-                    updated_at = NOW()
+                SET payload = payload - 'sandbox_recovery_claim_until_epoch'
                 WHERE order_id = $1
                   AND payload->>'sandbox_request_id' = $2
                   AND payload->>'sandbox_recovery_claim_until_epoch' = $3
