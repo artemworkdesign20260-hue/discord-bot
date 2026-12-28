@@ -139,11 +139,11 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
                         "client_id": 9000 + order_id,
                         "status": "IN_PROGRESS",
                         "thread_id": 0,
-                        "render_service_name": None,
-                        "project_repo_path": None,
-                        "project_branch": None,
-                        "render_service_id": None,
-                        "deployment_url": None,
+                        "render_service_name": "stale-render-name",
+                        "project_repo_path": "stale/repo/path",
+                        "project_branch": "stale-branch",
+                        "render_service_id": "srv-stale",
+                        "deployment_url": "https://stale.onrender.com",
                     }),
                 )
 
