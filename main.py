@@ -386,6 +386,11 @@ class Order:
     # Generated software-bot deployment information.
     project_repo_path: str | None = None
     project_branch: str | None = None
+    project_commit_sha: str | None = None
+    sandbox_request_id: str | None = None
+    sandbox_run_id: int | None = None
+    sandbox_run_url: str | None = None
+    sandbox_status: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
@@ -1542,6 +1547,36 @@ async def save_order(order: Order):
                                 NULLIF(EXCLUDED.payload->'project_branch', 'null'::jsonb),
                                 NULLIF(EXCLUDED.payload->'project_branch', '""'::jsonb)
                             ),
+                            'project_commit_sha', COALESCE(
+                                NULLIF(grox_orders.payload->'project_commit_sha', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'project_commit_sha', '""'::jsonb),
+                                NULLIF(EXCLUDED.payload->'project_commit_sha', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'project_commit_sha', '""'::jsonb)
+                            ),
+                            'sandbox_request_id', COALESCE(
+                                NULLIF(grox_orders.payload->'sandbox_request_id', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'sandbox_request_id', '""'::jsonb),
+                                NULLIF(EXCLUDED.payload->'sandbox_request_id', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'sandbox_request_id', '""'::jsonb)
+                            ),
+                            'sandbox_run_id', COALESCE(
+                                NULLIF(grox_orders.payload->'sandbox_run_id', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'sandbox_run_id', 'null'::jsonb)
+                            ),
+                            'sandbox_run_url', COALESCE(
+                                NULLIF(grox_orders.payload->'sandbox_run_url', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'sandbox_run_url', '""'::jsonb),
+                                NULLIF(EXCLUDED.payload->'sandbox_run_url', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'sandbox_run_url', '""'::jsonb)
+                            ),
+                            'sandbox_status', CASE
+                                WHEN grox_orders.payload->>'sandbox_status' IN ('PASSED', 'FAILED')
+                                    THEN grox_orders.payload->'sandbox_status'
+                                ELSE COALESCE(
+                                    EXCLUDED.payload->'sandbox_status',
+                                    grox_orders.payload->'sandbox_status'
+                                )
+                            END,
                             'render_service_id', COALESCE(
                                 NULLIF(grox_orders.payload->'render_service_id', 'null'::jsonb),
                                 NULLIF(grox_orders.payload->'render_service_id', '""'::jsonb),
@@ -7816,6 +7851,7 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
+    order.project_commit_sha = publish_result["commit"]
     try:
         await save_order(order)
     except Exception as error:
@@ -7835,7 +7871,11 @@ async def build_and_deploy_software_bot(
     # Every generated Discord bot must pass the same isolated self-test gate
     # before any Render service is created. Bot 2 has additional generation
     # policies, but it does not receive a weaker or separate sandbox boundary.
+    sandbox_result = None
+    order.sandbox_request_id = uuid.uuid4().hex
+    order.sandbox_status = "RUNNING"
     try:
+        await save_order(order)
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(
                 total=450, connect=15, sock_read=15
@@ -7853,13 +7893,20 @@ async def build_and_deploy_software_bot(
                 project_branch,
                 root_dir,
                 publish_result["commit"],
-                uuid.uuid4().hex,
+                order.sandbox_request_id,
                 timeout_seconds=420,
                 poll_interval=5,
             )
+        order.sandbox_run_id = sandbox_result.get("run_id")
+        order.sandbox_run_url = sandbox_result.get("run_url")
         if not sandbox_result.get("success"):
+            order.sandbox_status = "FAILED"
             raise RuntimeError("The isolated generated Discord bot self-test failed.")
+        order.sandbox_status = "PASSED"
+        await save_order(order)
     except Exception as error:
+        if order.sandbox_status == "RUNNING":
+            order.sandbox_status = "UNKNOWN"
         order.status = "ERROR"
         order.error_type = type(error).__name__
         order.error_stage = "sandbox_self_test"
