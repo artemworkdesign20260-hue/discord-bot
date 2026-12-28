@@ -119,7 +119,7 @@ def write_hashed_lock(report_path: Path, lock_path: Path) -> int:
         f"{requirement} --hash=sha256:{locked[requirement]}"
         for requirement in sorted(locked)
     ]
-    Path(lock_path).write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+    Path(lock_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return len(lines)
 
 
@@ -195,7 +195,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
         if resolution.returncode != 0:
             output = (resolution.stdout or "")[-12000:]
             raise RuntimeError(
-                "Could not resolve a complete hashed dependency lock; no generated code was executed.\\n"
+                "Could not resolve a complete hashed dependency lock; no generated code was executed.\n"
                 + output
             )
         write_hashed_lock(report_file, lock_file)
@@ -215,7 +215,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
         if download.returncode != 0:
             output = (download.stdout or "")[-12000:]
             raise RuntimeError(
-                "Could not download the exact SHA-256-locked wheelhouse; no generated code was executed.\\n"
+                "Could not download the exact SHA-256-locked wheelhouse; no generated code was executed.\n"
                 + output
             )
 
