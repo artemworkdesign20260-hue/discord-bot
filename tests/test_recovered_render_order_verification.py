@@ -145,6 +145,11 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         async def quarantine_invalid_recovered_orders():
             return 0
 
+        pool.connection.manual_review_calls = []
+
+        async def mark_recovered_order_for_manual_review(order_id, reason):
+            pool.connection.manual_review_calls.append((order_id, reason))
+
         namespace = {
             "asyncio": asyncio,
             "json": json,
@@ -161,6 +166,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "completed_message": lambda order: f"completed {order.order_id}",
             "is_bot2_project": lambda task: "bot 2" in task.casefold(),
             "mark_invalid_recovered_render_orders_for_manual_review": quarantine_invalid_recovered_orders,
+            "mark_recovered_order_for_manual_review": mark_recovered_order_for_manual_review,
         }
         function = load_verification_function(namespace)
         return function, pool, bot, readiness_calls, notifications
@@ -309,7 +315,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
 
-    async def test_missing_discord_thread_does_not_complete_order(self):
+    async def test_missing_discord_thread_moves_order_to_manual_review(self):
         function, pool, bot, calls, _notifications = self.make_namespace(
             [valid_row()], fetch_error=FakeDiscord.NotFound()
         )
@@ -319,7 +325,29 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(needs_retry)
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_thread_not_found")])
+
+    async def test_forbidden_discord_thread_moves_order_to_manual_review(self):
+        function, pool, _bot, calls, _notifications = self.make_namespace(
+            [valid_row()], fetch_error=FakeDiscord.Forbidden()
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_thread_forbidden")])
+
+    async def test_non_thread_channel_moves_order_to_manual_review(self):
+        function, pool, _bot, calls, _notifications = self.make_namespace(
+            [valid_row()], channel=object()
+        )
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.manual_review_calls, [(3001, "discord_channel_not_thread")])
 
     async def test_transient_discord_thread_lookup_error_requests_retry(self):
         function, pool, bot, calls, _notifications = self.make_namespace(
