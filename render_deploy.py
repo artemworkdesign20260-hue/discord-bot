@@ -14,6 +14,22 @@ _ALLOWED_GENERATED_ENV = {
 
 
 
+def is_valid_git_branch(branch: str) -> bool:
+    """Return whether branch is a safe, well-formed Git ref name."""
+    if not isinstance(branch, str) or not branch or branch == "@":
+        return False
+    if branch.startswith("-") or branch.startswith("/") or branch.endswith(("/", ".")):
+        return False
+    if "//" in branch or ".." in branch or "@{" in branch:
+        return False
+    if any(ord(char) < 32 or ord(char) == 127 or char in " ~^:?*[\\\\" for char in branch):
+        return False
+    for component in branch.split("/"):
+        if not component or component.startswith(".") or component.lower().endswith(".lock"):
+            return False
+    return True
+
+
 class RenderServiceCreationError(RuntimeError):
     """Render creation failure with an explicit service-creation certainty flag."""
 
@@ -82,7 +98,7 @@ def build_render_service_payload(
         raise ValueError("Render ownerId відсутній.")
     if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("Некоректний GitHub repository.")
-    if not isinstance(branch, str) or not branch.strip() or branch.startswith("-"):
+    if not is_valid_git_branch(branch):
         raise ValueError("Некоректна GitHub branch.")
     if not isinstance(root_dir, str) or not root_dir.strip():
         raise ValueError("Каталог проєкту порожній.")
