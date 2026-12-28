@@ -1479,6 +1479,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "from concurrent import futures\nexecutor = futures.ProcessPoolExecutor()\n",
             "import concurrent as c\nexecutor = c.futures.ProcessPoolExecutor()\n",
             "from concurrent import futures as cf\nexecutor = cf.ProcessPoolExecutor()\n",
+            "from concurrent import *\n",
         )
         for source in blocked_sources:
             with self.subTest(source=source):
