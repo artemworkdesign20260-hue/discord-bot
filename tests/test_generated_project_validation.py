@@ -79,10 +79,6 @@ async def start_health_server():
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
 
-async def main():
-    await start_health_server()
-    await bot.start(os.getenv("DISCORD_TOKEN"))
-
 def bot_status_label():
     return "ready"
 
@@ -91,6 +87,10 @@ def test_bot_status_label():
 
 def run_self_tests():
     test_bot_status_label()
+
+async def main():
+    await start_health_server()
+    await bot.start(os.getenv("DISCORD_TOKEN"))
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
