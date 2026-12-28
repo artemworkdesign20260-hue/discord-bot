@@ -846,6 +846,7 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                                THEN 'reservation_count_not_one'
                            WHEN COALESCE(reservation.bot_id, '') = ''
                              OR reservation.bot_id ~ '[^0-9]'
+                             OR LENGTH(reservation.bot_id) NOT BETWEEN 17 AND 20
                                THEN 'invalid_reserved_bot_id'
                            ELSE 'invalid_recovered_order'
                        END AS review_reason
@@ -879,6 +880,7 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                       AND reservation.reservation_count = 1
                       AND COALESCE(reservation.bot_id, '') <> ''
                       AND reservation.bot_id !~ '[^0-9]'
+                      AND LENGTH(reservation.bot_id) BETWEEN 17 AND 20
                   )
                 FOR UPDATE OF candidate SKIP LOCKED
             )
@@ -962,6 +964,7 @@ async def verify_recovered_render_orders():
                               AND reservation.reservation_count = 1
                               AND COALESCE(reservation.bot_id, '') <> ''
                               AND reservation.bot_id !~ '[^0-9]'
+                              AND LENGTH(reservation.bot_id) BETWEEN 17 AND 20
                               AND CASE
                                     WHEN jsonb_typeof(candidate.payload->'recovered_verify_claim_until_epoch') = 'number'
                                     THEN (candidate.payload->>'recovered_verify_claim_until_epoch')::numeric
@@ -1043,7 +1046,11 @@ async def verify_recovered_render_orders():
                                 "for manual review."
                             )
                             continue
-                        if not isinstance(bot_id, str) or not bot_id.isdigit():
+                        if (
+                            not isinstance(bot_id, str)
+                            or not bot_id.isdigit()
+                            or not 17 <= len(bot_id) <= 20
+                        ):
                             print(
                                 f"[RENDER RECOVERY VERIFY] Order #{order_id} has no "
                                 "valid reserved Discord application ID; left incomplete."
