@@ -7347,13 +7347,16 @@ async def process_order(
 
             if not success:
                 # A deliberately unsupported platform is not a technical failure.
-                # Keep the order history accurate instead of inflating ERROR counts.
+                # Persist every terminal result; retryable deployments were
+                # already saved by persist_render_readiness_retry().
                 if detect_bot_platform(order.task) != "Discord":
                     order.status = "UNSUPPORTED"
                 elif order.status != "DEPLOYMENT_RECOVERED":
                     order.status = "ERROR"
                     order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
                     order.error_stage = order.error_stage or current_stage
+                if order.status != "DEPLOYMENT_RECOVERED":
+                    await save_order(order)
                 return
 
         # ====================================================
