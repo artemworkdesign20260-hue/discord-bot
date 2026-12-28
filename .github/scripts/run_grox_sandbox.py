@@ -85,6 +85,44 @@ def validate_project_directory(project_dir: Path, generated_root: Path) -> tuple
     return source, requirements
 
 
+def write_hashed_lock(report_path: Path, lock_path: Path) -> int:
+    import json
+    import re
+
+    report = json.loads(Path(report_path).read_text(encoding="utf-8"))
+    installs = report.get("install")
+    if not isinstance(installs, list) or not installs:
+        raise RuntimeError("Dependency resolution report is empty or invalid.")
+    locked = {}
+    for item in installs:
+        metadata = item.get("metadata") if isinstance(item, dict) else None
+        download = item.get("download_info") if isinstance(item, dict) else None
+        archive = download.get("archive_info") if isinstance(download, dict) else None
+        hashes = archive.get("hashes") if isinstance(archive, dict) else None
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        version = metadata.get("version") if isinstance(metadata, dict) else None
+        digest = hashes.get("sha256") if isinstance(hashes, dict) else None
+        if not all(isinstance(value, str) and value for value in (name, version, digest)):
+            raise RuntimeError("Dependency report lacks a package name, version, or SHA-256 hash.")
+        normalized = re.sub(r"[-_.]+", "-", name).lower()
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized):
+            raise RuntimeError("Dependency report contains an invalid package name.")
+        if not re.fullmatch(r"[A-Za-z0-9.!+_-]+", version):
+            raise RuntimeError("Dependency report contains an invalid package version.")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise RuntimeError("Dependency report contains an invalid SHA-256 hash.")
+        requirement = f"{normalized}=={version}"
+        if requirement in locked and locked[requirement] != digest:
+            raise RuntimeError("Dependency report contains conflicting hashes.")
+        locked[requirement] = digest
+    lines = [
+        f"{requirement} --hash=sha256:{locked[requirement]}"
+        for requirement in sorted(locked)
+    ]
+    Path(lock_path).write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+    return len(lines)
+
+
 def validate_wheelhouse(wheelhouse: Path) -> int:
     """Accept only regular wheel files and enforce the aggregate download limit."""
     items = list(Path(wheelhouse).iterdir())
@@ -137,18 +175,39 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
         wheelhouse.mkdir(mode=0o755)
         requirements_file = temp_root / "requirements.txt"
         requirements_file.write_text(requirements, encoding="utf-8")
+        report_file = temp_root / "dependency-report.json"
+        lock_file = temp_root / "requirements.lock"
+
+        resolution = _run(
+            [
+                sys.executable, "-m", "pip", "install",
+                "--dry-run", "--ignore-installed",
+                "--only-binary=:all:",
+                "--disable-pip-version-check",
+                "--no-cache-dir", "--no-input",
+                "--retries", "1", "--timeout", "15",
+                "--report", str(report_file),
+                "-r", str(requirements_file),
+            ],
+            timeout=PIP_DOWNLOAD_TIMEOUT,
+            cwd=REPOSITORY_ROOT,
+        )
+        if resolution.returncode != 0:
+            output = (resolution.stdout or "")[-12000:]
+            raise RuntimeError(
+                "Could not resolve a complete hashed dependency lock; no generated code was executed.\\n"
+                + output
+            )
+        write_hashed_lock(report_file, lock_file)
 
         download = _run(
             [
                 sys.executable, "-m", "pip", "download",
-                "--only-binary=:all:",
-                "--disable-pip-version-check",
-                "--no-cache-dir",
-                "--no-input",
-                "--retries", "1",
-                "--timeout", "15",
+                "--only-binary=:all:", "--require-hashes",
+                "--disable-pip-version-check", "--no-cache-dir",
+                "--no-input", "--retries", "1", "--timeout", "15",
                 "--dest", str(wheelhouse),
-                "-r", str(requirements_file),
+                "-r", str(lock_file),
             ],
             timeout=PIP_DOWNLOAD_TIMEOUT,
             cwd=REPOSITORY_ROOT,
@@ -156,7 +215,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
         if download.returncode != 0:
             output = (download.stdout or "")[-12000:]
             raise RuntimeError(
-                "Could not prepare an offline wheelhouse; no generated code was executed.\n"
+                "Could not download the exact SHA-256-locked wheelhouse; no generated code was executed.\\n"
                 + output
             )
 
@@ -184,6 +243,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777",
             "--mount", f"type=bind,src={project_dir},dst=/src,readonly",
             "--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse,readonly",
+            "--mount", f"type=bind,src={lock_file},dst=/requirements.lock,readonly",
             "--workdir", "/tmp",
             "--env", "HOME=/tmp",
             "--env", "PIP_CACHE_DIR=/tmp/pip-cache",
@@ -197,8 +257,9 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
             (
                 "set -eu; "
                 "python -m venv /tmp/venv; "
-                "/tmp/venv/bin/python -m pip install --no-index --no-deps "
-                "--disable-pip-version-check --no-input /wheelhouse/*.whl; "
+                "/tmp/venv/bin/python -m pip install --no-index --require-hashes "
+                "--find-links=/wheelhouse --disable-pip-version-check "
+                "--no-input -r /requirements.lock; "
                 "/tmp/venv/bin/python -I /src/main.py --self-test"
             ),
         ]
