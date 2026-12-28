@@ -1441,6 +1441,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         for source in (
             "import sys\nimport os\nsys.modules['os'].system('echo unsafe')\n",
             "import sys as runtime\nruntime.modules['subprocess']\n",
+            "import sys\nruntime = sys\nruntime.modules['subprocess']\n",
             "import sys\nmodules = sys.modules\n",
             "from sys import modules\nmodules['os'].system('echo unsafe')\n",
             "from sys import modules as loaded\nloaded['subprocess']\n",
