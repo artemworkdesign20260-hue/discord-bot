@@ -6392,6 +6392,13 @@ async def deploy_project_to_render(
         ) from error
 
 
+def mark_render_readiness_pending(order: Order) -> None:
+    """Persist a created Render service as retryable until Discord is ready."""
+    order.status = "DEPLOYMENT_RECOVERED"
+    order.error_type = "RenderReadinessFailed"
+    order.error_stage = "render_readiness"
+
+
 async def build_and_deploy_software_bot(
     order: Order,
     thread: discord.Thread
@@ -6651,9 +6658,7 @@ async def build_and_deploy_software_bot(
             # Keep the already-created service linked to this order. A
             # readiness timeout (especially guild_count == 0) is retryable:
             # the owner may invite the bot after the initial wait expires.
-            order.status = "DEPLOYMENT_RECOVERED"
-            order.error_type = "RenderReadinessFailed"
-            order.error_stage = "render_readiness"
+            mark_render_readiness_pending(order)
             await save_order(order)
             schedule_recovered_order_verification()
             await notify_order_progress(
