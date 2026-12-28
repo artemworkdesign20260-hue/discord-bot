@@ -836,8 +836,9 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                            WHEN COALESCE(candidate.payload->>'thread_id', '') = ''
                              OR COALESCE(candidate.payload->>'thread_id', '') ~ '[^0-9]'
                                THEN 'invalid_thread_id'
-                           WHEN COALESCE(candidate.payload->>'render_service_id', '') = ''
-                               THEN 'missing_render_service_id'
+                           WHEN jsonb_typeof(candidate.payload->'render_service_id') IS DISTINCT FROM 'string'
+                             OR COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') = ''
+                               THEN 'invalid_render_service_id'
                            WHEN COALESCE(candidate.payload->>'deployment_url', '') NOT LIKE 'https://%'
                                THEN 'invalid_deployment_url'
                            WHEN reservation.reservation_count <> 1
@@ -870,7 +871,8 @@ async def mark_invalid_recovered_render_orders_for_manual_review():
                       AND COALESCE(candidate.payload->>'client_name', '') <> ''
                       AND COALESCE(candidate.payload->>'thread_id', '') <> ''
                       AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
-                      AND COALESCE(candidate.payload->>'render_service_id', '') <> ''
+                      AND jsonb_typeof(candidate.payload->'render_service_id') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') <> ''
                       AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
                       AND reservation.reservation_count = 1
                       AND COALESCE(reservation.bot_id, '') <> ''
@@ -951,7 +953,8 @@ async def verify_recovered_render_orders():
                               AND COALESCE(candidate.payload->>'client_name', '') <> ''
                               AND COALESCE(candidate.payload->>'thread_id', '') <> ''
                               AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
-                              AND COALESCE(candidate.payload->>'render_service_id', '') <> ''
+                              AND jsonb_typeof(candidate.payload->'render_service_id') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') <> ''
                               AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
                               AND reservation.reservation_count = 1
                               AND COALESCE(reservation.bot_id, '') <> ''
