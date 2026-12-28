@@ -804,7 +804,28 @@ async def verify_recovered_render_orders():
                                   AND payload ?& ARRAY[
                                       'order_id', 'discord_message_id', 'client_id', 'client_name'
                                   ]
-                                  AND COALESCE(payload->>'thread_id', '') ~ '^[0-9]+                            )
+                                  AND COALESCE(payload->>'thread_id', '') <> ''
+                                  AND COALESCE(payload->>'thread_id', '') !~ '[^0-9]'
+                                  AND COALESCE(payload->>'render_service_id', '') <> ''
+                                  AND COALESCE(payload->>'deployment_url', '') LIKE 'https://%'
+                                  AND (
+                                      SELECT COUNT(*)
+                                      FROM grox_discord_token_reservations
+                                      WHERE order_id = grox_orders.order_id
+                                  ) = 1
+                                  AND (
+                                      SELECT MIN(bot_id)
+                                      FROM grox_discord_token_reservations
+                                      WHERE order_id = grox_orders.order_id
+                                  ) <> ''
+                                  AND (
+                                      SELECT MIN(bot_id)
+                                      FROM grox_discord_token_reservations
+                                      WHERE order_id = grox_orders.order_id
+                                  ) !~ '[^0-9]'
+                                  -- Include structurally valid rows temporarily locked before a lease commits.
+                                  -- Exclude records already known to require manual review.
+                            )
                             """,
                         )
                 except asyncio.CancelledError:
