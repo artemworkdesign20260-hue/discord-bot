@@ -43,8 +43,8 @@ class RenderReadinessRetryStateTests(unittest.TestCase):
         async def save_order(order):
             events.append(("save", order.status))
 
-        def schedule():
-            events.append(("schedule", None))
+        def schedule(*, force_followup=False):
+            events.append(("schedule", force_followup))
 
         namespace.update({"save_order": save_order, "schedule_recovered_order_verification": schedule})
         module = ast.Module(
@@ -63,7 +63,7 @@ class RenderReadinessRetryStateTests(unittest.TestCase):
         import asyncio
         asyncio.run(namespace[function.name](order))
 
-        self.assertEqual(events, [("save", "DEPLOYMENT_RECOVERED"), ("schedule", None)])
+        self.assertEqual(events, [("save", "DEPLOYMENT_RECOVERED"), ("schedule", True)])
 
     def test_retry_backoff_matches_bounded_attempt_count(self):
         source_path = Path(__file__).resolve().parents[1] / "main.py"
