@@ -318,13 +318,29 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "(1, 10, 20, 'DEPLOYMENT_RECOVERED', '{}'::jsonb), "
                 "(2, 20, 30, 'DEPLOYMENT_RECOVERED', "
                 "jsonb_build_object('order_id', 2, 'discord_message_id', 20, "
-                "'client_id', 30, 'client_name', 'test', 'thread_id', '40', "
-                "'render_service_id', 'srv_test', "
-                "'deployment_url', 'https://test.onrender.com'))"
+                "'client_id', 30, 'client_name', 'valid', 'thread_id', '40', "
+                "'render_service_id', 'srv_valid', "
+                "'deployment_url', 'https://valid.onrender.com')), "
+                "(3, 30, 40, 'DEPLOYMENT_RECOVERED', "
+                "jsonb_build_object('order_id', 3, 'discord_message_id', 30, "
+                "'client_id', 40, 'client_name', 'no reservation', 'thread_id', '50', "
+                "'render_service_id', 'srv_none', "
+                "'deployment_url', 'https://none.onrender.com')), "
+                "(4, 40, 50, 'DEPLOYMENT_RECOVERED', "
+                "jsonb_build_object('order_id', 4, 'discord_message_id', 40, "
+                "'client_id', 50, 'client_name', 'multiple reservations', 'thread_id', '60', "
+                "'render_service_id', 'srv_multiple', "
+                "'deployment_url', 'https://multiple.onrender.com')), "
+                "(5, 50, 60, 'DEPLOYMENT_RECOVERED', "
+                "jsonb_build_object('order_id', 5, 'discord_message_id', 50, "
+                "'client_id', 60, 'client_name', 'invalid bot id', 'thread_id', '70', "
+                "'render_service_id', 'srv_invalid', "
+                "'deployment_url', 'https://invalid.onrender.com'))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) "
-                "VALUES (2, '123456789')"
+                "VALUES (2, '123456789'), (4, '123456790'), "
+                "(4, '123456791'), (5, 'not-numeric')"
             )
 
             pending_sql = production_query("verify_recovered_render_orders", "fetchval")
@@ -337,6 +353,8 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await connection.fetchval(pending_sql))
 
             await connection.execute("DELETE FROM grox_orders WHERE order_id = 2")
+            # Ineligible rows with zero, multiple, or nonnumeric reservations must
+            # not keep the bounded verification retry worker alive.
             self.assertFalse(await connection.fetchval(pending_sql))
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
