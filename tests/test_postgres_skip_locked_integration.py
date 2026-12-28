@@ -272,12 +272,17 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'order_id', 999, 'discord_message_id', 15, 'client_id', 25, "
                 "'client_name', 'mismatch', 'thread_id', '35', "
                 "'render_service_id', 'srv_mismatch', "
-                "'deployment_url', 'https://mismatch.onrender.com'))"
+                "'deployment_url', 'https://mismatch.onrender.com')), "
+                "(6, 16, 26, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 6, 'discord_message_id', 16, 'client_id', 26, "
+                "'client_name', 'numeric service ID', 'thread_id', '36', "
+                "'render_service_id', 123, "
+                "'deployment_url', 'https://numeric-service.onrender.com'))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
                 "(2, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric'), "
-                "(5, '123456792')"
+                "(5, '123456792'), (6, '123456793')"
             )
 
             quarantine_sql = production_query(
@@ -286,7 +291,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             quarantined = await connection.fetch(quarantine_sql)
             self.assertEqual(
                 {row["order_id"] for row in quarantined},
-                {1, 3, 4, 5},
+                {1, 3, 4, 5, 6},
             )
             self.assertEqual(
                 {row["review_reason"] for row in quarantined},
@@ -294,6 +299,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "reservation_count_not_one",
                     "invalid_reserved_bot_id",
                     "payload_identity_mismatch",
+                    "invalid_render_service_id",
                 },
             )
 
@@ -308,7 +314,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "payload->>'recovered_verify_manual_review' AS manual_review "
                 "FROM grox_orders WHERE order_id <> 2 ORDER BY order_id"
             )
-            self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5])
+            self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5, 6])
             self.assertTrue(all(not row["claimed"] for row in untouched))
             self.assertTrue(all(row["manual_review"] == "true" for row in untouched))
         finally:
