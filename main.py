@@ -8065,7 +8065,7 @@ async def build_and_deploy_software_bot(
     # whose dedicated persistent database was validated above.
     if not bot2 and requires_database_url(files):
         await retry_discord_request(thread.send,
-            "🔒 **Проєкт потребує DATABASE_URL, але окрема база для звичайних ботів не налаштована.**\\n\\n"
+            "🔒 **Проєкт потребує DATABASE_URL, але окрема база для звичайних ботів не налаштована.**\n\n"
             "Я зупинив створення до запиту токена, публікації в GitHub і запуску Render. "
             "Не можна підставляти базу самого Grox. Спочатку потрібна окрема підтримувана база для цього бота."
         )
