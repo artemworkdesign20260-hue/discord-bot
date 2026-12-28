@@ -1292,6 +1292,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "from http.client import HTTPSConnection\n",
             "import websockets\n",
             "import smtplib\n",
+            "import urllib3\n",
+            "import xmlrpc.client\n",
+            "from imaplib import IMAP4\n",
         )
         for source in blocked_sources:
             with self.subTest(source=source):
@@ -1299,6 +1302,18 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 files["helpers.py"] = source
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("мереж" in error for error in errors))
+
+    def test_rejects_native_ffi_imports(self):
+        for source in (
+            "import ctypes\\n",
+            "from ctypes import CDLL\\n",
+            "import cffi\\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("native API" in error for error in errors))
 
     def test_rejects_aiohttp_client_session_even_when_aliased(self):
         blocked_sources = (
