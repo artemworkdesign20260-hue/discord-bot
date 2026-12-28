@@ -224,6 +224,22 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("release_token", names)
         self.assertNotIn("deploy", names)
 
+    async def test_regular_discord_bot_sandbox_failure_blocks_render(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state, bot2=False, sandbox_result={"success": False, "conclusion": "failure"}
+        )
+        order = self.make_order()
+        result = await function(order, FakeThread())
+
+        self.assertFalse(result)
+        self.assertEqual(order.status, "ERROR")
+        self.assertEqual(order.error_stage, "sandbox_self_test")
+        names = [event[0] for event in state["events"]]
+        self.assertIn("sandbox", names)
+        self.assertIn("release_token", names)
+        self.assertNotIn("deploy", names)
+
     async def test_missing_token_stops_before_reservation_publish_and_render(self):
         result, state = await self.run_build(request_token_value=None)
 
