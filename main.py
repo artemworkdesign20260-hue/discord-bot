@@ -697,10 +697,14 @@ async def verify_recovered_render_orders():
                 async with db_pool.acquire() as connection:
                     rows = await connection.fetch(
                         """
-                        SELECT o.order_id, o.payload, r.bot_id
+                        SELECT o.order_id, o.payload,
+                               r.reservation_count, r.bot_id
                         FROM grox_orders AS o
-                        LEFT JOIN grox_discord_token_reservations AS r
-                          ON r.order_id = o.order_id
+                        LEFT JOIN LATERAL (
+                            SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
+                            FROM grox_discord_token_reservations
+                            WHERE order_id = o.order_id
+                        ) AS r ON TRUE
                         WHERE o.status = 'DEPLOYMENT_RECOVERED'
                           AND o.order_id > $1
                         ORDER BY o.order_id ASC
@@ -731,7 +735,16 @@ async def verify_recovered_render_orders():
                         payload = json.loads(payload)
                     if not isinstance(payload, dict):
                         raise ValueError("Recovered order payload is not an object.")
+                    reservation_count = row["reservation_count"]
                     bot_id = row["bot_id"]
+                    if reservation_count != 1:
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} has "
+                            f"{reservation_count} token reservations; expected exactly one. "
+                            "Discord identity is ambiguous, so the order was left incomplete "
+                            "for manual review."
+                        )
+                        continue
                     if not isinstance(bot_id, str) or not bot_id.isdigit():
                         print(
                             f"[RENDER RECOVERY VERIFY] Order #{order_id} has no "
