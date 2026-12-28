@@ -64,6 +64,72 @@ def production_query_containing(function_name, method_name, marker):
     "requires asyncpg and GROX_TEST_DATABASE_URL",
 )
 class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_malformed_interrupted_render_orders_are_quarantined(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_interrupted_quarantine_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, "
+                "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', '[]'::jsonb), "
+                "(2, 'INTERRUPTED', jsonb_build_object('render_service_name', 'grox-order-2')), "
+                "(3, 'INTERRUPTED', jsonb_build_object("
+                "'render_service_name', 'grox-order-3', "
+                "'project_repo_path', 'generated_projects/order_3', "
+                "'project_branch', 'generated-projects/order_3')), "
+                "(4, 'INTERRUPTED', '{}'::jsonb)"
+            )
+
+            quarantine_sql = production_query(
+                "mark_invalid_interrupted_render_orders_for_manual_review", "fetch"
+            )
+            quarantined = await connection.fetch(quarantine_sql)
+            self.assertEqual(
+                {row["order_id"] for row in quarantined},
+                {1, 2},
+            )
+            self.assertEqual(
+                {row["review_reason"] for row in quarantined},
+                {"payload_not_object", "invalid_render_identity"},
+            )
+            preserved = await connection.fetchval(
+                "SELECT payload->'render_recovery_original_payload' = '[]'::jsonb "
+                "AND payload->>'render_recovery_manual_review' = 'true' "
+                "FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertTrue(preserved)
+            partial = await connection.fetchval(
+                "SELECT payload->>'render_recovery_manual_review' = 'true' "
+                "AND payload->>'render_recovery_manual_review_reason' = 'invalid_render_identity' "
+                "FROM grox_orders WHERE order_id = 2"
+            )
+            self.assertTrue(partial)
+            unrelated = await connection.fetchval(
+                "SELECT NOT (payload ? 'render_recovery_manual_review') "
+                "FROM grox_orders WHERE order_id = 4"
+            )
+            self.assertTrue(unrelated)
+
+            pending_sql = production_query_containing(
+                "recover_unlinked_render_services",
+                "fetchval",
+                "Keep retrying while any eligible recovery row remains.",
+            )
+            self.assertTrue(await connection.fetchval(pending_sql))
+            await connection.execute("DELETE FROM grox_orders WHERE order_id = 3")
+            self.assertFalse(await connection.fetchval(pending_sql))
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
     async def test_uncommitted_skip_locked_claim_remains_visible_to_pending_check(self):
         connection_url = os.environ["GROX_TEST_DATABASE_URL"]
         first = await asyncpg.connect(connection_url)
