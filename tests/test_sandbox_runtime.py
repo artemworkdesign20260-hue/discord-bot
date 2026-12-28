@@ -296,8 +296,10 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn("dependency_limits + [", source)
         self.assertIn('"/usr/local/bin/python -m pip install --dry-run', source)
         self.assertIn('"/usr/local/bin/python -m pip download --only-binary=:all: "', source)
-        self.assertIn('"--mount", f"type=bind,src={work_root},dst=/work,rw"', source)
-        self.assertIn('"--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse,rw"', source)
+        self.assertIn('"--mount", f"type=bind,src={work_root},dst=/work"', source)
+        self.assertIn('"--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse"', source)
+        self.assertNotIn("dst=/work,rw", source)
+        self.assertNotIn("dst=/wheelhouse,rw", source)
         self.assertIn("DOCKER_IMAGE", source)
         project_mount = '"--mount", f"type=bind,src={project_dir},dst=/src,readonly"'
         self.assertEqual(source.count(project_mount), 1)
