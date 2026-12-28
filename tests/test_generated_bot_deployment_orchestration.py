@@ -74,6 +74,12 @@ def load_build_function(state, *, readiness=True, publish_error=None,
 
     async def save_order(order):
         state["save_calls"] = state.get("save_calls", 0) + 1
+        state.setdefault("snapshots", []).append({
+            "project_repo_path": order.project_repo_path,
+            "project_branch": order.project_branch,
+            "project_commit_sha": order.project_commit_sha,
+            "error_stage": order.error_stage,
+        })
         state["events"].append(("save", order.project_repo_path,
                                 order.render_service_name,
                                 order.render_service_id))
@@ -272,6 +278,26 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertNotIn("deploy", names)
         self.assertIn("release_token", names)
+
+    async def test_cancellation_during_github_publish_keeps_intent_checkpoint(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state,
+            publish_error=__import__("asyncio").CancelledError(),
+        )
+
+        with self.assertRaises(__import__("asyncio").CancelledError):
+            await function(self.make_order(), FakeThread())
+
+        self.assertGreaterEqual(len(state["snapshots"]), 1)
+        checkpoint = state["snapshots"][0]
+        self.assertTrue(checkpoint["project_repo_path"])
+        self.assertTrue(checkpoint["project_branch"])
+        self.assertIsNone(checkpoint["project_commit_sha"])
+        self.assertEqual(checkpoint["error_stage"], "github_publish")
+        names = [event[0] for event in state["events"]]
+        self.assertLess(names.index("save"), names.index("publish"))
+        self.assertNotIn("deploy", names)
 
     async def test_readiness_failure_is_not_reported_as_success(self):
         result, state = await self.run_build(readiness=False)
