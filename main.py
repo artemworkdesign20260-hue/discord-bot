@@ -1508,6 +1508,31 @@ async def recover_interrupted_sandbox_checkpoints():
         except Exception:
             pass
         raise
+    except ValueError:
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = (payload - 'sandbox_recovery_claim_until_epoch')
+                    || jsonb_build_object(
+                        'sandbox_recovery_manual_review', TRUE,
+                        'sandbox_recovery_manual_review_reason', 'invalid_persisted_sandbox_checkpoint',
+                        'sandbox_recovery_manual_review_at', NOW()
+                    ),
+                    updated_at = NOW()
+                WHERE order_id = $1
+                  AND payload->>'sandbox_request_id' = $2
+                  AND payload->>'sandbox_recovery_claim_until_epoch' = $3
+                """,
+                order_id,
+                request_id,
+                claim_until_epoch,
+            )
+        print(
+            f"[SANDBOX RECOVERY] Order #{order_id} has an invalid persisted checkpoint; "
+            "manual review required and no workflow was dispatched."
+        )
+        return True
     except Exception as error:
         try:
             await release_claim()
