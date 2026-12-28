@@ -909,8 +909,8 @@ async def verify_recovered_render_orders():
                                   AND reservation.reservation_count = 1
                                   AND COALESCE(reservation.bot_id, '') <> ''
                                   AND reservation.bot_id !~ '[^0-9]'
-                                  -- Include structurally valid rows temporarily locked before a lease commits.
-                                  -- Exclude records already known to require manual review.
+                                  -- Match the claim query's full structural and reservation eligibility.
+                                  -- Keep temporarily locked valid rows visible until their claim commits.
                             )
                             """,
                         )
