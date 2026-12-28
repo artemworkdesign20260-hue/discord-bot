@@ -78,31 +78,31 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
             completed = await connection.fetchrow(
                 "SELECT status, payload FROM grox_orders WHERE order_id = 1"
             )
-            completed_payload = json.loads(completed_payload)
+            completed_payload = json.loads(completed["payload"])
             self.assertEqual(completed["status"], "COMPLETED")
-            self.assertEqual(completed["payload"]["task"], "fresh snapshot")
-            self.assertTrue(completed["payload"]["render_recovery_manual_review"])
+            self.assertEqual(completed_payload["task"], "fresh snapshot")
+            self.assertTrue(completed_payload["render_recovery_manual_review"])
             self.assertEqual(
-                completed["payload"]["render_recovery_manual_review_reason"],
+                completed_payload["render_recovery_manual_review_reason"],
                 "invalid_render_identity",
             )
             self.assertEqual(
-                completed["payload"]["render_recovery_claim_until_epoch"], 9999999999
+                completed_payload["render_recovery_claim_until_epoch"], 9999999999
             )
 
             recovered = await connection.fetchrow(
                 "SELECT status, payload FROM grox_orders WHERE order_id = 2"
             )
-            recovered_payload = json.loads(recovered_payload)
+            recovered_payload = json.loads(recovered["payload"])
             self.assertEqual(recovered["status"], "DEPLOYMENT_RECOVERED")
-            self.assertEqual(recovered["payload"]["task"], "fresh snapshot")
-            self.assertTrue(recovered["payload"]["recovered_verify_manual_review"])
+            self.assertEqual(recovered_payload["task"], "fresh snapshot")
+            self.assertTrue(recovered_payload["recovered_verify_manual_review"])
             self.assertEqual(
-                recovered["payload"]["recovered_verify_manual_review_reason"],
+                recovered_payload["recovered_verify_manual_review_reason"],
                 "discord_thread_not_found",
             )
             self.assertEqual(
-                recovered["payload"]["recovered_verify_claim_until_epoch"], 9999999999
+                recovered_payload["recovered_verify_claim_until_epoch"], 9999999999
             )
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
