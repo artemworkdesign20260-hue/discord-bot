@@ -373,6 +373,9 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "UPDATE grox_orders SET payload = jsonb_set("
                 "payload, '{order_id}', to_jsonb(999), true) WHERE order_id = 2"
             )
+            # Once the valid row becomes malformed, quarantine it before the
+            # pending-work probe decides whether another retry is necessary.
+            await connection.fetch(quarantine_sql)
             self.assertFalse(await connection.fetchval(pending_sql))
 
             await connection.execute("DELETE FROM grox_orders WHERE order_id = 2")
