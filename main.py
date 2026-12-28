@@ -3550,7 +3550,7 @@ def validate_generated_project(
             "smtplib", "telnetlib", "imaplib", "poplib", "nntplib",
             "paramiko", "asyncssh", "fabric", "scp",
         }
-        forbidden_native_modules = {"ctypes", "cffi"}
+        forbidden_native_modules = {"ctypes", "cffi", "posix", "_posixsubprocess", "_imp"}
         dangerous_os_functions = {
             "system", "popen", "popen2", "popen3", "popen4",
             "execl", "execle", "execlp", "execlpe", "execv", "execve",
