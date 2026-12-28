@@ -545,7 +545,8 @@ async def initialize_database():
         )
 
 
-RENDER_RECOVERY_PAGE_SIZE = 100
+RENDER_RECOVERY_PAGE_SIZE = 5
+RECOVERY_CLAIM_LEASE_MINUTES = 20
 
 
 async def recover_unlinked_render_services():
@@ -579,20 +580,38 @@ async def recover_unlinked_render_services():
             async with db_pool.acquire() as connection:
                 rows = await connection.fetch(
                     """
-                    SELECT order_id, payload
-                    FROM grox_orders
-                    WHERE status = 'INTERRUPTED'
-                      AND order_id > $1
-                      AND COALESCE(payload->>'render_service_name', '') <> ''
-                      AND COALESCE(payload->>'project_repo_path', '') <> ''
-                      AND COALESCE(payload->>'project_branch', '') <> ''
-                    ORDER BY order_id ASC
-                    LIMIT $2
+                    WITH candidates AS (
+                        SELECT order_id
+                        FROM grox_orders
+                        WHERE status = 'INTERRUPTED'
+                          AND order_id > $1
+                          AND COALESCE(payload->>'render_service_name', '') <> ''
+                          AND COALESCE(payload->>'project_repo_path', '') <> ''
+                          AND COALESCE(payload->>'project_branch', '') <> ''
+                          AND CASE
+                                WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                ELSE 0
+                              END <= EXTRACT(EPOCH FROM NOW())
+                        ORDER BY order_id ASC
+                        LIMIT $2
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE grox_orders AS orders
+                    SET payload = orders.payload || jsonb_build_object(
+                            'render_recovery_claim_until_epoch',
+                            EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
+                        ),
+                        updated_at = NOW()
+                    FROM candidates
+                    WHERE orders.order_id = candidates.order_id
+                    RETURNING orders.order_id, orders.payload
                     """,
-                    last_order_id, RENDER_RECOVERY_PAGE_SIZE,
+                    last_order_id, RENDER_RECOVERY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
                 )
             if not rows:
                 break
+            rows = sorted(rows, key=lambda row: row["order_id"])
             page_last_order_id = rows[-1]["order_id"]
             if page_last_order_id <= last_order_id:
                 raise RuntimeError("Render recovery pagination did not advance.")
@@ -681,7 +700,7 @@ RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 6
 RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300, 900, 1800, 3600)
 
 
-RECOVERED_ORDER_VERIFY_PAGE_SIZE = 100
+RECOVERED_ORDER_VERIFY_PAGE_SIZE = 5
 
 
 async def verify_recovered_render_orders():
@@ -697,20 +716,36 @@ async def verify_recovered_render_orders():
                 async with db_pool.acquire() as connection:
                     rows = await connection.fetch(
                         """
-                        SELECT o.order_id, o.payload,
-                               r.reservation_count, r.bot_id
-                        FROM grox_orders AS o
+                        WITH candidates AS (
+                            SELECT order_id
+                            FROM grox_orders
+                            WHERE status = 'DEPLOYMENT_RECOVERED'
+                              AND order_id > $1
+                              AND CASE
+                                    WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
+                                    THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
+                                    ELSE 0
+                                  END <= EXTRACT(EPOCH FROM NOW())
+                            ORDER BY order_id ASC
+                            LIMIT $2
+                            FOR UPDATE SKIP LOCKED
+                        )
+                        UPDATE grox_orders AS o
+                        SET payload = o.payload || jsonb_build_object(
+                                'recovered_verify_claim_until_epoch',
+                                EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
+                            ),
+                            updated_at = NOW()
+                        FROM candidates
                         LEFT JOIN LATERAL (
                             SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
                             FROM grox_discord_token_reservations
-                            WHERE order_id = o.order_id
+                            WHERE order_id = candidates.order_id
                         ) AS r ON TRUE
-                        WHERE o.status = 'DEPLOYMENT_RECOVERED'
-                          AND o.order_id > $1
-                        ORDER BY o.order_id ASC
-                        LIMIT $2
+                        WHERE o.order_id = candidates.order_id
+                        RETURNING o.order_id, o.payload, r.reservation_count, r.bot_id
                         """,
-                        last_order_id, RECOVERED_ORDER_VERIFY_PAGE_SIZE,
+                        last_order_id, RECOVERED_ORDER_VERIFY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
                     )
             except asyncio.CancelledError:
                 raise
@@ -722,6 +757,7 @@ async def verify_recovered_render_orders():
                 return True
             if not rows:
                 break
+            rows = sorted(rows, key=lambda row: row["order_id"])
             page_last_order_id = rows[-1]["order_id"]
             if page_last_order_id <= last_order_id:
                 print("[RENDER RECOVERY VERIFY] Pagination did not advance; stopped safely.")
