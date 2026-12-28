@@ -16,6 +16,7 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
+from sandbox_runner import run_generated_project_self_test
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
@@ -6667,9 +6668,78 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
-    # Persist this attempt's stable Render identity before the create request. If
-    # Render succeeds but the following Neon write fails, startup recovery can
-    # still locate the exact service without creating a duplicate.
+    try:
+        await save_order(order)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_project_identity"
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
+    if bot2:
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(
+                    total=450, connect=15, sock_read=15
+                )
+            ) as sandbox_session:
+                sandbox_result = await run_generated_project_self_test(
+                    sandbox_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    project_branch,
+                    root_dir,
+                    publish_result["commit"],
+                    uuid.uuid4().hex,
+                    timeout_seconds=420,
+                    poll_interval=5,
+                )
+            if not sandbox_result.get("success"):
+                raise RuntimeError("The isolated generated-project self-test failed.")
+        except Exception as error:
+            order.status = "ERROR"
+            order.error_type = type(error).__name__
+            order.error_stage = "sandbox_self_test"
+            try:
+                await save_order(order)
+            except Exception as save_error:
+                print(
+                    f"[SANDBOX FAILURE PERSIST ERROR] {type(save_error).__name__}; "
+                    "order remains marked for manual review."
+                )
+            try:
+                await release_generated_discord_token(
+                    order.order_id, generated_discord_token
+                )
+            except Exception as release_error:
+                print(
+                    f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                    "reservation retained for manual review."
+                )
+            await notify_order_progress(
+                thread,
+                "❌ **Самотест Bot 2 не пройшов ізольовану перевірку.** "
+                "Render-сервіс не створювався, токен не передавався в новий сервіс. "
+                "Перевірку можна повторити після виправлення проєкту."
+            )
+            return False
+
+    # Persist the stable Render identity only after the sandbox has passed.
+    # This lets recovery locate the exact service if the Render create call succeeds
+    # but the following database write fails.
     order.render_service_name = service_name
     try:
         await save_order(order)
