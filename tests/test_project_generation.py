@@ -54,6 +54,11 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         readme = _readme("discord.py==2.7.1\\n", bot2=False)
         self.assertIn("GET / повертає", readme)
 
+    def test_self_test_section_uses_real_markdown_newlines(self):
+        readme = _readme("discord.py==2.7.1\n", bot2=False)
+        self.assertIn("\n## Перевірка перед розгортанням\n\n", readme)
+        self.assertNotIn(r"\n## Перевірка перед розгортанням", readme)
+
 
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
