@@ -1481,8 +1481,45 @@ async def save_order(order: Order):
                     ON CONFLICT (order_id) DO UPDATE SET
                         discord_message_id = EXCLUDED.discord_message_id,
                         client_id = EXCLUDED.client_id,
-                        status = EXCLUDED.status,
-                        payload = EXCLUDED.payload,
+                        status = CASE
+                            -- A stale in-memory snapshot must never roll back a completed
+                            -- order or downgrade a recovered deployment during final cleanup.
+                            WHEN grox_orders.status = 'COMPLETED'
+                                 AND EXCLUDED.status <> 'COMPLETED'
+                                THEN grox_orders.status
+                            WHEN grox_orders.status = 'DEPLOYMENT_RECOVERED'
+                                 AND EXCLUDED.status IN (
+                                     'WAITING_TZ', 'IN_PROGRESS', 'ERROR', 'INTERRUPTED'
+                                 )
+                                THEN grox_orders.status
+                            ELSE EXCLUDED.status
+                        END,
+                        -- Recovery claims and manual-review decisions are DB-owned state.
+                        -- Preserve them when an older Order dataclass snapshot is saved.
+                        payload = EXCLUDED.payload || jsonb_strip_nulls(jsonb_build_object(
+                            'render_recovery_manual_review',
+                                grox_orders.payload->'render_recovery_manual_review',
+                            'render_recovery_manual_review_reason',
+                                grox_orders.payload->'render_recovery_manual_review_reason',
+                            'render_recovery_manual_review_at',
+                                grox_orders.payload->'render_recovery_manual_review_at',
+                            'render_recovery_original_payload',
+                                grox_orders.payload->'render_recovery_original_payload',
+                            'render_recovery_claim_until_epoch',
+                                grox_orders.payload->'render_recovery_claim_until_epoch',
+                            'render_recovery_last_checked_at_epoch',
+                                grox_orders.payload->'render_recovery_last_checked_at_epoch',
+                            'recovered_verify_manual_review',
+                                grox_orders.payload->'recovered_verify_manual_review',
+                            'recovered_verify_manual_review_reason',
+                                grox_orders.payload->'recovered_verify_manual_review_reason',
+                            'recovered_verify_manual_review_at',
+                                grox_orders.payload->'recovered_verify_manual_review_at',
+                            'recovered_verify_original_payload',
+                                grox_orders.payload->'recovered_verify_original_payload',
+                            'recovered_verify_claim_until_epoch',
+                                grox_orders.payload->'recovered_verify_claim_until_epoch'
+                        )),
                         updated_at = NOW()
                     """,
                     order.order_id,
