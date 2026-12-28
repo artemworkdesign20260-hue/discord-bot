@@ -636,7 +636,8 @@ async def recover_unlinked_render_services():
                     SET payload = orders.payload || jsonb_build_object(
                             'render_recovery_claim_until_epoch',
                             EXTRACT(EPOCH FROM NOW() + ($2 * INTERVAL '1 minute'))
-                        )
+                        ),
+                        updated_at = NOW()
                     FROM candidates
                     WHERE orders.order_id = candidates.order_id
                     RETURNING orders.order_id, orders.payload, orders.payload->>'render_recovery_claim_until_epoch' AS claim_until_epoch
