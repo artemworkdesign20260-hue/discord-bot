@@ -340,6 +340,91 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("фільтр мінімальної кількості учасників" in error for error in errors))
         self.assertTrue(any("повноважень модератора" in error for error in errors))
 
+    def test_bot2_rejects_member_filter_called_only_outside_message_handler(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    if not meets_minimum_member_filter(message.guild.member_count):\\n"
+            "        return\\n",
+            "",
+        )
+        files["main.py"] += (
+            "\\ndef unrelated_helper():\\n"
+            "    return meets_minimum_member_filter(500)\\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
+
+    def test_bot2_rejects_member_filter_without_real_guild_member_count(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "meets_minimum_member_filter(message.guild.member_count)",
+            "meets_minimum_member_filter(500)",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
+
+    def test_bot2_rejects_moderator_authorization_only_in_message_handler(self):
+        files = self.bot2_files("asyncpg")
+        command_block = (
+            "@bot.tree.command(name='approve_lead')\\n"
+            "async def approve_lead(interaction):\\n"
+            "    if not is_authorized_moderator(\\n"
+            "        interaction.user.id,\\n"
+            "        [role.id for role in interaction.user.roles],\\n"
+            "        MODERATOR_USER_IDS,\\n"
+            "        MODERATOR_ROLE_IDS,\\n"
+            "        interaction.user.guild_permissions.administrator,\\n"
+            "    ):\\n"
+            "        return\\n"
+            "    return True\\n"
+        )
+        files["main.py"] = files["main.py"].replace(
+            command_block,
+            "",
+        ).replace(
+            "    print(message.content)\\n",
+            "    if not is_authorized_moderator(message.author.id, [], set(), set(), False):\\n"
+            "        return\\n"
+            "    print(message.content)\\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+
+    def test_bot2_rejects_moderator_command_with_wrong_actor_identity(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "interaction.user.id,",
+            "message.author.id,",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("interaction.user.id" in error for error in errors))
+
+    def test_bot2_rejects_moderator_command_without_real_admin_permission(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "interaction.user.guild_permissions.administrator,",
+            "False,",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("guild_permissions.administrator" in error for error in errors))
+
+    def test_bot2_accepts_aliased_message_parameter_for_member_filter(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "async def on_message(message):",
+            "async def on_message(incoming):",
+        ).replace(
+            "message.guild.member_count",
+            "incoming.guild.member_count",
+        ).replace(
+            "message.content",
+            "incoming.content",
+        )
+        self.assertEqual(
+            validate_generated_project(files, bot2=True, require_discord=True),
+            [],
+        )
+
     def test_bot2_accepts_a_real_asyncpg_connection(self):
         self.assertEqual(
             validate_generated_project(
