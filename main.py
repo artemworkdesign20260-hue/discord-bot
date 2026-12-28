@@ -1472,8 +1472,10 @@ async def recover_interrupted_sandbox_checkpoints():
                     ),
                     updated_at = NOW()
                 WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
                   AND payload->>'sandbox_request_id' = $2
                   AND payload->>'sandbox_recovery_claim_until_epoch' = $3
+                  AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
                 """,
                 order_id,
                 request_id,
@@ -1586,6 +1588,7 @@ async def recover_interrupted_sandbox_checkpoints():
               AND COALESCE(payload->>'render_service_name', '') = ''
               AND COALESCE(payload->>'render_service_id', '') = ''
               AND payload->>'sandbox_recovery_claim_until_epoch' = $7
+              AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
             """,
             order_id,
             request_id,
