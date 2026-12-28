@@ -3826,6 +3826,16 @@ def validate_generated_project(
                                 changed = True
 
         for node in ast.walk(tree):
+            # sys.modules exposes already-loaded modules and can bypass direct import/call checks.
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "modules"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "sys"
+            ):
+                errors.append(
+                    f"У {filename} заборонено доступ до sys.modules, який обходить перевірки API."
+                )
             # urllib.request exposes outbound HTTP even through `import urllib`.
             if (
                 isinstance(node, ast.Attribute)
