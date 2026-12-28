@@ -18,6 +18,12 @@ from order_lease_persistence import (
     OrderLeaseOwnershipLost,
     persist_active_order_snapshot,
 )
+
+from order_operation_ledger import (
+    authorize_operation_submission,
+    ensure_operation_planned,
+    record_operation_observation,
+)
 from order_leases import (
     UnresolvedOrderOperations,
     TERMINAL_ORDER_STATUSES,
@@ -217,6 +223,74 @@ class OrderLeaseContext:
                 f"order #{self.order_id} terminal transition was rejected by the live lease fence"
             )
         self._finalized = True
+
+    async def _run_ledger_operation(self, operation, **kwargs):
+        """Run one durable ledger transition under this context's live fence.
+
+        The shared write lock orders ledger writes against active snapshots and
+        terminal finalization. PostgreSQL remains the authoritative
+        owner/generation/expiry fence inside each ledger transaction.
+        """
+        async with self._write_lock:
+            if self._finalized or self._finalization_started:
+                raise RuntimeError("cannot write operation ledger through a finalized or finalizing lease context")
+            if self._heartbeat is None or not self._heartbeat_active:
+                raise RuntimeError("operation-ledger writes require a running heartbeat")
+            if self.lost:
+                raise OrderLeaseOwnershipLost("lease heartbeat has lost ownership")
+            async with self._pool.acquire() as connection:
+                return await operation(
+                    connection,
+                    order_id=self.order_id,
+                    owner_id=self.owner_id,
+                    generation=self.generation,
+                    **kwargs,
+                )
+
+    async def plan_operation(
+        self,
+        *,
+        operation_key: str,
+        provider: str,
+        operation_kind: str,
+        provider_identity: dict,
+        fingerprint_version: str,
+        request_fingerprint: str,
+    ):
+        """Persist immutable provider intent before any external submission."""
+        return await self._run_ledger_operation(
+            ensure_operation_planned,
+            operation_key=operation_key,
+            provider=provider,
+            operation_kind=operation_kind,
+            provider_identity=provider_identity,
+            fingerprint_version=fingerprint_version,
+            request_fingerprint=request_fingerprint,
+        )
+
+    async def authorize_operation_submission(self, *, operation_key: str):
+        """Persist SUBMISSION_POSSIBLE before the first provider request."""
+        return await self._run_ledger_operation(
+            authorize_operation_submission,
+            operation_key=operation_key,
+        )
+
+    async def record_operation_observation(
+        self,
+        *,
+        operation_key: str,
+        expected_state: str,
+        observation_state: str,
+        evidence: dict,
+    ):
+        """Persist provider evidence under the current live lease generation."""
+        return await self._run_ledger_operation(
+            record_operation_observation,
+            operation_key=operation_key,
+            expected_state=expected_state,
+            observation_state=observation_state,
+            evidence=evidence,
+        )
 
     async def stop_heartbeat(self) -> None:
         """Await heartbeat cleanup without releasing or changing the lease."""
