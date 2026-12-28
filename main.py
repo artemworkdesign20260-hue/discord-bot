@@ -5932,8 +5932,42 @@ def validate_generated_project(
             if not generated_tests:
                 errors.append("Кожен Discord-бот має містити хоча б один реальний test_* самотест.")
             for test_name, test_node in generated_tests.items():
-                if not any(isinstance(child, ast.Assert) for child in ast.walk(test_node)):
+                assertions = [
+                    child for child in ast.walk(test_node)
+                    if isinstance(child, ast.Assert)
+                ]
+                if not assertions:
                     errors.append(f"Самотест {test_name}() має містити assert-перевірку.")
+                    continue
+                meaningful_assertions = [
+                    assertion for assertion in assertions
+                    if any(
+                        isinstance(node, (ast.Compare, ast.Call))
+                        for node in ast.walk(assertion.test)
+                    )
+                    and not (
+                        isinstance(assertion.test, ast.Constant)
+                        and bool(assertion.test.value)
+                    )
+                ]
+                if not meaningful_assertions:
+                    errors.append(
+                        f"Самотест {test_name}() має перевіряти результат функції або порівняння, "
+                        "а не константу чи порожню умову."
+                    )
+                called_helpers = {
+                    node.func.id for assertion in assertions
+                    for node in ast.walk(assertion.test)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in top_level_functions
+                    and not node.func.id.startswith("test_")
+                    and node.func.id != "run_self_tests"
+                }
+                if not called_helpers:
+                    errors.append(
+                        f"Самотест {test_name}() має перевіряти реальну функцію цього бота."
+                    )
+
             runner = top_level_functions.get("run_self_tests")
             if runner is None:
                 errors.append("Кожен Discord-бот має містити run_self_tests().")
@@ -5948,42 +5982,61 @@ def validate_generated_project(
                         "run_self_tests() має запускати кожен самотест: "
                         + ", ".join(missing_tests) + "."
                     )
-            cli_ready = False
-            for guard in ast.walk(self_test_tree):
-                if not (
-                    isinstance(guard, ast.If)
-                    and isinstance(guard.test, ast.Compare)
-                    and isinstance(guard.test.left, ast.Name)
-                    and guard.test.left.id == "__name__"
+
+            main_guard = next(
+                (
+                    node for node in self_test_tree.body
+                    if isinstance(node, ast.If)
+                    and isinstance(node.test, ast.Compare)
+                    and isinstance(node.test.left, ast.Name)
+                    and node.test.left.id == "__name__"
                     and any(
                         isinstance(value, ast.Constant) and value.value == "__main__"
-                        for value in guard.test.comparators
+                        for value in node.test.comparators
                     )
-                ):
-                    continue
-                for candidate in ast.walk(guard):
-                    if not isinstance(candidate, ast.If):
-                        continue
-                    has_flag = any(
-                        isinstance(value, ast.Constant) and value.value == "--self-test"
-                        for value in ast.walk(candidate.test)
+                ),
+                None,
+            )
+            cli_branch = (
+                main_guard.body[0]
+                if main_guard is not None and main_guard.body
+                else None
+            )
+            cli_is_first = (
+                isinstance(cli_branch, ast.If)
+                and any(
+                    isinstance(value, ast.Constant) and value.value == "--self-test"
+                    for value in ast.walk(cli_branch.test)
+                )
+            )
+            cli_calls_runner_first = (
+                cli_is_first
+                and bool(cli_branch.body)
+                and isinstance(cli_branch.body[0], ast.Expr)
+                and isinstance(cli_branch.body[0].value, ast.Call)
+                and isinstance(cli_branch.body[0].value.func, ast.Name)
+                and cli_branch.body[0].value.func.id == "run_self_tests"
+            )
+            cli_exits_after_test = (
+                cli_is_first
+                and len(cli_branch.body) >= 2
+                and (
+                    isinstance(cli_branch.body[1], ast.Raise)
+                    or (
+                        isinstance(cli_branch.body[1], ast.Expr)
+                        and isinstance(cli_branch.body[1].value, ast.Call)
+                        and isinstance(cli_branch.body[1].value.func, ast.Attribute)
+                        and isinstance(cli_branch.body[1].value.func.value, ast.Name)
+                        and cli_branch.body[1].value.func.value.id == "sys"
+                        and cli_branch.body[1].value.func.attr == "exit"
                     )
-                    calls_runner = any(
-                        isinstance(value, ast.Call)
-                        and isinstance(value.func, ast.Name)
-                        and value.func.id == "run_self_tests"
-                        for statement in candidate.body
-                        for value in ast.walk(statement)
-                    )
-                    if has_flag and calls_runner:
-                        cli_ready = True
-                        break
-                if cli_ready:
-                    break
-            if not cli_ready:
+                )
+            )
+            if not (cli_calls_runner_first and cli_exits_after_test):
                 errors.append(
-                    'Кожен Discord-бот має запускати run_self_tests() за аргументом '
-                    '"--self-test" у блоці __main__.'
+                    'Кожен Discord-бот має запускати run_self_tests() ПЕРШОЮ дією '
+                    'в main entrypoint за "--self-test", а потім завершувати процес '
+                    "до запуску health server або Discord Gateway."
                 )
 
     readme = files.get("README.md", "").casefold()
