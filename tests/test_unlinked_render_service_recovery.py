@@ -140,6 +140,27 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         function = load_function("recover_unlinked_render_services", namespace)
         return function, namespace, pool, calls
 
+    async def test_malformed_interrupted_render_payload_is_quarantined(self):
+        pool = FakePool([])
+        pool.connection.rows = [
+            {"order_id": 3018, "review_reason": "payload_not_object"},
+            {"order_id": 3019, "review_reason": "invalid_render_identity"},
+        ]
+        namespace = {"db_pool": pool}
+        function = load_function(
+            "mark_invalid_interrupted_render_orders_for_manual_review", namespace
+        )
+
+        quarantined = await function()
+
+        self.assertEqual(quarantined, 2)
+        query = pool.connection.query
+        self.assertIn("status = 'INTERRUPTED'", query)
+        self.assertIn("FOR UPDATE OF candidate SKIP LOCKED", query)
+        self.assertIn("render_recovery_original_payload", query)
+        self.assertIn("payload_not_object", query)
+        self.assertIn("render_recovery_manual_review", query)
+
     async def test_missing_service_is_marked_for_bounded_retry(self):
         row = {
             "order_id": 3010,
