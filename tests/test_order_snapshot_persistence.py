@@ -78,6 +78,7 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
             completed = await connection.fetchrow(
                 "SELECT status, payload FROM grox_orders WHERE order_id = 1"
             )
+            completed_payload = json.loads(completed_payload)
             self.assertEqual(completed["status"], "COMPLETED")
             self.assertEqual(completed["payload"]["task"], "fresh snapshot")
             self.assertTrue(completed["payload"]["render_recovery_manual_review"])
@@ -92,6 +93,7 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
             recovered = await connection.fetchrow(
                 "SELECT status, payload FROM grox_orders WHERE order_id = 2"
             )
+            recovered_payload = json.loads(recovered_payload)
             self.assertEqual(recovered["status"], "DEPLOYMENT_RECOVERED")
             self.assertEqual(recovered["payload"]["task"], "fresh snapshot")
             self.assertTrue(recovered["payload"]["recovered_verify_manual_review"])
