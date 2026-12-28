@@ -665,8 +665,8 @@ async def recover_unlinked_render_services():
     )
 
 
-RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 3
-RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300)
+RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 6
+RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300, 900, 1800, 3600)
 
 
 async def verify_recovered_render_orders():
@@ -7089,7 +7089,7 @@ async def process_order(
         # Completed/expired/unsupported orders keep their terminal status.
         if "order" in locals() and order.status not in {
             "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED",
-            "UNSUPPORTED", "INTERRUPTED",
+            "UNSUPPORTED", "INTERRUPTED", "DEPLOYMENT_RECOVERED",
         }:
             order.status = "ERROR"
         if "order" in locals() and order.status == "ERROR":
@@ -7135,6 +7135,7 @@ async def process_order(
                 and order.status not in {
                     "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
                     "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
+                    "DEPLOYMENT_RECOVERED",
                 }
             ):
                 order.status = "INTERRUPTED"
