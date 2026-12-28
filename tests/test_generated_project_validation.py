@@ -1452,6 +1452,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import sys\nvars(sys).get('modules')['os']\n",
             "import sys\nkey = input()\ngetattr(sys, key)\n",
             "import sys\nimport operator\noperator.attrgetter('modules')(sys)\n",
+            "import sys\nsys.__getattribute__('modules')\n",
+            "import sys\nobject.__getattribute__(sys, 'modules')\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
