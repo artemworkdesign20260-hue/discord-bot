@@ -300,13 +300,19 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'order_id', 9, 'discord_message_id', 19, 'client_id', 29, "
                 "'client_name', '   ', 'thread_id', '39', "
                 "'render_service_id', 'srv_blank_name', "
-                "'deployment_url', 'https://blank-name.onrender.com'))"
+                "'deployment_url', 'https://blank-name.onrender.com')), "
+                "(10, 20, 30, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 10, 'discord_message_id', 20, 'client_id', 30, "
+                "'client_name', 'short reserved bot ID', 'thread_id', '40', "
+                "'render_service_id', 'srv_short_bot_id', "
+                "'deployment_url', 'https://short-bot-id.onrender.com'))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
-                "(2, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric'), "
-                "(5, '123456792'), (6, '123456793'), "
-                "(8, '123456794'), (9, '123456795')"
+                "(2, '12345678901234567'), (3, '12345678901234568'), (3, '12345678901234569'), (4, 'not-numeric'), "
+                "(5, '12345678901234570'), (6, '12345678901234571'), "
+                "(8, '12345678901234572'), (9, '12345678901234573'), "
+                "(10, '1234567890123456')"
             )
 
             quarantine_sql = production_query(
@@ -315,7 +321,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             quarantined = await connection.fetch(quarantine_sql)
             self.assertEqual(
                 {row["order_id"] for row in quarantined},
-                {1, 3, 4, 5, 6, 7, 8, 9},
+                {1, 3, 4, 5, 6, 7, 8, 9, 10},
             )
             self.assertEqual(
                 {row["review_reason"] for row in quarantined},
@@ -327,6 +333,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "payload_not_object",
                     "invalid_render_service_id",
                     "invalid_client_name",
+                    "invalid_reserved_bot_id",
                 },
             )
 
@@ -335,13 +342,13 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual([row["order_id"] for row in claimed], [2])
             self.assertEqual(claimed[0]["reservation_count"], 1)
-            self.assertEqual(claimed[0]["bot_id"], "123456789")
+            self.assertEqual(claimed[0]["bot_id"], "12345678901234567")
             untouched = await connection.fetch(
                 "SELECT order_id, payload ? 'recovered_verify_claim_until_epoch' AS claimed, "
                 "payload->>'recovered_verify_manual_review' AS manual_review "
                 "FROM grox_orders WHERE order_id <> 2 ORDER BY order_id"
             )
-            self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5, 6, 7, 8, 9])
+            self.assertEqual([row["order_id"] for row in untouched], [1, 3, 4, 5, 6, 7, 8, 9, 10])
             self.assertTrue(all(not row["claimed"] for row in untouched))
             self.assertTrue(all(row["manual_review"] == "true" for row in untouched))
             original_payload_preserved = await connection.fetchval(
@@ -396,8 +403,8 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) "
-                "VALUES (2, '123456789'), (4, '123456790'), "
-                "(4, '123456791'), (5, 'not-numeric')"
+                "VALUES (2, '12345678901234567'), (4, '12345678901234568'), "
+                "(4, '12345678901234569'), (5, 'not-numeric')"
             )
 
             quarantine_sql = production_query(
