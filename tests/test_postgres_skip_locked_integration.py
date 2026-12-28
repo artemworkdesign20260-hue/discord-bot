@@ -86,6 +86,70 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await first.close()
             await second.close()
 
+    async def test_verification_pending_probe_excludes_manual_review_rows(self):
+        connection_url = os.environ["GROX_TEST_DATABASE_URL"]
+        connection = await asyncpg.connect(connection_url)
+        suffix = uuid.uuid4().hex
+        orders = f"grox_orders_probe_{suffix}"
+        reservations = f"grox_reservations_probe_{suffix}"
+
+        try:
+            await connection.execute(
+                f'CREATE TABLE public."{orders}" '
+                "(order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await connection.execute(
+                f'CREATE TABLE public."{reservations}" '
+                "(order_id BIGINT NOT NULL, bot_id TEXT)"
+            )
+            await connection.execute(
+                f'INSERT INTO public."{orders}" (order_id, status, payload) VALUES '
+                "(1, 'DEPLOYMENT_RECOVERED', '{}'::jsonb), "
+                "(2, 'DEPLOYMENT_RECOVERED', "
+                "jsonb_build_object('order_id', 2, 'discord_message_id', 20, "
+                "'client_id', 30, 'client_name', 'test', 'thread_id', '40', "
+                "'render_service_id', 'srv_test', "
+                "'deployment_url', 'https://test.onrender.com'))"
+            )
+            await connection.execute(
+                f'INSERT INTO public."{reservations}" (order_id, bot_id) VALUES (2, \'123456789\')'
+            )
+
+            pending_sql = f"""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM public."{orders}" AS grox_orders
+                    WHERE status = 'DEPLOYMENT_RECOVERED'
+                      AND jsonb_typeof(payload) = 'object'
+                      AND payload ?& ARRAY[
+                          'order_id', 'discord_message_id', 'client_id', 'client_name'
+                      ]
+                      AND COALESCE(payload->>'thread_id', '') ~ '^[0-9]+    unittest.main()
+
+                      AND COALESCE(payload->>'render_service_id', '') <> ''
+                      AND COALESCE(payload->>'deployment_url', '') LIKE 'https://%'
+                      AND (
+                          SELECT COUNT(*)
+                          FROM public."{reservations}"
+                          WHERE order_id = grox_orders.order_id
+                      ) = 1
+                      AND (
+                          SELECT MIN(bot_id)
+                          FROM public."{reservations}"
+                          WHERE order_id = grox_orders.order_id
+                      ) ~ '^[0-9]+    unittest.main()
+
+                )
+            """
+            self.assertTrue(await connection.fetchval(pending_sql))
+
+            await connection.execute(f'DELETE FROM public."{orders}" WHERE order_id = 2')
+            self.assertFalse(await connection.fetchval(pending_sql))
+        finally:
+            await connection.execute(f'DROP TABLE IF EXISTS public."{reservations}"')
+            await connection.execute(f'DROP TABLE IF EXISTS public."{orders}"')
+            await connection.close()
+
 
 if __name__ == "__main__":
     unittest.main()
