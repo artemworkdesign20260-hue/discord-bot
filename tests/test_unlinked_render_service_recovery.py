@@ -290,7 +290,13 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(needs_retry)
         self.assertEqual(calls, [])
-        self.assertEqual(pool.connection.executed, [])
+        manual_review_updates = [
+            (query, args) for query, args in pool.connection.executed
+            if "render_recovery_manual_review" in query
+        ]
+        self.assertEqual(len(manual_review_updates), 1)
+        self.assertEqual(manual_review_updates[0][1], (3015,))
+        self.assertIn("invalid_render_identity", manual_review_updates[0][0])
 
     async def test_cancellation_releases_current_recovery_claim(self):
         row = {
@@ -361,7 +367,13 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         needs_retry = await function()
 
         self.assertFalse(needs_retry)
-        self.assertEqual(pool.connection.executed, [])
+        manual_review_updates = [
+            (query, args) for query, args in pool.connection.executed
+            if "render_recovery_manual_review" in query
+        ]
+        self.assertEqual(len(manual_review_updates), 1)
+        self.assertEqual(manual_review_updates[0][1], (3013,))
+        self.assertIn("render_service_id_mismatch", manual_review_updates[0][0])
 
     async def test_retry_worker_repeats_reconciliation_after_temporary_not_found(self):
         recovery_results = iter([True, False])
