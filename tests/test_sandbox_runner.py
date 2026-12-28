@@ -164,6 +164,60 @@ class SandboxDispatchTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual([call[0] for call in session.calls], ["GET"])
 
+    async def test_observe_only_finds_exact_run_on_second_page(self):
+        clock = FakeClock()
+        first_page = [
+            {
+                "event": "repository_dispatch",
+                "name": "Grox sandbox self-test",
+                "display_title": f"Grox sandbox self-test other-{index}",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": "success",
+                "id": index,
+            }
+            for index in range(100)
+        ]
+        target = {
+            "event": "repository_dispatch",
+            "name": "Grox sandbox self-test",
+            "display_title": f"Grox sandbox self-test {REQUEST}",
+            "head_branch": "main",
+            "status": "completed",
+            "conclusion": "success",
+            "id": 792,
+            "html_url": "https://github.com/owner/repo/actions/runs/792",
+        }
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": first_page}),
+            FakeResponse(200, {"workflow_runs": [target]}),
+        ])
+        result = await run_generated_project_self_test(
+            session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+            dispatch=False, sleep=clock.sleep, monotonic=clock.monotonic,
+        )
+        self.assertTrue(result["success"])
+        self.assertEqual(result["run_id"], 792)
+        self.assertEqual(len(session.calls), 2)
+        self.assertIn("page=1", session.calls[0][1])
+        self.assertIn("page=2", session.calls[1][1])
+
+    async def test_observe_only_fails_closed_at_run_lookup_page_limit(self):
+        clock = FakeClock()
+        full_page = [{"id": index} for index in range(100)]
+        session = FakeSession(get_responses=[
+            FakeResponse(200, {"workflow_runs": full_page})
+            for _ in range(20)
+        ])
+        with self.assertRaisesRegex(RuntimeError, "20-page safety limit"):
+            await run_generated_project_self_test(
+                session, API, HEADERS, REPO, BRANCH, PATH, COMMIT, REQUEST,
+                dispatch=False, timeout_seconds=1, poll_interval=1,
+                sleep=clock.sleep, monotonic=clock.monotonic,
+            )
+        self.assertEqual(len(session.calls), 20)
+        self.assertTrue(all(call[0] == "GET" for call in session.calls))
+
     async def test_rejects_multiple_runs_for_same_request_id(self):
         duplicate = {
             "event": "repository_dispatch",
