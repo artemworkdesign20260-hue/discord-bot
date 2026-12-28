@@ -84,7 +84,7 @@ class RenderReadinessRetryStateTests(unittest.TestCase):
         )
         self.assertEqual(
             values["RECOVERED_ORDER_VERIFY_RETRY_DELAYS"],
-            sorted(values["RECOVERED_ORDER_VERIFY_RETRY_DELAYS"]),
+            tuple(sorted(values["RECOVERED_ORDER_VERIFY_RETRY_DELAYS"])),
         )
 
     def test_readiness_timeout_keeps_created_service_retryable(self):
