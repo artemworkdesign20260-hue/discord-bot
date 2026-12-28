@@ -242,18 +242,41 @@ def _parse_technical_plan(content):
     candidate = content.strip()
     if candidate.startswith("```"):
         lines = candidate.splitlines()
-        lines = lines[1:] if lines else []
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        candidate = "\n".join(lines).strip()
-    if not candidate.startswith("{"):
-        start, end = candidate.find("{"), candidate.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError("Технічний план Groq не є JSON.")
-        candidate = candidate[start:end + 1]
-    data = json.loads(candidate)
+        if len(lines) < 3 or lines[-1].strip() != "```":
+            raise ValueError("Некоректна огорожа JSON технічного плану Groq.")
+        if lines[0].strip() not in ("```", "```json"):
+            raise ValueError("Технічний план Groq має бути JSON або fenced JSON.")
+        candidate = "\n".join(lines[1:-1]).strip()
+    if not candidate.startswith("{") or not candidate.endswith("}"):
+        raise ValueError("Технічний план Groq має бути чистим JSON без стороннього тексту.")
+
+    def reject_duplicate_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Повторюваний ключ JSON технічного плану: {key}.")
+            result[key] = value
+        return result
+
+    try:
+        data = json.loads(candidate, object_pairs_hook=reject_duplicate_keys)
+    except json.JSONDecodeError as error:
+        raise ValueError("Технічний план Groq містить некоректний JSON.") from error
     if not isinstance(data, dict):
         raise ValueError("Технічний план Groq має бути JSON-об'єктом.")
+
+    allowed_fields = {
+        "summary", "features", "commands", "data_and_state", "integrations",
+        "constraints", "implementation_steps", "acceptance_criteria",
+        "acceptance_test_cases",
+    }
+    unknown_fields = set(data) - allowed_fields
+    if unknown_fields:
+        raise ValueError(
+            "Невідомі поля технічного плану Groq: "
+            + ", ".join(sorted(unknown_fields))
+        )
+
     summary = data.get("summary")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > 1200:
         raise ValueError("Технічний план Groq має містити короткий summary.")
@@ -266,9 +289,71 @@ def _parse_technical_plan(content):
         if any(not isinstance(item, str) or not item.strip() or len(item) > 400 for item in values):
             raise ValueError(f"Некоректний пункт технічного плану Groq: {field}.")
         normalized[field] = [item.strip() for item in values]
+
+    acceptance_criteria = normalized["acceptance_criteria"]
+    if len(set(acceptance_criteria)) != len(acceptance_criteria):
+        raise ValueError("Повторюваний критерій приймання у технічному плані Groq.")
+
+    has_structured_cases = "acceptance_test_cases" in data
+    raw_cases = data.get("acceptance_test_cases", [])
+    if not isinstance(raw_cases, list) or len(raw_cases) > 10:
+        raise ValueError("Некоректний розділ технічного плану Groq: acceptance_test_cases.")
+    test_cases = []
+    seen_ids = set()
+    seen_criteria = set()
+    required_fields = (
+        "criterion_id", "criterion", "testability", "setup", "action",
+        "expected_effect", "expected_response", "negative_case",
+    )
+    allowed_testability = {"AUTOMATED", "MANUAL_REQUIRED", "NOT_TESTABLE"}
+    criteria = set(normalized["acceptance_criteria"])
+    for case in raw_cases:
+        if not isinstance(case, dict) or set(case) != set(required_fields):
+            raise ValueError("Некоректна структура acceptance_test_cases.")
+        if any(
+            not isinstance(case[field], str)
+            or not case[field].strip()
+            or len(case[field]) > 400
+            for field in required_fields
+        ):
+            raise ValueError("Некоректне поле acceptance_test_cases.")
+        criterion_id = case["criterion_id"].strip()
+        criterion = case["criterion"].strip()
+        testability = case["testability"].strip()
+        if (
+            len(criterion_id) > 32
+            or not criterion_id.startswith("AC-")
+            or len(criterion_id[3:]) < 2
+            or not criterion_id[3:].isascii()
+            or not criterion_id[3:].isdigit()
+        ):
+            raise ValueError("criterion_id має відповідати формату AC-01.")
+        if criterion_id in seen_ids:
+            raise ValueError("Повторюваний criterion_id у acceptance_test_cases.")
+        if criterion not in criteria:
+            raise ValueError("Тестовий сценарій посилається на невідомий критерій приймання.")
+        if criterion in seen_criteria:
+            raise ValueError("Критерій приймання має лише один тестовий сценарій.")
+        if testability not in allowed_testability:
+            raise ValueError("Невідомий статус testability у acceptance_test_cases.")
+        seen_ids.add(criterion_id)
+        seen_criteria.add(criterion)
+        test_cases.append({
+            "criterion_id": criterion_id,
+            "criterion": criterion,
+            "testability": testability,
+            "setup": case["setup"].strip(),
+            "action": case["action"].strip(),
+            "expected_effect": case["expected_effect"].strip(),
+            "expected_response": case["expected_response"].strip(),
+            "negative_case": case["negative_case"].strip(),
+        })
+    if has_structured_cases and seen_criteria != criteria:
+        raise ValueError("Не кожен критерій приймання має структурований тестовий сценарій.")
+    normalized["acceptance_test_cases"] = test_cases
     serialized = json.dumps(normalized, ensure_ascii=False, indent=2)
-    if len(serialized) > 3500:
-        raise ValueError("Технічний план Groq перевищує безпечний розмір.")
+    if len(serialized) > 7000:
+        raise ValueError("Технічний план Groq перевищує безпечний розмір (7000 символів).")
     return serialized
 
 
@@ -283,7 +368,13 @@ async def _build_technical_plan(client_task, special_requirements, bot2, groq_re
         "Не вигадуй непроханих інтеграцій. Поверни ТІЛЬКИ JSON з полями: "
         "summary (рядок), features, commands, data_and_state, integrations, "
         "constraints, implementation_steps, acceptance_criteria (масиви рядків, "
-        "до 10 пунктів кожен). Без Markdown і без коду.\n\n"
+        "до 10 пунктів кожен) та acceptance_test_cases (масив до 10 об'єктів). "
+        "Кожен тестовий об'єкт має містити рівно поля: criterion_id, criterion, "
+        "testability, setup, action, expected_effect, expected_response, negative_case. "
+        "criterion_id — унікальний ID формату AC-01; для кожного acceptance_criteria "
+        "створи рівно один об'єкт із дослівним criterion; testability — AUTOMATED, MANUAL_REQUIRED або "
+        "NOT_TESTABLE. Не заявляй, що тест виконано: це лише специфікація майбутньої "
+        "перевірки. Без Markdown і без коду.\n\n"
         f"BOT2: {bool(bot2)}\nТЕХНІЧНЕ ЗАВДАННЯ:\n{client_task}\n"
         f"СПЕЦІАЛЬНІ ВИМОГИ:\n{special_requirements or ''}"
     )
