@@ -5753,8 +5753,9 @@ def validate_generated_project(
                 actor_id_is_interaction_user = contains_attribute_path(
                     call.args[0], "interaction.user.id"
                 )
-                role_ids_are_interaction_roles = contains_attribute_path(
-                    call.args[1], "interaction.user.roles"
+                role_ids_are_interaction_roles = (
+                    contains_attribute_path(call.args[1], "interaction.user.roles")
+                    and contains_attribute_path(call.args[1], "role.id")
                 )
                 admin_flag_is_real_permission = contains_attribute_path(
                     call.args[4], "interaction.user.guild_permissions.administrator"
