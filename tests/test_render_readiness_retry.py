@@ -1,0 +1,68 @@
+import ast
+from pathlib import Path
+import unittest
+from types import SimpleNamespace
+
+
+def load_transition():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "mark_render_readiness_pending"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+    namespace = {}
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace[function.name]
+
+
+class RenderReadinessRetryStateTests(unittest.TestCase):
+    def test_readiness_timeout_keeps_created_service_retryable(self):
+        mark_pending = load_transition()
+        order = SimpleNamespace(
+            status="IN_PROGRESS",
+            error_type=None,
+            error_stage=None,
+            render_service_id="srv_existing_123",
+            deployment_url="https://existing.onrender.com",
+        )
+
+        mark_pending(order)
+
+        self.assertEqual(order.status, "DEPLOYMENT_RECOVERED")
+        self.assertEqual(order.error_type, "RenderReadinessFailed")
+        self.assertEqual(order.error_stage, "render_readiness")
+        self.assertEqual(order.render_service_id, "srv_existing_123")
+        self.assertEqual(order.deployment_url, "https://existing.onrender.com")
+
+    def test_repeated_transition_does_not_change_service_identity(self):
+        mark_pending = load_transition()
+        order = SimpleNamespace(
+            status="DEPLOYMENT_RECOVERED",
+            error_type="RenderReadinessFailed",
+            error_stage="render_readiness",
+            render_service_id="srv_existing_456",
+            deployment_url="https://same-service.onrender.com",
+        )
+
+        mark_pending(order)
+
+        self.assertEqual(order.render_service_id, "srv_existing_456")
+        self.assertEqual(order.deployment_url, "https://same-service.onrender.com")
+        self.assertEqual(order.status, "DEPLOYMENT_RECOVERED")
+
+
+if __name__ == "__main__":
+    unittest.main()
