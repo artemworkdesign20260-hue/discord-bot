@@ -920,7 +920,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.valid_files()
         files["main.py"] = files["main.py"].replace(
             "intents = discord.Intents.default()",
-            "intents = discord.Intents.default()\\nintents.message_content = True",
+            "intents = discord.Intents.default()\nintents.message_content = True",
         )
         errors = validate_generated_project(files, require_discord=True)
         self.assertTrue(any("зайвий" in error for error in errors))
