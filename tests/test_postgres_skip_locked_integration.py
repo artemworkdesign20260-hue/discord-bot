@@ -386,5 +386,58 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.close()
 
 
+
+    async def test_uncommitted_manual_review_quarantine_remains_visible_to_pending_probe(self):
+        connection_url = os.environ["GROX_TEST_DATABASE_URL"]
+        first = await asyncpg.connect(connection_url)
+        second = await asyncpg.connect(connection_url)
+        schema = f"grox_verify_quarantine_lock_{uuid.uuid4().hex}"
+
+        try:
+            await first.execute(f'CREATE SCHEMA "{schema}"')
+            for connection in (first, second):
+                await connection.execute(f'SET search_path TO "{schema}", public')
+            await first.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, discord_message_id BIGINT, "
+                "client_id BIGINT, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await first.execute(
+                "CREATE TABLE grox_discord_token_reservations ("
+                "order_id BIGINT NOT NULL, bot_id TEXT)"
+            )
+            await first.execute(
+                "INSERT INTO grox_orders "
+                "(order_id, discord_message_id, client_id, status, payload) "
+                "VALUES (1, 10, 20, 'DEPLOYMENT_RECOVERED', '{}'::jsonb)"
+            )
+
+            quarantine_sql = production_query(
+                "mark_invalid_recovered_render_orders_for_manual_review", "fetch"
+            )
+            pending_sql = production_query("verify_recovered_render_orders", "fetchval")
+
+            await first.execute("BEGIN")
+            first_marked = await first.fetch(quarantine_sql)
+            self.assertEqual([row["order_id"] for row in first_marked], [1])
+
+            second_marked = await second.fetch(quarantine_sql)
+            self.assertEqual(second_marked, [])
+            # The first transaction's manual-review marker is uncommitted, so
+            # the pending probe must still see the malformed row and request a retry.
+            self.assertTrue(await second.fetchval(pending_sql))
+
+            await first.execute("ROLLBACK")
+            retried = await second.fetch(quarantine_sql)
+            self.assertEqual([row["order_id"] for row in retried], [1])
+            self.assertFalse(await second.fetchval(pending_sql))
+        finally:
+            if first.is_in_transaction():
+                await first.execute("ROLLBACK")
+            await first.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await first.close()
+            await second.close()
+
+
 if __name__ == "__main__":
     unittest.main()
