@@ -551,10 +551,80 @@ RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS = 120
 RECOVERY_CLAIM_LEASE_MINUTES = 20
 
 
+async def mark_invalid_interrupted_render_orders_for_manual_review():
+    """Quarantine malformed interrupted Render identities instead of silently skipping them."""
+    if db_pool is None:
+        return 0
+    async with db_pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            WITH candidates AS (
+                SELECT candidate.order_id,
+                       CASE
+                           WHEN jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
+                               THEN 'payload_not_object'
+                           ELSE 'invalid_render_identity'
+                       END AS review_reason
+                FROM grox_orders AS candidate
+                WHERE candidate.status = 'INTERRUPTED'
+                  AND COALESCE(
+                      candidate.payload->'render_recovery_manual_review',
+                      'false'::jsonb
+                  ) <> 'true'::jsonb
+                  AND (
+                      jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
+                      OR (
+                          jsonb_typeof(candidate.payload) = 'object'
+                          AND candidate.payload ?| ARRAY[
+                              'render_service_name', 'project_repo_path', 'project_branch'
+                          ]
+                          AND NOT (
+                              jsonb_typeof(candidate.payload->'render_service_name') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'render_service_name'), '') <> ''
+                              AND candidate.payload->>'render_service_name' = BTRIM(candidate.payload->>'render_service_name')
+                              AND jsonb_typeof(candidate.payload->'project_repo_path') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'project_repo_path'), '') <> ''
+                              AND candidate.payload->>'project_repo_path' = BTRIM(candidate.payload->>'project_repo_path')
+                              AND jsonb_typeof(candidate.payload->'project_branch') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'project_branch'), '') <> ''
+                              AND candidate.payload->>'project_branch' = BTRIM(candidate.payload->>'project_branch')
+                          )
+                      )
+                  )
+                FOR UPDATE OF candidate SKIP LOCKED
+            )
+            UPDATE grox_orders AS orders
+            SET payload = (
+                CASE
+                    WHEN jsonb_typeof(orders.payload) = 'object' THEN orders.payload
+                    ELSE jsonb_build_object('render_recovery_original_payload', orders.payload)
+                END
+            ) || jsonb_build_object(
+                'render_recovery_manual_review', TRUE,
+                'render_recovery_manual_review_reason', candidates.review_reason,
+                'render_recovery_manual_review_at', NOW()
+            ),
+                updated_at = NOW()
+            FROM candidates
+            WHERE orders.order_id = candidates.order_id
+              AND orders.status = 'INTERRUPTED'
+            RETURNING orders.order_id, candidates.review_reason
+            """
+        )
+    for row in rows:
+        print(
+            f"[RENDER RECOVERY] Interrupted order #{row['order_id']} moved to manual review "
+            f"({row['review_reason']}); no service identity was guessed."
+        )
+    return len(rows)
+
+
 async def recover_unlinked_render_services():
     """Link existing Render services in bounded, fair queue passes."""
     if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
         return False
+
+    await mark_invalid_interrupted_render_orders_for_manual_review()
 
     headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
     api_url = "https://api.render.com/v1"
