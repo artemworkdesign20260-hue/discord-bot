@@ -8040,6 +8040,27 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    # Never start a second publication attempt for an order that already
+    # has a durable GitHub/Render identity. The previous attempt may have
+    # created a branch even if its response was lost; replaying generation
+    # with a fresh random path would orphan or duplicate that publication.
+    if any((
+        order.project_repo_path,
+        order.project_branch,
+        order.project_commit_sha,
+        order.render_service_name,
+        order.render_service_id,
+    )):
+        order.error_type = "ExistingPublicationIdentity"
+        order.error_stage = "publication_recovery_manual_review"
+        await retry_discord_request(
+            thread.send,
+            "🔒 **Для цього замовлення вже збережено ідентифікатор публікації.**\n\n"
+            "Я не створюватиму нову GitHub-гілку або Render-сервіс повторно. "
+            "Спочатку потрібно перевірити наявну публікацію та відновити її стан вручну."
+        )
+        return False
+
     bot2 = is_bot2_project(order.task)
     generated_platform = "Discord" if bot2 else detect_bot_platform(order.task)
 
