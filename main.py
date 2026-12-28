@@ -1441,6 +1441,7 @@ async def recover_interrupted_sandbox_checkpoints():
                 UPDATE grox_orders
                 SET payload = payload - 'sandbox_recovery_claim_until_epoch'
                 WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
                   AND payload->>'sandbox_request_id' = $2
                   AND payload->>'sandbox_recovery_claim_until_epoch' = $3
                   AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
@@ -1579,6 +1580,7 @@ async def recover_interrupted_sandbox_checkpoints():
                 ),
                 updated_at = NOW()
             WHERE order_id = $1
+              AND status IN ('INTERRUPTED', 'ERROR')
               AND payload->>'sandbox_request_id' = $2
               AND payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
               AND COALESCE(payload->>'render_service_name', '') = ''
