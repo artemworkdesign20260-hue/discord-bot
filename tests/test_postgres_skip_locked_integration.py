@@ -67,11 +67,11 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             pending_sql = production_query("recover_unlinked_render_services", "fetchval")
 
             await first.execute("BEGIN")
-            claimed = await first.fetch(claim_sql, 0, 1, 20)
+            claimed = await first.fetch(claim_sql, 1, 20)
             self.assertEqual(len(claimed), 1)
             self.assertEqual(claimed[0]["order_id"], 1)
 
-            skipped = await second.fetch(claim_sql, 0, 1, 20)
+            skipped = await second.fetch(claim_sql, 1, 20)
             self.assertEqual(skipped, [])
 
             # The uncommitted claim is invisible to the second connection's MVCC
@@ -80,7 +80,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(pending)
 
             await first.execute("ROLLBACK")
-            retried = await second.fetch(claim_sql, 0, 1, 20)
+            retried = await second.fetch(claim_sql, 1, 20)
             self.assertEqual(len(retried), 1)
             self.assertEqual(retried[0]["order_id"], 1)
         finally:
