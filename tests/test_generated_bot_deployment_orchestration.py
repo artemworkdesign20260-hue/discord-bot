@@ -27,8 +27,10 @@ class FakeSession:
 
 class FakeAiohttp:
     class ClientTimeout:
-        def __init__(self, total=None):
+        def __init__(self, total=None, connect=None, sock_read=None):
             self.total = total
+            self.connect = connect
+            self.sock_read = sock_read
 
     def ClientSession(self, timeout=None):
         return FakeSession()
@@ -42,7 +44,8 @@ class FakeCreationError(Exception):
 
 def load_build_function(state, *, readiness=True, publish_error=None,
                         render_error=None, persist_error_on_call=None,
-                        generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678")):
+                        generated_groq_key=None, request_token_value=("separate-discord-token", "123456789012345678"),
+                        bot2=False, sandbox_result=None):
     source_path = Path(__file__).resolve().parents[1] / "main.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(
@@ -96,7 +99,11 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         state["events"].append(("publish",))
         if publish_error:
             raise publish_error
-        return {"files": 2}
+        return {"files": 2, "commit": "a" * 40}
+
+    async def sandbox(*args, **kwargs):
+        state["events"].append(("sandbox", args, kwargs))
+        return sandbox_result or {"success": True, "run_id": 321}
 
     async def deploy(*args, **kwargs):
         state["render_env"] = kwargs.get("extra_env", {})
@@ -108,6 +115,13 @@ def load_build_function(state, *, readiness=True, publish_error=None,
     async def wait_ready(*args, **kwargs):
         state["events"].append(("readiness", kwargs))
         return readiness
+
+    async def persist_readiness_retry(order):
+        order.status = "DEPLOYMENT_RECOVERED"
+        order.error_type = "RenderReadinessFailed"
+        order.error_stage = "render_readiness"
+        await save_order(order)
+        state["events"].append(("schedule_retry",))
 
     namespace = {
         "uuid": __import__("uuid"),
@@ -130,17 +144,19 @@ def load_build_function(state, *, readiness=True, publish_error=None,
         "notify_order_progress": notify,
         "retry_discord_request": retry_send,
         "save_order": save_order,
+        "persist_render_readiness_retry": persist_readiness_retry,
         "generate_software_project": generate,
         "request_generated_discord_token": request_token,
         "reserve_generated_discord_token": reserve,
         "release_generated_discord_token": release,
         "publish_files_atomically": publish,
+        "run_generated_project_self_test": sandbox,
         "deploy_project_to_render": deploy,
         "wait_for_generated_service_ready": wait_ready,
         "requires_groq_api_key": lambda _files: False,
         "validate_github_repo": lambda _repo: "owner/projects",
         "generated_project_branch": lambda _root, _prefix: "generated-projects/order_test",
-        "is_bot2_project": lambda _task: False,
+        "is_bot2_project": lambda _task: bot2,
         "detect_bot_platform": lambda _task: "Discord",
         "validate_bot2_storage": lambda *_args: None,
         "infer_invite_permissions": lambda _files: 68608,
@@ -177,12 +193,36 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "request_token", "reserve_token", "publish", "save", "deploy", "save", "readiness"],
+            ["generate", "request_token", "reserve_token", "publish", "save", "save", "deploy", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
         self.assertNotIn("DISCORD_TOKEN", state["events"][0])
         self.assertNotIn("separate-discord-token", repr(state["events"]))
+
+    async def test_bot2_sandbox_passes_before_render_deployment(self):
+        result, state = await self.run_build(bot2=True)
+
+        self.assertTrue(result)
+        names = [event[0] for event in state["events"]]
+        self.assertLess(names.index("sandbox"), names.index("deploy"))
+        self.assertEqual(state["events"][names.index("sandbox")][1][6], "a" * 40)
+
+    async def test_bot2_sandbox_failure_releases_token_and_blocks_render(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state, bot2=True, sandbox_result={"success": False, "conclusion": "failure"}
+        )
+        order = self.make_order()
+        result = await function(order, FakeThread())
+
+        self.assertFalse(result)
+        self.assertEqual(order.status, "ERROR")
+        self.assertEqual(order.error_stage, "sandbox_self_test")
+        names = [event[0] for event in state["events"]]
+        self.assertIn("sandbox", names)
+        self.assertIn("release_token", names)
+        self.assertNotIn("deploy", names)
 
     async def test_missing_token_stops_before_reservation_publish_and_render(self):
         result, state = await self.run_build(request_token_value=None)
@@ -208,8 +248,10 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         result, state = await self.run_build(readiness=False)
 
         self.assertFalse(result)
-        self.assertEqual(state["events"][-1][0], "readiness")
-        self.assertTrue(any("save" == event[0] for event in state["events"]))
+        names = [event[0] for event in state["events"]]
+        self.assertIn("readiness", names)
+        self.assertIn("save", names[names.index("readiness") + 1:])
+        self.assertIn("schedule_retry", names)
 
     async def test_neon_failure_before_render_never_creates_service_and_releases_token(self):
         state = {"events": [], "notifications": []}
@@ -226,7 +268,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
 
     async def test_neon_failure_after_render_preserves_token_and_skips_readiness(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state, persist_error_on_call=2)
+        function = load_build_function(state, persist_error_on_call=3)
 
         with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
             await function(self.make_order(), FakeThread())
@@ -235,7 +277,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("readiness", names)
         self.assertNotIn("release_token", names)
-        self.assertEqual(names.count("save"), 2)
+        self.assertEqual(names.count("save"), 3)
 
     async def test_ambiguous_render_create_failure_retains_token_reservation(self):
         state = {"events": [], "notifications": []}

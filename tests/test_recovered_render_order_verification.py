@@ -16,6 +16,7 @@ class FakeOrder:
     render_service_id: str | None = None
     deployment_url: str | None = None
     status: str = "DEPLOYMENT_RECOVERED"
+    task: str = "Create a Discord bot"
 
 
 class FakeThread:
@@ -141,6 +142,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
             "wait_for_generated_service_ready": wait_ready,
             "notify_order_progress": notify,
             "completed_message": lambda order: f"completed {order.order_id}",
+            "is_bot2_project": lambda task: "bot 2" in task.casefold(),
         }
         function = load_verification_function(namespace)
         return function, pool, bot, readiness_calls, notifications
@@ -187,7 +189,20 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.fetched, [6001])
         self.assertEqual(calls[0][0], "https://generated.example.onrender.com")
         self.assertTrue(calls[0][1]["require_discord_ready"])
+        self.assertEqual(calls[0][1]["health_path"], "/")
+
+    async def test_bot2_recovery_uses_health_endpoint(self):
+        row = valid_row()
+        row["payload"]["task"] = "Create Bot 2 Discord bot"
+        function, pool, _bot, calls, notifications = self.make_namespace(
+            [row], readiness=True
+        )
+
+        await function()
+
+        self.assertEqual(calls[0][1]["health_path"], "/health")
         self.assertEqual(calls[0][1]["expected_bot_id"], "123456789012345678")
+        self.assertEqual(calls[0][1]["max_wait_seconds"], 120)
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
         self.assertEqual(pool.connection.executed[0][1], 3001)

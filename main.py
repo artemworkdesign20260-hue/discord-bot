@@ -16,12 +16,14 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
+from sandbox_runner import run_generated_project_self_test
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
 from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
+from order_intent import has_order_intent
 from order_limits import reserve_order_slot, release_order_slot
 from discord_invite_permissions import infer_invite_permissions
 from shutdown_control import wait_or_shutdown
@@ -401,6 +403,7 @@ class Order:
 active_orders: set[int] = set()
 order_tasks: set[asyncio.Task] = set()
 recovered_order_verification_task: asyncio.Task | None = None
+recovered_order_verification_requested = False
 recovered_order_verification_lock = asyncio.Lock()
 
 # Suppress rapid repeats of the same owner request when Discord is rate-limiting
@@ -664,8 +667,8 @@ async def recover_unlinked_render_services():
     )
 
 
-RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 3
-RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300)
+RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 6
+RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300, 900, 1800, 3600)
 
 
 async def verify_recovered_render_orders():
@@ -774,7 +777,9 @@ async def verify_recovered_render_orders():
                     thread,
                     service_id=service_id,
                     require_discord_ready=True,
+                    health_path="/health" if is_bot2_project(order.task) else "/",
                     expected_bot_id=bot_id,
+                    max_wait_seconds=120,
                 )
                 if not ready:
                     print(
@@ -842,22 +847,40 @@ async def run_recovered_order_verification_with_retries():
         await asyncio.sleep(delay)
 
 
-def schedule_recovered_order_verification():
-    """Schedule a single recovery pass whenever Discord becomes ready or resumes."""
-    global recovered_order_verification_task
+def _on_recovered_order_verification_done(task: asyncio.Task) -> None:
+    """Coalesce requests that arrive while a recovery pass is already running."""
+    global recovered_order_verification_requested
+    order_tasks.discard(task)
+    if recovered_order_verification_requested:
+        recovered_order_verification_requested = False
+        task_was_cancelled = getattr(task, "cancelled", lambda: False)()
+        if not task_was_cancelled and discord_ready and db_pool is not None:
+            schedule_recovered_order_verification()
+
+
+def schedule_recovered_order_verification(force_followup: bool = False):
+    """Schedule a recovery pass; only durable new work requests a follow-up."""
+    global recovered_order_verification_task, recovered_order_verification_requested
     if not discord_ready or db_pool is None:
         return
     if (
-        recovered_order_verification_task is None
-        or recovered_order_verification_task.done()
+        recovered_order_verification_task is not None
+        and not recovered_order_verification_task.done()
     ):
-        recovered_order_verification_task = asyncio.create_task(
-            run_recovered_order_verification_with_retries(),
-            name="verify-recovered-render-orders",
-        )
-        order_tasks.add(recovered_order_verification_task)
-        recovered_order_verification_task.add_done_callback(order_tasks.discard)
-        print("[RENDER RECOVERY VERIFY] Scheduled post-Discord recovery verification.")
+        if force_followup:
+            recovered_order_verification_requested = True
+        return
+
+    recovered_order_verification_requested = False
+    recovered_order_verification_task = asyncio.create_task(
+        run_recovered_order_verification_with_retries(),
+        name="verify-recovered-render-orders",
+    )
+    order_tasks.add(recovered_order_verification_task)
+    recovered_order_verification_task.add_done_callback(
+        _on_recovered_order_verification_done
+    )
+    print("[RENDER RECOVERY VERIFY] Scheduled post-Discord recovery verification.")
 
 
 async def close_database():
@@ -1278,7 +1301,7 @@ def contains_service_keyword(text: str) -> bool:
 
 
 def is_order_message(text: str) -> bool:
-    return contains_service_keyword(text)
+    return contains_service_keyword(text) and has_order_intent(text)
 
 
 # ============================================================
@@ -3356,6 +3379,17 @@ def validate_generated_project(
         os_aliases = {"os"}
         getenv_aliases = set()
         environ_aliases = set()
+        aiohttp_aliases = {"aiohttp"}
+        aiohttp_client_aliases = set()
+        asyncio_aliases = {"asyncio"}
+        asyncio_connection_aliases = set()
+        forbidden_network_modules = {
+            "socket", "requests", "httpx", "httpcore", "http", "urllib3",
+            "urllib.request", "xmlrpc", "websocket", "websockets", "ftplib",
+            "smtplib", "telnetlib", "imaplib", "poplib", "nntplib",
+            "paramiko", "asyncssh", "fabric", "scp",
+        }
+        forbidden_native_modules = {"ctypes", "cffi"}
         dangerous_os_functions = {
             "system", "popen", "popen2", "popen3", "popen4",
             "execl", "execle", "execlp", "execlpe", "execv", "execve",
@@ -3383,6 +3417,10 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "os":
                         os_aliases.add(alias.asname or "os")
+                    elif alias.name == "aiohttp" or alias.name.startswith("aiohttp."):
+                        aiohttp_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                    elif alias.name == "asyncio" or alias.name.startswith("asyncio."):
+                        asyncio_aliases.add(alias.asname or alias.name.split(".", 1)[0])
                     elif alias.name == "builtins":
                         builtins_aliases.add(alias.asname or "builtins")
                     elif alias.name == "operator":
@@ -3413,6 +3451,12 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name in dangerous_process_call_names:
                         dangerous_process_aliases.add(alias.asname or alias.name)
+                    elif alias.name in {"open_connection", "create_connection"}:
+                        asyncio_connection_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module in {"aiohttp", "aiohttp.client"}:
+                for alias in node.names:
+                    if alias.name in {"ClientSession", "request"}:
+                        aiohttp_client_aliases.add(alias.asname or alias.name)
 
         # Track direct and chained aliases of dangerous callables. Without this,
         # assigning os.system or builtins.exec to another name bypasses Call checks.
@@ -3826,6 +3870,25 @@ def validate_generated_project(
                     )
             if isinstance(node, ast.Import):
                 modules = {alias.name.split(".", 1)[0] for alias in node.names}
+                blocked_native = sorted(
+                    alias.name for alias in node.names
+                    if alias.name.split(".", 1)[0] in forbidden_native_modules
+                )
+                if blocked_native:
+                    errors.append(
+                        f"У {filename} заборонено native API, що обходить контроль Python: "
+                        + ", ".join(blocked_native) + "."
+                    )
+                blocked = sorted(
+                    alias.name for alias in node.names
+                    if alias.name in forbidden_network_modules
+                    or alias.name.split(".", 1)[0] in forbidden_network_modules
+                )
+                if blocked:
+                    errors.append(
+                        f"У {filename} заборонено прямий мережевий доступ через: "
+                        + ", ".join(blocked) + "."
+                    )
                 if "subprocess" in modules:
                     errors.append(f"У {filename} заборонено імпорт subprocess.")
                 if "pickle" in modules:
@@ -3833,7 +3896,19 @@ def validate_generated_project(
                 if "importlib" in modules:
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
             elif isinstance(node, ast.ImportFrom):
-                module = (node.module or "").split(".", 1)[0]
+                full_module = node.module or ""
+                module = full_module.split(".", 1)[0]
+                if module in forbidden_native_modules:
+                    errors.append(
+                        f"У {filename} заборонено native API, що обходить контроль Python: {full_module}."
+                    )
+                if (
+                    full_module in forbidden_network_modules
+                    or module in forbidden_network_modules
+                ):
+                    errors.append(
+                        f"У {filename} заборонено імпорт мережевого клієнта {full_module}."
+                    )
                 if any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
                     errors.append(
                         f"У {filename} заборонено wildcard-імпорт з модуля {module}."
@@ -3851,6 +3926,41 @@ def validate_generated_project(
 
             if isinstance(node, ast.Call):
                 function = node.func
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in aiohttp_client_aliases
+                ) or (
+                    isinstance(function, ast.Attribute)
+                    and function.attr in {"ClientSession", "request"}
+                    and (
+                        (
+                            isinstance(function.value, ast.Name)
+                            and function.value.id in aiohttp_aliases
+                        )
+                        or (
+                            isinstance(function.value, ast.Attribute)
+                            and function.value.attr == "client"
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id in aiohttp_aliases
+                        )
+                    )
+                ):
+                    errors.append(
+                        f"У {filename} заборонено створювати HTTP-клієнт або надсилати зовнішні HTTP-запити; "
+                        "дозволено лише health-сервер aiohttp.web."
+                    )
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in asyncio_connection_aliases
+                ) or (
+                    isinstance(function, ast.Attribute)
+                    and function.attr in {"open_connection", "create_connection"}
+                    and isinstance(function.value, ast.Name)
+                    and function.value.id in asyncio_aliases
+                ):
+                    errors.append(
+                        f"У {filename} заборонено відкривати довільні вихідні мережеві з'єднання."
+                    )
                 if (
                     isinstance(function, ast.Attribute)
                     and function.attr == "import_module"
@@ -5167,6 +5277,57 @@ def validate_generated_project(
             node.name: node for node in ast.walk(main_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
+        def attribute_path(node):
+            if isinstance(node, ast.Name):
+                return node.id
+            if isinstance(node, ast.Attribute):
+                parent = attribute_path(node.value)
+                return f"{parent}.{node.attr}" if parent else None
+            return None
+
+        def has_attribute(handler_node, expected_path):
+            return any(
+                attribute_path(node) == expected_path
+                for node in ast.walk(handler_node)
+            )
+
+        def has_protection_tuple(handler_node):
+            required = {"guild.owner_id", "bot.user.id", "interaction.user.id"}
+            for node in ast.walk(handler_node):
+                if not isinstance(node, ast.Compare) or not any(
+                    isinstance(op, ast.In) for op in node.ops
+                ):
+                    continue
+                if attribute_path(node.left) != "member.id":
+                    continue
+                for comparator in node.comparators:
+                    if isinstance(comparator, (ast.Tuple, ast.List, ast.Set)):
+                        present = {
+                            attribute_path(item)
+                            for item in ast.walk(comparator)
+                            if isinstance(item, (ast.Name, ast.Attribute))
+                        }
+                        if required.issubset(present):
+                            return True
+            return False
+
+        def has_role_hierarchy_guard(handler_node, left_path, right_path):
+            for node in ast.walk(handler_node):
+                if not isinstance(node, ast.Compare) or len(node.ops) != 1:
+                    continue
+                op = node.ops[0]
+                left = attribute_path(node.left)
+                right = attribute_path(node.comparators[0])
+                if (
+                    isinstance(op, (ast.Gt, ast.GtE))
+                    and left == left_path and right == right_path
+                ) or (
+                    isinstance(op, (ast.Lt, ast.LtE))
+                    and left == right_path and right == left_path
+                ):
+                    return True
+            return False
+
         for command_name, action_name, permission_name in (
             ("kick", "kick", "kick_members"),
             ("ban", "ban", "ban_members"),
@@ -5174,7 +5335,6 @@ def validate_generated_project(
             handler = function_map.get(command_name)
             if handler is None:
                 continue
-            handler_source = ast.get_source_segment(main_code, handler) or ""
             performs_action = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -5183,32 +5343,33 @@ def validate_generated_project(
             )
             if not performs_action:
                 continue
-            required_guards = {
-                "actor permission": f"interaction.user.guild_permissions.{permission_name}",
-                "bot permission": f"bot_member.guild_permissions.{permission_name}",
-                "bot role hierarchy": "member.top_role >= bot_member.top_role",
-                "actor role hierarchy": "member.top_role >= interaction.user.top_role",
-                "self/owner/bot protection": "member.id in (",
-            }
-            missing = [
-                label for label, token in required_guards.items()
-                if token not in handler_source
-            ]
-            if (
-                "guild.owner_id" not in handler_source
-                or "bot.user.id" not in handler_source
-                or "interaction.user.id" not in handler_source
+            missing = []
+            if not has_attribute(
+                handler, f"interaction.user.guild_permissions.{permission_name}"
             ):
-                missing.append("owner/bot protection")
+                missing.append("actor permission")
+            if not has_attribute(
+                handler, f"bot_member.guild_permissions.{permission_name}"
+            ):
+                missing.append("bot permission")
+            if not has_role_hierarchy_guard(
+                handler, "member.top_role", "bot_member.top_role"
+            ):
+                missing.append("bot role hierarchy")
+            if not has_role_hierarchy_guard(
+                handler, "member.top_role", "interaction.user.top_role"
+            ):
+                missing.append("actor role hierarchy")
+            if not has_protection_tuple(handler):
+                missing.append("self/owner/bot protection")
             if missing:
                 errors.append(
                     f"Команда /{command_name} не має повного захисту: "
-                    + ", ".join(sorted(set(missing))) + "."
+                    + ", ".join(missing) + "."
                 )
 
         clear_handler = function_map.get("clear")
         if clear_handler is not None:
-            clear_source = ast.get_source_segment(main_code, clear_handler) or ""
             performs_purge = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -5216,14 +5377,78 @@ def validate_generated_project(
                 for node in ast.walk(clear_handler)
             )
             if performs_purge:
-                for guard in ("count < 1", "count > 100", "manage_messages"):
-                    if guard not in clear_source:
-                        errors.append(
-                            "Команда /clear має перевіряти межі кількості 1–100 "
-                            "та право Manage Messages."
-                        )
-                        break
-                if "bulk=True" in clear_source and "50034" not in clear_source:
+                comparisons = [
+                    node for node in ast.walk(clear_handler)
+                    if isinstance(node, ast.Compare)
+                ]
+                has_lower_bound = any(
+                    isinstance(node.left, ast.Name)
+                    and node.left.id == "count"
+                    and any(
+                        isinstance(op, (ast.Lt, ast.LtE))
+                        and isinstance(value, ast.Constant)
+                        and isinstance(value.value, int)
+                        and value.value <= 1
+                        for op, value in zip(node.ops, node.comparators)
+                    )
+                    or any(
+                        isinstance(value, ast.Name)
+                        and value.id == "count"
+                        and isinstance(op, (ast.Gt, ast.GtE))
+                        and isinstance(node.left, ast.Constant)
+                        and isinstance(node.left.value, int)
+                        and node.left.value <= 1
+                        for op, value in zip(node.ops, node.comparators)
+                    )
+                    for node in comparisons
+                )
+                has_upper_bound = any(
+                    isinstance(node.left, ast.Name)
+                    and node.left.id == "count"
+                    and any(
+                        isinstance(op, (ast.Gt, ast.GtE))
+                        and isinstance(value, ast.Constant)
+                        and isinstance(value.value, int)
+                        and value.value >= 100
+                        for op, value in zip(node.ops, node.comparators)
+                    )
+                    or any(
+                        isinstance(value, ast.Name)
+                        and value.id == "count"
+                        and isinstance(op, (ast.Lt, ast.LtE))
+                        and isinstance(node.left, ast.Constant)
+                        and isinstance(node.left.value, int)
+                        and node.left.value >= 100
+                        for op, value in zip(node.ops, node.comparators)
+                    )
+                    for node in comparisons
+                )
+                if (
+                    not has_lower_bound
+                    or not has_upper_bound
+                    or not has_attribute(
+                        clear_handler, "interaction.user.guild_permissions.manage_messages"
+                    )
+                ):
+                    errors.append(
+                        "Команда /clear має перевіряти межі кількості 1–100 "
+                        "та право Manage Messages."
+                    )
+                has_bulk_delete = any(
+                    isinstance(node, ast.Call)
+                    and any(
+                        keyword.arg == "bulk"
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True
+                        for keyword in node.keywords
+                    )
+                    for node in ast.walk(clear_handler)
+                )
+                handles_old_message_error = any(
+                    isinstance(node, ast.Constant) and node.value == 50034
+                    for node in ast.walk(clear_handler)
+                )
+                if has_bulk_delete and not handles_old_message_error:
                     errors.append(
                         "Команда /clear має повторювати видалення по одному "
                         "лише для Discord error 50034 (повідомлення старші за 14 днів)."
@@ -5231,16 +5456,19 @@ def validate_generated_project(
 
         unban_handler = function_map.get("unban")
         if unban_handler is not None:
-            unban_source = ast.get_source_segment(main_code, unban_handler) or ""
             performs_unban = any(
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "unban"
                 for node in ast.walk(unban_handler)
             )
-            if performs_unban and not (
-                "fetch_ban" in unban_source or ".bans(" in unban_source
-            ):
+            checks_existing_ban = any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"fetch_ban", "bans"}
+                for node in ast.walk(unban_handler)
+            )
+            if performs_unban and not checks_existing_ban:
                 errors.append(
                     "Команда /unban має перевіряти існування бану через fetch_ban() або bans()."
                 )
@@ -5251,9 +5479,6 @@ def validate_generated_project(
     checks = [
         (r"import\s+discord|from\s+discord", "Discord.py"),
         (r"on_message|wait_for\s*\(|message_content", "обробка повідомлень Discord"),
-        (r"member_count|BOT2_MIN_GUILD_MEMBERS|MIN_GUILD_MEMBERS", "фільтр серверів за кількістю учасників"),
-        (r"\b500\b|BOT2_MIN_GUILD_MEMBERS", "мінімум 500 учасників"),
-        (r"moderator|модератор|approval|approve|погодж", "модерація та ручне підтвердження"),
 
         (r"europe|european|eu\b|європ", "пріоритет європейських спільнот"),
         (r"website|web\s*site|discord\s*bot|application|software|сайт|застосунок|розроб", "пошук IT-замовлень"),
@@ -5437,6 +5662,181 @@ def validate_generated_project(
                 errors.append(
                     f"Bot 2 має реалізувати функцію {helper_name}() для перевірюваної логіки."
                 )
+        # Policy helpers must guard the actual Discord event/command paths.
+        # Merely calling them from an unrelated helper or from on_message for
+        # moderator authorization is not sufficient.
+        def call_nodes(function_node, helper_name):
+            return [
+                node for node in ast.walk(function_node)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == helper_name
+            ]
+
+        def guarded_helper_calls(function_node, helper_name):
+            """Accept only a negative policy check whose failure branch returns."""
+            guarded = []
+            for statement in ast.walk(function_node):
+                if not isinstance(statement, ast.If):
+                    continue
+                condition = statement.test
+                if not (
+                    isinstance(condition, ast.UnaryOp)
+                    and isinstance(condition.op, ast.Not)
+                    and isinstance(condition.operand, ast.Call)
+                    and isinstance(condition.operand.func, ast.Name)
+                    and condition.operand.func.id == helper_name
+                ):
+                    continue
+                # A nested return may belong to another conditional or nested
+                # function and does not prove that the command is blocked.
+                if any(isinstance(child, ast.Return) for child in statement.body):
+                    guarded.append(condition.operand)
+            return guarded
+
+        def contains_attribute_path(node, expected):
+            return any(
+                attribute_path(candidate) == expected
+                for candidate in ast.walk(node)
+                if isinstance(candidate, (ast.Name, ast.Attribute))
+            )
+
+        message_handlers = [
+            node for node in ast.walk(main_tree_for_storage)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "on_message"
+            and any(
+                (
+                    isinstance(decorator.func if isinstance(decorator, ast.Call) else decorator, ast.Attribute)
+                    and (decorator.func if isinstance(decorator, ast.Call) else decorator).attr == "event"
+                )
+                for decorator in node.decorator_list
+            )
+        ]
+        member_filter_is_wired = False
+        for handler in message_handlers:
+            handler_parameters = (
+                list(handler.args.posonlyargs)
+                + list(handler.args.args)
+                + list(handler.args.kwonlyargs)
+            )
+            message_parameter = next(
+                (argument.arg for argument in handler_parameters if argument.arg not in {"self", "cls"}),
+                None,
+            )
+            expected_member_count_path = (
+                f"{message_parameter}.guild.member_count"
+                if message_parameter else None
+            )
+            for call in guarded_helper_calls(handler, "meets_minimum_member_filter"):
+                if (
+                    call.args
+                    and expected_member_count_path
+                    and contains_attribute_path(call.args[0], expected_member_count_path)
+                ):
+                    member_filter_is_wired = True
+                    break
+            if member_filter_is_wired:
+                break
+        if "meets_minimum_member_filter" in function_nodes and not member_filter_is_wired:
+            errors.append(
+                "Bot 2 має застосовувати meets_minimum_member_filter(message.guild.member_count) "
+                "у зареєстрованому on_message() до обробки повідомлень."
+            )
+
+        def is_registered_application_command(handler):
+            for decorator in handler.decorator_list:
+                candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                path = attribute_path(candidate)
+                if path and (
+                    path.endswith(".tree.command")
+                    or path in {"tree.command", "app_commands.command"}
+                ):
+                    return True
+            return False
+
+        def application_command_name(handler):
+            for decorator in handler.decorator_list:
+                candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if not is_registered_application_command(handler):
+                    continue
+                if isinstance(decorator, ast.Call):
+                    for keyword in decorator.keywords:
+                        if (
+                            keyword.arg == "name"
+                            and isinstance(keyword.value, ast.Constant)
+                            and isinstance(keyword.value.value, str)
+                        ):
+                            return keyword.value.value.casefold()
+            return handler.name.casefold()
+
+        moderator_action_words = {
+            "moderator", "mod", "approve", "reject", "ban", "kick",
+            "mute", "unmute", "timeout", "purge", "clear", "delete",
+            "remove", "role", "config", "settings", "block", "assign",
+            "promote", "demote", "whitelist", "blacklist", "allowlist",
+            "denylist", "unban", "warn", "warnings", "softban", "deafen",
+            "undeafen", "lock", "unlock", "slowmode", "prune", "restrict",
+            "quarantine", "infractions", "case", "cases",
+        }
+        moderator_commands = [
+            node for node in ast.walk(main_tree_for_storage)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and is_registered_application_command(node)
+            and moderator_action_words.intersection(
+                re.findall(
+                    r"[a-z]+",
+                    f"{node.name} {application_command_name(node)}".casefold(),
+                )
+            )
+        ]
+        protected_commands_without_authorization = []
+        for handler in moderator_commands:
+            handler_is_authorized = False
+            for call in guarded_helper_calls(handler, "is_authorized_moderator"):
+                if len(call.args) < 5:
+                    continue
+                actor_id_is_interaction_user = contains_attribute_path(
+                    call.args[0], "interaction.user.id"
+                )
+                role_ids_are_interaction_roles = (
+                    contains_attribute_path(call.args[1], "interaction.user.roles")
+                    and contains_attribute_path(call.args[1], "role.id")
+                )
+                admin_flag_is_real_permission = contains_attribute_path(
+                    call.args[4], "interaction.user.guild_permissions.administrator"
+                )
+                if (
+                    actor_id_is_interaction_user
+                    and role_ids_are_interaction_roles
+                    and admin_flag_is_real_permission
+                ):
+                    handler_is_authorized = True
+                    break
+            if not handler_is_authorized:
+                protected_commands_without_authorization.append(
+                    application_command_name(handler)
+                )
+
+        moderator_authorization_is_wired = (
+            bool(moderator_commands)
+            and not protected_commands_without_authorization
+        )
+        if (
+            "is_authorized_moderator" in function_nodes
+            and not moderator_authorization_is_wired
+        ):
+            detail = (
+                ", ".join(sorted(set(protected_commands_without_authorization)))
+                if protected_commands_without_authorization
+                else "не знайдено зареєстрованих slash-команд модерації"
+            )
+            errors.append(
+                "Кожна slash-команда модерації Bot 2 має захищати дію через "
+                "is_authorized_moderator() з interaction.user.id, ID ролей із "
+                "interaction.user.roles та реальним guild_permissions.administrator. "
+                f"Проблемні команди: {detail}."
+            )
         for test_name, helper_name in self_test_helpers.items():
             test_node = function_nodes.get(test_name)
             if test_node is None:
@@ -5579,6 +5979,7 @@ async def wait_for_generated_service_ready(
     health_path: str = "/",
     invite_permissions: int = 68608,
     expected_bot_id: str | int | None = None,
+    max_wait_seconds: int | None = None,
 ) -> bool:
     """Require a live Render deploy and a healthy application endpoint."""
     if health_path not in {"/", "/health"}:
@@ -5597,7 +5998,8 @@ async def wait_for_generated_service_ready(
         + "/deploys?limit=1"
     )
     render_headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
-    deadline = asyncio.get_running_loop().time() + BOT2_DEPLOY_WAIT_SECONDS
+    wait_seconds = BOT2_DEPLOY_WAIT_SECONDS if max_wait_seconds is None else max(30, min(int(max_wait_seconds), BOT2_DEPLOY_WAIT_SECONDS))
+    deadline = asyncio.get_running_loop().time() + wait_seconds
     last_problem = "Render ще запускає сервіс."
     invite_prompt_sent = False
     timeout = aiohttp.ClientTimeout(total=25)
@@ -6252,6 +6654,20 @@ async def deploy_project_to_render(
         ) from error
 
 
+def mark_render_readiness_pending(order: Order) -> None:
+    """Persist a created Render service as retryable until Discord is ready."""
+    order.status = "DEPLOYMENT_RECOVERED"
+    order.error_type = "RenderReadinessFailed"
+    order.error_stage = "render_readiness"
+
+
+async def persist_render_readiness_retry(order: Order) -> None:
+    """Persist the pending state before scheduling checks of the existing service."""
+    mark_render_readiness_pending(order)
+    await save_order(order)
+    schedule_recovered_order_verification(force_followup=True)
+
+
 async def build_and_deploy_software_bot(
     order: Order,
     thread: discord.Thread
@@ -6422,9 +6838,79 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
-    # Persist this attempt's stable Render identity before the create request. If
-    # Render succeeds but the following Neon write fails, startup recovery can
-    # still locate the exact service without creating a duplicate.
+    try:
+        await save_order(order)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_project_identity"
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
+    if bot2:
+        try:
+            async with aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(
+                    total=450, connect=15, sock_read=15
+                )
+            ) as sandbox_session:
+                sandbox_result = await run_generated_project_self_test(
+                    sandbox_session,
+                    GITHUB_API_URL,
+                    {
+                        "Authorization": f"Bearer {GITHUB_TOKEN}",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    repo,
+                    project_branch,
+                    root_dir,
+                    publish_result["commit"],
+                    uuid.uuid4().hex,
+                    timeout_seconds=420,
+                    poll_interval=5,
+                )
+            if not sandbox_result.get("success"):
+                raise RuntimeError("The isolated generated-project self-test failed.")
+        except Exception as error:
+            order.status = "ERROR"
+            order.error_type = type(error).__name__
+            order.error_stage = "sandbox_self_test"
+            try:
+                await save_order(order)
+            except Exception as save_error:
+                print(
+                    f"[SANDBOX FAILURE PERSIST ERROR] {type(save_error).__name__}; "
+                    "order remains marked for manual review."
+                )
+            try:
+                await release_generated_discord_token(
+                    order.order_id, generated_discord_token
+                )
+            except Exception as release_error:
+                print(
+                    f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                    "reservation retained for manual review."
+                )
+            await notify_order_progress(
+                thread,
+                "❌ **Самотест Bot 2 не пройшов ізольовану перевірку.** "
+                "Render-сервіс не створювався, токен не передавався в новий сервіс. "
+                "Для запуску runner перевір права GITHUB_TOKEN: Contents: write та Actions: read. "
+                "Перевірку можна повторити після усунення причини."
+            )
+            return False
+
+    # Persist the stable Render identity only after the sandbox has passed.
+    # This lets recovery locate the exact service if the Render create call succeeds
+    # but the following database write fails.
     order.render_service_name = service_name
     try:
         await save_order(order)
@@ -6508,8 +6994,16 @@ async def build_and_deploy_software_bot(
             expected_bot_id=generated_bot_id,
         )
         if not ready:
-            order.error_type = "RenderReadinessFailed"
-            order.error_stage = "render_readiness"
+            # Keep the already-created service linked to this order. A
+            # readiness timeout (especially guild_count == 0) is retryable:
+            # the owner may invite the bot after the initial wait expires.
+            await persist_render_readiness_retry(order)
+            await notify_order_progress(
+                thread,
+                "🕒 **Замовлення збережено для повторної перевірки.** "
+                "Render-сервіс не створюватиму повторно. Додай бота на сервер; "
+                "Grox ще раз перевірить його готовність."
+            )
             return False
         await notify_order_progress(
             thread,
@@ -6528,8 +7022,16 @@ async def build_and_deploy_software_bot(
         expected_bot_id=generated_bot_id,
     )
     if not ready:
-        order.error_type = "RenderReadinessFailed"
-        order.error_stage = "render_readiness"
+        # Keep the already-created regular Discord service linked to this
+        # order and retry readiness checks instead of leaving it IN_PROGRESS
+        # or creating another Render service on a future attempt.
+        await persist_render_readiness_retry(order)
+        await notify_order_progress(
+            thread,
+            "🕒 **Замовлення збережено для повторної перевірки.** "
+            "Render-сервіс уже створено; додай бота на Discord-сервер. "
+            "Grox повторно перевірить його готовність без створення дубліката."
+        )
         return False
 
     message = (
@@ -6572,6 +7074,11 @@ async def create_order_thread_with_retry(message: discord.Message, order: Order)
 # ============================================================
 # PROCESS ONE ORDER
 # ============================================================
+
+def initial_task_from_trigger_message(message: discord.Message) -> str:
+    """Return the text from the Discord message that created this order."""
+    return (getattr(message, "content", None) or "").strip()
+
 
 async def process_order(
     message: discord.Message
@@ -6681,56 +7188,40 @@ async def process_order(
         # INITIAL CLIENT MESSAGE
         # ====================================================
 
-        def check_initial_task(
-            msg: discord.Message
-        ):
-            return (
-                msg.author.id == order.client_id
-                and msg.channel.id == thread.id
-                and not msg.author.bot
-            )
-
-        current_stage = "wait_initial_task"
-        try:
-            initial_message = await bot.wait_for(
-                "message",
-                check=check_initial_task,
-                timeout=CLIENT_TIMEOUT
-            )
-        except asyncio.TimeoutError:
-            await retry_discord_request(thread.send,
-                "⏰ Час очікування ТЗ минув.\n\n"
-                "Якщо ви все ще хочете "
-                "продовжити замовлення — "
-                "створіть нове замовлення."
-            )
-
-            order.status = "EXPIRED"
-            await save_order(order)
-            return
-
-        first_task = initial_message.content.strip()
-
+        # The message that triggered this order is already the client's first
+        # task. Reuse it instead of waiting for a second message in the new
+        # thread; only fall back to wait_for when the trigger has no text.
+        first_task = initial_task_from_trigger_message(message)
         if not first_task:
-            await retry_discord_request(thread.send,
-                "❌ ТЗ не може бути порожнім."
-            )
-            order.status = "ERROR"
-            order.error_type = "EmptyTask"
-            order.error_stage = "validate_initial_task"
-            await save_order(order)
-            return
+            def check_initial_task(
+                msg: discord.Message
+            ):
+                return (
+                    msg.author.id == order.client_id
+                    and msg.channel.id == thread.id
+                    and not msg.author.bot
+                )
 
-        if len(first_task) > MAX_TASK_LENGTH:
-            await retry_discord_request(thread.send,
-                "❌ ТЗ занадто велике.\n"
-                f"Максимум: {MAX_TASK_LENGTH} символів."
-            )
-            order.status = "ERROR"
-            order.error_type = "InitialTaskTooLong"
-            order.error_stage = "validate_initial_task"
-            await save_order(order)
-            return
+            current_stage = "wait_initial_task"
+            try:
+                initial_message = await bot.wait_for(
+                    "message",
+                    check=check_initial_task,
+                    timeout=CLIENT_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                await retry_discord_request(thread.send,
+                    "⏰ Час очікування ТЗ минув.\\n\\n"
+                    "Якщо ви все ще хочете "
+                    "продовжити замовлення — "
+                    "створіть нове замовлення."
+                )
+
+                order.status = "EXPIRED"
+                await save_order(order)
+                return
+
+            first_task = (initial_message.content or "").strip()
 
         # ====================================================
         # CONVERSATIONAL REQUIREMENT DISCOVERY
@@ -6856,10 +7347,11 @@ async def process_order(
 
             if not success:
                 # A deliberately unsupported platform is not a technical failure.
-                # Keep the order history accurate instead of inflating ERROR counts.
+                # Persist every terminal result; retryable deployments were
+                # already saved by persist_render_readiness_retry().
                 if detect_bot_platform(order.task) != "Discord":
                     order.status = "UNSUPPORTED"
-                else:
+                elif order.status != "DEPLOYMENT_RECOVERED":
                     order.status = "ERROR"
                     order.error_type = order.error_type or "BuildOrDeployReturnedFalse"
                     order.error_stage = order.error_stage or current_stage
@@ -6943,7 +7435,7 @@ async def process_order(
         # Completed/expired/unsupported orders keep their terminal status.
         if "order" in locals() and order.status not in {
             "COMPLETED", "ERROR", "EXPIRED", "CANCELLED", "QA_FAILED",
-            "UNSUPPORTED", "INTERRUPTED",
+            "UNSUPPORTED", "INTERRUPTED", "DEPLOYMENT_RECOVERED",
         }:
             order.status = "ERROR"
         if "order" in locals() and order.status == "ERROR":
@@ -6989,6 +7481,7 @@ async def process_order(
                 and order.status not in {
                     "COMPLETED", "ERROR", "EXPIRED", "CANCELLED",
                     "QA_FAILED", "UNSUPPORTED", "INTERRUPTED",
+                    "DEPLOYMENT_RECOVERED",
                 }
             ):
                 order.status = "INTERRUPTED"

@@ -1,0 +1,177 @@
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from project_generation import _requirements
+
+
+SCRIPT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / ".github"
+    / "scripts"
+    / "run_grox_sandbox.py"
+)
+SPEC = importlib.util.spec_from_file_location("grox_sandbox_script", SCRIPT_PATH)
+SANDBOX_SCRIPT = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(SANDBOX_SCRIPT)
+
+
+class SandboxRuntimeValidationTests(unittest.TestCase):
+    def make_project(self, root):
+        project = root / "generated_projects" / "order_1049_f9ffcb"
+        project.mkdir(parents=True)
+        source = "import discord\nfrom aiohttp import web\n"
+        (project / "main.py").write_text(source, encoding="utf-8")
+        (project / "requirements.txt").write_text(
+            _requirements(source), encoding="utf-8"
+        )
+        (project / "README.md").write_text("# Bot\n", encoding="utf-8")
+        return project
+
+    def test_accepts_generated_project_with_exact_trusted_requirements(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = self.make_project(root)
+            source, requirements = SANDBOX_SCRIPT.validate_project_directory(
+                project, root
+            )
+            self.assertIn("import discord", source)
+            self.assertEqual(requirements, _requirements(source))
+
+    def test_rejects_requirements_not_matching_trusted_generator(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = self.make_project(root)
+            (project / "requirements.txt").write_text(
+                "discord.py==2.7.1\n--index-url https://attacker.invalid\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "trusted dependency map"):
+                SANDBOX_SCRIPT.validate_project_directory(project, root)
+
+    def test_rejects_project_outside_checkout_root(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = self.make_project(root)
+            outside = root.parent / (root.name + "-outside")
+            outside.mkdir()
+            try:
+                with self.assertRaisesRegex(ValueError, "escaped"):
+                    SANDBOX_SCRIPT.validate_project_directory(outside, root)
+            finally:
+                outside.rmdir()
+
+    def test_rejects_symlinked_project_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = self.make_project(root)
+            target = project / "main.py"
+            target.unlink()
+            target.symlink_to(project / "requirements.txt")
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                SANDBOX_SCRIPT.validate_project_directory(project, root)
+
+    def test_rejects_symlinked_project_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = self.make_project(root)
+            parent = root / "generated_projects"
+            project.rename(parent / "actual")
+            (parent / "order_1049_f9ffcb").symlink_to(
+                parent / "actual", target_is_directory=True
+            )
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                SANDBOX_SCRIPT.validate_project_directory(
+                    parent / "order_1049_f9ffcb", root
+                )
+
+    def test_wheelhouse_accepts_only_regular_wheels(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wheelhouse = Path(temp_dir)
+            (wheelhouse / "discord.py.whl").write_bytes(b"wheel")
+            (wheelhouse / "aiohttp.whl").write_bytes(b"wheel-data")
+            self.assertEqual(SANDBOX_SCRIPT.validate_wheelhouse(wheelhouse), 15)
+
+    def test_wheelhouse_rejects_non_wheel_entries(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wheelhouse = Path(temp_dir)
+            (wheelhouse / "unexpected.txt").write_text("not a wheel", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "unexpected entry"):
+                SANDBOX_SCRIPT.validate_wheelhouse(wheelhouse)
+
+    def test_wheelhouse_rejects_symlinked_wheels(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wheelhouse = Path(temp_dir)
+            target = wheelhouse / "real.whl"
+            target.write_bytes(b"wheel")
+            (wheelhouse / "linked.whl").symlink_to(target)
+            with self.assertRaisesRegex(RuntimeError, "unexpected entry"):
+                SANDBOX_SCRIPT.validate_wheelhouse(wheelhouse)
+
+    def test_wheelhouse_enforces_aggregate_size_limit(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wheelhouse = Path(temp_dir)
+            (wheelhouse / "first.whl").write_bytes(b"1234")
+            (wheelhouse / "second.whl").write_bytes(b"5678")
+            with patch.object(SANDBOX_SCRIPT, "MAX_WHEELHOUSE_BYTES", 7):
+                with self.assertRaisesRegex(RuntimeError, "size limit"):
+                    SANDBOX_SCRIPT.validate_wheelhouse(wheelhouse)
+
+    def test_wheelhouse_rejects_empty_directory(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(RuntimeError, "empty"):
+                SANDBOX_SCRIPT.validate_wheelhouse(Path(temp_dir))
+
+    def test_rejects_non_regular_project_entries(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("FIFO files are not supported on this platform.")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = self.make_project(root)
+            os.mkfifo(project / "unexpected-pipe")
+            with self.assertRaisesRegex(ValueError, "non-regular"):
+                SANDBOX_SCRIPT.validate_project_directory(project, root)
+
+
+class SandboxWorkflowHardeningTests(unittest.TestCase):
+    def test_workflow_uses_minimal_permissions_and_secretless_checkout(self):
+        workflow = (
+            Path(__file__).resolve().parents[1]
+            / ".github"
+            / "workflows"
+            / "grox-sandbox-self-test.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("persist-credentials: false", workflow)
+        self.assertIn("repository_dispatch:", workflow)
+        self.assertIn("project_commit", workflow)
+        self.assertIn("wheelhouse.mkdir(mode=0o755)", SCRIPT_PATH.read_text(encoding="utf-8"))
+        self.assertIn("Verify the exact published commit", workflow)
+
+    def test_container_runner_has_required_isolation_controls(self):
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        for control in (
+            '"--network", "none"',
+            '"--read-only"',
+            '"--cap-drop", "ALL"',
+            '"--security-opt", "no-new-privileges"',
+            '"--pids-limit", "64"',
+            '"--memory", "768m"',
+            '"--memory-swap", "768m"',
+            '"--cpus", "1"',
+            '"--ulimit", "core=0:0"',
+            '"--user", "65532:65532"',
+            '"--tmpfs", "/tmp:rw,noexec,nosuid,nodev',
+            '"--mount", f"type=bind,src={project_dir},dst=/src,readonly"',
+            '"--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse,readonly"',
+            '"/tmp/venv/bin/python -I /src/main.py --self-test"',
+        ):
+            with self.subTest(control=control):
+                self.assertIn(control, source)
+
+
+if __name__ == "__main__":
+    unittest.main()
