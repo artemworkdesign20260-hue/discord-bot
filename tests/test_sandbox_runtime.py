@@ -205,6 +205,53 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn('      - "fix/**"', workflow)
         self.assertEqual(workflow.count('      - "fix/**"'), 2)
 
+    def test_timeout_cleanup_preserves_timeout_when_process_exits_during_kill(self):
+        class ExitingProcess:
+            def __init__(self):
+                self.wait_calls = 0
+                self.kill_calls = 0
+
+            def wait(self, timeout=None):
+                self.wait_calls += 1
+                if self.wait_calls == 1:
+                    raise SANDBOX_SCRIPT.subprocess.TimeoutExpired("docker run", timeout)
+                if self.wait_calls == 2:
+                    raise SANDBOX_SCRIPT.subprocess.TimeoutExpired("docker run", timeout)
+                raise OSError("process already exited")
+
+            def kill(self):
+                self.kill_calls += 1
+                raise OSError("process already exited")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = self.make_project(root)
+            process = ExitingProcess()
+            completed = SANDBOX_SCRIPT.subprocess.CompletedProcess(
+                args=["docker"], returncode=0, stdout=""
+            )
+
+            def write_lock(_report, lock_path):
+                lock_path.write_text("aiohttp==3.14.5 --hash=sha256:" + "a" * 64 + "\\n")
+                return 1
+
+            with (
+                patch.object(SANDBOX_SCRIPT, "_run", return_value=completed),
+                patch.object(SANDBOX_SCRIPT, "write_hashed_lock", side_effect=write_lock),
+                patch.object(SANDBOX_SCRIPT, "validate_wheelhouse"),
+                patch.object(SANDBOX_SCRIPT.subprocess, "Popen", return_value=process),
+                patch.object(SANDBOX_SCRIPT, "_remove_container", return_value=True) as cleanup,
+                patch.object(SANDBOX_SCRIPT, "CONTAINER_TIMEOUT", 1),
+            ):
+                with self.assertRaisesRegex(
+                    TimeoutError, "Generated self-test exceeded the 180-second sandbox limit"
+                ):
+                    SANDBOX_SCRIPT.run_project_self_test(project, root)
+
+            self.assertEqual(process.wait_calls, 3)
+            self.assertEqual(process.kill_calls, 1)
+            self.assertEqual(cleanup.call_count, 2)
+
     def test_timeout_handler_keeps_timeout_error_when_process_exits_during_cleanup(self):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertIn("except OSError:", source)
