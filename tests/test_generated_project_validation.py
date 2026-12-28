@@ -327,11 +327,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
             "    if not meets_minimum_member_filter(message.guild.member_count):\n"
-            "        return\n"
-            "    if not is_authorized_moderator(message.author.id, [], set(), set()):\n"
             "        return\n",
             "",
         )
+        command_block = (
+            "@bot.tree.command(name='approve_lead')\n"
+            "async def approve_lead(interaction):\n"
+            "    if not is_authorized_moderator(\n"
+            "        interaction.user.id,\n"
+            "        [role.id for role in interaction.user.roles],\n"
+            "        MODERATOR_USER_IDS,\n"
+            "        MODERATOR_ROLE_IDS,\n"
+            "        interaction.user.guild_permissions.administrator,\n"
+            "    ):\n"
+            "        return\n"
+            "    return True\n"
+        )
+        files["main.py"] = files["main.py"].replace(command_block, "")
         errors = validate_generated_project(
             files,
             bot2=True,
