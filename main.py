@@ -3844,6 +3844,40 @@ def validate_generated_project(
                 errors.append(
                     f"У {filename} заборонено доступ до sys.modules, який обходить перевірки API."
                 )
+            if isinstance(node, ast.Attribute) and node.attr == "__dict__" and isinstance(node.value, ast.Name) and node.value.id in sys_aliases:
+                errors.append(
+                    f"У {filename} заборонено доступ до sys.__dict__, який відкриває обхід перевірок імпорту."
+                )
+            if isinstance(node, ast.Call) and (
+                (isinstance(node.func, ast.Name) and node.func.id in dynamic_getattr_aliases)
+                or (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "getattr"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in builtins_aliases
+                )
+            ) and len(node.args) >= 2 and isinstance(node.args[0], ast.Name) and node.args[0].id in sys_aliases and static_string_value(node.args[1]) == "modules":
+                errors.append(
+                    f"У {filename} заборонено динамічний доступ до sys.modules через getattr()."
+                )
+            if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == "modules":
+                receiver = node.value
+                if (
+                    isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "__dict__"
+                    and isinstance(receiver.value, ast.Name)
+                    and receiver.value.id in sys_aliases
+                ) or (
+                    isinstance(receiver, ast.Call)
+                    and isinstance(receiver.func, ast.Name)
+                    and receiver.func.id in vars_aliases
+                    and receiver.args
+                    and isinstance(receiver.args[0], ast.Name)
+                    and receiver.args[0].id in sys_aliases
+                ):
+                    errors.append(
+                        f"У {filename} заборонено отримувати sys.modules через словник модуля."
+                    )
             # urllib.request exposes outbound HTTP even through `import urllib`.
             if (
                 isinstance(node, ast.Attribute)
