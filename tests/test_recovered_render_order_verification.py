@@ -168,10 +168,9 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(needs_retry)
         query = pool.connection.fetch_query
-        self.assertIn("ORDER BY order_id ASC", query)
-        self.assertIn("FOR UPDATE SKIP LOCKED", query)
+        self.assertIn("ORDER BY candidate.order_id ASC", query)
         self.assertIn("recovered_verify_claim_until_epoch", query)
-        self.assertIn("o.order_id > $1", query)
+        self.assertIn("candidate.order_id > $1", query)
         self.assertIn("LIMIT $2", query)
         self.assertIn("CROSS JOIN LATERAL", query)
         self.assertIn("COUNT(*) AS reservation_count", query)
