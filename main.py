@@ -5755,13 +5755,42 @@ def validate_generated_project(
                     return True
             return False
 
+        def application_command_name(handler):
+            for decorator in handler.decorator_list:
+                candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if not is_registered_application_command(handler):
+                    continue
+                if isinstance(decorator, ast.Call):
+                    for keyword in decorator.keywords:
+                        if (
+                            keyword.arg == "name"
+                            and isinstance(keyword.value, ast.Constant)
+                            and isinstance(keyword.value.value, str)
+                        ):
+                            return keyword.value.value.casefold()
+            return handler.name.casefold()
+
+        moderator_action_words = {
+            "moderator", "mod", "approve", "reject", "ban", "kick",
+            "mute", "unmute", "timeout", "purge", "clear", "delete",
+            "remove", "role", "config", "settings", "block", "assign",
+            "promote", "demote", "whitelist", "blacklist", "allowlist",
+            "denylist",
+        }
         moderator_commands = [
             node for node in ast.walk(main_tree_for_storage)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and is_registered_application_command(node)
+            and moderator_action_words.intersection(
+                re.findall(
+                    r"[a-z]+",
+                    f"{node.name} {application_command_name(node)}".casefold(),
+                )
+            )
         ]
-        moderator_authorization_is_wired = False
+        protected_commands_without_authorization = []
         for handler in moderator_commands:
+            handler_is_authorized = False
             for call in guarded_helper_calls(handler, "is_authorized_moderator"):
                 if len(call.args) < 5:
                     continue
@@ -5780,18 +5809,31 @@ def validate_generated_project(
                     and role_ids_are_interaction_roles
                     and admin_flag_is_real_permission
                 ):
-                    moderator_authorization_is_wired = True
+                    handler_is_authorized = True
                     break
-            if moderator_authorization_is_wired:
-                break
+            if not handler_is_authorized:
+                protected_commands_without_authorization.append(
+                    application_command_name(handler)
+                )
+
+        moderator_authorization_is_wired = (
+            bool(moderator_commands)
+            and not protected_commands_without_authorization
+        )
         if (
             "is_authorized_moderator" in function_nodes
             and not moderator_authorization_is_wired
         ):
+            detail = (
+                ", ".join(sorted(set(protected_commands_without_authorization)))
+                if protected_commands_without_authorization
+                else "не знайдено зареєстрованих slash-команд модерації"
+            )
             errors.append(
-                "Bot 2 має застосовувати is_authorized_moderator() у зареєстрованій "
-                "slash-команді модератора, передаючи interaction.user.id, "
-                "interaction.user.roles та реальний прапорець guild_permissions.administrator."
+                "Кожна slash-команда модерації Bot 2 має захищати дію через "
+                "is_authorized_moderator() з interaction.user.id, ID ролей із "
+                "interaction.user.roles та реальним guild_permissions.administrator. "
+                f"Проблемні команди: {detail}."
             )
         for test_name, helper_name in self_test_helpers.items():
             test_node = function_nodes.get(test_name)
