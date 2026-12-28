@@ -810,12 +810,115 @@ RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300, 900, 1800, 3600)
 RECOVERED_ORDER_VERIFY_PAGE_SIZE = 5
 
 
+async def mark_invalid_recovered_render_orders_for_manual_review():
+    """Durably quarantine malformed recovered orders instead of silently ignoring them."""
+    if db_pool is None:
+        return 0
+    async with db_pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            WITH candidates AS (
+                SELECT candidate.order_id,
+                       CASE
+                           WHEN jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
+                               THEN 'payload_not_object'
+                           WHEN NOT (candidate.payload ?& ARRAY[
+                               'order_id', 'discord_message_id', 'client_id', 'client_name'
+                           ])
+                               THEN 'missing_required_fields'
+                           WHEN candidate.payload->>'order_id' IS DISTINCT FROM candidate.order_id::text
+                             OR candidate.payload->>'discord_message_id' IS DISTINCT FROM candidate.discord_message_id::text
+                             OR candidate.payload->>'client_id' IS DISTINCT FROM candidate.client_id::text
+                               THEN 'payload_identity_mismatch'
+                           WHEN jsonb_typeof(candidate.payload->'client_name') IS DISTINCT FROM 'string'
+                             OR COALESCE(candidate.payload->>'client_name', '') = ''
+                               THEN 'invalid_client_name'
+                           WHEN COALESCE(candidate.payload->>'thread_id', '') = ''
+                             OR COALESCE(candidate.payload->>'thread_id', '') ~ '[^0-9]'
+                               THEN 'invalid_thread_id'
+                           WHEN COALESCE(candidate.payload->>'render_service_id', '') = ''
+                               THEN 'missing_render_service_id'
+                           WHEN COALESCE(candidate.payload->>'deployment_url', '') NOT LIKE 'https://%'
+                               THEN 'invalid_deployment_url'
+                           WHEN reservation.reservation_count <> 1
+                               THEN 'reservation_count_not_one'
+                           WHEN COALESCE(reservation.bot_id, '') = ''
+                             OR reservation.bot_id ~ '[^0-9]'
+                               THEN 'invalid_reserved_bot_id'
+                           ELSE 'invalid_recovered_order'
+                       END AS review_reason
+                FROM grox_orders AS candidate
+                CROSS JOIN LATERAL (
+                    SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
+                    FROM grox_discord_token_reservations
+                    WHERE order_id = candidate.order_id
+                ) AS reservation
+                WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
+                  AND COALESCE(
+                      candidate.payload->'recovered_verify_manual_review',
+                      'false'::jsonb
+                  ) <> 'true'::jsonb
+                  AND NOT (
+                      jsonb_typeof(candidate.payload) = 'object'
+                      AND candidate.payload ?& ARRAY[
+                          'order_id', 'discord_message_id', 'client_id', 'client_name'
+                      ]
+                      AND candidate.payload->>'order_id' = candidate.order_id::text
+                      AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
+                      AND candidate.payload->>'client_id' = candidate.client_id::text
+                      AND jsonb_typeof(candidate.payload->'client_name') = 'string'
+                      AND COALESCE(candidate.payload->>'client_name', '') <> ''
+                      AND COALESCE(candidate.payload->>'thread_id', '') <> ''
+                      AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
+                      AND COALESCE(candidate.payload->>'render_service_id', '') <> ''
+                      AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
+                      AND reservation.reservation_count = 1
+                      AND COALESCE(reservation.bot_id, '') <> ''
+                      AND reservation.bot_id !~ '[^0-9]'
+                  )
+                FOR UPDATE OF candidate SKIP LOCKED
+            )
+            UPDATE grox_orders AS o
+            SET payload = (
+                CASE
+                    WHEN jsonb_typeof(o.payload) = 'object' THEN o.payload
+                    ELSE jsonb_build_object('recovered_verify_original_payload', o.payload)
+                END
+            ) || jsonb_build_object(
+                'recovered_verify_manual_review', TRUE,
+                'recovered_verify_manual_review_reason', candidates.review_reason,
+                'recovered_verify_manual_review_at', NOW()
+            )
+            FROM candidates
+            WHERE o.order_id = candidates.order_id
+              AND o.status = 'DEPLOYMENT_RECOVERED'
+            RETURNING o.order_id, candidates.review_reason
+            """
+        )
+    for row in rows:
+        print(
+            f"[RENDER RECOVERY VERIFY] Order #{row['order_id']} moved to manual review "
+            f"({row['review_reason']}); no automatic identity guess or service action was made."
+        )
+    return len(rows)
+
+
 async def verify_recovered_render_orders():
     """Verify recovered deployments in bounded keyset-paginated batches."""
     if db_pool is None or not discord_ready:
         return False
 
     async with recovered_order_verification_lock:
+        try:
+            await mark_invalid_recovered_orders_for_manual_review()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            print(
+                "[RENDER RECOVERY VERIFY] Could not quarantine malformed recovered orders "
+                f"({type(error).__name__}); they remain visible for another bounded pass."
+            )
+            return True
         needs_retry = False
         last_order_id = 0
         while True:
@@ -833,6 +936,10 @@ async def verify_recovered_render_orders():
                             ) AS reservation
                             WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
                               AND candidate.order_id > $1
+                              AND COALESCE(
+                                  candidate.payload->'recovered_verify_manual_review',
+                                  'false'::jsonb
+                              ) <> 'true'::jsonb
                               AND jsonb_typeof(candidate.payload) = 'object'
                               AND candidate.payload ?& ARRAY[
                                   'order_id', 'discord_message_id', 'client_id', 'client_name'
@@ -887,34 +994,14 @@ async def verify_recovered_render_orders():
                             SELECT EXISTS (
                                 SELECT 1
                                 FROM grox_orders AS candidate
-                                CROSS JOIN LATERAL (
-                                    SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
-                                    FROM grox_discord_token_reservations
-                                    WHERE order_id = candidate.order_id
-                                ) AS reservation
                                 WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
-                                  AND jsonb_typeof(candidate.payload) = 'object'
-                                  AND candidate.payload ?& ARRAY[
-                                      'order_id', 'discord_message_id', 'client_id', 'client_name'
-                                  ]
-                                  AND candidate.payload->>'order_id' = candidate.order_id::text
-                                  AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
-                                  AND candidate.payload->>'client_id' = candidate.client_id::text
-                                  AND jsonb_typeof(candidate.payload->'client_name') = 'string'
-                                  AND COALESCE(candidate.payload->>'client_name', '') <> ''
-                                  AND COALESCE(candidate.payload->>'thread_id', '') <> ''
-                                  AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
-                                  AND COALESCE(candidate.payload->>'render_service_id', '') <> ''
-                                  AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
-                                  AND reservation.reservation_count = 1
-                                  AND COALESCE(reservation.bot_id, '') <> ''
-                                  AND reservation.bot_id !~ '[^0-9]'
-                                  -- Match the claim query's full structural and reservation eligibility.
-                                  -- Keep temporarily locked valid rows visible until their claim commits.
+                                  AND COALESCE(
+                                      candidate.payload->'recovered_verify_manual_review',
+                                      'false'::jsonb
+                                  ) <> 'true'::jsonb
                             )
-                            """,
-                        )
-                except asyncio.CancelledError:
+                            """
+                        )                except asyncio.CancelledError:
                     raise
                 except Exception as error:
                     print(
