@@ -3867,6 +3867,26 @@ def validate_generated_project(
                 errors.append(
                     f"У {filename} заборонено динамічний доступ до sys.modules через getattr()."
                 )
+            if isinstance(node, ast.Call):
+                direct_sys_getattribute = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "__getattribute__"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in sys_aliases
+                )
+                object_sys_getattribute = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "__getattribute__"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "object"
+                    and node.args
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in sys_aliases
+                )
+                if direct_sys_getattribute or object_sys_getattribute:
+                    errors.append(
+                        f"У {filename} заборонено отримувати sys.modules через __getattribute__()."
+                    )
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Call)
