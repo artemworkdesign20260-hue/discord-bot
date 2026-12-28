@@ -1504,28 +1504,40 @@ async def save_order(order: Order):
                             'thread_id', COALESCE(
                                 NULLIF(grox_orders.payload->'thread_id', 'null'::jsonb),
                                 NULLIF(grox_orders.payload->'thread_id', '0'::jsonb),
+                                NULLIF(grox_orders.payload->'thread_id', '""'::jsonb),
                                 NULLIF(EXCLUDED.payload->'thread_id', 'null'::jsonb),
-                                NULLIF(EXCLUDED.payload->'thread_id', '0'::jsonb)
+                                NULLIF(EXCLUDED.payload->'thread_id', '0'::jsonb),
+                                NULLIF(EXCLUDED.payload->'thread_id', '""'::jsonb)
                             ),
                             'render_service_name', COALESCE(
                                 NULLIF(grox_orders.payload->'render_service_name', 'null'::jsonb),
-                                NULLIF(EXCLUDED.payload->'render_service_name', 'null'::jsonb)
+                                NULLIF(grox_orders.payload->'render_service_name', '""'::jsonb),
+                                NULLIF(EXCLUDED.payload->'render_service_name', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'render_service_name', '""'::jsonb)
                             ),
                             'project_repo_path', COALESCE(
                                 NULLIF(grox_orders.payload->'project_repo_path', 'null'::jsonb),
-                                NULLIF(EXCLUDED.payload->'project_repo_path', 'null'::jsonb)
+                                NULLIF(grox_orders.payload->'project_repo_path', '""'::jsonb),
+                                NULLIF(EXCLUDED.payload->'project_repo_path', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'project_repo_path', '""'::jsonb)
                             ),
                             'project_branch', COALESCE(
                                 NULLIF(grox_orders.payload->'project_branch', 'null'::jsonb),
-                                NULLIF(EXCLUDED.payload->'project_branch', 'null'::jsonb)
+                                NULLIF(grox_orders.payload->'project_branch', '""'::jsonb),
+                                NULLIF(EXCLUDED.payload->'project_branch', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'project_branch', '""'::jsonb)
                             ),
                             'render_service_id', COALESCE(
                                 NULLIF(grox_orders.payload->'render_service_id', 'null'::jsonb),
-                                NULLIF(EXCLUDED.payload->'render_service_id', 'null'::jsonb)
+                                NULLIF(grox_orders.payload->'render_service_id', '""'::jsonb),
+                                NULLIF(EXCLUDED.payload->'render_service_id', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'render_service_id', '""'::jsonb)
                             ),
                             'deployment_url', COALESCE(
                                 NULLIF(grox_orders.payload->'deployment_url', 'null'::jsonb),
-                                NULLIF(EXCLUDED.payload->'deployment_url', 'null'::jsonb)
+                                NULLIF(grox_orders.payload->'deployment_url', '""'::jsonb),
+                                NULLIF(EXCLUDED.payload->'deployment_url', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'deployment_url', '""'::jsonb)
                             ),
                             'render_recovery_manual_review',
                                 grox_orders.payload->'render_recovery_manual_review',
