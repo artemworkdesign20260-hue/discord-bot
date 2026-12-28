@@ -203,7 +203,11 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("project_commit_sha", query)
         self.assertIn("^[a-f0-9]{32}$", query)
         self.assertIn("^[a-f0-9]{40}$", query)
-        self.assertIn("AND NOT (", query)
+        self.assertGreaterEqual(query.count("sandbox_status"), 2)
+        render_identity_branch = query[query.index("candidate.payload ?| ARRAY[", query.index("candidate.payload ?| ARRAY[") + 1):]
+        self.assertIn("AND NOT (", render_identity_branch)
+        self.assertIn("^[a-f0-9]{32}$", render_identity_branch)
+        self.assertIn("^[a-f0-9]{40}$", render_identity_branch)
 
     async def test_quarantine_runs_even_when_render_credentials_are_missing(self):
         calls = []
