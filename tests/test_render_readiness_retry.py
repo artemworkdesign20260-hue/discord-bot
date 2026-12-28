@@ -29,6 +29,28 @@ def load_transition():
 
 
 class RenderReadinessRetryStateTests(unittest.TestCase):
+    def test_retry_backoff_matches_bounded_attempt_count(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        values = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in {
+                        "RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS",
+                        "RECOVERED_ORDER_VERIFY_RETRY_DELAYS",
+                    }:
+                        values[target.id] = ast.literal_eval(node.value)
+
+        self.assertEqual(
+            values["RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS"],
+            len(values["RECOVERED_ORDER_VERIFY_RETRY_DELAYS"]) + 1,
+        )
+        self.assertEqual(
+            values["RECOVERED_ORDER_VERIFY_RETRY_DELAYS"],
+            sorted(values["RECOVERED_ORDER_VERIFY_RETRY_DELAYS"]),
+        )
+
     def test_readiness_timeout_keeps_created_service_retryable(self):
         mark_pending = load_transition()
         order = SimpleNamespace(
