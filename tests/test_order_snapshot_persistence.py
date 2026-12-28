@@ -80,6 +80,7 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
             )
             completed_payload = json.loads(completed["payload"])
             self.assertEqual(completed["status"], "COMPLETED")
+            self.assertEqual(completed_payload["status"], "COMPLETED")
             self.assertEqual(completed_payload["task"], "fresh snapshot")
             self.assertTrue(completed_payload["render_recovery_manual_review"])
             self.assertEqual(
@@ -95,6 +96,7 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
             )
             recovered_payload = json.loads(recovered["payload"])
             self.assertEqual(recovered["status"], "DEPLOYMENT_RECOVERED")
+            self.assertEqual(recovered_payload["status"], "DEPLOYMENT_RECOVERED")
             self.assertEqual(recovered_payload["task"], "fresh snapshot")
             self.assertTrue(recovered_payload["recovered_verify_manual_review"])
             self.assertEqual(
