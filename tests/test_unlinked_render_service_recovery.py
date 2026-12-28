@@ -229,6 +229,8 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([args[0] for _, args in pool.connection.fetch_calls], [0, 3010, 3020])
         self.assertTrue(all(args[2] == 20 for _, args in pool.connection.fetch_calls))
         self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
+        self.assertTrue(all("FOR UPDATE SKIP LOCKED" in query for query, _ in pool.connection.fetch_calls))
+        self.assertTrue(all("render_recovery_claim_until_epoch" in query for query, _ in pool.connection.fetch_calls))
 
     async def test_invalid_persisted_identity_is_logged_and_left_for_manual_review(self):
         rows = [
