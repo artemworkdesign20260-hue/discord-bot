@@ -41,7 +41,8 @@ jobs:
           if len(segments) < 2:
               raise SystemExit("Invalid generated branch.")
           safe_segment = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
-          if any(not safe_segment.fullmatch(part) or ".." in part or part.endswith(".lock")
+          if any(not safe_segment.fullmatch(part) or ".." in part
+                 or part.endswith(".") or part.endswith(".lock")
                  for part in segments[:-1]):
               raise SystemExit("Invalid generated branch prefix.")
           if not re.fullmatch(r"order_[1-9][0-9]{0,17}_[a-f0-9]{6}", segments[-1]):
