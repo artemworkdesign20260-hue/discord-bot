@@ -193,7 +193,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         names = [event[0] for event in state["events"]]
         self.assertEqual(
             names,
-            ["generate", "request_token", "reserve_token", "publish", "save", "save", "deploy", "save", "readiness"],
+            ["generate", "request_token", "reserve_token", "publish", "save", "sandbox", "save", "deploy", "save", "readiness"],
         )
         self.assertEqual(state["events"][-1][1]["require_discord_ready"], True)
         self.assertEqual(state["render_env"]["DISCORD_TOKEN"], "separate-discord-token")
@@ -212,6 +212,22 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         state = {"events": [], "notifications": []}
         function = load_build_function(
             state, bot2=True, sandbox_result={"success": False, "conclusion": "failure"}
+        )
+        order = self.make_order()
+        result = await function(order, FakeThread())
+
+        self.assertFalse(result)
+        self.assertEqual(order.status, "ERROR")
+        self.assertEqual(order.error_stage, "sandbox_self_test")
+        names = [event[0] for event in state["events"]]
+        self.assertIn("sandbox", names)
+        self.assertIn("release_token", names)
+        self.assertNotIn("deploy", names)
+
+    async def test_regular_discord_bot_sandbox_failure_blocks_render(self):
+        state = {"events": [], "notifications": []}
+        function = load_build_function(
+            state, bot2=False, sandbox_result={"success": False, "conclusion": "failure"}
         )
         order = self.make_order()
         result = await function(order, FakeThread())

@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   self-test:
-    name: Isolated generated Bot 2 self-test
+    name: Isolated generated Discord bot self-test
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:

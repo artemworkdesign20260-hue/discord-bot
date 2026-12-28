@@ -34,8 +34,15 @@ class SandboxDeploymentIntegrationTests(unittest.TestCase):
         self.assertEqual(len(render_calls), 1)
         self.assertLess(sandbox_calls[0].lineno, render_calls[0].lineno)
 
-    def test_sandbox_execution_is_limited_to_bot2_until_other_bots_have_tests(self):
-        sandbox_guard = next(
+    def test_sandbox_execution_is_unconditional_for_every_generated_discord_bot(self):
+        sandbox_calls = [
+            node for node in ast.walk(self.deploy_function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "run_generated_project_self_test"
+        ]
+        self.assertEqual(len(sandbox_calls), 1)
+        guarded_calls = [
             node for node in ast.walk(self.deploy_function)
             if isinstance(node, ast.If)
             and isinstance(node.test, ast.Name)
@@ -47,8 +54,8 @@ class SandboxDeploymentIntegrationTests(unittest.TestCase):
                 for statement in node.body
                 for child in ast.walk(statement)
             )
-        )
-        self.assertIsNotNone(sandbox_guard)
+        ]
+        self.assertEqual(guarded_calls, [])
 
     def test_sandbox_failure_marks_order_failed_and_releases_token(self):
         source = ast.get_source_segment(self.main_source, self.deploy_function)

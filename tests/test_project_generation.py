@@ -44,9 +44,20 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("GET /health повертає", readme)
         self.assertNotIn("GET / повертає", readme)
 
+    def test_regular_bot_readme_documents_universal_offline_self_test(self):
+        readme = _readme("discord.py==2.7.1\\n", bot2=False)
+        self.assertIn("python main.py --self-test", readme)
+        self.assertIn("мережевого доступу", readme)
+        self.assertIn("Render-сервіс не створюється", readme)
+
     def test_regular_bot_readme_keeps_root_health_endpoint(self):
         readme = _readme("discord.py==2.7.1\\n", bot2=False)
         self.assertIn("GET / повертає", readme)
+
+    def test_self_test_section_uses_real_markdown_newlines(self):
+        readme = _readme("discord.py==2.7.1\n", bot2=False)
+        self.assertIn("\n## Перевірка перед розгортанням\n\n", readme)
+        self.assertNotIn(r"\n## Перевірка перед розгортанням", readme)
 
 
     async def test_long_task_is_rejected_without_silent_truncation(self):

@@ -11,7 +11,7 @@ Grox is an owner-only Discord assistant for one configured owner. It is not a pu
 - Generates and deploys Discord bots only.
 - Telegram and WhatsApp integrations are rejected; website, landing-page, web-app generation and Vercel deployment are disabled.
 - Can publish generated Discord bot projects to GitHub and create Render services.
-- For the special Bot 2, runs `python main.py --self-test` in a disposable, network-isolated Docker container before creating its Render service. The container receives only dummy credentials, has no network, uses read-only project/wheel mounts, and has CPU, memory, process, filesystem, and time limits. If the workflow or self-test fails, Grox does not create the Render service.
+- Every generated Discord bot must pass `python main.py --self-test` in a disposable, network-isolated Docker container before Grox creates its Render service. The container receives only dummy credentials, has no network, uses read-only project/wheel mounts, and has CPU, memory, process, filesystem, and time limits. If the workflow is unavailable or any self-test fails, Grox does not create the Render service. Bot 2 also retains its additional task-specific checks.
 - If a generated Discord bot's Render service is created but Discord readiness is not yet confirmed (for example, the bot has not been invited to a server), Grox persists the existing service identity and schedules bounded readiness retries. It checks that same service rather than creating a duplicate.
 - Publishes each generated bot to its own Git branch (by default `generated-projects/<project-slug>`), preventing a new bot from triggering redeploys of other generated bot services.
 - Publishes every generated project as one Git tree and one Git commit; a new project branch is created only after the complete commit exists. A failed tree/commit/ref operation stops deployment rather than leaving Grox to continue with a partially uploaded project.
@@ -36,7 +36,7 @@ Do not post tokens or API keys in Discord, GitHub, or this README. Set them only
 | Variable | Purpose |
 |---|---|
 | `VERCEL_TOKEN` | Legacy variable; website deployment is disabled and this key is not used by the active workflow |
-| `GITHUB_TOKEN` | Publish generated project files and dispatch/read the isolated Bot 2 self-test workflow. Fine-grained tokens need repository Contents: read/write and Actions: read. |
+| `GITHUB_TOKEN` | Publish generated project files and dispatch/read the isolated generated Discord bot self-test workflow. Fine-grained tokens need repository Contents: read/write and Actions: read. |
 | `GITHUB_REPO` | Target repository in `owner/repository` format |
 | `GITHUB_BRANCH` | Base branch used when creating an isolated project branch; defaults to `main` |
 | `GROX_PROJECTS_BRANCH` | Prefix for per-project branches; defaults to `generated-projects` |
@@ -49,7 +49,7 @@ For each generated Discord bot, Grox now requests the bot token through the priv
 
 If a required integration is not configured, the corresponding publishing step cannot run.
 
-The Bot 2 self-test workflow is defined in `.github/workflows/grox-sandbox-self-test.yml` and runs only from the repository's default branch after a `repository_dispatch`. It checks out the exact published project commit. The host runner downloads wheels only; it does not install or execute generated code. Wheels are installed offline inside a pinned Python container with no network or Grox secrets. The container is a defense-in-depth boundary, not a guarantee against every possible container-runtime or kernel vulnerability.
+The generated Discord bot self-test workflow is defined in `.github/workflows/grox-sandbox-self-test.yml` and runs only from the repository's default branch after a `repository_dispatch`. It checks out the exact published project commit. The host runner downloads wheels only; it does not install or execute generated code. Wheels are installed offline inside a pinned Python container with no network or Grox secrets. The container is a defense-in-depth boundary, not a guarantee against every possible container-runtime or kernel vulnerability.
 
 ## Optional behavior settings
 

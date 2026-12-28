@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a generated Bot 2 self-test in a disposable, network-isolated container."""
+"""Run a generated Discord bot self-test in a disposable, network-isolated container."""
 from __future__ import annotations
 
 import os
@@ -192,9 +192,6 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
             "--env", "DISCORD_TOKEN=grox-sandbox-dummy-discord-token",
             "--env", "GROQ_API_KEY=grox-sandbox-dummy-groq-key",
             "--env", "DATABASE_URL=postgresql://sandbox:sandbox@127.0.0.1:5432/sandbox",
-            "--env", "BOT2_DATABASE_URL=postgresql://sandbox:sandbox@127.0.0.1:5432/sandbox",
-            "--env", "BOT2_MODE=1",
-            "--env", "BOT2_MIN_GUILD_MEMBERS=500",
             DOCKER_IMAGE,
             "sh", "-lc",
             (
@@ -233,7 +230,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
 
                 if return_code != 0:
                     raise RuntimeError(
-                        "Generated Bot 2 self-test failed inside the isolated container.\n"
+                        "Generated Discord bot self-test failed inside the isolated container.\n"
                         + _tail(output)
                     )
         finally:
