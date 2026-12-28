@@ -90,27 +90,27 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             quarantine_sql = production_query(
                 "mark_invalid_interrupted_render_orders_for_manual_review", "fetch"
             )
-            quarantined = await connection.fetch(quarantine_sql)
-            self.assertEqual(
-                {row["order_id"] for row in quarantined},
-                {1, 2},
-            )
-            self.assertEqual(
-                {row["review_reason"] for row in quarantined},
-                {"payload_not_object", "invalid_render_identity"},
-            )
+            first_batch = await connection.fetch(quarantine_sql, 1)
+            self.assertEqual([row["order_id"] for row in first_batch], [1])
+            self.assertEqual(first_batch[0]["review_reason"], "payload_not_object")
             preserved = await connection.fetchval(
                 "SELECT payload->'render_recovery_original_payload' = '[]'::jsonb "
                 "AND payload->>'render_recovery_manual_review' = 'true' "
+                "AND status = 'INTERRUPTED' "
                 "FROM grox_orders WHERE order_id = 1"
             )
             self.assertTrue(preserved)
+
+            second_batch = await connection.fetch(quarantine_sql, 1)
+            self.assertEqual([row["order_id"] for row in second_batch], [2])
+            self.assertEqual(second_batch[0]["review_reason"], "invalid_render_identity")
             partial = await connection.fetchval(
                 "SELECT payload->>'render_recovery_manual_review' = 'true' "
                 "AND payload->>'render_recovery_manual_review_reason' = 'invalid_render_identity' "
                 "FROM grox_orders WHERE order_id = 2"
             )
             self.assertTrue(partial)
+            self.assertEqual(await connection.fetch(quarantine_sql, 1), [])
             unrelated = await connection.fetchval(
                 "SELECT NOT (payload ? 'render_recovery_manual_review') "
                 "FROM grox_orders WHERE order_id = 4"
