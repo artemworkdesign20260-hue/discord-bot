@@ -16,12 +16,12 @@ from urllib.parse import quote
 import aiohttp
 from google import genai
 from github_atomic_publish import publish_files_atomically, generated_project_branch
-from sandbox_runner import run_generated_project_self_test
+from sandbox_runner import run_generated_project_self_test, validate_sandbox_reference
 from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_retry_delay_seconds
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_database_url, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
 from order_intent import has_order_intent
 from order_limits import reserve_order_slot, release_order_slot
@@ -386,6 +386,11 @@ class Order:
     # Generated software-bot deployment information.
     project_repo_path: str | None = None
     project_branch: str | None = None
+    project_commit_sha: str | None = None
+    sandbox_request_id: str | None = None
+    sandbox_run_id: int | None = None
+    sandbox_run_url: str | None = None
+    sandbox_status: str | None = None
     deployment_url: str | None = None
     render_service_id: str | None = None
     render_service_name: str | None = None
@@ -545,296 +550,1109 @@ async def initialize_database():
         )
 
 
-async def recover_unlinked_render_services():
-    """Link already-created Render services to orders after a lost Neon write."""
-    if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
-        return
+RENDER_RECOVERY_PAGE_SIZE = 1
+RENDER_RECOVERY_MAX_ORDERS_PER_PASS = 1
+RENDER_RECOVERY_QUARANTINE_BATCH_SIZE = 100
+RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS = 120
+RECOVERY_CLAIM_LEASE_MINUTES = 20
 
+
+async def mark_invalid_interrupted_render_orders_for_manual_review():
+    """Quarantine malformed interrupted Render identities instead of silently skipping them."""
+    if db_pool is None:
+        return 0
     async with db_pool.acquire() as connection:
         rows = await connection.fetch(
             """
-            SELECT order_id, payload
-            FROM grox_orders
-            WHERE status = 'INTERRUPTED'
-              AND COALESCE(payload->>'render_service_name', '') <> ''
-              AND COALESCE(payload->>'project_repo_path', '') <> ''
-              AND COALESCE(payload->>'project_branch', '') <> ''
-            ORDER BY updated_at DESC
-            LIMIT 100
-            """
+            WITH candidates AS (
+                SELECT candidate.order_id,
+                       CASE
+                           WHEN jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
+                               THEN 'payload_not_object'
+                           WHEN NOT (candidate.payload ?| ARRAY[
+                               'render_service_name', 'render_service_id', 'project_repo_path', 'project_branch'
+                           ])
+                               THEN 'interrupted_before_render_identity'
+                           ELSE 'invalid_render_identity'
+                       END AS review_reason
+                FROM grox_orders AS candidate
+                WHERE candidate.status = 'INTERRUPTED'
+                  AND COALESCE(
+                      candidate.payload->'render_recovery_manual_review',
+                      'false'::jsonb
+                  ) <> 'true'::jsonb
+                  AND (
+                      jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
+                      OR (
+                          jsonb_typeof(candidate.payload) = 'object'
+                          AND NOT (candidate.payload ?| ARRAY[
+                              'render_service_name', 'render_service_id', 'project_repo_path', 'project_branch'
+                          ])
+                      )
+                      OR (
+                          jsonb_typeof(candidate.payload) = 'object'
+                          AND candidate.payload ?| ARRAY[
+                              'render_service_name', 'render_service_id', 'project_repo_path', 'project_branch'
+                          ]
+                          -- A Sandbox-only checkpoint has project path/branch fields but no
+                          -- Render identity; keep it for the observe-only Sandbox worker.
+                          AND NOT (
+                              candidate.payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
+                              AND COALESCE(candidate.payload->>'sandbox_request_id', '') ~ '^[a-f0-9]{32}$'
+                              AND COALESCE(candidate.payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                              AND jsonb_typeof(candidate.payload->'project_repo_path') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'project_repo_path'), '') <> ''
+                              AND candidate.payload->>'project_repo_path' = BTRIM(candidate.payload->>'project_repo_path')
+                              AND jsonb_typeof(candidate.payload->'project_branch') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'project_branch'), '') <> ''
+                              AND candidate.payload->>'project_branch' = BTRIM(candidate.payload->>'project_branch')
+                          )
+                          AND NOT (
+                              jsonb_typeof(candidate.payload->'render_service_name') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'render_service_name'), '') <> ''
+                              AND candidate.payload->>'render_service_name' = BTRIM(candidate.payload->>'render_service_name')
+                              AND jsonb_typeof(candidate.payload->'project_repo_path') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'project_repo_path'), '') <> ''
+                              AND candidate.payload->>'project_repo_path' = BTRIM(candidate.payload->>'project_repo_path')
+                              AND jsonb_typeof(candidate.payload->'project_branch') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'project_branch'), '') <> ''
+                              AND candidate.payload->>'project_branch' = BTRIM(candidate.payload->>'project_branch')
+                          )
+                      )
+                  )
+                  -- A well-formed persisted Sandbox checkpoint is handled by the
+                  -- observe-only worker; do not quarantine it as a missing Render identity.
+                  AND NOT (
+                      jsonb_typeof(candidate.payload) = 'object'
+                      AND candidate.payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
+                      AND COALESCE(candidate.payload->>'sandbox_request_id', '') ~ '^[a-f0-9]{32}$'
+                      AND COALESCE(candidate.payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                      AND jsonb_typeof(candidate.payload->'project_repo_path') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'project_repo_path'), '') <> ''
+                      AND candidate.payload->>'project_repo_path' = BTRIM(candidate.payload->>'project_repo_path')
+                      AND jsonb_typeof(candidate.payload->'project_branch') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'project_branch'), '') <> ''
+                      AND candidate.payload->>'project_branch' = BTRIM(candidate.payload->>'project_branch')
+                  )
+                ORDER BY candidate.order_id ASC
+                LIMIT $1
+                FOR UPDATE OF candidate SKIP LOCKED
+            )
+            UPDATE grox_orders AS orders
+            SET payload = (
+                CASE
+                    WHEN jsonb_typeof(orders.payload) = 'object' THEN orders.payload
+                    ELSE jsonb_build_object('render_recovery_original_payload', orders.payload)
+                END
+            ) || jsonb_build_object(
+                'render_recovery_manual_review', TRUE,
+                'render_recovery_manual_review_reason', candidates.review_reason,
+                'render_recovery_manual_review_at', NOW()
+            ),
+                updated_at = NOW()
+            FROM candidates
+            WHERE orders.order_id = candidates.order_id
+              AND orders.status = 'INTERRUPTED'
+            RETURNING orders.order_id, candidates.review_reason
+            """,
+            RENDER_RECOVERY_QUARANTINE_BATCH_SIZE,
         )
+    for row in rows:
+        print(
+            f"[RENDER RECOVERY] Interrupted order #{row['order_id']} moved to manual review "
+            f"({row['review_reason']}); no service identity was guessed."
+        )
+    return len(rows)
 
-    if not rows:
-        return
 
-    headers = {
-        "Authorization": f"Bearer {RENDER_API_KEY}",
-        "Accept": "application/json",
-    }
+async def recover_unlinked_render_services():
+    """Link existing Render services in bounded, fair queue passes."""
+    if db_pool is None:
+        return False
+
+    # Interrupted orders without a persisted Render identity cannot be
+    # automatically replayed safely. Quarantine them even when Render
+    # credentials are unavailable, so they remain visible for manual review.
+    quarantined_count = await mark_invalid_interrupted_render_orders_for_manual_review()
+    if not RENDER_API_KEY or not GITHUB_REPO:
+        return False
+    if quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE:
+        # Keep draining malformed rows in separate bounded task windows rather than
+        # silently leaving a backlog after the finite retry loop is exhausted.
+        schedule_recovered_order_verification(force_followup=True)
+
+    headers = {"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"}
     api_url = "https://api.render.com/v1"
     repo = validate_github_repo(GITHUB_REPO)
     timeout = aiohttp.ClientTimeout(total=30)
     recovered_count = 0
+    checked_count = 0
+    retry_needed = quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(f"{api_url}/owners", headers=headers) as response:
             if response.status != 200:
                 raise RuntimeError(f"Render owner lookup returned HTTP {response.status}.")
             owners_body = await response.text()
-
         try:
             owners_data = json.loads(owners_body)
         except json.JSONDecodeError as error:
             raise RuntimeError("Render owner lookup returned invalid JSON.") from error
-
         owner_id = render_owner_id_from_response(owners_data)
         if owner_id is None:
             raise RuntimeError("Render owner lookup returned no usable workspace ID.")
 
-        for row in rows:
-            payload = row["payload"]
-            if isinstance(payload, str):
-                try:
-                    payload = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-
-            identity = render_recovery_identity_from_order(payload)
-            if identity is None:
-                continue
-
-            try:
-                recovered = await reconcile_render_service(
-                    session,
-                    api_url,
-                    headers,
-                    service_name=identity["service_name"],
-                    owner_id=owner_id,
-                    repo=repo,
-                    branch=identity["branch"],
-                    root_dir=identity["root_dir"],
-                )
-                if recovered is None:
-                    continue
-
-                persisted_service_id = str(payload.get("render_service_id") or "").strip()
-                recovered_service_id = str(recovered.get("id") or "").strip()
-                if not recovered_service_id:
-                    raise RuntimeError("Render reconciliation returned no service ID.")
-                if persisted_service_id and persisted_service_id != recovered_service_id:
-                    print(
-                        f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
-                        "persisted service ID was not overwritten."
-                    )
-                    continue
-
+        while True:
+            if checked_count >= RENDER_RECOVERY_MAX_ORDERS_PER_PASS:
                 async with db_pool.acquire() as connection:
-                    result = await connection.execute(
+                    pending_claims = await connection.fetchval(
                         """
-                        UPDATE grox_orders
-                        SET status = 'DEPLOYMENT_RECOVERED',
-                            payload = payload || $2::jsonb,
-                            updated_at = NOW()
-                        WHERE order_id = $1
-                          AND status = 'INTERRUPTED'
-                          AND (
-                                COALESCE(payload->>'render_service_id', '') = ''
-                                OR payload->>'render_service_id' = $3
-                          )
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM grox_orders
+                            WHERE status = 'INTERRUPTED'
+                              AND jsonb_typeof(payload) = 'object'
+                              AND jsonb_typeof(payload->'render_service_name') = 'string'
+                              AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                              AND jsonb_typeof(payload->'project_branch') = 'string'
+                              AND COALESCE(payload->>'render_service_name', '') <> ''
+                              AND COALESCE(payload->>'project_repo_path', '') <> ''
+                              AND COALESCE(payload->>'project_branch', '') <> ''
+                              AND COALESCE(payload->'render_recovery_manual_review', 'false'::jsonb) <> 'true'::jsonb
+                              -- A capped pass must leave remaining eligible work queued.
+                              -- This also sees rows whose concurrent claim is uncommitted.
+                        )
                         """,
-                        row["order_id"],
-                        json.dumps(render_recovery_payload_updates(
-                            recovered_service_id, recovered.get("url")
-                        )),
-                        persisted_service_id,
                     )
-                if result.endswith(" 1"):
-                    recovered_count += 1
-                    print(
-                        f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}."
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                print(
-                    f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
-                    f"({type(error).__name__}); no service was created."
-                )
+                retry_needed = retry_needed or bool(pending_claims)
+                break
 
+            page_limit = min(
+                RENDER_RECOVERY_PAGE_SIZE,
+                RENDER_RECOVERY_MAX_ORDERS_PER_PASS - checked_count,
+            )
+            async with db_pool.acquire() as connection:
+                rows = await connection.fetch(
+                    """
+                    WITH candidates AS (
+                        SELECT order_id
+                        FROM grox_orders
+                        WHERE status = 'INTERRUPTED'
+                          AND jsonb_typeof(payload) = 'object'
+                          AND jsonb_typeof(payload->'render_service_name') = 'string'
+                          AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                          AND jsonb_typeof(payload->'project_branch') = 'string'
+                          AND COALESCE(payload->>'render_service_name', '') <> ''
+                          AND COALESCE(payload->>'project_repo_path', '') <> ''
+                          AND COALESCE(payload->>'project_branch', '') <> ''
+                          AND COALESCE(payload->'render_recovery_manual_review', 'false'::jsonb) <> 'true'::jsonb
+                          AND CASE
+                                WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
+                                THEN (payload->>'render_recovery_claim_until_epoch')::numeric
+                                ELSE 0
+                              END <= EXTRACT(EPOCH FROM NOW())
+                        -- Move every examined row to the back of the queue when its
+                        -- claim is released. This makes bounded passes fair across runs.
+                        ORDER BY CASE
+                                WHEN jsonb_typeof(payload->'render_recovery_last_checked_at_epoch') = 'number'
+                                THEN (payload->>'render_recovery_last_checked_at_epoch')::numeric
+                                ELSE 0
+                              END ASC, updated_at ASC NULLS FIRST, order_id ASC
+                        LIMIT $1
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE grox_orders AS orders
+                    SET payload = orders.payload || jsonb_build_object(
+                            'render_recovery_claim_until_epoch',
+                            EXTRACT(EPOCH FROM NOW() + ($2 * INTERVAL '1 minute')),
+                            'render_recovery_last_checked_at_epoch',
+                            EXTRACT(EPOCH FROM NOW())
+                        )
+                    FROM candidates
+                    WHERE orders.order_id = candidates.order_id
+                    RETURNING orders.order_id, orders.payload, orders.payload->>'render_recovery_claim_until_epoch' AS claim_until_epoch
+                    """,
+                    page_limit, RECOVERY_CLAIM_LEASE_MINUTES,
+                )
+            if not rows:
+                async with db_pool.acquire() as connection:
+                    pending_claims = await connection.fetchval(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM grox_orders
+                            WHERE status = 'INTERRUPTED'
+                              AND COALESCE(payload->>'render_service_name', '') <> ''
+                              AND COALESCE(payload->>'project_repo_path', '') <> ''
+                              AND COALESCE(payload->>'project_branch', '') <> ''
+                              AND jsonb_typeof(payload) = 'object'
+                              AND jsonb_typeof(payload->'render_service_name') = 'string'
+                              AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                              AND jsonb_typeof(payload->'project_branch') = 'string'
+                              AND COALESCE(payload->'render_recovery_manual_review', 'false'::jsonb) <> 'true'::jsonb
+                              -- Keep retrying while any eligible recovery row remains.
+                              -- A row locked by an uncommitted SKIP LOCKED claim is still
+                              -- visible here without its not-yet-committed lease.
+                        )
+                        """,
+                    )
+                retry_needed = retry_needed or bool(pending_claims)
+                break
+            # The SQL already returns rows in fair updated_at/order_id order.
+            checked_count += len(rows)
+
+            for row in rows:
+                try:
+                    payload = row["payload"]
+                    if isinstance(payload, str):
+                        try:
+                            payload = json.loads(payload)
+                        except json.JSONDecodeError:
+                            print(
+                                f"[RENDER RECOVERY] Order #{row['order_id']} has invalid persisted "
+                                "payload; identity was left reserved for manual review."
+                            )
+                            continue
+                    identity = render_recovery_identity_from_order(payload)
+                    if identity is None:
+                        async with db_pool.acquire() as connection:
+                            await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET payload = payload || jsonb_build_object(
+                                        'render_recovery_manual_review', TRUE,
+                                        'render_recovery_manual_review_reason', 'invalid_render_identity'
+                                    ),
+                                    updated_at = NOW()
+                                WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                """,
+                                row["order_id"],
+                            )
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} has incomplete or invalid "
+                            "Render identity; excluded from automatic retries for manual review."
+                        )
+                        continue
+                    try:
+                        recovered = await asyncio.wait_for(
+                            reconcile_render_service(
+                                session, api_url, headers,
+                                service_name=identity["service_name"], owner_id=owner_id,
+                                repo=repo, branch=identity["branch"], root_dir=identity["root_dir"],
+                            ),
+                            timeout=RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS,
+                        )
+                        if recovered is None:
+                            retry_needed = True
+                            continue
+                        persisted_service_id = str(payload.get("render_service_id") or "").strip()
+                        recovered_service_id = str(recovered.get("id") or "").strip()
+                        if not recovered_service_id:
+                            raise RuntimeError("Render reconciliation returned no service ID.")
+                        if persisted_service_id and persisted_service_id != recovered_service_id:
+                            async with db_pool.acquire() as connection:
+                                await connection.execute(
+                                    """
+                                    UPDATE grox_orders
+                                    SET payload = payload || jsonb_build_object(
+                                            'render_recovery_manual_review', TRUE,
+                                            'render_recovery_manual_review_reason', 'render_service_id_mismatch'
+                                        ),
+                                        updated_at = NOW()
+                                    WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                    """,
+                                    row["order_id"],
+                                )
+                            print(
+                                f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
+                                "persisted service ID was not overwritten and automatic retries were stopped."
+                            )
+                            continue
+                        async with db_pool.acquire() as connection:
+                            result = await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET status = 'DEPLOYMENT_RECOVERED',
+                                    payload = payload || $2::jsonb,
+                                    updated_at = NOW()
+                                WHERE order_id = $1
+                                  AND status = 'INTERRUPTED'
+                                  AND (
+                                        COALESCE(payload->>'render_service_id', '') = ''
+                                        OR payload->>'render_service_id' = $3
+                                  )
+                                """,
+                                row["order_id"],
+                                json.dumps(render_recovery_payload_updates(
+                                    recovered_service_id, recovered.get("url")
+                                )),
+                                persisted_service_id,
+                            )
+                        if result.endswith(" 1"):
+                            recovered_count += 1
+                            print(f"[RENDER RECOVERY] Linked existing service to order #{row['order_id']}.")
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        retry_needed = True
+                        print(
+                            f"[RENDER RECOVERY] Order #{row['order_id']} unresolved "
+                            f"({type(error).__name__}); no service was created."
+                        )
+                finally:
+                    claim_until_epoch = row.get("claim_until_epoch")
+                    if claim_until_epoch is not None:
+                        try:
+                            async with db_pool.acquire() as connection:
+                                await connection.execute(
+                                    """
+                                    UPDATE grox_orders
+                                    SET payload = payload - 'render_recovery_claim_until_epoch'
+                                    WHERE order_id = $1
+                                      AND payload->>'render_recovery_claim_until_epoch' = $2
+                                    """,
+                                    row["order_id"], str(claim_until_epoch),
+                                )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as error:
+                            retry_needed = True
+                            print(
+                                f"[RENDER RECOVERY] Could not release claim for order "
+                                f"#{row['order_id']} ({type(error).__name__}); lease will expire."
+                            )
     print(
-        f"[RENDER RECOVERY] Checked {len(rows)} unlinked order(s); "
-        f"recovered {recovered_count}."
+        f"[RENDER RECOVERY] Checked {checked_count} unlinked order(s); "
+        f"recovered {recovered_count}; retry_needed={retry_needed}."
     )
+    return retry_needed
 
 
 RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS = 6
 RECOVERED_ORDER_VERIFY_RETRY_DELAYS = (60, 300, 900, 1800, 3600)
 
 
-async def verify_recovered_render_orders():
-    """Verify recovered Render deployments after Grox reconnects to Discord.
+RECOVERED_ORDER_VERIFY_PAGE_SIZE = 5
 
-    Return True when rows may need another bounded pass, False when the
-    queue is empty or Discord/database readiness is unavailable.
-    """
+
+async def mark_invalid_recovered_render_orders_for_manual_review():
+    """Durably quarantine malformed recovered orders instead of silently ignoring them."""
+    if db_pool is None:
+        return 0
+    async with db_pool.acquire() as connection:
+        rows = await connection.fetch(
+            """
+            WITH candidates AS (
+                SELECT candidate.order_id,
+                       CASE
+                           WHEN jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
+                               THEN 'payload_not_object'
+                           WHEN NOT (candidate.payload ?& ARRAY[
+                               'order_id', 'discord_message_id', 'client_id', 'client_name'
+                           ])
+                               THEN 'missing_required_fields'
+                           WHEN candidate.payload->>'order_id' IS DISTINCT FROM candidate.order_id::text
+                             OR candidate.payload->>'discord_message_id' IS DISTINCT FROM candidate.discord_message_id::text
+                             OR candidate.payload->>'client_id' IS DISTINCT FROM candidate.client_id::text
+                               THEN 'payload_identity_mismatch'
+                           WHEN jsonb_typeof(candidate.payload->'client_name') IS DISTINCT FROM 'string'
+                             OR COALESCE(BTRIM(candidate.payload->>'client_name'), '') = ''
+                               THEN 'invalid_client_name'
+                           WHEN COALESCE(candidate.payload->>'thread_id', '') = ''
+                             OR COALESCE(candidate.payload->>'thread_id', '') ~ '[^0-9]'
+                               THEN 'invalid_thread_id'
+                           WHEN jsonb_typeof(candidate.payload->'render_service_id') IS DISTINCT FROM 'string'
+                             OR COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') = ''
+                             OR candidate.payload->>'render_service_id' <> BTRIM(candidate.payload->>'render_service_id')
+                               THEN 'invalid_render_service_id'
+                           WHEN COALESCE(candidate.payload->>'deployment_url', '') NOT LIKE 'https://%'
+                               THEN 'invalid_deployment_url'
+                           WHEN reservation.reservation_count <> 1
+                               THEN 'reservation_count_not_one'
+                           WHEN COALESCE(reservation.bot_id, '') = ''
+                             OR reservation.bot_id ~ '[^0-9]'
+                             OR LENGTH(reservation.bot_id) NOT BETWEEN 17 AND 20
+                               THEN 'invalid_reserved_bot_id'
+                           ELSE 'invalid_recovered_order'
+                       END AS review_reason
+                FROM grox_orders AS candidate
+                CROSS JOIN LATERAL (
+                    SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
+                    FROM grox_discord_token_reservations
+                    WHERE order_id = candidate.order_id
+                ) AS reservation
+                WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
+                  AND COALESCE(
+                      candidate.payload->'recovered_verify_manual_review',
+                      'false'::jsonb
+                  ) <> 'true'::jsonb
+                  AND NOT (
+                      jsonb_typeof(candidate.payload) = 'object'
+                      AND candidate.payload ?& ARRAY[
+                          'order_id', 'discord_message_id', 'client_id', 'client_name'
+                      ]
+                      AND candidate.payload->>'order_id' = candidate.order_id::text
+                      AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
+                      AND candidate.payload->>'client_id' = candidate.client_id::text
+                      AND jsonb_typeof(candidate.payload->'client_name') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'client_name'), '') <> ''
+                      AND COALESCE(candidate.payload->>'thread_id', '') <> ''
+                      AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
+                      AND jsonb_typeof(candidate.payload->'render_service_id') = 'string'
+                      AND COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') <> ''
+                      AND candidate.payload->>'render_service_id' = BTRIM(candidate.payload->>'render_service_id')
+                      AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
+                      AND reservation.reservation_count = 1
+                      AND COALESCE(reservation.bot_id, '') <> ''
+                      AND reservation.bot_id !~ '[^0-9]'
+                      AND LENGTH(reservation.bot_id) BETWEEN 17 AND 20
+                  )
+                FOR UPDATE OF candidate SKIP LOCKED
+            )
+            UPDATE grox_orders AS o
+            SET payload = (
+                CASE
+                    WHEN jsonb_typeof(o.payload) = 'object' THEN o.payload
+                    ELSE jsonb_build_object('recovered_verify_original_payload', o.payload)
+                END
+            ) || jsonb_build_object(
+                'recovered_verify_manual_review', TRUE,
+                'recovered_verify_manual_review_reason', candidates.review_reason,
+                'recovered_verify_manual_review_at', NOW()
+            )
+            FROM candidates
+            WHERE o.order_id = candidates.order_id
+              AND o.status = 'DEPLOYMENT_RECOVERED'
+            RETURNING o.order_id, candidates.review_reason
+            """
+        )
+    for row in rows:
+        print(
+            f"[RENDER RECOVERY VERIFY] Order #{row['order_id']} moved to manual review "
+            f"({row['review_reason']}); no automatic identity guess or service action was made."
+        )
+    return len(rows)
+
+
+async def mark_recovered_order_for_manual_review(order_id: int, reason: str) -> None:
+    """Persist a permanent Discord identity failure without releasing its token reservation."""
+    if db_pool is None:
+        return
+    async with db_pool.acquire() as connection:
+        await connection.execute(
+            """
+            UPDATE grox_orders
+            SET payload = payload || jsonb_build_object(
+                'recovered_verify_manual_review', TRUE,
+                'recovered_verify_manual_review_reason', $2::text,
+                'recovered_verify_manual_review_at', NOW()
+            )
+            WHERE order_id = $1
+              AND status = 'DEPLOYMENT_RECOVERED'
+              AND jsonb_typeof(payload) = 'object'
+              AND COALESCE(
+                  payload->'recovered_verify_manual_review',
+                  'false'::jsonb
+              ) <> 'true'::jsonb
+            """,
+            order_id, reason,
+        )
+
+
+async def verify_recovered_render_orders():
+    """Verify recovered deployments in bounded keyset-paginated batches."""
     if db_pool is None or not discord_ready:
         return False
 
     async with recovered_order_verification_lock:
         try:
-            async with db_pool.acquire() as connection:
-                rows = await connection.fetch(
-                    """
-                    SELECT o.order_id, o.payload, r.bot_id
-                    FROM grox_orders AS o
-                    LEFT JOIN grox_discord_token_reservations AS r
-                      ON r.order_id = o.order_id
-                    WHERE o.status = 'DEPLOYMENT_RECOVERED'
-                    ORDER BY o.updated_at ASC
-                    LIMIT 100
-                    """
-                )
+            await mark_invalid_recovered_render_orders_for_manual_review()
         except asyncio.CancelledError:
             raise
         except Exception as error:
             print(
-                "[RENDER RECOVERY VERIFY] Could not load recovered orders "
-                f"({type(error).__name__})."
+                "[RENDER RECOVERY VERIFY] Could not quarantine malformed recovered orders "
+                f"({type(error).__name__}); they remain visible for another bounded pass."
             )
             return True
-
-        if not rows:
-            return False
-
-        for row in rows:
-            order_id = row["order_id"]
+        needs_retry = False
+        last_order_id = 0
+        while True:
             try:
-                payload = row["payload"]
-                if isinstance(payload, str):
-                    payload = json.loads(payload)
-                if not isinstance(payload, dict):
-                    raise ValueError("Recovered order payload is not an object.")
-
-                bot_id = row["bot_id"]
-                if not isinstance(bot_id, str) or not bot_id.isdigit():
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} has no "
-                        "valid reserved Discord application ID; left incomplete."
-                    )
-                    continue
-
-                allowed_fields = set(Order.__dataclass_fields__)
-                order_data = {
-                    key: value for key, value in payload.items()
-                    if key in allowed_fields
-                }
-                required_fields = {
-                    "order_id", "discord_message_id", "client_id", "client_name"
-                }
-                if not required_fields.issubset(order_data):
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} has an "
-                        "incomplete saved order record; left incomplete."
-                    )
-                    continue
-
-                thread_id = order_data.get("thread_id")
-                service_id = order_data.get("render_service_id")
-                service_url = order_data.get("deployment_url")
-                if (
-                    isinstance(thread_id, bool)
-                    or not str(thread_id or "").isdigit()
-                    or not isinstance(service_id, str)
-                    or not service_id.strip()
-                    or not isinstance(service_url, str)
-                    or not service_url.startswith("https://")
-                ):
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} is missing "
-                        "thread or Render identity data; left incomplete."
-                    )
-                    continue
-
-                order = Order(**order_data)
-                try:
-                    thread = await bot.fetch_channel(int(thread_id))
-                except (discord.NotFound, discord.Forbidden) as error:
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
-                        f"thread unavailable ({type(error).__name__}); left incomplete."
-                    )
-                    continue
-
-                if not isinstance(thread, discord.Thread):
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
-                        "is not a Discord thread; left incomplete."
-                    )
-                    continue
-
-                ready = await wait_for_generated_service_ready(
-                    service_url,
-                    thread,
-                    service_id=service_id,
-                    require_discord_ready=True,
-                    health_path="/health" if is_bot2_project(order.task) else "/",
-                    expected_bot_id=bot_id,
-                    max_wait_seconds=120,
-                )
-                if not ready:
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} readiness "
-                        "not confirmed; left incomplete."
-                    )
-                    continue
-
                 async with db_pool.acquire() as connection:
-                    result = await connection.execute(
+                    rows = await connection.fetch(
                         """
-                        UPDATE grox_orders
-                        SET status = 'COMPLETED',
-                            payload = jsonb_set(
-                                payload, '{status}', to_jsonb('COMPLETED'::text), true
-                            ),
-                            updated_at = NOW()
-                        WHERE order_id = $1
-                          AND status = 'DEPLOYMENT_RECOVERED'
+                        WITH candidates AS (
+                            SELECT candidate.order_id, reservation.reservation_count, reservation.bot_id
+                            FROM grox_orders AS candidate
+                            CROSS JOIN LATERAL (
+                                SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
+                                FROM grox_discord_token_reservations
+                                WHERE order_id = candidate.order_id
+                            ) AS reservation
+                            WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
+                              AND candidate.order_id > $1
+                              AND COALESCE(
+                                  candidate.payload->'recovered_verify_manual_review',
+                                  'false'::jsonb
+                              ) <> 'true'::jsonb
+                              AND jsonb_typeof(candidate.payload) = 'object'
+                              AND candidate.payload ?& ARRAY[
+                                  'order_id', 'discord_message_id', 'client_id', 'client_name'
+                              ]
+                              AND candidate.payload->>'order_id' = candidate.order_id::text
+                              AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
+                              AND candidate.payload->>'client_id' = candidate.client_id::text
+                              AND jsonb_typeof(candidate.payload->'client_name') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'client_name'), '') <> ''
+                              AND COALESCE(candidate.payload->>'thread_id', '') <> ''
+                              AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
+                              AND jsonb_typeof(candidate.payload->'render_service_id') = 'string'
+                              AND COALESCE(BTRIM(candidate.payload->>'render_service_id'), '') <> ''
+                              AND candidate.payload->>'render_service_id' = BTRIM(candidate.payload->>'render_service_id')
+                              AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
+                              AND reservation.reservation_count = 1
+                              AND COALESCE(reservation.bot_id, '') <> ''
+                              AND reservation.bot_id !~ '[^0-9]'
+                              AND LENGTH(reservation.bot_id) BETWEEN 17 AND 20
+                              AND CASE
+                                    WHEN jsonb_typeof(candidate.payload->'recovered_verify_claim_until_epoch') = 'number'
+                                    THEN (candidate.payload->>'recovered_verify_claim_until_epoch')::numeric
+                                    ELSE 0
+                                  END <= EXTRACT(EPOCH FROM NOW())
+                            ORDER BY candidate.order_id ASC
+                            LIMIT $2
+                            FOR UPDATE OF candidate SKIP LOCKED
+                        )
+                        UPDATE grox_orders AS o
+                        SET payload = o.payload || jsonb_build_object(
+                                'recovered_verify_claim_until_epoch',
+                                EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
+                            )
+                        FROM candidates
+                        WHERE o.order_id = candidates.order_id
+                        RETURNING o.order_id, o.payload,
+                                  candidates.reservation_count, candidates.bot_id,
+                                  o.payload->>'recovered_verify_claim_until_epoch' AS claim_until_epoch
                         """,
-                        order_id,
-                    )
-
-                if result.endswith(" 1"):
-                    order.status = "COMPLETED"
-                    await notify_order_progress(thread, completed_message(order))
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
-                        "after Render and Discord identity verification."
-                    )
-                else:
-                    print(
-                        f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
-                        "during verification; completion update skipped."
+                        last_order_id, RECOVERED_ORDER_VERIFY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
                     )
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 print(
-                    f"[RENDER RECOVERY VERIFY] Order #{order_id} failed safely "
-                    f"({type(error).__name__}); left incomplete."
+                    "[RENDER RECOVERY VERIFY] Could not load recovered orders "
+                    f"({type(error).__name__})."
                 )
+                return True
+            if not rows:
+                try:
+                    async with db_pool.acquire() as connection:
+                        pending_claims = await connection.fetchval(
+                            """
+                            SELECT EXISTS (
+                                SELECT 1
+                                FROM grox_orders AS candidate
+                                WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
+                                  AND COALESCE(
+                                      candidate.payload->'recovered_verify_manual_review',
+                                      'false'::jsonb
+                                  ) <> 'true'::jsonb
+                            )
+                            """
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    print(
+                        "[RENDER RECOVERY VERIFY] Could not inspect pending leased orders "
+                        f"({type(error).__name__})."
+                    )
+                    return True
+                needs_retry = needs_retry or bool(pending_claims)
+                break
+            rows = sorted(rows, key=lambda row: row["order_id"])
+            page_last_order_id = rows[-1]["order_id"]
+            if page_last_order_id <= last_order_id:
+                print("[RENDER RECOVERY VERIFY] Pagination did not advance; stopped safely.")
+                return True
 
-        # Some orders may still need another pass (e.g. the generated bot
-        # has not yet been invited to a guild). The caller bounds retries.
+            for row in rows:
+                try:
+                    order_id = row["order_id"]
+                    try:
+                        payload = row["payload"]
+                        if isinstance(payload, str):
+                            payload = json.loads(payload)
+                        if not isinstance(payload, dict):
+                            raise ValueError("Recovered order payload is not an object.")
+                        reservation_count = row["reservation_count"]
+                        bot_id = row["bot_id"]
+                        if reservation_count != 1:
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has "
+                                f"{reservation_count} token reservations; expected exactly one. "
+                                "Discord identity is ambiguous, so the order was left incomplete "
+                                "for manual review."
+                            )
+                            continue
+                        if (
+                            not isinstance(bot_id, str)
+                            or not bot_id.isdigit()
+                            or not 17 <= len(bot_id) <= 20
+                        ):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has no "
+                                "valid reserved Discord application ID; left incomplete."
+                            )
+                            continue
+                        allowed_fields = set(Order.__dataclass_fields__)
+                        order_data = {key: value for key, value in payload.items() if key in allowed_fields}
+                        required_fields = {"order_id", "discord_message_id", "client_id", "client_name"}
+                        if not required_fields.issubset(order_data):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} has an "
+                                "incomplete saved order record; left incomplete."
+                            )
+                            continue
+                        thread_id = order_data.get("thread_id")
+                        service_id = order_data.get("render_service_id")
+                        service_url = order_data.get("deployment_url")
+                        if (
+                            isinstance(thread_id, bool)
+                            or not str(thread_id or "").isdigit()
+                            or not isinstance(service_id, str)
+                            or not service_id.strip()
+                            or not isinstance(service_url, str)
+                            or not service_url.startswith("https://")
+                        ):
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} is missing "
+                                "thread or Render identity data; left incomplete."
+                            )
+                            continue
+                        order = Order(**order_data)
+                        try:
+                            thread = await bot.fetch_channel(int(thread_id))
+                        except (discord.NotFound, discord.Forbidden) as error:
+                            reason = (
+                                "discord_thread_not_found"
+                                if isinstance(error, discord.NotFound)
+                                else "discord_thread_forbidden"
+                            )
+                            await mark_recovered_order_for_manual_review(order_id, reason)
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} Discord "
+                                f"thread unavailable ({type(error).__name__}); moved to manual review."
+                            )
+                            continue
+                        if not isinstance(thread, discord.Thread):
+                            await mark_recovered_order_for_manual_review(
+                                order_id, "discord_channel_not_thread"
+                            )
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} channel "
+                                "is not a Discord thread; moved to manual review."
+                            )
+                            continue
+                        ready = await wait_for_generated_service_ready(
+                            service_url, thread, service_id=service_id,
+                            require_discord_ready=True,
+                            health_path="/health" if is_bot2_project(order.task) else "/",
+                            expected_bot_id=bot_id, max_wait_seconds=120,
+                        )
+                        if not ready:
+                            needs_retry = True
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} readiness "
+                                "not confirmed; left incomplete and queued for another bounded check."
+                            )
+                            continue
+                        async with db_pool.acquire() as connection:
+                            result = await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET status = 'COMPLETED',
+                                    payload = jsonb_set(
+                                        payload, '{status}', to_jsonb('COMPLETED'::text), true
+                                    ),
+                                    updated_at = NOW()
+                                WHERE order_id = $1
+                                  AND status = 'DEPLOYMENT_RECOVERED'
+                                  AND COALESCE(
+                                      payload->'recovered_verify_manual_review',
+                                      'false'::jsonb
+                                  ) <> 'true'::jsonb
+                                """,
+                                order_id,
+                            )
+                        if result.endswith(" 1"):
+                            order.status = "COMPLETED"
+                            await notify_order_progress(thread, completed_message(order))
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} completed "
+                                "after Render and Discord identity verification."
+                            )
+                        else:
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Order #{order_id} changed "
+                                "during verification; completion update skipped."
+                            )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        needs_retry = True
+                        print(
+                            f"[RENDER RECOVERY VERIFY] Order #{order_id} failed safely "
+                            f"({type(error).__name__}); left incomplete and queued for another bounded check."
+                        )
+                finally:
+                    claim_until_epoch = row.get("claim_until_epoch")
+                    if claim_until_epoch is not None:
+                        try:
+                            async with db_pool.acquire() as connection:
+                                await connection.execute(
+                                    """
+                                    UPDATE grox_orders
+                                    SET payload = payload - 'recovered_verify_claim_until_epoch'
+                                    WHERE order_id = $1
+                                      AND payload->>'recovered_verify_claim_until_epoch' = $2
+                                    """,
+                                    order_id, str(claim_until_epoch),
+                                )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as error:
+                            needs_retry = True
+                            print(
+                                f"[RENDER RECOVERY VERIFY] Could not release claim for order "
+                                f"#{order_id} ({type(error).__name__}); lease will expire."
+                            )
+            last_order_id = page_last_order_id
+        return needs_retry
+
+
+SANDBOX_RECOVERY_CLAIM_SECONDS = 180
+SANDBOX_RECOVERY_OBSERVE_TIMEOUT_SECONDS = 25
+
+
+async def recover_interrupted_sandbox_checkpoints():
+    """Observe persisted Sandbox runs without dispatching or resuming deployment."""
+    if db_pool is None or not GITHUB_TOKEN or not GITHUB_REPO:
+        return False
+
+    repo = validate_github_repo(GITHUB_REPO)
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    now_epoch = int(time.time())
+    async with db_pool.acquire() as connection:
+        row = await connection.fetchrow(
+            """
+            WITH candidate AS (
+                SELECT order_id
+                FROM grox_orders
+                WHERE status IN ('INTERRUPTED', 'ERROR')
+                  AND jsonb_typeof(payload) = 'object'
+                  AND payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
+                  AND COALESCE(payload->>'sandbox_request_id', '') ~ '^[a-f0-9]{32}$'
+                  AND COALESCE(payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                  AND COALESCE(BTRIM(payload->>'project_repo_path'), '') <> ''
+                  AND COALESCE(BTRIM(payload->>'project_branch'), '') <> ''
+                  AND COALESCE(payload->>'render_service_name', '') = ''
+                  AND COALESCE(payload->>'render_service_id', '') = ''
+                  AND COALESCE(payload->>'sandbox_recovery_manual_review', 'false') <> 'true'
+                  AND (
+                      COALESCE(payload->>'sandbox_recovery_claim_until_epoch', '') = ''
+                      OR (
+                          payload->>'sandbox_recovery_claim_until_epoch' ~ '^[0-9]+$'
+                          AND (payload->>'sandbox_recovery_claim_until_epoch')::bigint < $1
+                      )
+                  )
+                ORDER BY
+                    CASE
+                        WHEN payload->>'sandbox_recovery_last_checked_at_epoch' ~ '^[0-9]+$'
+                        THEN (payload->>'sandbox_recovery_last_checked_at_epoch')::bigint
+                        ELSE 0
+                    END ASC,
+                    order_id ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE grox_orders AS orders
+            SET payload = orders.payload || jsonb_build_object(
+                'sandbox_recovery_claim_until_epoch', $1 + $2,
+                'sandbox_recovery_last_checked_at_epoch', GREATEST(
+                    $1,
+                    CASE
+                        WHEN orders.payload->>'sandbox_recovery_last_checked_at_epoch' ~ '^[0-9]+$'
+                        THEN (orders.payload->>'sandbox_recovery_last_checked_at_epoch')::bigint + 1
+                        ELSE 0
+                    END
+                )
+            )
+            FROM candidate
+            WHERE orders.order_id = candidate.order_id
+            RETURNING orders.order_id, orders.payload
+            """,
+            now_epoch,
+            SANDBOX_RECOVERY_CLAIM_SECONDS,
+        )
+
+    if row is None:
+        # A lease held by another worker is still pending work. Ignore the lease
+        # in this probe so SKIP LOCKED does not cause a lost wake-up.
+        async with db_pool.acquire() as connection:
+            pending = await connection.fetchval(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM grox_orders
+                    WHERE status IN ('INTERRUPTED', 'ERROR')
+                      AND jsonb_typeof(payload) = 'object'
+                      AND payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
+                      AND COALESCE(payload->>'sandbox_request_id', '') ~ '^[a-f0-9]{32}$'
+                      AND COALESCE(payload->>'project_commit_sha', '') ~ '^[a-f0-9]{40}$'
+                      AND COALESCE(BTRIM(payload->>'project_repo_path'), '') <> ''
+                      AND COALESCE(BTRIM(payload->>'project_branch'), '') <> ''
+                      AND COALESCE(payload->>'render_service_name', '') = ''
+                      AND COALESCE(payload->>'render_service_id', '') = ''
+                      AND COALESCE(payload->>'sandbox_recovery_manual_review', 'false') <> 'true'
+                )
+                """
+            )
+        return bool(pending)
+
+    order_id = row["order_id"]
+    payload = row["payload"]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    request_id = payload["sandbox_request_id"]
+    claim_until_epoch = str(payload["sandbox_recovery_claim_until_epoch"])
+
+    async def release_claim():
+        if db_pool is None:
+            return
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = payload - 'sandbox_recovery_claim_until_epoch'
+                WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
+                  AND payload->>'sandbox_request_id' = $2
+                  AND payload->>'sandbox_recovery_claim_until_epoch' = $3
+                  AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
+                """,
+                order_id,
+                request_id,
+                claim_until_epoch,
+            )
+
+    try:
+        validate_sandbox_reference(
+            repo,
+            payload["project_branch"],
+            payload["project_repo_path"],
+            payload["project_commit_sha"],
+            request_id,
+        )
+    except ValueError:
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = (payload - 'sandbox_recovery_claim_until_epoch')
+                    || jsonb_build_object(
+                        'sandbox_recovery_manual_review', TRUE,
+                        'sandbox_recovery_manual_review_reason', 'invalid_persisted_sandbox_checkpoint',
+                        'sandbox_recovery_manual_review_at', NOW()
+                    ),
+                    updated_at = NOW()
+                WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
+                  AND payload->>'sandbox_request_id' = $2
+                  AND payload->>'sandbox_recovery_claim_until_epoch' = $3
+                  AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
+                """,
+                order_id,
+                request_id,
+                claim_until_epoch,
+            )
+        print(
+            f"[SANDBOX RECOVERY] Order #{order_id} has an invalid persisted checkpoint; "
+            "manual review required and no workflow was dispatched."
+        )
         return True
 
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=40, connect=10, sock_read=10)
+        ) as session:
+            result = await run_generated_project_self_test(
+                session,
+                GITHUB_API_URL,
+                headers,
+                repo,
+                payload["project_branch"],
+                payload["project_repo_path"],
+                payload["project_commit_sha"],
+                request_id,
+                dispatch=False,
+                timeout_seconds=SANDBOX_RECOVERY_OBSERVE_TIMEOUT_SECONDS,
+                poll_interval=5,
+            )
+    except asyncio.CancelledError:
+        try:
+            await release_claim()
+        except Exception:
+            pass
+        raise
+    except ValueError:
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE grox_orders
+                SET payload = (payload - 'sandbox_recovery_claim_until_epoch')
+                    || jsonb_build_object(
+                        'sandbox_recovery_manual_review', TRUE,
+                        'sandbox_recovery_manual_review_reason', 'invalid_persisted_sandbox_checkpoint',
+                        'sandbox_recovery_manual_review_at', NOW()
+                    ),
+                    updated_at = NOW()
+                WHERE order_id = $1
+                  AND status IN ('INTERRUPTED', 'ERROR')
+                  AND payload->>'sandbox_request_id' = $2
+                  AND payload->>'sandbox_recovery_claim_until_epoch' = $3
+                  AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
+                """,
+                order_id,
+                request_id,
+                claim_until_epoch,
+            )
+        print(
+            f"[SANDBOX RECOVERY] Order #{order_id} has an invalid persisted checkpoint; "
+            "manual review required and no workflow was dispatched."
+        )
+        return True
+    except Exception as error:
+        try:
+            await release_claim()
+        except Exception as release_error:
+            print(
+                f"[SANDBOX RECOVERY] Could not release claim for order #{order_id} "
+                f"({type(release_error).__name__}); lease will expire."
+            )
+        print(
+            f"[SANDBOX RECOVERY] Order #{order_id} remains unresolved "
+            f"({type(error).__name__}); no new workflow was dispatched."
+        )
+        return True
+
+    run_id = result.get("run_id")
+    run_url = result.get("run_url")
+    if not isinstance(run_id, int) or run_id <= 0:
+        await release_claim()
+        print(
+            f"[SANDBOX RECOVERY] Order #{order_id} returned an invalid run identity; "
+            "manual review is required."
+        )
+        return True
+    if not isinstance(run_url, str) or not run_url.startswith("https://github.com/"):
+        run_url = None
+
+    sandbox_status = "PASSED" if result.get("success") is True else "FAILED"
+    review_reason = (
+        "sandbox_passed_after_restart_deployment_not_resumed_token_unavailable"
+        if sandbox_status == "PASSED"
+        else "sandbox_failed_after_restart_manual_review_required"
+    )
+    async with db_pool.acquire() as connection:
+        updated = await connection.execute(
+            """
+            UPDATE grox_orders
+            SET payload = (payload - 'sandbox_recovery_claim_until_epoch')
+                || jsonb_build_object(
+                    'sandbox_status', $3,
+                    'sandbox_run_id', $4,
+                    'sandbox_run_url', $5,
+                    'sandbox_recovery_manual_review', TRUE,
+                    'sandbox_recovery_manual_review_reason', $6,
+                    'sandbox_recovery_manual_review_at', NOW()
+                ),
+                updated_at = NOW()
+            WHERE order_id = $1
+              AND status IN ('INTERRUPTED', 'ERROR')
+              AND payload->>'sandbox_request_id' = $2
+              AND payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
+              AND COALESCE(payload->>'render_service_name', '') = ''
+              AND COALESCE(payload->>'render_service_id', '') = ''
+              AND payload->>'sandbox_recovery_claim_until_epoch' = $7
+              AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
+            """,
+            order_id,
+            request_id,
+            sandbox_status,
+            run_id,
+            run_url,
+            review_reason,
+            claim_until_epoch,
+        )
+    if not updated.endswith(" 1"):
+        print(
+            f"[SANDBOX RECOVERY] Order #{order_id} changed while the run was observed; "
+            "checkpoint was not overwritten."
+        )
+        return True
+
+    print(
+        f"[SANDBOX RECOVERY] Order #{order_id} observed as {sandbox_status} "
+        f"(run {run_id}); deployment remains stopped for manual review."
+    )
+    return True
 
 async def run_recovered_order_verification_with_retries():
     """Retry pending recovery checks a small, bounded number of times."""
     for attempt in range(RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS):
         if not discord_ready or db_pool is None:
             return
-        needs_retry = await verify_recovered_render_orders()
-        if not needs_retry:
+        try:
+            needs_sandbox_retry = await recover_interrupted_sandbox_checkpoints()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            needs_sandbox_retry = True
+            print(
+                "[SANDBOX RECOVERY] Checkpoint observation failed "
+                f"({type(error).__name__}); no new workflow will be dispatched."
+            )
+        try:
+            needs_reconciliation_retry = await recover_unlinked_render_services()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            needs_reconciliation_retry = True
+            print(
+                "[RENDER RECOVERY] Reconciliation pass failed "
+                f"({type(error).__name__}); will retry within the bounded window."
+            )
+        try:
+            needs_verification_retry = await verify_recovered_render_orders()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            needs_verification_retry = True
+            print(
+                "[RENDER RECOVERY VERIFY] Verification pass failed "
+                f"({type(error).__name__}); will retry within the bounded window."
+            )
+        if not (
+            needs_sandbox_retry
+            or needs_reconciliation_retry
+            or needs_verification_retry
+        ):
             return
         if attempt >= RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS - 1:
             break
@@ -846,11 +1664,19 @@ async def run_recovered_order_verification_with_retries():
         )
         await asyncio.sleep(delay)
 
+    print(
+        "[RENDER RECOVERY] Bounded reconciliation window ended; "
+        "unresolved Render identities remain reserved for manual review."
+    )
+
 
 def _on_recovered_order_verification_done(task: asyncio.Task) -> None:
-    """Coalesce requests that arrive while a recovery pass is already running."""
-    global recovered_order_verification_requested
+    """Coalesce requests without letting stale callbacks consume a newer task's request."""
+    global recovered_order_verification_task, recovered_order_verification_requested
     order_tasks.discard(task)
+    if recovered_order_verification_task is not task:
+        return
+    recovered_order_verification_task = None
     if recovered_order_verification_requested:
         recovered_order_verification_requested = False
         task_was_cancelled = getattr(task, "cancelled", lambda: False)()
@@ -995,10 +1821,122 @@ async def save_order(order: Order):
                     )
                     VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
                     ON CONFLICT (order_id) DO UPDATE SET
-                        discord_message_id = EXCLUDED.discord_message_id,
-                        client_id = EXCLUDED.client_id,
-                        status = EXCLUDED.status,
-                        payload = EXCLUDED.payload,
+                        -- Order IDs and their Discord/client ownership are immutable
+                        -- once inserted; an old dataclass snapshot cannot rewrite them.
+                        status = CASE
+                            WHEN grox_orders.status IN (
+                                'COMPLETED', 'CANCELLED', 'EXPIRED', 'UNSUPPORTED', 'ERROR'
+                            ) AND EXCLUDED.status <> grox_orders.status
+                                THEN grox_orders.status
+                            -- A recovered deployment can only advance to COMPLETED.
+                            WHEN grox_orders.status = 'DEPLOYMENT_RECOVERED'
+                                 AND EXCLUDED.status <> 'COMPLETED'
+                                THEN grox_orders.status
+                            ELSE EXCLUDED.status
+                        END,
+                        -- Recovery claims and manual-review decisions are DB-owned state.
+                        -- Preserve them when an older Order dataclass snapshot is saved.
+                        payload = jsonb_set(
+                            EXCLUDED.payload || jsonb_strip_nulls(jsonb_build_object(
+                            'order_id', to_jsonb(grox_orders.order_id),
+                            'discord_message_id', to_jsonb(grox_orders.discord_message_id),
+                            'client_id', to_jsonb(grox_orders.client_id),
+                            -- Persisted deployment/thread identity must not be erased by
+                            -- an older snapshot whose dataclass still has NULL/zero fields.
+                            'thread_id', COALESCE(
+                                NULLIF(NULLIF(NULLIF(grox_orders.payload->'thread_id', 'null'::jsonb), '0'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(NULLIF(EXCLUDED.payload->'thread_id', 'null'::jsonb), '0'::jsonb), '""'::jsonb)
+                            ),
+                            'render_service_name', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'render_service_name', 'null'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'render_service_name', 'null'::jsonb), '""'::jsonb)
+                            ),
+                            'project_repo_path', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'project_repo_path', 'null'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'project_repo_path', 'null'::jsonb), '""'::jsonb)
+                            ),
+                            'project_branch', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'project_branch', 'null'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'project_branch', 'null'::jsonb), '""'::jsonb)
+                            ),
+                            'project_commit_sha', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'project_commit_sha', 'null'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'project_commit_sha', 'null'::jsonb), '""'::jsonb)
+                            ),
+                            'sandbox_request_id', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'sandbox_request_id', 'null'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'sandbox_request_id', 'null'::jsonb), '""'::jsonb)
+                            ),
+                            'sandbox_run_id', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'sandbox_run_id', 'null'::jsonb), '0'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'sandbox_run_id', 'null'::jsonb), '0'::jsonb)
+                            ),
+                            'sandbox_run_url', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'sandbox_run_url', 'null'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'sandbox_run_url', 'null'::jsonb), '""'::jsonb)
+                            ),
+                            'sandbox_status', CASE
+                                WHEN grox_orders.payload->>'sandbox_status' IN ('PASSED', 'FAILED')
+                                    THEN grox_orders.payload->'sandbox_status'
+                                ELSE COALESCE(
+                                    NULLIF(EXCLUDED.payload->'sandbox_status', 'null'::jsonb),
+                                    grox_orders.payload->'sandbox_status'
+                                )
+                            END,
+                            'render_service_id', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'render_service_id', 'null'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'render_service_id', 'null'::jsonb), '""'::jsonb)
+                            ),
+                            'deployment_url', COALESCE(
+                                NULLIF(NULLIF(grox_orders.payload->'deployment_url', 'null'::jsonb), '""'::jsonb),
+                                NULLIF(NULLIF(EXCLUDED.payload->'deployment_url', 'null'::jsonb), '""'::jsonb)
+                            ),
+                            'render_recovery_manual_review',
+                                grox_orders.payload->'render_recovery_manual_review',
+                            'render_recovery_manual_review_reason',
+                                grox_orders.payload->'render_recovery_manual_review_reason',
+                            'render_recovery_manual_review_at',
+                                grox_orders.payload->'render_recovery_manual_review_at',
+                            'render_recovery_original_payload',
+                                grox_orders.payload->'render_recovery_original_payload',
+                            'render_recovery_claim_until_epoch',
+                                grox_orders.payload->'render_recovery_claim_until_epoch',
+                            'render_recovery_last_checked_at_epoch',
+                                grox_orders.payload->'render_recovery_last_checked_at_epoch',
+                            'recovered_verify_manual_review',
+                                grox_orders.payload->'recovered_verify_manual_review',
+                            'recovered_verify_manual_review_reason',
+                                grox_orders.payload->'recovered_verify_manual_review_reason',
+                            'recovered_verify_manual_review_at',
+                                grox_orders.payload->'recovered_verify_manual_review_at',
+                            'recovered_verify_original_payload',
+                                grox_orders.payload->'recovered_verify_original_payload',
+                            'recovered_verify_claim_until_epoch',
+                                grox_orders.payload->'recovered_verify_claim_until_epoch',
+                            'sandbox_recovery_claim_until_epoch',
+                                grox_orders.payload->'sandbox_recovery_claim_until_epoch',
+                            'sandbox_recovery_last_checked_at_epoch',
+                                grox_orders.payload->'sandbox_recovery_last_checked_at_epoch',
+                            'sandbox_recovery_manual_review',
+                                grox_orders.payload->'sandbox_recovery_manual_review',
+                            'sandbox_recovery_manual_review_reason',
+                                grox_orders.payload->'sandbox_recovery_manual_review_reason',
+                            'sandbox_recovery_manual_review_at',
+                                grox_orders.payload->'sandbox_recovery_manual_review_at'
+                            )),
+                            '{status}',
+                            to_jsonb(CASE
+                                WHEN grox_orders.status IN (
+                                    'COMPLETED', 'CANCELLED', 'EXPIRED', 'UNSUPPORTED', 'ERROR'
+                                ) AND EXCLUDED.status <> grox_orders.status
+                                    THEN grox_orders.status
+                                WHEN grox_orders.status = 'DEPLOYMENT_RECOVERED'
+                                     AND EXCLUDED.status <> 'COMPLETED'
+                                    THEN grox_orders.status
+                                ELSE EXCLUDED.status
+                            END),
+                            TRUE
+                        ),
                         updated_at = NOW()
                     """,
                     order.order_id,
@@ -3380,6 +4318,7 @@ def validate_generated_project(
         getenv_aliases = set()
         environ_aliases = set()
         aiohttp_aliases = {"aiohttp"}
+        urllib_aliases = {"urllib"}
         aiohttp_client_aliases = set()
         asyncio_aliases = {"asyncio"}
         asyncio_connection_aliases = set()
@@ -3389,7 +4328,9 @@ def validate_generated_project(
             "smtplib", "telnetlib", "imaplib", "poplib", "nntplib",
             "paramiko", "asyncssh", "fabric", "scp",
         }
-        forbidden_native_modules = {"ctypes", "cffi"}
+        forbidden_native_modules = {"ctypes", "cffi", "posix", "_posixsubprocess", "_imp"}
+        forbidden_process_modules = {"pty", "multiprocessing"}
+        forbidden_dynamic_import_modules = {"runpy", "pkgutil", "zipimport", "pydoc", "marshal", "code", "codeop"}
         dangerous_os_functions = {
             "system", "popen", "popen2", "popen3", "popen4",
             "execl", "execle", "execlp", "execlpe", "execv", "execve",
@@ -3405,6 +4346,8 @@ def validate_generated_project(
             "subprocess_shell",
         }
         dangerous_process_aliases = set()
+        process_pool_aliases = set()
+        concurrent_futures_aliases = {"concurrent"}
         dangerous_os_aliases = set()
         dangerous_builtin_aliases = set(dangerous_builtin_functions)
         builtins_aliases = {"builtins"}
@@ -3412,13 +4355,18 @@ def validate_generated_project(
         attrgetter_aliases = set()
         importlib_aliases = set()
         import_module_aliases = set()
+        sys_aliases = {"sys"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == "os":
+                    if alias.name == "sys":
+                        sys_aliases.add(alias.asname or "sys")
+                    elif alias.name == "os":
                         os_aliases.add(alias.asname or "os")
                     elif alias.name == "aiohttp" or alias.name.startswith("aiohttp."):
                         aiohttp_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                    elif alias.name == "urllib" or (alias.name.startswith("urllib.") and not alias.asname):
+                        urllib_aliases.add(alias.asname or "urllib")
                     elif alias.name == "asyncio" or alias.name.startswith("asyncio."):
                         asyncio_aliases.add(alias.asname or alias.name.split(".", 1)[0])
                     elif alias.name == "builtins":
@@ -3427,6 +4375,17 @@ def validate_generated_project(
                         operator_aliases.add(alias.asname or "operator")
                     elif alias.name == "importlib" or alias.name.startswith("importlib."):
                         importlib_aliases.add(alias.asname or alias.name.split(".", 1)[0])
+                    elif alias.name == "concurrent.futures":
+                        concurrent_futures_aliases.add(alias.asname or "concurrent")
+                    elif alias.name == "concurrent":
+                        concurrent_futures_aliases.add(alias.asname or "concurrent")
+                    elif alias.name == "concurrent.futures.process":
+                        errors.append(f"У {filename} заборонено імпорт модуля створення процесів concurrent.futures.process.")
+            elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+                if any(alias.name == "modules" for alias in node.names):
+                    errors.append(
+                        f"У {filename} заборонено імпорт sys.modules, який обходить перевірки API."
+                    )
             elif isinstance(node, ast.ImportFrom) and node.module == "operator":
                 for alias in node.names:
                     if alias.name == "attrgetter":
@@ -3435,6 +4394,18 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name == "import_module":
                         import_module_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "concurrent":
+                if any(alias.name == "*" for alias in node.names):
+                    errors.append(f"У {filename} заборонено wildcard-імпорт пакета concurrent.")
+                for alias in node.names:
+                    if alias.name == "futures":
+                        concurrent_futures_aliases.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module in {"concurrent.futures", "concurrent.futures.process"}:
+                if any(alias.name == "*" for alias in node.names):
+                    errors.append(f"У {filename} заборонено wildcard-імпорт API створення дочірніх процесів з {node.module}.")
+                for alias in node.names:
+                    if alias.name == "ProcessPoolExecutor":
+                        process_pool_aliases.add(alias.asname or alias.name)
             elif isinstance(node, ast.ImportFrom) and node.module == "os":
                 for alias in node.names:
                     if alias.name == "getenv":
@@ -3585,6 +4556,7 @@ def validate_generated_project(
                             dynamic_getattr_aliases.add(alias.asname or alias.name)
                 if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
                     value = candidate.value
+                    is_sys_alias = isinstance(value, ast.Name) and value.id in sys_aliases
                     is_getattr_alias = (
                         isinstance(value, ast.Name)
                         and value.id in dynamic_getattr_aliases
@@ -3612,6 +4584,9 @@ def validate_generated_project(
                     for target in targets:
                         if not isinstance(target, ast.Name):
                             continue
+                        if is_sys_alias and target.id not in sys_aliases:
+                            sys_aliases.add(target.id)
+                            changed = True
                         if is_getattr_alias and target.id not in dynamic_getattr_aliases:
                             dynamic_getattr_aliases.add(target.id)
                             changed = True
@@ -3642,6 +4617,116 @@ def validate_generated_project(
                                 changed = True
 
         for node in ast.walk(tree):
+            # sys.modules exposes already-loaded modules and can bypass direct import/call checks.
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "modules"
+                and isinstance(node.value, ast.Name)
+                and node.value.id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено доступ до sys.modules, який обходить перевірки API."
+                )
+            if isinstance(node, ast.Attribute) and node.attr == "__dict__" and isinstance(node.value, ast.Name) and node.value.id in sys_aliases:
+                errors.append(
+                    f"У {filename} заборонено доступ до sys.__dict__, який відкриває обхід перевірок імпорту."
+                )
+            if isinstance(node, ast.Call) and (
+                (isinstance(node.func, ast.Name) and node.func.id in dynamic_getattr_aliases)
+                or (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "getattr"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in builtins_aliases
+                )
+            ) and len(node.args) >= 2 and isinstance(node.args[0], ast.Name) and node.args[0].id in sys_aliases and (
+                static_string_value(node.args[1]) == "modules"
+                or static_string_value(node.args[1]) is None
+            ):
+                errors.append(
+                    f"У {filename} заборонено динамічний доступ до sys.modules через getattr()."
+                )
+            if isinstance(node, ast.Call):
+                direct_sys_getattribute = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "__getattribute__"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in sys_aliases
+                )
+                object_sys_getattribute = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "__getattribute__"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "object"
+                    and node.args
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in sys_aliases
+                )
+                if direct_sys_getattribute or object_sys_getattribute:
+                    errors.append(
+                        f"У {filename} заборонено отримувати sys.modules через __getattribute__()."
+                    )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Call)
+                and (
+                    (
+                        isinstance(node.func.func, ast.Name)
+                        and node.func.func.id in attrgetter_aliases
+                    )
+                    or (
+                        isinstance(node.func.func, ast.Attribute)
+                        and node.func.func.attr == "attrgetter"
+                        and isinstance(node.func.func.value, ast.Name)
+                        and node.func.func.value.id in operator_aliases
+                    )
+                )
+                and any(static_string_value(argument) == "modules" for argument in node.func.args)
+                and any(isinstance(argument, ast.Name) and argument.id in sys_aliases for argument in node.args)
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати sys.modules через operator.attrgetter()."
+                )
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in vars_aliases
+                and node.args
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in sys_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено отримувати sys.modules через словник sys, отриманий vars()."
+                )
+            if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == "modules":
+                receiver = node.value
+                if (
+                    isinstance(receiver, ast.Attribute)
+                    and receiver.attr == "__dict__"
+                    and isinstance(receiver.value, ast.Name)
+                    and receiver.value.id in sys_aliases
+                ) or (
+                    isinstance(receiver, ast.Call)
+                    and isinstance(receiver.func, ast.Name)
+                    and receiver.func.id in vars_aliases
+                    and receiver.args
+                    and isinstance(receiver.args[0], ast.Name)
+                    and receiver.args[0].id in sys_aliases
+                ):
+                    errors.append(
+                        f"У {filename} заборонено отримувати sys.modules через словник модуля."
+                    )
+            # urllib.request exposes outbound HTTP even through `import urllib`.
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "request"
+                and isinstance(node.value, ast.Name)
+                and node.value.id in urllib_aliases
+            ):
+                errors.append(
+                    f"У {filename} заборонено використовувати urllib.request для зовнішнього мережевого доступу."
+                )
+
             # Frame introspection exposes globals/builtins dictionaries without
             # using globals(), locals(), vars(), or module __dict__ directly.
             if isinstance(node, ast.Attribute) and node.attr in {"f_globals", "f_builtins"}:
@@ -3879,6 +4964,15 @@ def validate_generated_project(
                         f"У {filename} заборонено native API, що обходить контроль Python: "
                         + ", ".join(blocked_native) + "."
                     )
+                blocked_process = sorted(
+                    alias.name for alias in node.names
+                    if alias.name.split(".", 1)[0] in forbidden_process_modules
+                )
+                if blocked_process:
+                    errors.append(
+                        f"У {filename} заборонено API створення дочірніх процесів: "
+                        + ", ".join(blocked_process) + "."
+                    )
                 blocked = sorted(
                     alias.name for alias in node.names
                     if alias.name in forbidden_network_modules
@@ -3895,12 +4989,22 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт pickle.")
                 if "importlib" in modules:
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
+                blocked_dynamic_imports = sorted(modules & forbidden_dynamic_import_modules)
+                if blocked_dynamic_imports:
+                    errors.append(
+                        f"У {filename} заборонено обхід перевірки імпорту через: "
+                        + ", ".join(blocked_dynamic_imports) + "."
+                    )
             elif isinstance(node, ast.ImportFrom):
                 full_module = node.module or ""
                 module = full_module.split(".", 1)[0]
                 if module in forbidden_native_modules:
                     errors.append(
                         f"У {filename} заборонено native API, що обходить контроль Python: {full_module}."
+                    )
+                if module in forbidden_process_modules:
+                    errors.append(
+                        f"У {filename} заборонено API створення дочірніх процесів: {full_module}."
                     )
                 if (
                     full_module in forbidden_network_modules
@@ -3909,7 +5013,15 @@ def validate_generated_project(
                     errors.append(
                         f"У {filename} заборонено імпорт мережевого клієнта {full_module}."
                     )
-                if any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
+                if module == "urllib" and any(alias.name in {"request", "*"} for alias in node.names):
+                    errors.append(
+                        f"У {filename} заборонено імпортувати urllib.request для зовнішнього мережевого доступу."
+                    )
+                if any(alias.name == "*" for alias in node.names) and module == "sys":
+                    errors.append(
+                        f"У {filename} заборонено wildcard-імпорт з sys, який відкриває обхід через sys.modules."
+                    )
+                elif any(alias.name == "*" for alias in node.names) and module in {"os", "builtins", "importlib", "subprocess", "pickle"}:
                     errors.append(
                         f"У {filename} заборонено wildcard-імпорт з модуля {module}."
                     )
@@ -3919,6 +5031,10 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт pickle.")
                 if module == "importlib":
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
+                if full_module in forbidden_dynamic_import_modules or module in forbidden_dynamic_import_modules:
+                    errors.append(
+                        f"У {filename} заборонено обхід перевірки імпорту через {full_module}."
+                    )
                 if module == "os" and any(alias.name in dangerous_os_functions for alias in node.names):
                     errors.append(f"У {filename} заборонено імпорт небезпечних функцій запуску процесів з os.")
                 if module == "builtins" and any(alias.name in dangerous_builtin_functions for alias in node.names):
@@ -3926,6 +5042,23 @@ def validate_generated_project(
 
             if isinstance(node, ast.Call):
                 function = node.func
+                if (
+                    isinstance(function, ast.Name)
+                    and function.id in process_pool_aliases
+                ) or (
+                    isinstance(function, ast.Attribute)
+                    and function.attr == "ProcessPoolExecutor"
+                    and (
+                        (isinstance(function.value, ast.Name) and function.value.id in concurrent_futures_aliases)
+                        or (
+                            isinstance(function.value, ast.Attribute)
+                            and function.value.attr == "futures"
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id in concurrent_futures_aliases
+                        )
+                    )
+                ):
+                    errors.append(f"У {filename} заборонено створення дочірніх процесів через ProcessPoolExecutor.")
                 if (
                     isinstance(function, ast.Name)
                     and function.id in aiohttp_client_aliases
@@ -3973,6 +5106,26 @@ def validate_generated_project(
                     and function.id in import_module_aliases
                 ):
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через import_module().")
+                if (
+                    (
+                        isinstance(function, ast.Name)
+                        and function.id in dynamic_getattr_aliases
+                    )
+                    or (
+                        isinstance(function, ast.Attribute)
+                        and function.attr == "getattr"
+                        and isinstance(function.value, ast.Name)
+                        and function.value.id in builtins_aliases
+                    )
+                ) and (
+                    len(node.args) >= 2
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in urllib_aliases
+                    and static_string_value(node.args[1]) == "request"
+                ):
+                    errors.append(
+                        f"У {filename} заборонено отримувати urllib.request через getattr()."
+                    )
                 if (
                     isinstance(function, ast.Name)
                     and function.id in dynamic_getattr_aliases
@@ -4486,6 +5639,24 @@ def validate_generated_project(
                     targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
                     bot_variable_names.update(
                         target.id for target in targets if isinstance(target, ast.Name)
+                    )
+
+                uses_prefix_commands = any(
+                    isinstance(node, ast.Attribute)
+                    and node.attr in {"command", "group", "add_command", "process_commands"}
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in bot_variable_names
+                    for node in ast.walk(discord_tree)
+                )
+                if (
+                    message_content_enabled
+                    and not uses_message_content
+                    and not uses_prefix_commands
+                ):
+                    errors.append(
+                        "Не вмикай intents.message_content=True, якщо бот не читає "
+                        "message.content і не використовує prefix-команди; це зайвий "
+                        "привілейований Discord intent."
                     )
 
                 def passes_discord_token(argument):
@@ -6535,6 +7706,9 @@ async def github_upsert_file(
 # RENDER DEPLOY
 # ============================================================
 
+RENDER_RECONCILIATION_MAX_PAGES = 20
+
+
 async def reconcile_render_service(
     session: aiohttp.ClientSession,
     api_url: str,
@@ -6547,19 +7721,58 @@ async def reconcile_render_service(
     root_dir: str,
 ) -> dict | None:
     """Find one exact Render service after an ambiguous create response; never create."""
-    async with session.get(
-        f"{api_url}/services",
-        headers=headers,
-        params={"name": service_name, "ownerId": owner_id, "limit": 100},
-    ) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Render reconciliation list returned HTTP {response.status}.")
-        listed = await response.json()
+    # Render list endpoints are cursor-paginated (maximum 100 items per page).
+    # Search every page before accepting a match so a duplicate name later in
+    # the list cannot be mistaken for a unique service.
+    cursor = None
+    seen_cursors = set()
+    candidate = None
+    pages_fetched = 0
+    while True:
+        if pages_fetched >= RENDER_RECONCILIATION_MAX_PAGES:
+            raise RuntimeError("Render reconciliation exceeded the safe pagination limit.")
+        params = {"name": service_name, "ownerId": owner_id, "limit": 100}
+        if cursor is not None:
+            params["cursor"] = cursor
+        async with session.get(
+            f"{api_url}/services",
+            headers=headers,
+            params=params,
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"Render reconciliation list returned HTTP {response.status}."
+                )
+            listed = await response.json()
 
-    if not isinstance(listed, list):
-        raise RuntimeError("Render reconciliation list returned an unexpected payload.")
+        pages_fetched += 1
+        if not isinstance(listed, list):
+            raise RuntimeError("Render reconciliation list returned an unexpected payload.")
 
-    candidate = select_render_service_candidate(listed, service_name)
+        page_candidate = select_render_service_candidate(listed, service_name)
+        if page_candidate is not None:
+            if candidate is not None:
+                raise RuntimeError(
+                    "Render reconciliation found multiple services with the same exact name."
+                )
+            candidate = page_candidate
+
+        if len(listed) < 100:
+            break
+
+        last_item = listed[-1]
+        next_cursor = last_item.get("cursor") if isinstance(last_item, dict) else None
+        if (
+            not isinstance(next_cursor, str)
+            or not next_cursor.strip()
+            or next_cursor in seen_cursors
+        ):
+            raise RuntimeError(
+                "Render reconciliation pagination returned a missing or repeated cursor."
+            )
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
     if candidate is None:
         return None
 
@@ -6865,6 +8078,17 @@ async def build_and_deploy_software_bot(
         order.error_stage = "project_generation"
         raise
 
+    # Ordinary generated bots are not provisioned with their own PostgreSQL
+    # database. Never deploy code that reads DATABASE_URL unless it is Bot 2,
+    # whose dedicated persistent database was validated above.
+    if not bot2 and requires_database_url(files):
+        await retry_discord_request(thread.send,
+            "🔒 **Проєкт потребує DATABASE_URL, але окрема база для звичайних ботів не налаштована.**\n\n"
+            "Я зупинив створення до запиту токена, публікації в GitHub і запуску Render. "
+            "Не можна підставляти базу самого Grox. Спочатку потрібна окрема підтримувана база для цього бота."
+        )
+        return False
+
     # A generated bot may use Groq only with a dedicated key. Never reuse
     # Grox's own credential, and check this before reserving tokens or publishing.
     generated_groq_key = None
@@ -6968,6 +8192,7 @@ async def build_and_deploy_software_bot(
 
     order.project_repo_path = root_dir
     order.project_branch = project_branch
+    order.project_commit_sha = publish_result["commit"]
     try:
         await save_order(order)
     except Exception as error:
@@ -6987,7 +8212,11 @@ async def build_and_deploy_software_bot(
     # Every generated Discord bot must pass the same isolated self-test gate
     # before any Render service is created. Bot 2 has additional generation
     # policies, but it does not receive a weaker or separate sandbox boundary.
+    sandbox_result = None
+    order.sandbox_request_id = uuid.uuid4().hex
+    order.sandbox_status = "RUNNING"
     try:
+        await save_order(order)
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(
                 total=450, connect=15, sock_read=15
@@ -7005,13 +8234,20 @@ async def build_and_deploy_software_bot(
                 project_branch,
                 root_dir,
                 publish_result["commit"],
-                uuid.uuid4().hex,
+                order.sandbox_request_id,
                 timeout_seconds=420,
                 poll_interval=5,
             )
+        order.sandbox_run_id = sandbox_result.get("run_id")
+        order.sandbox_run_url = sandbox_result.get("run_url")
         if not sandbox_result.get("success"):
+            order.sandbox_status = "FAILED"
             raise RuntimeError("The isolated generated Discord bot self-test failed.")
+        order.sandbox_status = "PASSED"
+        await save_order(order)
     except Exception as error:
+        if order.sandbox_status == "RUNNING":
+            order.sandbox_status = "UNKNOWN"
         order.status = "ERROR"
         order.error_type = type(error).__name__
         order.error_stage = "sandbox_self_test"
@@ -7648,7 +8884,9 @@ async def on_ready():
         except Exception as error:
             print(f"[DISCORD] Application command sync failed: {type(error).__name__}")
     discord_ready = application_commands_synced
-    schedule_recovered_order_verification()
+    # If a verification task is still unwinding from a disconnect, make sure
+    # it schedules one fresh pass after the gateway is ready again.
+    schedule_recovered_order_verification(force_followup=True)
     print(
         "========================================"
     )
@@ -7700,7 +8938,8 @@ async def on_resumed():
     discord_ready = application_commands_synced
     if discord_ready:
         print("[DISCORD] Gateway session resumed.")
-        schedule_recovered_order_verification()
+        # A task started before the disconnect may still be unwinding.
+        schedule_recovered_order_verification(force_followup=True)
     else:
         print("[DISCORD] Gateway session resumed; application command sync is still pending.")
 

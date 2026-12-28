@@ -67,12 +67,18 @@ async def run_generated_project_self_test(
     project_commit: str,
     request_id: str,
     *,
+    dispatch: bool = True,
     timeout_seconds: float = 360,
     poll_interval: float = 5,
     sleep=asyncio.sleep,
     monotonic=None,
 ) -> dict:
-    """Dispatch a secretless sandbox workflow and wait for its exact run result."""
+    """Optionally dispatch, then observe only the exact request's workflow run.
+
+    Set dispatch=False when recovering a persisted request ID after a process
+    interruption. In that mode this function is strictly read-only against
+    GitHub Actions and can never create a duplicate workflow run.
+    """
     validate_sandbox_reference(
         repo, project_branch, project_path, project_commit, request_id
     )
@@ -89,63 +95,116 @@ async def run_generated_project_self_test(
         f"{api_url.rstrip('/')}/repos/{repository}/actions/runs"
         "?event=repository_dispatch&branch=main&per_page=100"
     )
+    max_run_pages = 20
     expected_title = f"{_WORKFLOW_NAME} {request_id}"
 
-    async with session.post(
-        dispatch_url,
-        headers=headers,
-        json={
-            "event_type": _EVENT_TYPE,
-            "client_payload": {
-                "project_branch": project_branch,
-                "project_path": project_path,
-                "project_commit": project_commit,
-                "request_id": request_id,
+    if dispatch:
+        async with session.post(
+            dispatch_url,
+            headers=headers,
+            json={
+                "event_type": _EVENT_TYPE,
+                "client_payload": {
+                    "project_branch": project_branch,
+                    "project_path": project_path,
+                    "project_commit": project_commit,
+                    "request_id": request_id,
+                },
             },
-        },
-    ) as response:
-        if response.status != 204:
-            if response.status in (401, 403):
-                detail = "GITHUB_TOKEN needs Contents: write permission for repository_dispatch."
-            else:
-                detail = f"HTTP {response.status}"
-            raise RuntimeError(
-                "GitHub rejected the sandbox self-test dispatch; " + detail
-            )
-
-    deadline = clock() + timeout_seconds
-    while clock() < deadline:
-        async with session.get(runs_url, headers=headers) as response:
-            if response.status != 200:
+        ) as response:
+            if response.status != 204:
                 if response.status in (401, 403):
-                    detail = "GITHUB_TOKEN needs Actions: read permission to inspect workflow runs."
+                    detail = "GITHUB_TOKEN needs Contents: write permission for repository_dispatch."
                 else:
                     detail = f"HTTP {response.status}"
-                raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
-            payload = await _response_json(response)
+                raise RuntimeError(
+                    "GitHub rejected the sandbox self-test dispatch; " + detail
+                )
 
-        runs = payload.get("workflow_runs")
-        if not isinstance(runs, list):
-            raise RuntimeError("GitHub sandbox status response omitted workflow_runs.")
+    deadline = clock() + timeout_seconds
+    observed_run_id = None
+    while clock() < deadline:
+        if observed_run_id is not None:
+            # Once the complete paginated scan has established a unique run,
+            # poll that run directly instead of rescanning up to 2,000 entries
+            # every few seconds while the container is still executing.
+            run_url = f"{api_url.rstrip('/')}/repos/{repository}/actions/runs/{observed_run_id}"
+            async with session.get(run_url, headers=headers) as response:
+                if response.status != 200:
+                    if response.status in (401, 403):
+                        detail = "GITHUB_TOKEN needs Actions: read permission to inspect workflow runs."
+                    else:
+                        detail = f"HTTP {response.status}"
+                    raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
+                matching = await _response_json(response)
+            if (
+                matching.get("id") != observed_run_id
+                or matching.get("event") != "repository_dispatch"
+                or matching.get("name") != _WORKFLOW_NAME
+                or matching.get("display_title") != expected_title
+                or matching.get("head_branch") != "main"
+            ):
+                raise RuntimeError("GitHub sandbox run identity changed during status polling.")
+            if matching.get("status") == "completed":
+                return {
+                    "success": matching.get("conclusion") == "success",
+                    "conclusion": matching.get("conclusion"),
+                    "run_id": observed_run_id,
+                    "run_url": matching.get("html_url"),
+                }
+        else:
+            matches = []
+            for page in range(1, max_run_pages + 1):
+                page_url = f"{runs_url}&page={page}"
+                async with session.get(page_url, headers=headers) as response:
+                    if response.status != 200:
+                        if response.status in (401, 403):
+                            detail = "GITHUB_TOKEN needs Actions: read permission to inspect workflow runs."
+                        else:
+                            detail = f"HTTP {response.status}"
+                        raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
+                    payload = await _response_json(response)
 
-        matching = next(
-            (
-                run for run in runs
-                if isinstance(run, dict)
-                and run.get("event") == "repository_dispatch"
-                and run.get("name") == _WORKFLOW_NAME
-                and run.get("display_title") == expected_title
-                and run.get("head_branch") == "main"
-            ),
-            None,
-        )
-        if matching is not None and matching.get("status") == "completed":
-            return {
-                "success": matching.get("conclusion") == "success",
-                "conclusion": matching.get("conclusion"),
-                "run_id": matching.get("id"),
-                "run_url": matching.get("html_url"),
-            }
+                runs = payload.get("workflow_runs")
+                if not isinstance(runs, list):
+                    raise RuntimeError("GitHub sandbox status response omitted workflow_runs.")
+
+                matches.extend(
+                    run for run in runs
+                    if isinstance(run, dict)
+                    and run.get("event") == "repository_dispatch"
+                    and run.get("name") == _WORKFLOW_NAME
+                    and run.get("display_title") == expected_title
+                    and run.get("head_branch") == "main"
+                )
+                if len(matches) > 1:
+                    raise RuntimeError(
+                        "Multiple GitHub sandbox runs match the same persisted request ID; "
+                        "refusing to choose an ambiguous result."
+                    )
+                # Inspect every page before accepting a match so a duplicate
+                # request ID on a later page cannot be silently ignored.
+                if len(runs) < 100:
+                    break
+            else:
+                raise RuntimeError(
+                    "GitHub sandbox run lookup reached its 20-page safety limit; "
+                    "refusing to assume the persisted request has no run."
+                )
+
+            matching = matches[0] if matches else None
+            if matching is not None:
+                run_id = matching.get("id")
+                if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+                    raise RuntimeError("GitHub sandbox run response omitted a valid run ID.")
+                observed_run_id = run_id
+                if matching.get("status") == "completed":
+                    return {
+                        "success": matching.get("conclusion") == "success",
+                        "conclusion": matching.get("conclusion"),
+                        "run_id": observed_run_id,
+                        "run_url": matching.get("html_url"),
+                    }
 
         remaining = deadline - clock()
         if remaining > 0:

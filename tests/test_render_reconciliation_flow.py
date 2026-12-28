@@ -80,6 +80,7 @@ def load_reconcile_function():
             "url": service.get("url"),
         },
         "quote": __import__("urllib.parse", fromlist=["quote"]).quote,
+        "RENDER_RECONCILIATION_MAX_PAGES": 20,
     }
     exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
     return namespace["reconcile_render_service"]

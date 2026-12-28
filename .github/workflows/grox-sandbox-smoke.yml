@@ -2,12 +2,13 @@ name: Grox sandbox runner smoke test
 
 on:
   push:
-    branches:
-      - fix/grox-audit-claude-2026-12-27
-      - fix/grox-universal-discord-sandbox-2026-12-28
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main, "fix/**"]
+
+concurrency:
+  group: grox-sandbox-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

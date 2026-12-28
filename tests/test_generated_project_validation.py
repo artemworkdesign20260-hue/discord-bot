@@ -916,6 +916,31 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 ))
 
 
+    def test_rejects_unnecessary_message_content_intent(self):
+        files = self.valid_files()
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()",
+            "intents = discord.Intents.default()\nintents.message_content = True",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("зайвий" in error for error in errors))
+
+    def test_accepts_message_content_intent_for_prefix_commands(self):
+        files = self.valid_files()
+        newline = chr(10)
+        files["main.py"] = files["main.py"].replace(
+            "intents = discord.Intents.default()",
+            "intents = discord.Intents.default()" + newline + "intents.message_content = True",
+        ).replace(
+            "async def main():",
+            "@bot.command()" + newline
+            + "async def ping_prefix(ctx):" + newline
+            + "    await ctx.send('pong')" + newline + newline
+            + "async def main():",
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("зайвий" in error for error in errors))
+
     def test_accepts_message_content_when_the_bot_intents_enable_it(self):
         files = self.valid_files()
         newline = chr(10)
@@ -1437,6 +1462,99 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("мереж" in error for error in errors))
 
+    def test_rejects_sys_modules_escape(self):
+        for source in (
+            "import sys\nimport os\nsys.modules['os'].system('echo unsafe')\n",
+            "import sys as runtime\nruntime.modules['subprocess']\n",
+            "import sys\nruntime = sys\nruntime.modules['subprocess']\n",
+            "import sys\nmodules = sys.modules\n",
+            "from sys import modules\nmodules['os'].system('echo unsafe')\n",
+            "from sys import modules as loaded\nloaded['subprocess']\n",
+            "from sys import *\nmodules['os'].system('echo unsafe')\n",
+            "import sys\ngetattr(sys, 'modules')['os']\n",
+            "import sys\nsys.__dict__['modules']['os']\n",
+            "import sys\nvars(sys)['modules']['os']\n",
+            "import sys\nvars(sys).get('modules')['os']\n",
+            "import sys\nkey = input()\ngetattr(sys, key)\n",
+            "import sys\nimport operator\noperator.attrgetter('modules')(sys)\n",
+            "import sys\nsys.__getattribute__('modules')\n",
+            "import sys\nobject.__getattribute__(sys, 'modules')\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("sys.modules" in error for error in errors))
+
+    def test_rejects_alternate_dynamic_module_loaders(self):
+        blocked_sources = (
+            "import runpy\nrunpy.run_module('subprocess')\n",
+            "from runpy import run_path\nrun_path('payload.py')\n",
+            "import pkgutil\npkgutil.resolve_name('subprocess.Popen')\n",
+            "from zipimport import zipimporter\n",
+            "import pydoc\npydoc.locate('subprocess.Popen')\n",
+            "import marshal\nmarshal.loads(b'')\n",
+            "import code\ncode.InteractiveInterpreter().runsource('import subprocess')\n",
+            "from codeop import compile_command\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("обхід перевірки імпорту" in error for error in errors))
+
+    def test_rejects_low_level_process_and_import_escape_modules(self):
+        for source in (
+            "import posix\n",
+            "from posix import system\n",
+            "import _posixsubprocess\n",
+            "from _posixsubprocess import fork_exec\n",
+            "import _imp\n",
+            "from _imp import load_dynamic\n",
+            "import pty\n",
+            "from pty import spawn\n",
+            "import multiprocessing\n",
+            "from multiprocessing import Process\n",
+        ):
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("native API" in error or "дочірніх процесів" in error for error in errors))
+
+
+    def test_rejects_process_pool_executor_import_and_aliases(self):
+        blocked_sources = (
+            "from concurrent.futures import ProcessPoolExecutor\nexecutor = ProcessPoolExecutor()\n",
+            "from concurrent.futures import ProcessPoolExecutor as Pool\nexecutor = Pool()\n",
+            "import concurrent.futures\nexecutor = concurrent.futures.ProcessPoolExecutor()\n",
+            "import concurrent.futures as futures\nexecutor = futures.ProcessPoolExecutor()\n",
+            "from concurrent.futures.process import ProcessPoolExecutor\nexecutor = ProcessPoolExecutor()\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("дочірніх процесів" in error or "модуля створення процесів" in error for error in errors))
+
+    def test_rejects_wildcard_and_alternate_process_pool_imports(self):
+        blocked_sources = (
+            "from concurrent.futures import *\nexecutor = ProcessPoolExecutor()\n",
+            "from concurrent.futures.process import *\nexecutor = ProcessPoolExecutor()\n",
+            "from concurrent import futures\nexecutor = futures.ProcessPoolExecutor()\n",
+            "import concurrent as c\nexecutor = c.futures.ProcessPoolExecutor()\n",
+            "from concurrent import futures as cf\nexecutor = cf.ProcessPoolExecutor()\n",
+            "from concurrent import *\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("дочірніх процесів" in error or "wildcard-імпорт" in error for error in errors))
+
     def test_rejects_native_ffi_imports(self):
         for source in (
             "import ctypes\n",
@@ -1483,6 +1601,29 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "import aiohttp\nfrom aiohttp import web",
         )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+    def test_rejects_urllib_request_network_access_through_import_aliases(self):
+        blocked_sources = (
+            "from urllib import request as web_request\nweb_request.urlopen('https://example.com')\n",
+            "import urllib as web\nweb.request.urlopen('https://example.com')\n",
+            "import urllib as web\ngetattr(web, 'request').urlopen('https://example.com')\n",
+            "import urllib as web\ngetattr = getattr\ngetattr(web, 'req' + 'uest').urlopen('https://example.com')\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("urllib.request" in error for error in errors))
+
+    def test_allows_urllib_parse_without_network_request_module(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "from urllib.parse import urlparse\n"
+            "parsed = urlparse('https://example.com/path')\n"
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
 
 
 if __name__ == "__main__":

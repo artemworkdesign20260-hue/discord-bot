@@ -1,15 +1,39 @@
 name: Generated project validation tests
 
+permissions:
+  contents: read
+
 on:
   push:
-    branches: ["fix/**"]
+    branches: [main]
   pull_request:
     branches: [main, "fix/**"]
+
+concurrency:
+  group: generated-project-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   generated-project-tests:
     name: Tests on Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: grox_test
+          POSTGRES_PASSWORD: grox_test
+          POSTGRES_DB: grox_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U grox_test -d grox_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      GROX_TEST_DATABASE_URL: postgresql://grox_test:grox_test@localhost:5432/grox_test
     strategy:
       fail-fast: false
       matrix:
@@ -17,11 +41,23 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install Gemini SDK for provider tests
-        run: pip install "google-genai==1.75.0"
-      - name: Run generated-project validation tests
-        run: python -m unittest discover -s tests -v
+      - name: Install test dependencies
+        run: pip install "google-genai==1.75.0" "asyncpg==0.32.0"
+      - name: Run generated-project validation tests with hang diagnostics
+        run: |
+          python - <<'PY'
+          import faulthandler
+          import sys
+          import unittest
+
+          faulthandler.dump_traceback_later(180, repeat=True)
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(not result.wasSuccessful())
+          PY

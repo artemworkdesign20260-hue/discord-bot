@@ -85,6 +85,44 @@ def validate_project_directory(project_dir: Path, generated_root: Path) -> tuple
     return source, requirements
 
 
+def write_hashed_lock(report_path: Path, lock_path: Path) -> int:
+    import json
+    import re
+
+    report = json.loads(Path(report_path).read_text(encoding="utf-8"))
+    installs = report.get("install")
+    if not isinstance(installs, list) or not installs:
+        raise RuntimeError("Dependency resolution report is empty or invalid.")
+    locked = {}
+    for item in installs:
+        metadata = item.get("metadata") if isinstance(item, dict) else None
+        download = item.get("download_info") if isinstance(item, dict) else None
+        archive = download.get("archive_info") if isinstance(download, dict) else None
+        hashes = archive.get("hashes") if isinstance(archive, dict) else None
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        version = metadata.get("version") if isinstance(metadata, dict) else None
+        digest = hashes.get("sha256") if isinstance(hashes, dict) else None
+        if not all(isinstance(value, str) and value for value in (name, version, digest)):
+            raise RuntimeError("Dependency report lacks a package name, version, or SHA-256 hash.")
+        normalized = re.sub(r"[-_.]+", "-", name).lower()
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalized):
+            raise RuntimeError("Dependency report contains an invalid package name.")
+        if not re.fullmatch(r"[A-Za-z0-9.!+_-]+", version):
+            raise RuntimeError("Dependency report contains an invalid package version.")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise RuntimeError("Dependency report contains an invalid SHA-256 hash.")
+        requirement = f"{normalized}=={version}"
+        if requirement in locked and locked[requirement] != digest:
+            raise RuntimeError("Dependency report contains conflicting hashes.")
+        locked[requirement] = digest
+    lines = [
+        f"{requirement} --hash=sha256:{locked[requirement]}"
+        for requirement in sorted(locked)
+    ]
+    Path(lock_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return len(lines)
+
+
 def validate_wheelhouse(wheelhouse: Path) -> int:
     """Accept only regular wheel files and enforce the aggregate download limit."""
     items = list(Path(wheelhouse).iterdir())
@@ -112,6 +150,21 @@ def _run(command: list[str], *, timeout: int, output=None, cwd=None) -> subproce
     )
 
 
+def _remove_container(container_name: str) -> bool:
+    """Best-effort cleanup that never masks the original sandbox failure."""
+    try:
+        result = subprocess.run(
+            ["docker", "rm", "-f", container_name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 def _tail(path, limit: int = 12000) -> str:
     path.seek(0, os.SEEK_END)
     size = path.tell()
@@ -133,38 +186,110 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="grox-sandbox-") as temp_dir:
         temp_root = Path(temp_dir)
         wheelhouse = temp_root / "wheelhouse"
-        # The sandbox runs as UID 65532 and needs read/traverse access only.
-        wheelhouse.mkdir(mode=0o755)
-        requirements_file = temp_root / "requirements.txt"
+        # Dependency resolution and downloads run inside the exact pinned image.
+        # Generated project source is deliberately not mounted into this networked phase.
+        work_root = temp_root / "dependency-work"
+        work_root.mkdir(mode=0o777)
+        work_root.chmod(0o777)
+        wheelhouse.mkdir(mode=0o777)
+        wheelhouse.chmod(0o777)
+        requirements_file = work_root / "requirements.txt"
         requirements_file.write_text(requirements, encoding="utf-8")
-
-        download = _run(
-            [
-                sys.executable, "-m", "pip", "download",
-                "--only-binary=:all:",
-                "--disable-pip-version-check",
-                "--no-cache-dir",
-                "--no-input",
-                "--retries", "1",
-                "--timeout", "15",
-                "--dest", str(wheelhouse),
-                "-r", str(requirements_file),
-            ],
-            timeout=PIP_DOWNLOAD_TIMEOUT,
-            cwd=REPOSITORY_ROOT,
-        )
-        if download.returncode != 0:
-            output = (download.stdout or "")[-12000:]
-            raise RuntimeError(
-                "Could not prepare an offline wheelhouse; no generated code was executed.\n"
-                + output
-            )
-
-        validate_wheelhouse(wheelhouse)
+        report_file = work_root / "dependency-report.json"
+        lock_file = work_root / "requirements.lock"
 
         pull = _run(["docker", "pull", DOCKER_IMAGE], timeout=PIP_DOWNLOAD_TIMEOUT)
         if pull.returncode != 0:
             raise RuntimeError("Could not pull the pinned Python sandbox runtime image.")
+
+        dependency_container = "grox-deps-" + uuid.uuid4().hex
+        dependency_limits = [
+            "docker", "run", "--rm", "--init",
+            "--name", dependency_container,
+            "--network", "bridge",
+            "--read-only",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--pids-limit", "64",
+            "--memory", "768m",
+            "--memory-swap", "768m",
+            "--cpus", "1",
+            "--ulimit", "nofile=256:256",
+            "--ulimit", "core=0:0",
+            "--user", "65532:65532",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777",
+            "--mount", f"type=bind,src={work_root},dst=/work",
+            "--workdir", "/work",
+            "--env", "HOME=/tmp",
+            "--env", "PIP_CACHE_DIR=/tmp/pip-cache",
+            "--env", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+            "--env", "PYTHONDONTWRITEBYTECODE=1",
+            DOCKER_IMAGE,
+            "sh", "-lc",
+        ]
+        try:
+            resolution = _run(
+                dependency_limits + [
+                    "/usr/local/bin/python -m pip install --dry-run --ignore-installed "
+                    "--only-binary=:all: --disable-pip-version-check --no-cache-dir "
+                    "--no-input --retries 1 --timeout 15 "
+                    "--report /work/dependency-report.json -r /work/requirements.txt"
+                ],
+                timeout=PIP_DOWNLOAD_TIMEOUT,
+                cwd=REPOSITORY_ROOT,
+            )
+            if resolution.returncode != 0:
+                output = (resolution.stdout or "")[-12000:]
+                raise RuntimeError(
+                    "Could not resolve a complete hashed dependency lock in the pinned container; "
+                    "no generated code was executed.\\n" + output
+                )
+            write_hashed_lock(report_file, lock_file)
+
+            download_command = [
+                "docker", "run", "--rm", "--init",
+                "--name", dependency_container,
+                "--network", "bridge",
+                "--read-only",
+                "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges",
+                "--pids-limit", "64",
+                "--memory", "768m",
+                "--memory-swap", "768m",
+                "--cpus", "1",
+                "--ulimit", "nofile=256:256",
+                "--ulimit", "core=0:0",
+                "--user", "65532:65532",
+                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777",
+                "--mount", f"type=bind,src={lock_file},dst=/requirements.lock,readonly",
+                "--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse",
+                "--workdir", "/tmp",
+                "--env", "HOME=/tmp",
+                "--env", "PIP_CACHE_DIR=/tmp/pip-cache",
+                "--env", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+                "--env", "PYTHONDONTWRITEBYTECODE=1",
+                DOCKER_IMAGE,
+                "sh", "-lc",
+                "/usr/local/bin/python -m pip download --only-binary=:all: "
+                "--require-hashes --disable-pip-version-check --no-cache-dir "
+                "--no-input --retries 1 --timeout 15 --dest /wheelhouse "
+                "-r /requirements.lock",
+            ]
+            download = _run(
+                download_command,
+                timeout=PIP_DOWNLOAD_TIMEOUT,
+                cwd=REPOSITORY_ROOT,
+            )
+            if download.returncode != 0:
+                output = (download.stdout or "")[-12000:]
+                raise RuntimeError(
+                    "Could not download the exact SHA-256-locked wheelhouse in the pinned container; "
+                    "no generated code was executed.\\n" + output
+                )
+        finally:
+            _remove_container(dependency_container)
+
+        validate_wheelhouse(wheelhouse)
 
         container_name = "grox-sandbox-" + uuid.uuid4().hex
         container_command = [
@@ -184,6 +309,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777",
             "--mount", f"type=bind,src={project_dir},dst=/src,readonly",
             "--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse,readonly",
+            "--mount", f"type=bind,src={lock_file},dst=/requirements.lock,readonly",
             "--workdir", "/tmp",
             "--env", "HOME=/tmp",
             "--env", "PIP_CACHE_DIR=/tmp/pip-cache",
@@ -197,9 +323,9 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
             (
                 "set -eu; "
                 "python -m venv /tmp/venv; "
-                "/tmp/venv/bin/python -m pip install --no-index "
+                "/tmp/venv/bin/python -m pip install --no-index --require-hashes "
                 "--find-links=/wheelhouse --disable-pip-version-check "
-                "--no-input -r /src/requirements.txt; "
+                "--no-input -r /requirements.lock; "
                 "/tmp/venv/bin/python -I /src/main.py --self-test"
             ),
         ]
@@ -216,14 +342,20 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
                 try:
                     return_code = process.wait(timeout=CONTAINER_TIMEOUT)
                 except subprocess.TimeoutExpired as error:
-                    subprocess.run(
-                        ["docker", "kill", container_name],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
-                        timeout=10,
-                    )
-                    process.wait(timeout=15)
+                    _remove_container(container_name)
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
+                        try:
+                            process.wait(timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                    except OSError:
+                        pass
                     raise TimeoutError(
                         "Generated self-test exceeded the 180-second sandbox limit."
                     ) from error
@@ -234,13 +366,7 @@ def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
                         + _tail(output)
                     )
         finally:
-            subprocess.run(
-                ["docker", "rm", "-f", container_name],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=10,
-            )
+            _remove_container(container_name)
 
 
 def main() -> int:
