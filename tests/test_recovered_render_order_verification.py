@@ -117,7 +117,7 @@ def valid_row(**overrides):
         "deployment_url": "https://generated.example.onrender.com",
         "status": "DEPLOYMENT_RECOVERED",
     }
-    row = {"order_id": 3001, "payload": payload, "bot_id": "123456789012345678"}
+    row = {"order_id": 3001, "payload": payload, "reservation_count": 1, "bot_id": "123456789012345678"}
     row.update(overrides)
     return row
 
@@ -165,6 +165,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ORDER BY o.order_id ASC", query)
         self.assertIn("o.order_id > $1", query)
         self.assertIn("LIMIT $2", query)
+        self.assertIn("LEFT JOIN LATERAL", query)
+        self.assertIn("COUNT(*) AS reservation_count", query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (0, 100))
 
     async def test_verification_reads_multiple_bounded_pages(self):
@@ -184,6 +186,31 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(pool.connection.executed), 2)
         self.assertEqual(notifications, ["completed 3001", "completed 3002"])
         self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
+
+    async def test_multiple_token_reservations_fail_closed_as_ambiguous(self):
+        function, pool, bot, calls, notifications = self.make_namespace([
+            valid_row(reservation_count=2)
+        ])
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(bot.fetched, [])
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.executed, [])
+        self.assertEqual(notifications, [])
+
+    async def test_zero_token_reservations_fail_closed(self):
+        function, pool, bot, calls, _notifications = self.make_namespace([
+            valid_row(reservation_count=0, bot_id=None)
+        ])
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(bot.fetched, [])
+        self.assertEqual(calls, [])
+        self.assertEqual(pool.connection.executed, [])
 
     async def test_missing_reserved_bot_id_fails_closed(self):
         function, pool, bot, calls, _notifications = self.make_namespace([
