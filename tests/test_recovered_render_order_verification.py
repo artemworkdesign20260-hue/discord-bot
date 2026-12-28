@@ -62,8 +62,8 @@ class FakeConnection:
         self.pending_args = args
         return getattr(self, "pending_exists", False)
 
-    async def execute(self, query, order_id):
-        self.executed.append((query, order_id))
+    async def execute(self, query, *args):
+        self.executed.append((query, args))
         return self.execute_result
 
 
@@ -176,6 +176,23 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LEFT JOIN LATERAL", query)
         self.assertIn("COUNT(*) AS reservation_count", query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (0, 5, 20))
+
+    async def test_verification_releases_only_its_own_claim(self):
+        function, pool, _bot, _calls, notifications = self.make_namespace([
+            valid_row(claim_until_epoch="54321.0")
+        ])
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        release_calls = [
+            (query, args) for query, args in pool.connection.executed
+            if "recovered_verify_claim_until_epoch" in query
+        ]
+        self.assertEqual(len(release_calls), 1)
+        self.assertIn("payload->>'recovered_verify_claim_until_epoch' = $2", release_calls[0][0])
+        self.assertEqual(release_calls[0][1], (3001, "54321.0"))
+        self.assertEqual(notifications, ["completed 3001"])
 
     async def test_verification_reads_multiple_bounded_pages(self):
         first = valid_row()
@@ -306,7 +323,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][1]["max_wait_seconds"], 120)
         self.assertEqual(len(pool.connection.executed), 1)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.executed[0][0])
-        self.assertEqual(pool.connection.executed[0][1], 3001)
+        self.assertEqual(pool.connection.executed[0][1], (3001,))
         self.assertEqual(notifications, ["completed 3001"])
 
     async def test_does_not_complete_if_order_status_changed_concurrently(self):
