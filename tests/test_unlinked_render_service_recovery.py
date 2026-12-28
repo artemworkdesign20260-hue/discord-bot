@@ -170,6 +170,8 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("FOR UPDATE OF candidate SKIP LOCKED", query)
         self.assertIn("render_recovery_original_payload", query)
         self.assertIn("payload_not_object", query)
+        self.assertIn("interrupted_before_render_identity", query)
+        self.assertIn("render_service_name", query)
         self.assertIn("render_recovery_manual_review", query)
         self.assertIn("ORDER BY candidate.order_id ASC", query)
         self.assertIn("LIMIT $1", query)
