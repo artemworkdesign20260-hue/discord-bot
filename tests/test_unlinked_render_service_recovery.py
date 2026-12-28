@@ -85,6 +85,11 @@ class FakeConnection:
             return []
         return self.rows
 
+    async def fetchval(self, query, *args):
+        self.pending_query = query
+        self.pending_args = args
+        return getattr(self, "pending_exists", False)
+
     async def execute(self, query, *args):
         self.executed.append((query, args))
         return self.execute_result
@@ -150,6 +155,17 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(needs_retry)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["service_name"], "grox-order-3010-abcdef")
+
+    async def test_leased_recovery_orders_remain_pending_for_retry(self):
+        function, _, pool, calls = self.make_recovery_namespace([], recovered=None)
+        pool.connection.pending_exists = True
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertIn("status = 'INTERRUPTED'", pool.connection.pending_query)
+        self.assertEqual(pool.connection.pending_args, (0,))
+        self.assertEqual(calls, [])
 
     async def test_no_unlinked_orders_does_not_request_retry(self):
         function, _, pool, calls = self.make_recovery_namespace([], recovered=None)
