@@ -32,6 +32,28 @@ def load_recovery_function(namespace):
     return namespace[function.name]
 
 
+
+
+def production_save_order_sql():
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "save_order"
+    )
+    for node in ast.walk(function):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "execute"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and "ON CONFLICT (order_id)" in node.args[0].value
+        ):
+            return node.args[0].value
+    raise AssertionError("Could not locate production save_order upsert SQL.")
+
 class FakeConnection:
     def __init__(self, payload, execute_result="UPDATE 1"):
         self.payload = payload
@@ -173,6 +195,18 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", release_sql)
         self.assertIn("sandbox_recovery_claim_until_epoch' = $3", release_sql)
         self.assertEqual(release_args[2], str(connection.claimed_payload["sandbox_recovery_claim_until_epoch"]))
+
+    def test_save_order_preserves_sandbox_recovery_lease_and_fairness_metadata(self):
+        sql = production_save_order_sql()
+        for key in (
+            "sandbox_recovery_claim_until_epoch",
+            "sandbox_recovery_last_checked_at_epoch",
+            "sandbox_recovery_manual_review",
+            "sandbox_recovery_manual_review_reason",
+            "sandbox_recovery_manual_review_at",
+        ):
+            with self.subTest(key=key):
+                self.assertIn(key, sql)
 
     async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
         function, connection, _calls = self.make_namespace(token="")
