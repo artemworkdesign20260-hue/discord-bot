@@ -146,7 +146,7 @@ def _requirements(source):
         "bs4": "beautifulsoup4==4.14.2", "sqlalchemy": "SQLAlchemy==2.0.44",
         "psycopg": "psycopg[binary]==3.2.12",
         "psycopg2": "psycopg2-binary==2.9.11", "redis": "redis==7.0.1",
-        "numpy": "numpy==2.3.5", "pandas": "pandas==2.3.3",
+        "numpy": "numpy==2.2.6", "pandas": "pandas==2.3.3",
         "playwright": "playwright==1.65.3", "fastapi": "fastapi==0.121.2",
         "flask": "Flask==3.1.2", "aiogram": "aiogram==3.22.0",
         "telethon": "Telethon==1.42.0", "tweepy": "tweepy==4.16.0",
