@@ -69,6 +69,11 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
                 "'render_service_name', 'grox-order-3', "
                 "'project_repo_path', 'generated_projects/order_3', "
                 "'project_branch', 'generated-projects/order_3', "
+                "'project_commit_sha', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', "
+                "'sandbox_request_id', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', "
+                "'sandbox_run_id', 12345, "
+                "'sandbox_run_url', 'https://github.com/owner/projects/actions/runs/12345', "
+                "'sandbox_status', 'PASSED', "
                 "'render_service_id', 'srv-order-3', "
                 "'deployment_url', 'https://order-3.onrender.com')), "
                 "(4, 104, 204, 'EXPIRED', '{}'::jsonb), "
@@ -179,6 +184,14 @@ class OrderSnapshotPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 deployment_payload["project_branch"], "generated-projects/order_3"
             )
+            self.assertEqual(deployment_payload["project_commit_sha"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            self.assertEqual(deployment_payload["sandbox_request_id"], "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            self.assertEqual(deployment_payload["sandbox_run_id"], 12345)
+            self.assertEqual(
+                deployment_payload["sandbox_run_url"],
+                "https://github.com/owner/projects/actions/runs/12345",
+            )
+            self.assertEqual(deployment_payload["sandbox_status"], "PASSED")
             self.assertEqual(deployment_payload["render_service_id"], "srv-order-3")
             self.assertEqual(
                 deployment_payload["deployment_url"], "https://order-3.onrender.com"
