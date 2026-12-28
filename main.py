@@ -1112,9 +1112,12 @@ async def run_recovered_order_verification_with_retries():
 
 
 def _on_recovered_order_verification_done(task: asyncio.Task) -> None:
-    """Coalesce requests that arrive while a recovery pass is already running."""
-    global recovered_order_verification_requested
+    """Coalesce requests without letting stale callbacks consume a newer task's request."""
+    global recovered_order_verification_task, recovered_order_verification_requested
     order_tasks.discard(task)
+    if recovered_order_verification_task is not task:
+        return
+    recovered_order_verification_task = None
     if recovered_order_verification_requested:
         recovered_order_verification_requested = False
         task_was_cancelled = getattr(task, "cancelled", lambda: False)()
