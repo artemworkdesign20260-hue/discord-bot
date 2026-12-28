@@ -333,7 +333,7 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         await function()
 
-        self.assertEqual(pool.connection.executed[0][1], 3001)
+        self.assertEqual(pool.connection.executed[0][1], (3001,))
         self.assertEqual(notifications, [])
 
 
