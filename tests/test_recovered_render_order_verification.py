@@ -213,6 +213,30 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(notifications, ["completed 3001", "completed 3002"])
         self.assertTrue(all("LIMIT $2" in query for query, _ in pool.connection.fetch_calls))
 
+    async def test_cancellation_releases_current_verification_claim(self):
+        function, pool, _bot, _calls, _notifications = self.make_namespace([
+            valid_row(claim_until_epoch="54321.0")
+        ])
+
+        async def cancel_readiness(*args, **kwargs):
+            raise asyncio.CancelledError()
+
+        function.__globals__["wait_for_generated_service_ready"] = cancel_readiness
+
+        with self.assertRaises(asyncio.CancelledError):
+            await function()
+
+        release_calls = [
+            (query, args) for query, args in pool.connection.executed
+            if "recovered_verify_claim_until_epoch" in query
+        ]
+        self.assertEqual(len(release_calls), 1)
+        self.assertEqual(release_calls[0][1], (3001, "54321.0"))
+        self.assertIn(
+            "payload->>'recovered_verify_claim_until_epoch' = $2",
+            release_calls[0][0],
+        )
+
     async def test_multiple_token_reservations_fail_closed_as_ambiguous(self):
         function, pool, bot, calls, notifications = self.make_namespace([
             valid_row(reservation_count=2)
