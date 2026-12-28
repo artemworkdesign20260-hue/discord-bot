@@ -252,5 +252,70 @@ class RecoveryReadinessWakeupTests(unittest.TestCase):
             )
 
 
+def load_recovery_scheduler(namespace):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "schedule_recovered_order_verification"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace[function.name]
+
+
+class RecoverySchedulerFollowupTests(unittest.TestCase):
+    def test_force_followup_is_retained_while_existing_task_is_running(self):
+        class ActiveTask:
+            def done(self):
+                return False
+
+        active_task = ActiveTask()
+        namespace = {
+            "recovered_order_verification_task": active_task,
+            "recovered_order_verification_requested": False,
+            "discord_ready": True,
+            "db_pool": object(),
+            "order_tasks": set(),
+        }
+        scheduler = load_recovery_scheduler(namespace)
+
+        scheduler(force_followup=True)
+
+        self.assertIs(namespace["recovered_order_verification_task"], active_task)
+        self.assertTrue(namespace["recovered_order_verification_requested"])
+
+    def test_non_forced_schedule_does_not_create_spurious_followup(self):
+        class ActiveTask:
+            def done(self):
+                return False
+
+        active_task = ActiveTask()
+        namespace = {
+            "recovered_order_verification_task": active_task,
+            "recovered_order_verification_requested": False,
+            "discord_ready": True,
+            "db_pool": object(),
+            "order_tasks": set(),
+        }
+        scheduler = load_recovery_scheduler(namespace)
+
+        scheduler()
+
+        self.assertIs(namespace["recovered_order_verification_task"], active_task)
+        self.assertFalse(namespace["recovered_order_verification_requested"])
+
+
 if __name__ == "__main__":
     unittest.main()
