@@ -241,7 +241,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             '        raise SystemExit(0)\n'
             '    else:\n'
             '        asyncio.run(main())',
-            '    asyncio.run(main())\\n'
+            '    asyncio.run(main())\n'
             '    if "--self-test" in sys.argv:\n'
             '        run_self_tests()\n'
             '        raise SystemExit(0)',
