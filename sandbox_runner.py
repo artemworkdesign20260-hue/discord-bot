@@ -152,7 +152,10 @@ async def run_generated_project_self_test(
                     "Multiple GitHub sandbox runs match the same persisted request ID; "
                     "refusing to choose an ambiguous result."
                 )
-            if matches or len(runs) < 100:
+            # Continue through every page before accepting a match. A duplicate
+            # request ID may exist on a later page; stopping at the first match
+            # would silently choose one run and hide an ambiguous dispatch.
+            if len(runs) < 100:
                 break
         else:
             raise RuntimeError(
