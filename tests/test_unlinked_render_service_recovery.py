@@ -286,6 +286,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             },
         ]
         function, _, pool, calls = self.make_recovery_namespace(rows, recovered=None)
+        function.__globals__["RENDER_RECOVERY_MAX_ORDERS_PER_PASS"] = 2
 
         needs_retry = await function()
 
