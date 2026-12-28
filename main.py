@@ -954,7 +954,7 @@ async def verify_recovered_render_orders():
                               AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
                               AND candidate.payload->>'client_id' = candidate.client_id::text
                               AND jsonb_typeof(candidate.payload->'client_name') = 'string'
-                              AND COALESCE(candidate.payload->>'client_name', '') <> ''
+                              AND COALESCE(BTRIM(candidate.payload->>'client_name'), '') <> ''
                               AND COALESCE(candidate.payload->>'thread_id', '') <> ''
                               AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
                               AND jsonb_typeof(candidate.payload->'render_service_id') = 'string'
