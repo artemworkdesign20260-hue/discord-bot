@@ -365,6 +365,23 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             whitespace_name_claim = await connection.fetch(claim_sql, 8, 1, 20)
             self.assertEqual(whitespace_name_claim, [])
+
+            manual_review_sql = production_query(
+                "mark_recovered_order_for_manual_review", "execute"
+            )
+            await connection.execute(manual_review_sql, 2, "discord_thread_not_found")
+            manual_review = await connection.fetchrow(
+                "SELECT status, payload->>'recovered_verify_manual_review' AS marker, "
+                "payload->>'recovered_verify_manual_review_reason' AS reason "
+                "FROM grox_orders WHERE order_id = 2"
+            )
+            self.assertEqual(manual_review["status"], "DEPLOYMENT_RECOVERED")
+            self.assertEqual(manual_review["marker"], "true")
+            self.assertEqual(manual_review["reason"], "discord_thread_not_found")
+            reservation_count = await connection.fetchval(
+                "SELECT COUNT(*) FROM grox_discord_token_reservations WHERE order_id = 2"
+            )
+            self.assertEqual(reservation_count, 1)
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
