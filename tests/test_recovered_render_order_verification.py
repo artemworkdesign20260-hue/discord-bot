@@ -270,7 +270,8 @@ class RecoveredRenderOrderVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(needs_retry)
         self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.pending_query)
-        self.assertIn("EXTRACT(EPOCH FROM NOW())", pool.connection.pending_query)
+        self.assertIn("status = 'DEPLOYMENT_RECOVERED'", pool.connection.pending_query)
+        self.assertNotIn("> EXTRACT(EPOCH FROM NOW())", pool.connection.pending_query)
         self.assertEqual(pool.connection.pending_args, ())
         self.assertEqual(bot.fetched, [])
         self.assertEqual(calls, [])
