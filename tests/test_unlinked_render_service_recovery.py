@@ -113,10 +113,15 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 raise reconcile_error
             return recovered
 
+        async def quarantine_invalid_orders():
+            return 0
+
         namespace = {
             "db_pool": pool,
             "RENDER_RECOVERY_PAGE_SIZE": 1,
             "RENDER_RECOVERY_MAX_ORDERS_PER_PASS": 1,
+            "RENDER_RECOVERY_QUARANTINE_BATCH_SIZE": 100,
+            "mark_invalid_interrupted_render_orders_for_manual_review": quarantine_invalid_orders,
             "RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS": 120,
             "RECOVERY_CLAIM_LEASE_MINUTES": 20,
             "RENDER_API_KEY": "test-render-key",
@@ -163,6 +168,19 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ORDER BY candidate.order_id ASC", query)
         self.assertIn("LIMIT $1", query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (100,))
+
+    async def test_full_quarantine_batch_requests_another_bounded_pass(self):
+        function, namespace, _, _ = self.make_recovery_namespace([])
+        
+        async def quarantine_full_batch():
+            return namespace["RENDER_RECOVERY_QUARANTINE_BATCH_SIZE"]
+
+        namespace["mark_invalid_interrupted_render_orders_for_manual_review"] = quarantine_full_batch
+        function = load_function("recover_unlinked_render_services", namespace)
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
 
     async def test_missing_service_is_marked_for_bounded_retry(self):
         row = {
