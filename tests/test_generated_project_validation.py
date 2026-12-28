@@ -1125,5 +1125,176 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 errors = validate_generated_project(files, require_discord=True)
                 self.assertTrue(any("імпортованої функції запуску процесів" in e or "імпортованої функції виконання коду" in e for e in errors))
 
+    def test_rejects_empty_slash_command_handler(self):
+        for body in ("    pass\n", "    ...\n", "    raise NotImplementedError('later')\n"):
+            with self.subTest(body=body):
+                files = self.valid_files()
+                files["main.py"] += (
+                    "\n@bot.tree.command(name='ping')\n"
+                    "async def ping(interaction):\n"
+                    + body
+                )
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("Slash-команда /ping" in error for error in errors))
+
+    def test_accepts_implemented_slash_command_handler(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='ping')\n"
+            "async def ping(interaction):\n"
+            "    await interaction.response.send_message('Pong!')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Slash-команда /ping" in error for error in errors))
+
+    def test_does_not_reject_empty_non_command_helper(self):
+        files = self.valid_files()
+        files["main.py"] += "\ndef optional_hook():\n    pass\n"
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Slash-команда" in error for error in errors))
+
+    def test_ignores_not_implemented_inside_nested_helper(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='ping')\n"
+            "async def ping(interaction):\n"
+            "    def future_extension():\n"
+            "        raise NotImplementedError('not called by this command')\n"
+            "    await interaction.response.send_message('Pong!')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Slash-команда /ping" in error for error in errors))
+
+    def test_placeholder_error_uses_declared_slash_command_name(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='health')\n"
+            "async def health_handler(interaction):\n"
+            "    pass\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /health" in error for error in errors))
+
+    def test_rejects_placeholder_registered_through_tree_name(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@tree.command(name='status')\n"
+            "async def status_handler(interaction):\n"
+            "    pass\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /status" in error for error in errors))
+
+    def test_rejects_aliased_not_implemented_exception(self):
+        files = self.valid_files()
+        files["main.py"] = (
+            "from builtins import NotImplementedError as NotReady\n"
+            + files["main.py"]
+            + "\n@bot.tree.command(name='todo')\n"
+            + "async def todo(interaction):\n"
+            + "    raise NotReady('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /todo" in error for error in errors))
+
+    def test_rejects_qualified_not_implemented_exception(self):
+        files = self.valid_files()
+        files["main.py"] = (
+            "import builtins as core\n"
+            + files["main.py"]
+            + "\n@bot.tree.command(name='todo')\n"
+            + "async def todo(interaction):\n"
+            + "    raise core.NotImplementedError('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /todo" in error for error in errors))
+
+    def test_rejects_locally_imported_not_implemented_exception(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='local')\n"
+            "async def local(interaction):\n"
+            "    from builtins import NotImplementedError as NotReady\n"
+            "    raise NotReady('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /local" in error for error in errors))
+
+    def test_rejects_locally_aliased_not_implemented_exception(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='local')\n"
+            "async def local(interaction):\n"
+            "    NotReady = NotImplementedError\n"
+            "    raise NotReady('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /local" in error for error in errors))
+
+    def test_ignores_nested_helper_local_not_implemented_import(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\n@bot.tree.command(name='safe')\n"
+            "async def safe(interaction):\n"
+            "    def helper():\n"
+            "        from builtins import NotImplementedError as NotReady\n"
+            "        raise NotReady('not called')\n"
+            "    await interaction.response.send_message('ok')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Slash-команда /safe" in error for error in errors))
+
+    def test_rejects_exception_alias_from_qualified_builtins(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nimport builtins as core\n"
+            "NotReady = core.NotImplementedError\n"
+            "\n@bot.tree.command(name='alias')\n"
+            "async def alias(interaction):\n"
+            "    raise NotReady('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /alias" in error for error in errors))
+
+    def test_rejects_local_exception_alias_from_qualified_builtins(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nimport builtins as core\n"
+            "\n@bot.tree.command(name='alias')\n"
+            "async def alias(interaction):\n"
+            "    NotReady = core.NotImplementedError\n"
+            "    raise NotReady('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /alias" in error for error in errors))
+
+    def test_rejects_chained_qualified_exception_aliases(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nimport builtins as core\n"
+            "FirstAlias = core.NotImplementedError\n"
+            "SecondAlias = FirstAlias\n"
+            "\n@bot.tree.command(name='chain')\n"
+            "async def chain(interaction):\n"
+            "    raise SecondAlias('unfinished')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertTrue(any("Slash-команда /chain" in error for error in errors))
+
+    def test_accepts_a_distinct_custom_exception(self):
+        files = self.valid_files()
+        files["main.py"] += (
+            "\nclass FeatureUnavailable(Exception):\n"
+            "    pass\n"
+            "\n@bot.tree.command(name='custom')\n"
+            "async def custom(interaction):\n"
+            "    try:\n"
+            "        await perform_action()\n"
+            "    except FeatureUnavailable:\n"
+            "        await interaction.response.send_message('Unavailable')\n"
+        )
+        errors = validate_generated_project(files, require_discord=True)
+        self.assertFalse(any("Slash-команда /custom" in error for error in errors))
+
 if __name__ == "__main__":
     unittest.main()
