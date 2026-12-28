@@ -174,6 +174,80 @@ def _requirements(source):
             selected.add(requirement)
     return "\n".join(sorted(selected)) + "\n"
 
+def _self_test_contract_errors(source):
+    """Require real, offline, task-specific self-tests for every generated bot."""
+    try:
+        tree = ast.parse(source, filename="main.py")
+    except SyntaxError as error:
+        return [f"main.py має синтаксичну помилку перед самотестом: {error.msg}."]
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    tests = {
+        name: node for name, node in functions.items()
+        if name.startswith("test_")
+    }
+    errors = []
+    if not tests:
+        errors.append("Discord-бот має містити хоча б один реальний test_* самотест.")
+    for name, node in tests.items():
+        if not any(isinstance(child, ast.Assert) for child in ast.walk(node)):
+            errors.append(f"Самотест {name}() має містити assert-перевірку.")
+    runner = functions.get("run_self_tests")
+    if runner is None:
+        errors.append("Discord-бот має містити run_self_tests().")
+    else:
+        called = {
+            child.func.id for child in ast.walk(runner)
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+        }
+        missing = sorted(set(tests) - called)
+        if missing:
+            errors.append(
+                "run_self_tests() має запускати кожен самотест: " + ", ".join(missing) + "."
+            )
+    cli_ready = False
+    for guard in ast.walk(tree):
+        if not (
+            isinstance(guard, ast.If)
+            and isinstance(guard.test, ast.Compare)
+            and isinstance(guard.test.left, ast.Name)
+            and guard.test.left.id == "__name__"
+            and any(
+                isinstance(value, ast.Constant) and value.value == "__main__"
+                for value in guard.test.comparators
+            )
+        ):
+            continue
+        for branch in ast.walk(guard):
+            if not isinstance(branch, ast.If):
+                continue
+            has_flag = any(
+                isinstance(value, ast.Constant) and value.value == "--self-test"
+                for value in ast.walk(branch.test)
+            )
+            calls_runner = any(
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Name)
+                and value.func.id == "run_self_tests"
+                for statement in branch.body
+                for value in ast.walk(statement)
+            )
+            if has_flag and calls_runner:
+                cli_ready = True
+                break
+        if cli_ready:
+            break
+    if not cli_ready:
+        errors.append(
+            'main.py має запускати run_self_tests() за аргументом "--self-test" '
+            "у блоці __main__ до підключення зовнішніх сервісів."
+        )
+    return errors
+
+
 def _readme(requirements, *, bot2=False, source=""):
     deps = "\n".join("- " + line for line in requirements.splitlines() if line.strip())
     env_lines = [
@@ -591,7 +665,9 @@ os.getenv("DISCORD_TOKEN").
             ".coverage\n.coverage.*\nhtmlcov/\n"
             "playwright/.cache/\ntest-results/\n"
         )
-        errors = validate_project(files, bot2=bot2, require_discord=True)
+        errors = _self_test_contract_errors(source)
+        if not errors:
+            errors = validate_project(files, bot2=bot2, require_discord=True)
         if not errors and review_request is not None:
             try:
                 review = await review_request(
