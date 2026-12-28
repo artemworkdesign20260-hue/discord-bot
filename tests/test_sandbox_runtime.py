@@ -126,7 +126,7 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
             '"--tmpfs", "/tmp:rw,noexec,nosuid,nodev',
             '"--mount", f"type=bind,src={project_dir},dst=/src,readonly"',
             '"--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse,readonly"',
-            '"/src/main.py --self-test"',
+            '"/tmp/venv/bin/python -I /src/main.py --self-test"',
         ):
             with self.subTest(control=control):
                 self.assertIn(control, source)
