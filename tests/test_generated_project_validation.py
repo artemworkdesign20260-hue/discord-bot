@@ -461,6 +461,50 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         errors = validate_generated_project(files, bot2=True, require_discord=True)
         self.assertTrue(any("interaction.user.roles" in error for error in errors))
 
+    def test_bot2_rejects_inverted_member_filter_guard(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "if not meets_minimum_member_filter(message.guild.member_count):",
+            "if meets_minimum_member_filter(message.guild.member_count):",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
+
+    def test_bot2_rejects_member_filter_with_only_nested_return(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    if not meets_minimum_member_filter(message.guild.member_count):\n"
+            "        return\n",
+            "    if not meets_minimum_member_filter(message.guild.member_count):\n"
+            "        if message.author.bot:\n"
+            "            return\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
+
+    def test_bot2_rejects_moderator_guard_with_only_nested_return(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    ):\n"
+            "        return\n"
+            "    return True\n",
+            "    ):\n"
+            "        if interaction.user.bot:\n"
+            "            return\n"
+            "    return True\n",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+
+    def test_bot2_rejects_prefix_command_as_moderator_slash_command(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "@bot.tree.command(name='approve_lead')",
+            "@bot.command(name='approve_lead')",
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+
     def test_bot2_accepts_aliased_message_parameter_for_member_filter(self):
         files = self.bot2_files("asyncpg")
         files["main.py"] = files["main.py"].replace(
