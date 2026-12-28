@@ -1,0 +1,479 @@
+name: Generated project isolated smoke test
+run-name: Grox sandbox ${{ inputs.project_branch || 'missing-branch' }} ${{ inputs.project_root || 'missing-root' }} ${{ inputs.project_commit_sha || 'synthetic' }}
+
+on:
+  # Publishing-capable sandbox runs are manual only. Do not execute this
+  # workflow on arbitrary branch pushes with a packages:write token.
+  workflow_dispatch:
+    inputs:
+      project_branch:
+        description: "Exact branch containing the generated project"
+        required: true
+        type: string
+      project_root:
+        description: "Exact generated_projects/order_<order_id>_<6-hex-suffix> directory"
+        required: true
+        type: string
+      project_commit_sha:
+        description: "Exact 40-character commit SHA published by Grox"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: generated-smoke-${{ github.workflow }}-${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}-${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}-${{ inputs.project_commit_sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Validate requested project location
+        shell: bash
+        env:
+          PROJECT_BRANCH: ${{ inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
+          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          [[ "$PROJECT_ROOT" =~ ^generated_projects/order_[0-9]+_[0-9a-f]{6}$ ]]
+          [[ "$PROJECT_ROOT" != *".."* ]]
+          expected_branch="generated-projects/${PROJECT_ROOT##*/}"
+          [[ "$PROJECT_BRANCH" == "$expected_branch" ]]
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ "$PROJECT_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]
+          else
+            [[ -z "$PROJECT_COMMIT_SHA" ]]
+          fi
+
+      - name: Check out the exact generated project branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: artemworkdesign20260-hue/grox-projects
+          ref: ${{ inputs.project_commit_sha || inputs.project_branch || 'generated-projects/order_0_b2c3d4' }}
+          persist-credentials: false
+          path: source
+
+      - name: Verify the exact generated project commit
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          PROJECT_BRANCH: ${{ inputs.project_branch }}
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha=$(git -C source rev-parse HEAD)
+          [[ "$actual_sha" == "$PROJECT_COMMIT_SHA" ]]
+
+          # Render deploys from the branch, not from the SHA supplied to this
+          # workflow. Require the branch tip to still identify the tested commit.
+          remote_branch_sha=$(git ls-remote \
+            https://github.com/artemworkdesign20260-hue/grox-projects.git \
+            "refs/heads/$PROJECT_BRANCH" | cut -f1)
+          [[ "$remote_branch_sha" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$remote_branch_sha" == "$PROJECT_COMMIT_SHA" ]]
+
+      - name: Prepare a clean build context
+        shell: bash
+        env:
+          PROJECT_ROOT: ${{ inputs.project_root || 'generated_projects/order_0_b2c3d4' }}
+        run: |
+          set -euo pipefail
+          test -d "source/$PROJECT_ROOT"
+          test -f "source/$PROJECT_ROOT/main.py"
+          test -f "source/$PROJECT_ROOT/requirements.txt"
+          if find "source/$PROJECT_ROOT" -type l -print -quit | grep -q .; then
+            echo "Generated project contains symlinks; refusing to build." >&2
+            exit 1
+          fi
+          if find "source/$PROJECT_ROOT" -type f \( \
+            -iname '.env' -o -iname '.env.*' \
+            -o -iname '*.pem' -o -iname '*.key' \
+            -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.jks' -o -iname '*.keystore' \
+            -o -iname 'id_rsa' -o -iname 'id_ed25519' -o -iname 'id_ecdsa' \
+            -o -iname 'credentials.json' -o -iname 'service-account*.json' \
+            -o -iname '.npmrc' -o -iname '.pypirc' \
+            -o -iname '*_credentials.*' -o -iname '*_secrets.*' \
+          \) -print -quit | grep -q .; then
+            echo "Generated project contains a credential-like file; refusing to build." >&2
+            exit 1
+          fi
+          file_count=$(find "source/$PROJECT_ROOT" -type f | wc -l)
+          total_bytes=$(du -sb "source/$PROJECT_ROOT" | cut -f1)
+          if (( file_count > 25 || total_bytes > 5242880 )); then
+            echo "Generated project exceeds the sandbox file-count or 5 MiB build-context limit." >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/grox-project"
+          cp -a "source/$PROJECT_ROOT/." "$RUNNER_TEMP/grox-project/"
+          rm -f "$RUNNER_TEMP/grox-project/.dockerignore"
+
+      - name: Reject unapproved or unpinned Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/grox-project/requirements.txt" <<'PY'
+          import pathlib
+          import sys
+
+          allowed = {
+              "discord.py==2.7.1",
+              "aiohttp==3.14.5",
+              "asyncpg==0.32.0",
+              "requests==2.32.5",
+              "httpx==0.28.1",
+              "openai==2.8.1",
+              "groq==0.37.1",
+              "python-dotenv==1.2.1",
+              "Pillow==12.0.0",
+              "PyYAML==6.0.3",
+              "beautifulsoup4==4.14.2",
+              "SQLAlchemy==2.0.44",
+              "psycopg[binary]==3.2.12",
+              "psycopg2-binary==2.9.11",
+              "redis==7.0.1",
+              "numpy==2.3.5",
+              "pandas==2.3.3",
+              "playwright==1.65.3",
+              "fastapi==0.121.2",
+              "Flask==3.1.2",
+              "aiogram==3.22.0",
+              "Telethon==1.42.0",
+              "tweepy==4.16.0",
+              "websockets==15.0.1",
+              "pymongo==4.15.3",
+              "motor==3.7.1",
+              "cryptography==46.0.3",
+              "PyJWT==2.10.1",
+              "APScheduler==3.11.1",
+              "python-dateutil==2.9.0.post0",
+              "lxml==6.0.2",
+              "pyserial==3.5",
+              "pycryptodome==3.23.0",
+              "scikit-learn==1.7.2",
+              "opencv-python-headless==4.12.0.88",
+          }
+          path = pathlib.Path(sys.argv[1])
+          raw = path.read_text(encoding="utf-8")
+          lines = raw.splitlines()
+          if not lines or len(lines) > 40 or len(raw) > 4000:
+              raise SystemExit("Requirements file is empty or exceeds safe limits.")
+          if any(not line or line != line.strip() for line in lines):
+              raise SystemExit("Requirements must contain only clean, pinned package lines.")
+          if len(lines) != len(set(lines)):
+              raise SystemExit("Duplicate dependencies are not allowed.")
+          unexpected = sorted(set(lines) - allowed)
+          if unexpected:
+              raise SystemExit("Unapproved or unpinned dependencies: " + ", ".join(unexpected))
+          required = {"discord.py==2.7.1", "aiohttp==3.14.5"}
+          if not required.issubset(lines):
+              raise SystemExit("Required Discord runtime dependencies are missing.")
+          PY
+
+      - name: Build disposable test image
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/Grox.Dockerfile" <<'DOCKER'
+          # syntax=docker/dockerfile:1
+          # Docker Official Image index digest for python:3.12-slim (multi-platform).
+          FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+          ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+          WORKDIR /app
+          COPY requirements.txt ./requirements.txt
+          # Resolve the full dependency graph once, record the exact artifact hashes,
+          # then require those hashes during the actual installation.
+          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
+                --dry-run --ignore-installed --report /tmp/grox-pip-report.json \
+                -r requirements.txt
+          RUN python - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          report = json.loads(Path("/tmp/grox-pip-report.json").read_text(encoding="utf-8"))
+          installs = report.get("install")
+          if not isinstance(installs, list) or not installs or len(installs) > 250:
+              raise SystemExit("Dependency resolution report is empty or exceeds the safe package limit.")
+          lines = []
+          seen = set()
+          for item in installs:
+              metadata = item.get("metadata") if isinstance(item, dict) else None
+              download = item.get("download_info") if isinstance(item, dict) else None
+              archive = download.get("archive_info") if isinstance(download, dict) else None
+              hashes = archive.get("hashes") if isinstance(archive, dict) else None
+              name = metadata.get("name") if isinstance(metadata, dict) else None
+              version = metadata.get("version") if isinstance(metadata, dict) else None
+              digest = hashes.get("sha256") if isinstance(hashes, dict) else None
+              if (
+                  not isinstance(name, str)
+                  or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name)
+                  or not isinstance(version, str)
+                  or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.!+_-]{0,127}", version)
+                  or not isinstance(digest, str)
+                  or not re.fullmatch(r"[0-9a-f]{64}", digest)
+              ):
+                  raise SystemExit("Resolved dependency is missing a safe exact version or SHA-256.")
+              normalized = re.sub(r"[-_.]+", "-", name).lower()
+              if normalized in seen:
+                  raise SystemExit("Dependency resolution report contains a duplicate package.")
+              seen.add(normalized)
+              lines.append(f"{name}=={version} --hash=sha256:{digest}")
+          Path("/tmp/grox-requirements.lock").write_text(
+              "\n".join(sorted(lines, key=str.lower)) + "\n",
+              encoding="utf-8",
+          )
+          PY
+          RUN python -m pip install --no-cache-dir --only-binary=:all: --no-compile \
+                --require-hashes -r /tmp/grox-requirements.lock
+          COPY . .
+          USER 65532:65532
+          CMD ["python", "main.py"]
+          DOCKER
+          docker build --pull --platform linux/amd64 --tag grox-generated-smoke --file "$RUNNER_TEMP/Grox.Dockerfile" "$RUNNER_TEMP/grox-project"
+
+      - name: Run self-test without network or secrets
+        id: self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          container_name="grox-generated-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          set +e
+          timeout --signal=TERM --kill-after=10s 120s docker run \
+            --name "$container_name" \
+            --rm \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --pids-limit 64 \
+            --memory 512m \
+            --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --user 65532:65532 \
+            --env HOME=/tmp \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            grox-generated-smoke python main.py --self-test > "$RUNNER_TEMP/grox-self-test.log" 2>&1
+          status=$?
+          set -e
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Save tested image for isolated publication
+        if: success() && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: docker save grox-generated-smoke --output "$RUNNER_TEMP/grox-generated-smoke.tar"
+
+      - name: Upload tested image archive
+        if: success() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grox-tested-image-${{ inputs.project_commit_sha }}
+          path: ${{ runner.temp }}/grox-generated-smoke.tar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Create bounded failure diagnostics
+        if: failure() && github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+          PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
+          SELF_TEST_EXIT_CODE: ${{ steps.self-test.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          log_path = Path(os.environ["RUNNER_TEMP"]) / "grox-self-test.log"
+          raw = log_path.read_bytes() if log_path.exists() else b""
+          limit = 65536
+          truncated = len(raw) > limit
+          # A byte-limit cut can split a credential token; never publish partial raw tails.
+          tail = (
+              "Diagnostic output exceeded the safe capture limit; raw tail omitted."
+              if truncated
+              else raw.decode("utf-8", errors="replace")
+          )
+          # Never publish raw generated-code output to public workflow artifacts.
+          # Keep this in sync with sandbox_repair.sanitize_sandbox_diagnostic_tail.
+          tail = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", tail)
+          tail = re.sub(
+              r"(?i)(authorization\s*[:=]\s*bearer\s+)\S+",
+              r"\1[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)(authorization\s*[:=]\s*basic\s+)\S+",
+              r"\1[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)(authorization\s*[:=]\s*[A-Za-z][A-Za-z0-9_-]*\s+)\S+",
+              r"\1[REDACTED]",
+              tail,
+          )
+          # Match the application sanitizer, including incomplete private-key tails.
+          tail = re.sub(
+              r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)",
+              "[REDACTED_PRIVATE_KEY]",
+              tail,
+              flags=re.IGNORECASE,
+          )
+          tail = re.sub(
+              r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])",
+              "[REDACTED_JWT]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9_-]{16,}|rk_(?:live|test)_[A-Za-z0-9_-]{16,}|whsec_[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|rnd_[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b",
+              "[REDACTED]",
+              tail,
+          )
+          tail = re.sub(
+              r"(?i)\b(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{20,})\b",
+              "[REDACTED_BOT_TOKEN]",
+              tail,
+          )
+          tail = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_AWS_KEY]", tail)
+          def _replace_secret_assignment(match):
+              if match.group(2) is not None:
+                  return f'{match.group(1)}"[REDACTED]"'
+              if match.group(3) is not None:
+                  return f"{match.group(1)}'[REDACTED]'"
+              return f"{match.group(1)}[REDACTED]"
+
+          tail = re.sub(
+              r"""(?i)([\"']?[A-Za-z0-9_.-]*(?:token|password|secret|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*)(?:\"((?:\\.|[^\"\\])*)\"|'((?:\\.|[^'\\])*)'|([^\s,;}]+))""",
+              _replace_secret_assignment,
+              tail,
+          )
+          tail = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", r"\1[REDACTED]@", tail)
+          try:
+              exit_code = int(os.environ.get("SELF_TEST_EXIT_CODE") or "1")
+          except ValueError:
+              exit_code = 1
+          if exit_code == 0:
+              exit_code = 1
+              tail = (tail + "\nWorkflow failed after the isolated self-test; inspect the failed workflow step.").strip()
+          report = {
+              "schema_version": 1,
+              "repository": os.environ["PROJECT_REPOSITORY"],
+              "source_commit_sha": os.environ["PROJECT_COMMIT_SHA"],
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "exit_code": exit_code,
+              "diagnostic_tail": tail or "Sandbox workflow failed before diagnostic output was captured.",
+              "truncated": truncated,
+          }
+          Path("diagnostic.txt").write_text(json.dumps(report, sort_keys=True), encoding="utf-8")
+          PY
+
+      - name: Upload bounded failure diagnostics
+        if: failure() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grox-sandbox-diagnostics-${{ inputs.project_commit_sha }}-${{ github.run_attempt }}
+          path: diagnostic.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-tested-image:
+    needs: isolated-smoke-test
+    if: success() && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      packages: write
+    steps:
+      - name: Download the image tested by the isolated job
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: grox-tested-image-${{ inputs.project_commit_sha }}
+          path: ${{ runner.temp }}/grox-tested-image
+
+      - name: Load the tested image
+        shell: bash
+        run: docker load --input "$RUNNER_TEMP/grox-tested-image/grox-generated-smoke.tar"
+
+      - name: Publish tested image to GitHub Container Registry
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_COMMIT_SHA: ${{ inputs.project_commit_sha }}
+          PROJECT_BRANCH: ${{ inputs.project_branch }}
+          PROJECT_REPOSITORY: artemworkdesign20260-hue/grox-projects
+          IMAGE_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          image_owner="$(printf '%s' "$IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image_name="ghcr.io/$image_owner/grox-generated-projects"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag grox-generated-smoke "$image_name:$PROJECT_COMMIT_SHA"
+          # Capture the digest reported by this exact push. Resolving the
+          # mutable commit tag in a second request creates a tag-replacement race.
+          push_output="$(docker push "$image_name:$PROJECT_COMMIT_SHA" 2>&1)" || {
+            printf '%s\\n' "$push_output" >&2
+            exit 1
+          }
+          printf '%s\\n' "$push_output"
+          digest="$(printf '%s\\n' "$push_output" | python3 -c '
+          import re
+          import sys
+
+          output = sys.stdin.read()
+          matches = re.findall(
+              r"^.*: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$",
+              output,
+              re.MULTILINE,
+          )
+          if len(matches) != 1:
+              raise SystemExit("Docker push did not report exactly one manifest digest.")
+          print(matches[0])
+          ')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          IMAGE_NAME="$image_name" IMAGE_DIGEST="$digest" PROJECT_BRANCH="$PROJECT_BRANCH" \
+            PROJECT_COMMIT_SHA="$PROJECT_COMMIT_SHA" PROJECT_REPOSITORY="$PROJECT_REPOSITORY" \
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          digest = os.environ["IMAGE_DIGEST"]
+          image_name = os.environ["IMAGE_NAME"]
+          evidence = {
+              "schema_version": 1,
+              "repository": os.environ["PROJECT_REPOSITORY"],
+              "project_branch": os.environ["PROJECT_BRANCH"],
+              "project_commit_sha": os.environ["PROJECT_COMMIT_SHA"],
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "image_ref": f"{image_name}@{digest}",
+              "image_digest": digest,
+              "platform": "linux/amd64",
+              "sandbox_conclusion": "success",
+          }
+          Path("evidence.json").write_text(json.dumps(evidence, sort_keys=True), encoding="utf-8")
+          PY
+
+      - name: Upload immutable image evidence
+        if: success() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: grox-image-evidence-${{ inputs.project_commit_sha }}
+          path: evidence.json
+          if-no-files-found: error
+          retention-days: 7
+
