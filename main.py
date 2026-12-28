@@ -3777,6 +3777,7 @@ def validate_generated_project(
                             dynamic_getattr_aliases.add(alias.asname or alias.name)
                 if isinstance(candidate, (ast.Assign, ast.AnnAssign)):
                     value = candidate.value
+                    is_sys_alias = isinstance(value, ast.Name) and value.id in sys_aliases
                     is_getattr_alias = (
                         isinstance(value, ast.Name)
                         and value.id in dynamic_getattr_aliases
@@ -3804,6 +3805,9 @@ def validate_generated_project(
                     for target in targets:
                         if not isinstance(target, ast.Name):
                             continue
+                        if is_sys_alias and target.id not in sys_aliases:
+                            sys_aliases.add(target.id)
+                            changed = True
                         if is_getattr_alias and target.id not in dynamic_getattr_aliases:
                             dynamic_getattr_aliases.add(target.id)
                             changed = True
