@@ -1445,6 +1445,10 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "from _posixsubprocess import fork_exec\\n",
             "import _imp\\n",
             "from _imp import load_dynamic\\n",
+            "import pty\\n",
+            "from pty import spawn\\n",
+            "import multiprocessing\\n",
+            "from multiprocessing import Process\\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
