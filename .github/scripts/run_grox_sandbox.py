@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import stat
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -20,18 +21,28 @@ from project_generation import _requirements  # noqa: E402
 MAX_PROJECT_BYTES = 5 * 1024 * 1024
 MAX_WHEELHOUSE_BYTES = 512 * 1024 * 1024
 DOCKER_IMAGE = "python:3.12-slim"
-PIP_DOWNLOAD_TIMEOUT = 180
+PIP_DOWNLOAD_TIMEOUT = 120
 CONTAINER_TIMEOUT = 180
 MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 
 
 def validate_project_directory(project_dir: Path, generated_root: Path) -> tuple[str, str]:
     """Accept only a regular generated project tree with the generator's exact lock."""
-    generated_root = generated_root.resolve(strict=True)
-    project_dir = project_dir.resolve(strict=True)
-    if not project_dir.is_relative_to(generated_root) or project_dir == generated_root:
-        raise ValueError("Generated project path escaped its checkout root.")
-    if not project_dir.is_dir() or project_dir.is_symlink():
+    generated_root = Path(generated_root).resolve(strict=True)
+    raw_project_dir = Path(project_dir)
+    try:
+        relative_project = raw_project_dir.relative_to(generated_root)
+    except ValueError as error:
+        raise ValueError("Generated project path escaped its checkout root.") from error
+    if not relative_project.parts:
+        raise ValueError("Generated project path is empty.")
+    project_cursor = generated_root
+    for part in relative_project.parts:
+        project_cursor = project_cursor / part
+        if project_cursor.is_symlink():
+            raise ValueError("Generated project path contains a symbolic link.")
+    project_dir = project_cursor.resolve(strict=True)
+    if not project_dir.is_relative_to(generated_root) or not project_dir.is_dir():
         raise ValueError("Generated project directory is not a regular directory.")
 
     total_bytes = 0
@@ -41,12 +52,15 @@ def validate_project_directory(project_dir: Path, generated_root: Path) -> tuple
             candidate = root_path / name
             if candidate.is_symlink():
                 raise ValueError("Generated project contains a symbolic link.")
-            if candidate.is_file():
-                if not candidate.stat().st_mode & 0o170000 == 0o100000:
+            mode = candidate.lstat().st_mode
+            if name in files:
+                if not stat.S_ISREG(mode):
                     raise ValueError("Generated project contains a non-regular file.")
                 total_bytes += candidate.stat().st_size
                 if total_bytes > MAX_PROJECT_BYTES:
                     raise ValueError("Generated project exceeds the sandbox size limit.")
+            elif not stat.S_ISDIR(mode):
+                raise ValueError("Generated project contains a non-directory entry.")
 
     main_path = project_dir / "main.py"
     requirements_path = project_dir / "requirements.txt"
