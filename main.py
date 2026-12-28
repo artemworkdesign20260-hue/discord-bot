@@ -979,7 +979,16 @@ async def run_recovered_order_verification_with_retries():
                 "[RENDER RECOVERY] Reconciliation pass failed "
                 f"({type(error).__name__}); will retry within the bounded window."
             )
-        needs_verification_retry = await verify_recovered_render_orders()
+        try:
+            needs_verification_retry = await verify_recovered_render_orders()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            needs_verification_retry = True
+            print(
+                "[RENDER RECOVERY VERIFY] Verification pass failed "
+                f"({type(error).__name__}); will retry within the bounded window."
+            )
         if not (needs_reconciliation_retry or needs_verification_retry):
             return
         if attempt >= RECOVERED_ORDER_VERIFY_MAX_ATTEMPTS - 1:
