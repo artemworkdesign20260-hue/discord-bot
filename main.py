@@ -8139,6 +8139,30 @@ async def build_and_deploy_software_bot(
         )
         return False
 
+    # Persist the deterministic publication identity before the first GitHub
+    # write. If the process is cancelled or the API outcome becomes uncertain,
+    # Neon still records exactly which repository path and branch need review.
+    order.project_repo_path = root_dir
+    order.project_branch = project_branch
+    order.project_commit_sha = None
+    order.error_type = None
+    order.error_stage = "github_publish"
+    try:
+        await save_order(order)
+    except Exception as error:
+        order.error_type = type(error).__name__
+        order.error_stage = "persist_github_publication_intent"
+        try:
+            await release_generated_discord_token(
+                order.order_id, generated_discord_token
+            )
+        except Exception as release_error:
+            print(
+                f"[TOKEN RESERVATION RELEASE ERROR] {type(release_error).__name__}; "
+                "reservation retained for manual review."
+            )
+        raise
+
     await notify_order_progress(thread, "📦 **Публікую перевірені файли в GitHub...**")
 
     try:
@@ -8185,14 +8209,11 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    await notify_order_progress(
-        thread,
-        f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
-    )
-
-    order.project_repo_path = root_dir
-    order.project_branch = project_branch
+    # Store the commit SHA immediately after publication, before any Discord
+    # notification or other await that could cancel this order.
     order.project_commit_sha = publish_result["commit"]
+    order.error_type = None
+    order.error_stage = None
     try:
         await save_order(order)
     except Exception as error:
@@ -8208,6 +8229,11 @@ async def build_and_deploy_software_bot(
                 "reservation retained for manual review."
             )
         raise
+
+    await notify_order_progress(
+        thread,
+        f"✅ GitHub: усі {publish_result['files']} файлів опубліковано одним комітом."
+    )
 
     # Every generated Discord bot must pass the same isolated self-test gate
     # before any Render service is created. Bot 2 has additional generation
