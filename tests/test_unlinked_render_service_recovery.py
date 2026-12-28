@@ -116,7 +116,8 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "db_pool": pool,
             "RENDER_RECOVERY_PAGE_SIZE": 1,
-            "RENDER_RECOVERY_MAX_ORDERS_PER_PASS": 25,
+            "RENDER_RECOVERY_MAX_ORDERS_PER_PASS": 1,
+            "RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS": 120,
             "RECOVERY_CLAIM_LEASE_MINUTES": 20,
             "RENDER_API_KEY": "test-render-key",
             "GITHUB_REPO": "owner/projects",
@@ -328,6 +329,28 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
             "payload->>'render_recovery_claim_until_epoch' = $2",
             release_calls[0][0],
         )
+
+    async def test_render_reconciliation_timeout_requests_retry_and_releases_claim(self):
+        row = {
+            "order_id": 3017,
+            "claim_until_epoch": "67891.0",
+            "payload": {
+                "render_service_name": "grox-order-3017-abcdef",
+                "project_branch": "generated-projects/order_3017_abcdef",
+                "project_repo_path": "generated_projects/order_3017_abcdef",
+            },
+        }
+        function, namespace, pool, calls = self.make_recovery_namespace([row])
+        namespace["RENDER_RECOVERY_ORDER_TIMEOUT_SECONDS"] = 0
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(pool.connection.executed), 1)
+        release_query, release_args = pool.connection.executed[0]
+        self.assertIn("render_recovery_claim_until_epoch", release_query)
+        self.assertEqual(release_args, (3017, "67891.0"))
 
     async def test_transient_render_lookup_error_requests_bounded_retry(self):
         row = {
