@@ -312,6 +312,23 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         self.assertTrue(any("moderator setup" in error for error in errors))
         self.assertTrue(any("Render deployment" in error for error in errors))
 
+    def test_bot2_rejects_policy_helpers_not_used_by_runtime(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] = files["main.py"].replace(
+            "    if not meets_minimum_member_filter(message.guild.member_count):\\n"
+            "        return\\n"
+            "    if not is_authorized_moderator(message.author.id, [], set(), set()):\\n"
+            "        return\\n",
+            "",
+        )
+        errors = validate_generated_project(
+            files,
+            bot2=True,
+            require_discord=True,
+        )
+        self.assertTrue(any("фільтр мінімальної кількості учасників" in error for error in errors))
+        self.assertTrue(any("повноважень модератора" in error for error in errors))
+
     def test_bot2_accepts_a_real_asyncpg_connection(self):
         self.assertEqual(
             validate_generated_project(
