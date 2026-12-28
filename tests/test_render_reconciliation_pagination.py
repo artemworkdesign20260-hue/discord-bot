@@ -61,6 +61,7 @@ class RenderReconciliationPaginationTests(unittest.IsolatedAsyncioTestCase):
     def make_function(self, session):
         namespace = {
             "select_render_service_candidate": select_render_service_candidate,
+            "RENDER_RECONCILIATION_MAX_PAGES": 20,
             "render_service_matches_request": lambda service, **expected: (
                 service.get("id") == "srv-expected"
                 and service.get("name") == expected["service_name"]
@@ -176,6 +177,33 @@ class RenderReconciliationPaginationTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(len(session.calls), 3)
+
+    async def test_reconciliation_stops_at_configured_page_limit(self):
+        def page(index):
+            return [
+                {
+                    "cursor": f"cursor-{index}-{item}",
+                    "service": {"id": f"srv-{index}-{item}", "name": "other"},
+                }
+                for item in range(99)
+            ] + [{
+                "cursor": f"cursor-{index}-last",
+                "service": {"id": f"srv-{index}-last", "name": "other"},
+            }]
+
+        session = FakeSession([page(1), page(2)], {})
+        function = self.make_function(session)
+        function.__globals__["RENDER_RECONCILIATION_MAX_PAGES"] = 2
+
+        with self.assertRaisesRegex(RuntimeError, "safe pagination limit"):
+            await function(
+                session, "https://api.render.com/v1", {},
+                service_name="grox-order-1", owner_id="owner-1",
+                repo="owner/projects", branch="generated-projects/order_1",
+                root_dir="generated_projects/order_1",
+            )
+
+        self.assertEqual(len(session.calls), 2)
 
     async def test_full_page_without_advancing_cursor_fails_closed(self):
         page = [
