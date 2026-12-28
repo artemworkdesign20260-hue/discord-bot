@@ -128,17 +128,19 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "payload JSONB NOT NULL, updated_at TIMESTAMPTZ)"
             )
             await connection.execute(
-                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "INSERT INTO grox_orders (order_id, status, payload, updated_at) VALUES "
                 "(1, 'INTERRUPTED', jsonb_build_object("
                 "'render_service_name', 'grox-order-1', "
                 "'project_repo_path', 'generated_projects/order_1', "
                 "'project_branch', 'generated-projects/order_1', "
-                "'render_recovery_last_checked_at_epoch', 100)), "
+                "'render_recovery_last_checked_at_epoch', 100), "
+                "TIMESTAMPTZ '2020-01-01 00:00:00+00'), "
                 "(2, 'INTERRUPTED', jsonb_build_object("
                 "'render_service_name', 'grox-order-2', "
                 "'project_repo_path', 'generated_projects/order_2', "
                 "'project_branch', 'generated-projects/order_2', "
-                "'render_recovery_last_checked_at_epoch', 200))"
+                "'render_recovery_last_checked_at_epoch', 200), "
+                "TIMESTAMPTZ '2020-01-02 00:00:00+00')"
             )
 
             claim_sql = production_query("recover_unlinked_render_services", "fetch")
@@ -151,12 +153,21 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             first_claim = await connection.fetch(claim_sql, 1, 20)
             self.assertEqual([row["order_id"] for row in first_claim], [1])
             self.assertIn("render_recovery_last_checked_at_epoch", first_claim[0]["payload"])
+            first_updated_at = await connection.fetchval(
+                "SELECT updated_at FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(first_updated_at.isoformat(), "2020-01-01T00:00:00+00:00")
 
             await connection.execute(
                 release_sql,
                 first_claim[0]["order_id"],
                 first_claim[0]["claim_until_epoch"],
             )
+
+            first_updated_at_after_release = await connection.fetchval(
+                "SELECT updated_at FROM grox_orders WHERE order_id = 1"
+            )
+            self.assertEqual(first_updated_at_after_release, first_updated_at)
 
             second_claim = await connection.fetch(claim_sql, 1, 20)
             self.assertEqual([row["order_id"] for row in second_claim], [2])
