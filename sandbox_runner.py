@@ -95,6 +95,7 @@ async def run_generated_project_self_test(
         f"{api_url.rstrip('/')}/repos/{repository}/actions/runs"
         "?event=repository_dispatch&branch=main&per_page=100"
     )
+    max_run_pages = 20
     expected_title = f"{_WORKFLOW_NAME} {request_id}"
 
     if dispatch:
@@ -122,27 +123,42 @@ async def run_generated_project_self_test(
 
     deadline = clock() + timeout_seconds
     while clock() < deadline:
-        async with session.get(runs_url, headers=headers) as response:
-            if response.status != 200:
-                if response.status in (401, 403):
-                    detail = "GITHUB_TOKEN needs Actions: read permission to inspect workflow runs."
-                else:
-                    detail = f"HTTP {response.status}"
-                raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
-            payload = await _response_json(response)
+        matches = []
+        for page in range(1, max_run_pages + 1):
+            page_url = f"{runs_url}&page={page}"
+            async with session.get(page_url, headers=headers) as response:
+                if response.status != 200:
+                    if response.status in (401, 403):
+                        detail = "GITHUB_TOKEN needs Actions: read permission to inspect workflow runs."
+                    else:
+                        detail = f"HTTP {response.status}"
+                    raise RuntimeError("GitHub sandbox status lookup failed; " + detail)
+                payload = await _response_json(response)
 
-        runs = payload.get("workflow_runs")
-        if not isinstance(runs, list):
-            raise RuntimeError("GitHub sandbox status response omitted workflow_runs.")
+            runs = payload.get("workflow_runs")
+            if not isinstance(runs, list):
+                raise RuntimeError("GitHub sandbox status response omitted workflow_runs.")
 
-        matches = [
-            run for run in runs
-            if isinstance(run, dict)
-            and run.get("event") == "repository_dispatch"
-            and run.get("name") == _WORKFLOW_NAME
-            and run.get("display_title") == expected_title
-            and run.get("head_branch") == "main"
-        ]
+            matches.extend(
+                run for run in runs
+                if isinstance(run, dict)
+                and run.get("event") == "repository_dispatch"
+                and run.get("name") == _WORKFLOW_NAME
+                and run.get("display_title") == expected_title
+                and run.get("head_branch") == "main"
+            )
+            if len(matches) > 1:
+                raise RuntimeError(
+                    "Multiple GitHub sandbox runs match the same persisted request ID; "
+                    "refusing to choose an ambiguous result."
+                )
+            if matches or len(runs) < 100:
+                break
+        else:
+            raise RuntimeError(
+                "GitHub sandbox run lookup reached its 20-page safety limit; "
+                "refusing to assume the persisted request has no run."
+            )
         if len(matches) > 1:
             raise RuntimeError(
                 "Multiple GitHub sandbox runs match the same persisted request ID; "
