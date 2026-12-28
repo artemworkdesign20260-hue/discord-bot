@@ -8139,7 +8139,7 @@ async def build_and_deploy_software_bot(
         )
         return False
 
-    # Persist the deterministic publication identity before the first GitHub
+    # Persist the stable publication identity before the first GitHub
     # write. If the process is cancelled or the API outcome becomes uncertain,
     # Neon still records exactly which repository path and branch need review.
     order.project_repo_path = root_dir
