@@ -179,7 +179,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(needs_retry)
         self.assertEqual(calls, [])
         self.assertIn("ORDER BY updated_at ASC NULLS FIRST, order_id ASC", pool.connection.query)
-        self.assertIn("LIMIT $2", pool.connection.query)
+        self.assertIn("LIMIT $1", pool.connection.query)
         self.assertEqual(pool.connection.fetch_calls[0][1], (1, 20))
 
     async def test_recovered_service_is_persisted_and_does_not_request_retry(self):
@@ -264,7 +264,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(needs_retry)
         self.assertEqual(len(calls), 2)
         self.assertEqual(
-            [args[0] for _, args in pool.connection.fetch_calls],
+            [args for _, args in pool.connection.fetch_calls],
             [(1, 20), (1, 20)],
         )
         self.assertEqual(pool.connection.pending_args, ())
