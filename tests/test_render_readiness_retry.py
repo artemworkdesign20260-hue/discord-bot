@@ -87,6 +87,41 @@ class RenderReadinessRetryStateTests(unittest.TestCase):
             tuple(sorted(values["RECOVERED_ORDER_VERIFY_RETRY_DELAYS"])),
         )
 
+    def test_request_during_active_retry_is_scheduled_after_current_pass(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_on_recovered_order_verification_done"
+        )
+        events = []
+        namespace = {
+            "order_tasks": set(),
+            "recovered_order_verification_requested": True,
+            "schedule_recovered_order_verification": lambda: events.append("scheduled"),
+        }
+        module = ast.Module(
+            body=[
+                ast.ImportFrom(
+                    module="__future__",
+                    names=[ast.alias(name="annotations")],
+                    level=0,
+                ),
+                function,
+            ],
+            type_ignores=[],
+        )
+        exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+        task = object()
+        namespace["order_tasks"].add(task)
+
+        namespace[function.name](task)
+
+        self.assertNotIn(task, namespace["order_tasks"])
+        self.assertFalse(namespace["recovered_order_verification_requested"])
+        self.assertEqual(events, ["scheduled"])
+
     def test_readiness_timeout_keeps_created_service_retryable(self):
         mark_pending = load_transition()
         order = SimpleNamespace(
