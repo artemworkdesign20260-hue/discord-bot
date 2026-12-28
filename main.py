@@ -841,6 +841,21 @@ async def verify_recovered_render_orders():
                               AND COALESCE(payload->>'thread_id', '') !~ '[^0-9]'
                               AND COALESCE(payload->>'render_service_id', '') <> ''
                               AND COALESCE(payload->>'deployment_url', '') LIKE 'https://%'
+                              AND (
+                                  SELECT COUNT(*)
+                                  FROM grox_discord_token_reservations
+                                  WHERE order_id = grox_orders.order_id
+                              ) = 1
+                              AND COALESCE((
+                                  SELECT MIN(bot_id)
+                                  FROM grox_discord_token_reservations
+                                  WHERE order_id = grox_orders.order_id
+                              ), '') <> ''
+                              AND (
+                                  SELECT MIN(bot_id)
+                                  FROM grox_discord_token_reservations
+                                  WHERE order_id = grox_orders.order_id
+                              ) !~ '[^0-9]'
                               AND CASE
                                     WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
                                     THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
