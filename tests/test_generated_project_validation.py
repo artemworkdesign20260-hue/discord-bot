@@ -1439,9 +1439,9 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_sys_modules_escape(self):
         for source in (
-            "import sys\\nimport os\\nsys.modules['os'].system('echo unsafe')\\n",
-            "import sys as runtime\\nruntime.modules['subprocess']\\n",
-            "import sys\\nmodules = sys.modules\\n",
+            "import sys\nimport os\nsys.modules['os'].system('echo unsafe')\n",
+            "import sys as runtime\nruntime.modules['subprocess']\n",
+            "import sys\nmodules = sys.modules\n",
         ):
             with self.subTest(source=source):
                 files = self.valid_files()
