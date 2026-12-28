@@ -164,7 +164,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(needs_retry)
         self.assertIn("status = 'INTERRUPTED'", pool.connection.pending_query)
-        self.assertEqual(pool.connection.pending_args, (0,))
+        self.assertEqual(pool.connection.pending_args, ())
         self.assertEqual(calls, [])
 
     async def test_no_unlinked_orders_does_not_request_retry(self):
