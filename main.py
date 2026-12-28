@@ -773,38 +773,7 @@ async def recover_unlinked_render_services():
                                 """
                                 UPDATE grox_orders
                                 SET payload = payload || jsonb_build_object(
-                                        'order_id', to_jsonb(grox_orders.order_id),
-                            'discord_message_id', to_jsonb(grox_orders.discord_message_id),
-                            'client_id', to_jsonb(grox_orders.client_id),
-                            -- Once persisted, these deployment/thread identities must not
-                            -- be erased by an older in-memory snapshot containing NULL/0.
-                            'thread_id', COALESCE(
-                                NULLIF(EXCLUDED.payload->'thread_id', 'null'::jsonb),
-                                NULLIF(EXCLUDED.payload->'thread_id', '0'::jsonb),
-                                NULLIF(grox_orders.payload->'thread_id', 'null'::jsonb),
-                                NULLIF(grox_orders.payload->'thread_id', '0'::jsonb)
-                            ),
-                            'render_service_name', COALESCE(
-                                NULLIF(EXCLUDED.payload->'render_service_name', 'null'::jsonb),
-                                NULLIF(grox_orders.payload->'render_service_name', 'null'::jsonb)
-                            ),
-                            'project_repo_path', COALESCE(
-                                NULLIF(EXCLUDED.payload->'project_repo_path', 'null'::jsonb),
-                                NULLIF(grox_orders.payload->'project_repo_path', 'null'::jsonb)
-                            ),
-                            'project_branch', COALESCE(
-                                NULLIF(EXCLUDED.payload->'project_branch', 'null'::jsonb),
-                                NULLIF(grox_orders.payload->'project_branch', 'null'::jsonb)
-                            ),
-                            'render_service_id', COALESCE(
-                                NULLIF(EXCLUDED.payload->'render_service_id', 'null'::jsonb),
-                                NULLIF(grox_orders.payload->'render_service_id', 'null'::jsonb)
-                            ),
-                            'deployment_url', COALESCE(
-                                NULLIF(EXCLUDED.payload->'deployment_url', 'null'::jsonb),
-                                NULLIF(grox_orders.payload->'deployment_url', 'null'::jsonb)
-                            ),
-                            'render_recovery_manual_review', TRUE,
+                                        'render_recovery_manual_review', TRUE,
                                         'render_recovery_manual_review_reason', 'invalid_render_identity'
                                     ),
                                     updated_at = NOW()
@@ -1527,6 +1496,37 @@ async def save_order(order: Order):
                         -- Preserve them when an older Order dataclass snapshot is saved.
                         payload = jsonb_set(
                             EXCLUDED.payload || jsonb_strip_nulls(jsonb_build_object(
+                            'order_id', to_jsonb(grox_orders.order_id),
+                            'discord_message_id', to_jsonb(grox_orders.discord_message_id),
+                            'client_id', to_jsonb(grox_orders.client_id),
+                            -- Persisted deployment/thread identity must not be erased by
+                            -- an older snapshot whose dataclass still has NULL/zero fields.
+                            'thread_id', COALESCE(
+                                NULLIF(EXCLUDED.payload->'thread_id', 'null'::jsonb),
+                                NULLIF(EXCLUDED.payload->'thread_id', '0'::jsonb),
+                                NULLIF(grox_orders.payload->'thread_id', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'thread_id', '0'::jsonb)
+                            ),
+                            'render_service_name', COALESCE(
+                                NULLIF(EXCLUDED.payload->'render_service_name', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'render_service_name', 'null'::jsonb)
+                            ),
+                            'project_repo_path', COALESCE(
+                                NULLIF(EXCLUDED.payload->'project_repo_path', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'project_repo_path', 'null'::jsonb)
+                            ),
+                            'project_branch', COALESCE(
+                                NULLIF(EXCLUDED.payload->'project_branch', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'project_branch', 'null'::jsonb)
+                            ),
+                            'render_service_id', COALESCE(
+                                NULLIF(EXCLUDED.payload->'render_service_id', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'render_service_id', 'null'::jsonb)
+                            ),
+                            'deployment_url', COALESCE(
+                                NULLIF(EXCLUDED.payload->'deployment_url', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'deployment_url', 'null'::jsonb)
+                            ),
                             'render_recovery_manual_review',
                                 grox_orders.payload->'render_recovery_manual_review',
                             'render_recovery_manual_review_reason',
