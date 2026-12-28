@@ -192,7 +192,7 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("repository_dispatch:", workflow)
         self.assertIn("project_commit", workflow)
-        self.assertIn("wheelhouse.mkdir(mode=0o755)", SCRIPT_PATH.read_text(encoding="utf-8"))
+        self.assertIn("wheelhouse.mkdir(mode=0o777)", SCRIPT_PATH.read_text(encoding="utf-8"))
         self.assertIn("Verify the exact published commit", workflow)
 
     def test_sandbox_smoke_workflow_runs_for_stacked_fix_branches(self):
@@ -235,6 +235,13 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
     def test_runner_pulls_the_pinned_runtime_image_once(self):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertEqual(source.count('["docker", "pull", DOCKER_IMAGE]'), 1)
+
+    def test_dependency_workspace_is_writable_by_unprivileged_container_user(self):
+        source = SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn('work_root.mkdir(mode=0o777)', source)
+        self.assertIn('work_root.chmod(0o777)', source)
+        self.assertIn('wheelhouse.mkdir(mode=0o777)', source)
+        self.assertIn('wheelhouse.chmod(0o777)', source)
 
     def test_dependency_resolution_uses_pinned_image_without_project_mount(self):
         source = SCRIPT_PATH.read_text(encoding="utf-8")
