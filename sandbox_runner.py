@@ -1,0 +1,148 @@
+"""Safe hand-off to the isolated GitHub Actions self-test runner.
+
+This module only dispatches and observes a trusted workflow. Generated Python
+is never imported or executed in the Grox process.
+"""
+import asyncio
+import re
+from urllib.parse import quote
+
+from github_atomic_publish import generated_project_branch
+
+
+_EVENT_TYPE = "grox_sandbox_self_test"
+_WORKFLOW_NAME = "Grox sandbox self-test"
+_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_PROJECT_PATH_RE = re.compile(
+    r"generated_projects/order_[1-9][0-9]{0,17}_[a-f0-9]{6}"
+)
+_COMMIT_RE = re.compile(r"[a-f0-9]{40}")
+_REQUEST_ID_RE = re.compile(r"[a-f0-9]{32}")
+
+
+def validate_sandbox_reference(
+    repo: str,
+    project_branch: str,
+    project_path: str,
+    project_commit: str,
+    request_id: str,
+) -> None:
+    """Fail closed unless every identifier matches Grox's generated-project shape."""
+    if (
+        not isinstance(repo, str)
+        or not _REPO_RE.fullmatch(repo)
+        or repo.lower().endswith(".git")
+    ):
+        raise ValueError("Invalid repository for sandbox self-test.")
+    if not isinstance(project_path, str) or not _PROJECT_PATH_RE.fullmatch(project_path):
+        raise ValueError("Invalid generated project path for sandbox self-test.")
+    if not isinstance(project_branch, str) or "/" not in project_branch:
+        raise ValueError("Invalid generated project branch for sandbox self-test.")
+    prefix = project_branch.rsplit("/", 1)[0]
+    if generated_project_branch(project_path, prefix) != project_branch:
+        raise ValueError("Project branch does not match the generated project path.")
+    if not isinstance(project_commit, str) or not _COMMIT_RE.fullmatch(project_commit):
+        raise ValueError("Invalid generated project commit for sandbox self-test.")
+    if not isinstance(request_id, str) or not _REQUEST_ID_RE.fullmatch(request_id):
+        raise ValueError("Invalid sandbox self-test request ID.")
+
+
+async def _response_json(response) -> dict:
+    try:
+        payload = await response.json()
+    except Exception as error:
+        raise RuntimeError("GitHub returned an unreadable sandbox status response.") from error
+    if not isinstance(payload, dict):
+        raise RuntimeError("GitHub returned an invalid sandbox status response.")
+    return payload
+
+
+async def run_generated_project_self_test(
+    session,
+    api_url: str,
+    headers: dict[str, str],
+    repo: str,
+    project_branch: str,
+    project_path: str,
+    project_commit: str,
+    request_id: str,
+    *,
+    timeout_seconds: float = 360,
+    poll_interval: float = 5,
+    sleep=asyncio.sleep,
+    monotonic=None,
+) -> dict:
+    """Dispatch a secretless sandbox workflow and wait for its exact run result."""
+    validate_sandbox_reference(
+        repo, project_branch, project_path, project_commit, request_id
+    )
+    if not isinstance(api_url, str) or not api_url.startswith("https://"):
+        raise ValueError("Sandbox self-test requires the HTTPS GitHub API.")
+    if timeout_seconds <= 0 or poll_interval <= 0:
+        raise ValueError("Sandbox self-test timing values must be positive.")
+
+    import time
+    clock = monotonic or time.monotonic
+    repository = quote(repo, safe="/")
+    dispatch_url = f"{api_url.rstrip('/')}/repos/{repository}/dispatches"
+    runs_url = (
+        f"{api_url.rstrip('/')}/repos/{repository}/actions/runs"
+        "?event=repository_dispatch&branch=main&per_page=100"
+    )
+    expected_title = f"{_WORKFLOW_NAME} {request_id}"
+
+    async with session.post(
+        dispatch_url,
+        headers=headers,
+        json={
+            "event_type": _EVENT_TYPE,
+            "client_payload": {
+                "project_branch": project_branch,
+                "project_path": project_path,
+                "project_commit": project_commit,
+                "request_id": request_id,
+            },
+        },
+    ) as response:
+        if response.status != 204:
+            raise RuntimeError(
+                f"GitHub rejected the sandbox self-test dispatch (HTTP {response.status})."
+            )
+
+    deadline = clock() + timeout_seconds
+    while clock() < deadline:
+        async with session.get(runs_url, headers=headers) as response:
+            if response.status != 200:
+                raise RuntimeError(
+                    f"GitHub sandbox status lookup failed (HTTP {response.status})."
+                )
+            payload = await _response_json(response)
+
+        runs = payload.get("workflow_runs")
+        if not isinstance(runs, list):
+            raise RuntimeError("GitHub sandbox status response omitted workflow_runs.")
+
+        matching = next(
+            (
+                run for run in runs
+                if isinstance(run, dict)
+                and run.get("event") == "repository_dispatch"
+                and run.get("name") == _WORKFLOW_NAME
+                and run.get("display_title") == expected_title
+                and run.get("head_branch") == "main"
+            ),
+            None,
+        )
+        if matching is not None and matching.get("status") == "completed":
+            return {
+                "success": matching.get("conclusion") == "success",
+                "conclusion": matching.get("conclusion"),
+                "run_id": matching.get("id"),
+                "run_url": matching.get("html_url"),
+            }
+
+        remaining = deadline - clock()
+        if remaining > 0:
+            await sleep(min(poll_interval, remaining))
+
+    raise TimeoutError("GitHub sandbox self-test did not finish before its deadline.")
