@@ -173,6 +173,7 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         update_sql, update_args = connection.execute_calls[0]
         self.assertIn("sandbox_status", update_sql)
         self.assertIn("sandbox_recovery_manual_review", update_sql)
+        self.assertIn("AND status IN ('INTERRUPTED', 'ERROR')", update_sql)
         self.assertNotIn("SET status", update_sql)
         self.assertEqual(update_args[2], "PASSED")
         self.assertEqual(update_args[3], 9876)
