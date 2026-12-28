@@ -180,6 +180,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             task="Create a Discord bot with /ping",
             project_repo_path=None,
             project_branch=None,
+            project_commit_sha=None,
             render_service_name=None,
             render_service_id=None,
             deployment_url=None,
