@@ -257,6 +257,37 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertEqual(pool.connection.executed, [])
 
+    async def test_cancellation_releases_current_recovery_claim(self):
+        row = {
+            "order_id": 3016,
+            "claim_until_epoch": "67890.0",
+            "payload": {
+                "render_service_name": "grox-order-3016-abcdef",
+                "project_branch": "generated-projects/order_3016_abcdef",
+                "project_repo_path": "generated_projects/order_3016_abcdef",
+            },
+        }
+        function, _, pool, _ = self.make_recovery_namespace([row])
+
+        async def cancel_reconciliation(*args, **kwargs):
+            raise asyncio.CancelledError()
+
+        function.__globals__["reconcile_render_service"] = cancel_reconciliation
+
+        with self.assertRaises(asyncio.CancelledError):
+            await function()
+
+        release_calls = [
+            (query, args) for query, args in pool.connection.executed
+            if "render_recovery_claim_until_epoch" in query
+        ]
+        self.assertEqual(len(release_calls), 1)
+        self.assertEqual(release_calls[0][1], (3016, "67890.0"))
+        self.assertIn(
+            "payload->>'render_recovery_claim_until_epoch' = $2",
+            release_calls[0][0],
+        )
+
     async def test_transient_render_lookup_error_requests_bounded_retry(self):
         row = {
             "order_id": 3012,
