@@ -5775,7 +5775,9 @@ def validate_generated_project(
             "mute", "unmute", "timeout", "purge", "clear", "delete",
             "remove", "role", "config", "settings", "block", "assign",
             "promote", "demote", "whitelist", "blacklist", "allowlist",
-            "denylist",
+            "denylist", "unban", "warn", "warnings", "softban", "deafen",
+            "undeafen", "lock", "unlock", "slowmode", "prune", "restrict",
+            "quarantine", "infractions", "case", "cases",
         }
         moderator_commands = [
             node for node in ast.walk(main_tree_for_storage)
