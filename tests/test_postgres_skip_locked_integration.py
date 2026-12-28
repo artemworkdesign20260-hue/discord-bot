@@ -113,7 +113,17 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(partial)
             third_batch = await connection.fetch(quarantine_sql, 1)
             self.assertEqual([row["order_id"] for row in third_batch], [5])
-            self.assertEqual(third_batch[0]["review_reason"], "invalid_render_identity")
+            self.assertEqual(third_batch[0]["review_reason"], "interrupted_before_render_identity")
+            self.assertEqual(third_batch[0]["order_id"], 4)
+            no_render_identity = await connection.fetchval(
+                "SELECT payload->>'render_recovery_manual_review' = 'true' "
+                "AND payload->>'render_recovery_manual_review_reason' = 'interrupted_before_render_identity' "
+                "FROM grox_orders WHERE order_id = 4"
+            )
+            self.assertTrue(no_render_identity)
+            fourth_batch = await connection.fetch(quarantine_sql, 1)
+            self.assertEqual([row["order_id"] for row in fourth_batch], [5])
+            self.assertEqual(fourth_batch[0]["review_reason"], "invalid_render_identity")
             self.assertEqual(await connection.fetch(quarantine_sql, 1), [])
             orphaned_id = await connection.fetchval(
                 "SELECT payload->>'render_recovery_manual_review' = 'true' "
@@ -121,11 +131,6 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "FROM grox_orders WHERE order_id = 5"
             )
             self.assertTrue(orphaned_id)
-            unrelated = await connection.fetchval(
-                "SELECT NOT (payload ? 'render_recovery_manual_review') "
-                "FROM grox_orders WHERE order_id = 4"
-            )
-            self.assertTrue(unrelated)
 
             pending_sql = production_query_containing(
                 "recover_unlinked_render_services",
