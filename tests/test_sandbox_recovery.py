@@ -151,6 +151,7 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "SANDBOX_RECOVERY_CLAIM_SECONDS": 180,
             "SANDBOX_RECOVERY_OBSERVE_TIMEOUT_SECONDS": 25,
             "validate_github_repo": lambda value: value,
+            "validate_sandbox_reference": lambda *args: None,
             "run_generated_project_self_test": observe,
         }
         function = load_recovery_function(namespace)
