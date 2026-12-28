@@ -3551,6 +3551,7 @@ def validate_generated_project(
             "paramiko", "asyncssh", "fabric", "scp",
         }
         forbidden_native_modules = {"ctypes", "cffi", "posix", "_posixsubprocess", "_imp"}
+        forbidden_process_modules = {"pty", "multiprocessing"}
         dangerous_os_functions = {
             "system", "popen", "popen2", "popen3", "popen4",
             "execl", "execle", "execlp", "execlpe", "execv", "execve",
@@ -4053,6 +4054,15 @@ def validate_generated_project(
                         f"У {filename} заборонено native API, що обходить контроль Python: "
                         + ", ".join(blocked_native) + "."
                     )
+                blocked_process = sorted(
+                    alias.name for alias in node.names
+                    if alias.name.split(".", 1)[0] in forbidden_process_modules
+                )
+                if blocked_process:
+                    errors.append(
+                        f"У {filename} заборонено API створення дочірніх процесів: "
+                        + ", ".join(blocked_process) + "."
+                    )
                 blocked = sorted(
                     alias.name for alias in node.names
                     if alias.name in forbidden_network_modules
@@ -4075,6 +4085,10 @@ def validate_generated_project(
                 if module in forbidden_native_modules:
                     errors.append(
                         f"У {filename} заборонено native API, що обходить контроль Python: {full_module}."
+                    )
+                if module in forbidden_process_modules:
+                    errors.append(
+                        f"У {filename} заборонено API створення дочірніх процесів: {full_module}."
                     )
                 if (
                     full_module in forbidden_network_modules
