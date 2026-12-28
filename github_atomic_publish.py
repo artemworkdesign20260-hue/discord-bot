@@ -191,10 +191,39 @@ async def publish_files_atomically(
     if not isinstance(base_tree_sha, str) or not base_tree_sha:
         raise RuntimeError("GitHub не повернув базове дерево гілки.")
 
+    # A tree created with base_tree overlays entries but does not remove
+    # omitted paths. Re-publishing a project could therefore leave stale files
+    # that were not part of the validated source set. Enumerate the base tree
+    # and explicitly delete only obsolete blobs below this project's root.
+    existing_tree = await request_json(
+        "GET", f"{base_url}/trees/{base_tree_sha}?recursive=1"
+    )
+    if existing_tree.get("truncated") is True:
+        raise RuntimeError(
+            "GitHub base tree listing was truncated; refusing publication "
+            "because stale project files cannot be ruled out."
+        )
+    existing_items = existing_tree.get("tree")
+    if not isinstance(existing_items, list):
+        raise RuntimeError("GitHub did not return a valid recursive base tree.")
+
+    project_prefix = root_dir.rstrip("/") + "/"
+    desired_paths = {entry["path"] for entry in entries}
+    stale_entries = [
+        {"path": item["path"], "sha": None}
+        for item in existing_items
+        if isinstance(item, dict)
+        and isinstance(item.get("path"), str)
+        and item["path"].startswith(project_prefix)
+        and item.get("type") in {"blob", "commit"}
+        and item["path"] not in desired_paths
+    ]
+    tree_entries = entries + stale_entries
+
     tree_data = await request_json(
         "POST",
         f"{base_url}/trees",
-        payload={"base_tree": base_tree_sha, "tree": entries},
+        payload={"base_tree": base_tree_sha, "tree": tree_entries},
     )
     tree_sha = tree_data.get("sha")
     if not isinstance(tree_sha, str) or not tree_sha:
