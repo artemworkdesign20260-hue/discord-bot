@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Run a generated Bot 2 self-test in a disposable, network-isolated container."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import resource
+import subprocess
+import sys
+import tempfile
+import uuid
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPOSITORY_ROOT))
+
+from project_generation import _requirements  # noqa: E402
+
+
+MAX_PROJECT_BYTES = 5 * 1024 * 1024
+MAX_WHEELHOUSE_BYTES = 512 * 1024 * 1024
+DOCKER_IMAGE = "python:3.12-slim"
+PIP_DOWNLOAD_TIMEOUT = 180
+CONTAINER_TIMEOUT = 180
+MAX_CAPTURE_BYTES = 2 * 1024 * 1024
+
+
+def validate_project_directory(project_dir: Path, generated_root: Path) -> tuple[str, str]:
+    """Accept only a regular generated project tree with the generator's exact lock."""
+    generated_root = generated_root.resolve(strict=True)
+    project_dir = project_dir.resolve(strict=True)
+    if not project_dir.is_relative_to(generated_root) or project_dir == generated_root:
+        raise ValueError("Generated project path escaped its checkout root.")
+    if not project_dir.is_dir() or project_dir.is_symlink():
+        raise ValueError("Generated project directory is not a regular directory.")
+
+    total_bytes = 0
+    for root, dirs, files in os.walk(project_dir, followlinks=False):
+        root_path = Path(root)
+        for name in dirs + files:
+            candidate = root_path / name
+            if candidate.is_symlink():
+                raise ValueError("Generated project contains a symbolic link.")
+            if candidate.is_file():
+                if not candidate.stat().st_mode & 0o170000 == 0o100000:
+                    raise ValueError("Generated project contains a non-regular file.")
+                total_bytes += candidate.stat().st_size
+                if total_bytes > MAX_PROJECT_BYTES:
+                    raise ValueError("Generated project exceeds the sandbox size limit.")
+
+    main_path = project_dir / "main.py"
+    requirements_path = project_dir / "requirements.txt"
+    if (
+        not main_path.is_file()
+        or main_path.is_symlink()
+        or not requirements_path.is_file()
+        or requirements_path.is_symlink()
+    ):
+        raise ValueError("Generated project must contain regular main.py and requirements.txt files.")
+
+    source = main_path.read_text(encoding="utf-8")
+    requirements = requirements_path.read_text(encoding="utf-8")
+    expected_requirements = _requirements(source)
+    if requirements != expected_requirements:
+        raise ValueError(
+            "Generated requirements do not exactly match the trusted dependency map."
+        )
+    return source, requirements
+
+
+def _run(command: list[str], *, timeout: int, output=None, cwd=None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command,
+        cwd=cwd,
+        check=False,
+        text=True,
+        stdout=output if output is not None else subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        timeout=timeout,
+    )
+
+
+def _tail(path, limit: int = 12000) -> str:
+    path.seek(0, os.SEEK_END)
+    size = path.tell()
+    path.seek(max(0, size - limit))
+    return path.read(limit).decode("utf-8", errors="replace")
+
+
+def _limit_log_file() -> None:
+    resource.setrlimit(
+        resource.RLIMIT_FSIZE,
+        (MAX_CAPTURE_BYTES, MAX_CAPTURE_BYTES),
+    )
+
+
+def run_project_self_test(project_dir: Path, generated_root: Path) -> None:
+    """Download wheels without installing them on the host; install/run only offline in Docker."""
+    _, requirements = validate_project_directory(project_dir, generated_root)
+
+    with tempfile.TemporaryDirectory(prefix="grox-sandbox-") as temp_dir:
+        temp_root = Path(temp_dir)
+        wheelhouse = temp_root / "wheelhouse"
+        wheelhouse.mkdir(mode=0o700)
+        requirements_file = temp_root / "requirements.txt"
+        requirements_file.write_text(requirements, encoding="utf-8")
+
+        download = _run(
+            [
+                sys.executable, "-m", "pip", "download",
+                "--only-binary=:all:",
+                "--disable-pip-version-check",
+                "--no-input",
+                "--retries", "1",
+                "--timeout", "15",
+                "--dest", str(wheelhouse),
+                "-r", str(requirements_file),
+            ],
+            timeout=PIP_DOWNLOAD_TIMEOUT,
+            cwd=REPOSITORY_ROOT,
+        )
+        if download.returncode != 0:
+            output = (download.stdout or "")[-12000:]
+            raise RuntimeError(
+                "Could not prepare an offline wheelhouse; no generated code was executed.\n"
+                + output
+            )
+
+        wheelhouse_bytes = sum(
+            item.stat().st_size for item in wheelhouse.iterdir() if item.is_file()
+        )
+        if not any(wheelhouse.iterdir()) or wheelhouse_bytes > MAX_WHEELHOUSE_BYTES:
+            raise RuntimeError("Offline dependency wheelhouse is empty or exceeds its size limit.")
+
+        pull = _run(["docker", "pull", DOCKER_IMAGE], timeout=PIP_DOWNLOAD_TIMEOUT)
+        if pull.returncode != 0:
+            raise RuntimeError("Could not pull the pinned Python sandbox runtime image.")
+
+        container_name = "grox-sandbox-" + uuid.uuid4().hex
+        container_command = [
+            "docker", "run", "--rm", "--init",
+            "--name", container_name,
+            "--network", "none",
+            "--read-only",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--pids-limit", "64",
+            "--memory", "768m",
+            "--cpus", "1",
+            "--ulimit", "nofile=256:256",
+            "--user", "65532:65532",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777",
+            "--mount", f"type=bind,src={project_dir},dst=/src,readonly",
+            "--mount", f"type=bind,src={wheelhouse},dst=/wheelhouse,readonly",
+            "--workdir", "/tmp",
+            "--env", "HOME=/tmp",
+            "--env", "PIP_CACHE_DIR=/tmp/pip-cache",
+            "--env", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+            "--env", "PYTHONDONTWRITEBYTECODE=1",
+            "--env", "DISCORD_TOKEN=grox-sandbox-dummy-discord-token",
+            "--env", "GROQ_API_KEY=grox-sandbox-dummy-groq-key",
+            "--env", "DATABASE_URL=postgresql://sandbox:sandbox@127.0.0.1:5432/sandbox",
+            "--env", "BOT2_DATABASE_URL=postgresql://sandbox:sandbox@127.0.0.1:5432/sandbox",
+            "--env", "BOT2_MODE=1",
+            "--env", "BOT2_MIN_GUILD_MEMBERS=500",
+            DOCKER_IMAGE,
+            "sh", "-lc",
+            (
+                "set -eu; "
+                "python -m venv /tmp/venv; "
+                "/tmp/venv/bin/python -m pip install --no-index "
+                "--find-links=/wheelhouse --disable-pip-version-check "
+                "--no-input -r /src/requirements.txt; "
+                "/tmp/venv/bin/python -I /src/main.py --self-test"
+            ),
+        ]
+
+        try:
+            with tempfile.TemporaryFile() as output:
+                process = subprocess.Popen(
+                    container_command,
+                    cwd=REPOSITORY_ROOT,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                    preexec_fn=_limit_log_file,
+                )
+                try:
+                    return_code = process.wait(timeout=CONTAINER_TIMEOUT)
+                except subprocess.TimeoutExpired as error:
+                    subprocess.run(
+                        ["docker", "kill", container_name],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                        timeout=10,
+                    )
+                    process.wait(timeout=15)
+                    raise TimeoutError(
+                        "Generated self-test exceeded the 180-second sandbox limit."
+                    ) from error
+
+                if return_code != 0:
+                    raise RuntimeError(
+                        "Generated Bot 2 self-test failed inside the isolated container.\n"
+                        + _tail(output)
+                    )
+        finally:
+            subprocess.run(
+                ["docker", "rm", "-f", container_name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=10,
+            )
+
+
+def main() -> int:
+    generated_root = REPOSITORY_ROOT / "generated-source"
+    relative_project = os.environ.get("PROJECT_PATH", "")
+    if (
+        not relative_project.startswith("generated_projects/order_")
+        or ".." in Path(relative_project).parts
+        or Path(relative_project).is_absolute()
+    ):
+        raise ValueError("Invalid generated project path supplied to sandbox runner.")
+    project_dir = generated_root / relative_project
+    run_project_self_test(project_dir, generated_root)
+    print("Grox sandbox self-test passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as error:
+        print(f"Grox sandbox self-test failed: {type(error).__name__}: {error}", file=sys.stderr)
+        raise SystemExit(1)
