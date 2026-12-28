@@ -852,7 +852,9 @@ def _on_recovered_order_verification_done(task: asyncio.Task) -> None:
     order_tasks.discard(task)
     if recovered_order_verification_requested:
         recovered_order_verification_requested = False
-        schedule_recovered_order_verification()
+        task_was_cancelled = getattr(task, "cancelled", lambda: False)()
+        if not task_was_cancelled and discord_ready and db_pool is not None:
+            schedule_recovered_order_verification()
 
 
 def schedule_recovered_order_verification():
