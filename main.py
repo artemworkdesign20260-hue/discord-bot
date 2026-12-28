@@ -773,7 +773,36 @@ async def recover_unlinked_render_services():
                                 """
                                 UPDATE grox_orders
                                 SET payload = payload || jsonb_build_object(
-                                        'render_recovery_manual_review', TRUE,
+                                        'order_id', to_jsonb(grox_orders.order_id),
+                            'discord_message_id', to_jsonb(grox_orders.discord_message_id),
+                            'client_id', to_jsonb(grox_orders.client_id),
+                            -- Once persisted, these deployment/thread identities must not
+                            -- be erased by an older in-memory snapshot containing NULL/0.
+                            'thread_id', COALESCE(
+                                NULLIF(EXCLUDED.payload->'thread_id', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'thread_id', 'null'::jsonb)
+                            ),
+                            'render_service_name', COALESCE(
+                                NULLIF(EXCLUDED.payload->'render_service_name', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'render_service_name', 'null'::jsonb)
+                            ),
+                            'project_repo_path', COALESCE(
+                                NULLIF(EXCLUDED.payload->'project_repo_path', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'project_repo_path', 'null'::jsonb)
+                            ),
+                            'project_branch', COALESCE(
+                                NULLIF(EXCLUDED.payload->'project_branch', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'project_branch', 'null'::jsonb)
+                            ),
+                            'render_service_id', COALESCE(
+                                NULLIF(EXCLUDED.payload->'render_service_id', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'render_service_id', 'null'::jsonb)
+                            ),
+                            'deployment_url', COALESCE(
+                                NULLIF(EXCLUDED.payload->'deployment_url', 'null'::jsonb),
+                                NULLIF(grox_orders.payload->'deployment_url', 'null'::jsonb)
+                            ),
+                            'render_recovery_manual_review', TRUE,
                                         'render_recovery_manual_review_reason', 'invalid_render_identity'
                                     ),
                                     updated_at = NOW()
@@ -1479,18 +1508,16 @@ async def save_order(order: Order):
                     )
                     VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
                     ON CONFLICT (order_id) DO UPDATE SET
-                        discord_message_id = EXCLUDED.discord_message_id,
-                        client_id = EXCLUDED.client_id,
+                        -- Order IDs and their Discord/client ownership are immutable
+                        -- once inserted; an old dataclass snapshot cannot rewrite them.
                         status = CASE
-                            -- A stale in-memory snapshot must never roll back a completed
-                            -- order or downgrade a recovered deployment during final cleanup.
-                            WHEN grox_orders.status = 'COMPLETED'
-                                 AND EXCLUDED.status <> 'COMPLETED'
+                            WHEN grox_orders.status IN (
+                                'COMPLETED', 'CANCELLED', 'EXPIRED', 'UNSUPPORTED', 'ERROR'
+                            ) AND EXCLUDED.status <> grox_orders.status
                                 THEN grox_orders.status
+                            -- A recovered deployment can only advance to COMPLETED.
                             WHEN grox_orders.status = 'DEPLOYMENT_RECOVERED'
-                                 AND EXCLUDED.status IN (
-                                     'WAITING_TZ', 'IN_PROGRESS', 'ERROR', 'INTERRUPTED'
-                                 )
+                                 AND EXCLUDED.status <> 'COMPLETED'
                                 THEN grox_orders.status
                             ELSE EXCLUDED.status
                         END,
@@ -1523,13 +1550,12 @@ async def save_order(order: Order):
                             )),
                             '{status}',
                             to_jsonb(CASE
-                                WHEN grox_orders.status = 'COMPLETED'
-                                     AND EXCLUDED.status <> 'COMPLETED'
+                                WHEN grox_orders.status IN (
+                                    'COMPLETED', 'CANCELLED', 'EXPIRED', 'UNSUPPORTED', 'ERROR'
+                                ) AND EXCLUDED.status <> grox_orders.status
                                     THEN grox_orders.status
                                 WHEN grox_orders.status = 'DEPLOYMENT_RECOVERED'
-                                     AND EXCLUDED.status IN (
-                                         'WAITING_TZ', 'IN_PROGRESS', 'ERROR', 'INTERRUPTED'
-                                     )
+                                     AND EXCLUDED.status <> 'COMPLETED'
                                     THEN grox_orders.status
                                 ELSE EXCLUDED.status
                             END),
