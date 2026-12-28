@@ -1484,6 +1484,29 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         )
         self.assertEqual(validate_generated_project(files, require_discord=True), [])
 
+    def test_rejects_urllib_request_network_access_through_import_aliases(self):
+        blocked_sources = (
+            "from urllib import request as web_request\nweb_request.urlopen('https://example.com')\n",
+            "import urllib as web\nweb.request.urlopen('https://example.com')\n",
+            "import urllib as web\ngetattr(web, 'request').urlopen('https://example.com')\n",
+            "import urllib as web\ngetattr = getattr\ngetattr(web, 'req' + 'uest').urlopen('https://example.com')\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("urllib.request" in error for error in errors))
+
+    def test_allows_urllib_parse_without_network_request_module(self):
+        files = self.valid_files()
+        files["helpers.py"] = (
+            "from urllib.parse import urlparse\n"
+            "parsed = urlparse('https://example.com/path')\n"
+        )
+        self.assertEqual(validate_generated_project(files, require_discord=True), [])
+
+
 
 if __name__ == "__main__":
     unittest.main()
