@@ -3312,8 +3312,15 @@ def validate_generated_project(
     main_code = files.get("main.py", "")
     python_trees = {}
     forbidden_secrets = {
-        "GITHUB_TOKEN", "RENDER_API_KEY",
-        "VERCEL_TOKEN", "GROX_DATABASE_URL",
+        "GITHUB_TOKEN",
+        "RENDER_API_KEY",
+        "VERCEL_TOKEN",
+        "GROX_DATABASE_URL",
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "GROX_BUILDER_GROQ_API_KEY",
+        "TELEGRAM_API_HASH",
+        "TELEGRAM_BOT_TOKEN",
     }
     secret_literal_patterns = (
         re.compile(r"github_pat_[A-Za-z0-9_]{20,}", re.IGNORECASE),
@@ -3413,6 +3420,90 @@ def validate_generated_project(
                 for alias in node.names:
                     if alias.name in dangerous_process_call_names:
                         dangerous_process_aliases.add(alias.asname or alias.name)
+
+        # Track aliases of os.environ so protected names cannot be hidden
+        # behind a local mapping variable (including simple alias chains).
+        changed = True
+        while changed:
+            changed = False
+            for candidate in ast.walk(tree):
+                if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = candidate.value
+                is_environ_alias = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "environ"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in os_aliases
+                ) or (
+                    isinstance(value, ast.Name)
+                    and value.id in environ_aliases
+                )
+                if not is_environ_alias:
+                    continue
+                targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id not in environ_aliases:
+                        environ_aliases.add(target.id)
+                        changed = True
+
+        # Track aliases of protected environment lookup functions. Otherwise
+        # assigning os.getenv or os.environ.get to another name can bypass checks.
+        protected_getenv_aliases = set(getenv_aliases)
+        protected_environ_get_aliases = set()
+        changed = True
+        while changed:
+            changed = False
+            for candidate in ast.walk(tree):
+                if not isinstance(candidate, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = candidate.value
+                is_getenv_source = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "getenv"
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id in os_aliases
+                )
+                is_environ_get_source = (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == "get"
+                    and (
+                        (
+                            isinstance(value.value, ast.Name)
+                            and value.value.id in environ_aliases
+                        )
+                        or (
+                            isinstance(value.value, ast.Attribute)
+                            and value.value.attr == "environ"
+                            and isinstance(value.value.value, ast.Name)
+                            and value.value.value.id in os_aliases
+                        )
+                    )
+                )
+                is_getenv_alias = (
+                    isinstance(value, ast.Name)
+                    and value.id in protected_getenv_aliases
+                )
+                is_environ_get_alias = (
+                    isinstance(value, ast.Name)
+                    and value.id in protected_environ_get_aliases
+                )
+                targets = candidate.targets if isinstance(candidate, ast.Assign) else [candidate.target]
+                for target in targets:
+                    if not isinstance(target, ast.Name):
+                        continue
+                    if (
+                        (is_getenv_source or is_getenv_alias)
+                        and target.id not in protected_getenv_aliases
+                    ):
+                        protected_getenv_aliases.add(target.id)
+                        changed = True
+                    if (
+                        (is_environ_get_source or is_environ_get_alias)
+                        and target.id not in protected_environ_get_aliases
+                    ):
+                        protected_environ_get_aliases.add(target.id)
+                        changed = True
 
         # Track direct and chained aliases of dangerous callables. Without this,
         # assigning os.system or builtins.exec to another name bypasses Call checks.
@@ -3944,9 +4035,11 @@ def validate_generated_project(
                 ):
                     errors.append(f"У {filename} заборонено десеріалізацію через pickle.")
 
-                env_key = None
-                if node.args and isinstance(node.args[0], ast.Constant):
-                    env_key = node.args[0].value
+                env_key = (
+                    static_string_value(node.args[0])
+                    if node.args
+                    else None
+                )
                 is_getenv = (
                     isinstance(function, ast.Attribute)
                     and function.attr == "getenv"
@@ -3954,7 +4047,7 @@ def validate_generated_project(
                     and function.value.id in os_aliases
                 ) or (
                     isinstance(function, ast.Name)
-                    and function.id in getenv_aliases
+                    and function.id in protected_getenv_aliases
                 )
                 is_environ_get = (
                     isinstance(function, ast.Attribute)
@@ -3971,6 +4064,9 @@ def validate_generated_project(
                             and function.value.id in environ_aliases
                         )
                     )
+                ) or (
+                    isinstance(function, ast.Name)
+                    and function.id in protected_environ_get_aliases
                 )
                 if (is_getenv or is_environ_get) and env_key in forbidden_secrets:
                     errors.append(
@@ -3988,14 +4084,10 @@ def validate_generated_project(
                     isinstance(value, ast.Name)
                     and value.id in environ_aliases
                 )
-                key = node.slice
-                if (
-                    is_os_environ
-                    and isinstance(key, ast.Constant)
-                    and key.value in forbidden_secrets
-                ):
+                key = static_string_value(node.slice)
+                if is_os_environ and key in forbidden_secrets:
                     errors.append(
-                        f"У {filename} заборонено читати захищену змінну {key.value}."
+                        f"У {filename} заборонено читати захищену змінну {key}."
                     )
 
     # Check common third-party imports against requirements.txt. This catches
