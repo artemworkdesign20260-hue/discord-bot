@@ -6607,6 +6607,7 @@ async def reconcile_render_service(
     # Search every page before accepting a match so a duplicate name later in
     # the list cannot be mistaken for a unique service.
     cursor = None
+    seen_cursors = set()
     candidate = None
     while True:
         params = {"name": service_name, "ownerId": owner_id, "limit": 100}
@@ -6639,10 +6640,15 @@ async def reconcile_render_service(
 
         last_item = listed[-1]
         next_cursor = last_item.get("cursor") if isinstance(last_item, dict) else None
-        if not isinstance(next_cursor, str) or not next_cursor.strip() or next_cursor == cursor:
+        if (
+            not isinstance(next_cursor, str)
+            or not next_cursor.strip()
+            or next_cursor in seen_cursors
+        ):
             raise RuntimeError(
-                "Render reconciliation pagination returned no advancing cursor."
+                "Render reconciliation pagination returned a missing or repeated cursor."
             )
+        seen_cursors.add(next_cursor)
         cursor = next_cursor
 
     if candidate is None:
