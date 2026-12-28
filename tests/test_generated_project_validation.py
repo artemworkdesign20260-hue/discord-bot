@@ -1457,6 +1457,21 @@ class GeneratedProjectValidationTests(unittest.TestCase):
                 self.assertTrue(any("native API" in error or "дочірніх процесів" in error for error in errors))
 
 
+    def test_rejects_process_pool_executor_import_and_aliases(self):
+        blocked_sources = (
+            "from concurrent.futures import ProcessPoolExecutor\\nexecutor = ProcessPoolExecutor()\\n",
+            "from concurrent.futures import ProcessPoolExecutor as Pool\\nexecutor = Pool()\\n",
+            "import concurrent.futures\\nexecutor = concurrent.futures.ProcessPoolExecutor()\\n",
+            "import concurrent.futures as futures\\nexecutor = futures.ProcessPoolExecutor()\\n",
+            "from concurrent.futures.process import ProcessPoolExecutor\\nexecutor = ProcessPoolExecutor()\\n",
+        )
+        for source in blocked_sources:
+            with self.subTest(source=source):
+                files = self.valid_files()
+                files["helpers.py"] = source
+                errors = validate_generated_project(files, require_discord=True)
+                self.assertTrue(any("дочірніх процесів" in error or "модуля створення процесів" in error for error in errors))
+
     def test_rejects_native_ffi_imports(self):
         for source in (
             "import ctypes\n",
