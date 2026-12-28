@@ -158,6 +158,65 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.close()
 
 
+    async def test_sandbox_pending_probe_executes_and_sees_leased_checkpoint(self):
+        connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
+        schema = f"grox_sandbox_pending_{uuid.uuid4().hex}"
+
+        try:
+            await connection.execute(f'CREATE SCHEMA "{schema}"')
+            await connection.execute(f'SET search_path TO "{schema}", public')
+            await connection.execute(
+                "CREATE TABLE grox_orders ("
+                "order_id BIGINT PRIMARY KEY, status TEXT NOT NULL, payload JSONB NOT NULL)"
+            )
+            await connection.execute(
+                "INSERT INTO grox_orders (order_id, status, payload) VALUES "
+                "(1, 'INTERRUPTED', jsonb_build_object("
+                "'sandbox_status', 'UNKNOWN', "
+                "'sandbox_request_id', repeat('a', 32), "
+                "'project_commit_sha', repeat('b', 40), "
+                "'project_repo_path', 'generated_projects/order_1', "
+                "'project_branch', 'generated-projects/order_1', "
+                "'sandbox_recovery_claim_until_epoch', 9999999999)), "
+                "(2, 'ERROR', jsonb_build_object("
+                "'sandbox_status', 'RUNNING', "
+                "'sandbox_request_id', 'not-a-valid-request-id', "
+                "'project_commit_sha', repeat('c', 40), "
+                "'project_repo_path', 'generated_projects/order_2', "
+                "'project_branch', 'generated-projects/order_2'))"
+            )
+
+            pending_sql = production_query(
+                "recover_interrupted_sandbox_checkpoints", "fetchval"
+            )
+            claim_sql = production_query(
+                "recover_interrupted_sandbox_checkpoints", "fetchrow"
+            )
+
+            # The probe intentionally sees a valid checkpoint even while a
+            # different worker owns its lease; the claim query must skip it.
+            self.assertTrue(await connection.fetchval(pending_sql))
+            self.assertIsNone(await connection.fetchrow(claim_sql, 1, 180))
+
+            await connection.execute(
+                "UPDATE grox_orders SET payload = payload - 'sandbox_recovery_claim_until_epoch' "
+                "WHERE order_id = 1"
+            )
+            claimed = await connection.fetchrow(claim_sql, 1, 180)
+            self.assertEqual(claimed["order_id"], 1)
+            self.assertTrue(await connection.fetchval(pending_sql))
+
+            await connection.execute(
+                "UPDATE grox_orders SET payload = payload || "
+                "jsonb_build_object('sandbox_recovery_manual_review', TRUE) "
+                "WHERE order_id = 1"
+            )
+            self.assertFalse(await connection.fetchval(pending_sql))
+        finally:
+            await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+            await connection.close()
+
+
     async def test_uncommitted_skip_locked_claim_remains_visible_to_pending_check(self):
         connection_url = os.environ["GROX_TEST_DATABASE_URL"]
         first = await asyncpg.connect(connection_url)
