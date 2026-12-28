@@ -164,7 +164,10 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(needs_retry)
         self.assertIn("status = 'INTERRUPTED'", pool.connection.pending_query)
-        self.assertIn("EXTRACT(EPOCH FROM NOW())", pool.connection.pending_query)
+        self.assertIn("render_service_name", pool.connection.pending_query)
+        self.assertIn("project_repo_path", pool.connection.pending_query)
+        self.assertIn("project_branch", pool.connection.pending_query)
+        self.assertNotIn("> EXTRACT(EPOCH FROM NOW())", pool.connection.pending_query)
         self.assertEqual(pool.connection.pending_args, ())
         self.assertEqual(calls, [])
 
