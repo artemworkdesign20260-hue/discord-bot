@@ -1358,15 +1358,28 @@ async def recover_interrupted_sandbox_checkpoints():
                           AND (payload->>'sandbox_recovery_claim_until_epoch')::bigint < $1
                       )
                   )
-                ORDER BY order_id ASC
+                ORDER BY
+                    CASE
+                        WHEN payload->>'sandbox_recovery_last_checked_at_epoch' ~ '^[0-9]+$'
+                        THEN (payload->>'sandbox_recovery_last_checked_at_epoch')::bigint
+                        ELSE 0
+                    END ASC,
+                    order_id ASC
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
             )
             UPDATE grox_orders AS orders
             SET payload = orders.payload || jsonb_build_object(
-                'sandbox_recovery_claim_until_epoch', $1 + $2
-            ),
-                updated_at = NOW()
+                'sandbox_recovery_claim_until_epoch', $1 + $2,
+                'sandbox_recovery_last_checked_at_epoch', GREATEST(
+                    $1,
+                    CASE
+                        WHEN orders.payload->>'sandbox_recovery_last_checked_at_epoch' ~ '^[0-9]+$'
+                        THEN (orders.payload->>'sandbox_recovery_last_checked_at_epoch')::bigint + 1
+                        ELSE 0
+                    END
+                )
+            )
             FROM candidate
             WHERE orders.order_id = candidate.order_id
             RETURNING orders.order_id, orders.payload
@@ -1383,6 +1396,7 @@ async def recover_interrupted_sandbox_checkpoints():
     if isinstance(payload, str):
         payload = json.loads(payload)
     request_id = payload["sandbox_request_id"]
+    claim_until_epoch = str(payload["sandbox_recovery_claim_until_epoch"])
 
     async def release_claim():
         if db_pool is None:
@@ -1395,10 +1409,12 @@ async def recover_interrupted_sandbox_checkpoints():
                     updated_at = NOW()
                 WHERE order_id = $1
                   AND payload->>'sandbox_request_id' = $2
+                  AND payload->>'sandbox_recovery_claim_until_epoch' = $3
                   AND payload->>'sandbox_recovery_manual_review' IS DISTINCT FROM 'true'
                 """,
                 order_id,
                 request_id,
+                claim_until_epoch,
             )
 
     try:
@@ -1475,6 +1491,7 @@ async def recover_interrupted_sandbox_checkpoints():
               AND payload->>'sandbox_status' IN ('RUNNING', 'UNKNOWN')
               AND COALESCE(payload->>'render_service_name', '') = ''
               AND COALESCE(payload->>'render_service_id', '') = ''
+              AND payload->>'sandbox_recovery_claim_until_epoch' = $7
             """,
             order_id,
             request_id,
@@ -1482,6 +1499,7 @@ async def recover_interrupted_sandbox_checkpoints():
             run_id,
             run_url,
             review_reason,
+            claim_until_epoch,
         )
     if not updated.endswith(" 1"):
         print(
