@@ -699,8 +699,6 @@ async def recover_unlinked_render_services():
                         f"({type(error).__name__}); no service was created."
                     )
             last_order_id = page_last_order_id
-            if len(rows) < RENDER_RECOVERY_PAGE_SIZE:
-                break
 
     print(
         f"[RENDER RECOVERY] Checked {checked_count} unlinked order(s); "
@@ -907,8 +905,6 @@ async def verify_recovered_render_orders():
                         f"({type(error).__name__}); left incomplete and queued for another bounded check."
                     )
             last_order_id = page_last_order_id
-            if len(rows) < RECOVERED_ORDER_VERIFY_PAGE_SIZE:
-                break
         return needs_retry
 
 
