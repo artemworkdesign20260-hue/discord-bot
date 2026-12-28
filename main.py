@@ -824,46 +824,39 @@ async def verify_recovered_render_orders():
                     rows = await connection.fetch(
                         """
                         WITH candidates AS (
-                            SELECT order_id
-                            FROM grox_orders
-                            WHERE status = 'DEPLOYMENT_RECOVERED'
-                              AND order_id > $1
-                              AND jsonb_typeof(payload) = 'object'
-                              AND payload ?& ARRAY[
+                            SELECT candidate.order_id, reservation.reservation_count, reservation.bot_id
+                            FROM grox_orders AS candidate
+                            CROSS JOIN LATERAL (
+                                SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
+                                FROM grox_discord_token_reservations
+                                WHERE order_id = candidate.order_id
+                            ) AS reservation
+                            WHERE candidate.status = 'DEPLOYMENT_RECOVERED'
+                              AND candidate.order_id > $1
+                              AND jsonb_typeof(candidate.payload) = 'object'
+                              AND candidate.payload ?& ARRAY[
                                   'order_id', 'discord_message_id', 'client_id', 'client_name'
                               ]
-                              AND payload->>'order_id' = grox_orders.order_id::text
-                              AND payload->>'discord_message_id' = grox_orders.discord_message_id::text
-                              AND payload->>'client_id' = grox_orders.client_id::text
-                              AND jsonb_typeof(payload->'client_name') = 'string'
-                              AND COALESCE(payload->>'client_name', '') <> ''
-                              AND COALESCE(payload->>'thread_id', '') <> ''
-                              AND COALESCE(payload->>'thread_id', '') !~ '[^0-9]'
-                              AND COALESCE(payload->>'render_service_id', '') <> ''
-                              AND COALESCE(payload->>'deployment_url', '') LIKE 'https://%'
-                              AND (
-                                  SELECT COUNT(*)
-                                  FROM grox_discord_token_reservations
-                                  WHERE order_id = grox_orders.order_id
-                              ) = 1
-                              AND COALESCE((
-                                  SELECT MIN(bot_id)
-                                  FROM grox_discord_token_reservations
-                                  WHERE order_id = grox_orders.order_id
-                              ), '') <> ''
-                              AND (
-                                  SELECT MIN(bot_id)
-                                  FROM grox_discord_token_reservations
-                                  WHERE order_id = grox_orders.order_id
-                              ) !~ '[^0-9]'
+                              AND candidate.payload->>'order_id' = candidate.order_id::text
+                              AND candidate.payload->>'discord_message_id' = candidate.discord_message_id::text
+                              AND candidate.payload->>'client_id' = candidate.client_id::text
+                              AND jsonb_typeof(candidate.payload->'client_name') = 'string'
+                              AND COALESCE(candidate.payload->>'client_name', '') <> ''
+                              AND COALESCE(candidate.payload->>'thread_id', '') <> ''
+                              AND COALESCE(candidate.payload->>'thread_id', '') !~ '[^0-9]'
+                              AND COALESCE(candidate.payload->>'render_service_id', '') <> ''
+                              AND COALESCE(candidate.payload->>'deployment_url', '') LIKE 'https://%'
+                              AND reservation.reservation_count = 1
+                              AND COALESCE(reservation.bot_id, '') <> ''
+                              AND reservation.bot_id !~ '[^0-9]'
                               AND CASE
-                                    WHEN jsonb_typeof(payload->'recovered_verify_claim_until_epoch') = 'number'
-                                    THEN (payload->>'recovered_verify_claim_until_epoch')::numeric
+                                    WHEN jsonb_typeof(candidate.payload->'recovered_verify_claim_until_epoch') = 'number'
+                                    THEN (candidate.payload->>'recovered_verify_claim_until_epoch')::numeric
                                     ELSE 0
                                   END <= EXTRACT(EPOCH FROM NOW())
-                            ORDER BY order_id ASC
+                            ORDER BY candidate.order_id ASC
                             LIMIT $2
-                            FOR UPDATE SKIP LOCKED
+                            FOR UPDATE OF candidate SKIP LOCKED
                         )
                         UPDATE grox_orders AS o
                         SET payload = o.payload || jsonb_build_object(
@@ -871,16 +864,10 @@ async def verify_recovered_render_orders():
                                 EXTRACT(EPOCH FROM NOW() + ($3 * INTERVAL '1 minute'))
                             )
                         FROM candidates
-                        LEFT JOIN LATERAL (
-                            SELECT COUNT(*) AS reservation_count, MIN(bot_id) AS bot_id
-                            FROM grox_discord_token_reservations
-                            WHERE order_id = candidates.order_id
-                        ) AS r ON TRUE
                         WHERE o.order_id = candidates.order_id
-                          AND r.reservation_count = 1
-                          AND COALESCE(r.bot_id, '') <> ''
-                          AND r.bot_id !~ '[^0-9]'
-                        RETURNING o.order_id, o.payload, r.reservation_count, r.bot_id, o.payload->>'recovered_verify_claim_until_epoch' AS claim_until_epoch
+                        RETURNING o.order_id, o.payload,
+                                  candidates.reservation_count, candidates.bot_id,
+                                  o.payload->>'recovered_verify_claim_until_epoch' AS claim_until_epoch
                         """,
                         last_order_id, RECOVERED_ORDER_VERIFY_PAGE_SIZE, RECOVERY_CLAIM_LEASE_MINUTES,
                     )
