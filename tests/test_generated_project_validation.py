@@ -1167,6 +1167,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
         blocked_sources = (
             "import aiohttp as http\nclient = http.ClientSession()\n",
             "from aiohttp import ClientSession as Session\nclient = Session()\n",
+            "import aiohttp.client\nclient = aiohttp.client.ClientSession()\n",
+            "from aiohttp.client import ClientSession as Session\nclient = Session()\n",
             "from aiohttp import request as send_request\nasync def run():\n    await send_request('GET', 'https://example.com')\n",
         )
         for source in blocked_sources:
