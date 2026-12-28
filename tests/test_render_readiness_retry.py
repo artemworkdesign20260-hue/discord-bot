@@ -124,6 +124,26 @@ class RenderReadinessRetryStateTests(unittest.TestCase):
         self.assertFalse(namespace["recovered_order_verification_requested"])
         self.assertEqual(events, ["scheduled"])
 
+    def test_regular_discord_readiness_failure_is_persisted_for_retry(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "build_and_deploy_software_bot"
+        )
+        retry_calls = [
+            node for node in ast.walk(function)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "persist_render_readiness_retry"
+        ]
+        self.assertEqual(
+            len(retry_calls),
+            2,
+            "Both Bot 2 and ordinary Discord bots must persist readiness failures.",
+        )
+
     def test_readiness_timeout_keeps_created_service_retryable(self):
         mark_pending = load_transition()
         order = SimpleNamespace(
