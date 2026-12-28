@@ -226,6 +226,7 @@ def _readme(requirements, *, bot2=False, source=""):
         "Надайте лише потрібні дозволи та запросіть бота на сервер.\n\n"
         "## Environment Variables\n\n"
         + "\n".join(env_lines)
+        + "\n\n## Self-test\n\nВиконайте python main.py --self-test для офлайн-перевірки структури бота без DISCORD_TOKEN, Discord Gateway, бази даних або мережевих запитів.\n\n"
         + "\n\n## Health check\n\n"
         f"GET {health_path} повертає status, discord_ready, фактичний bot_id та guild_count.\n"
         "Grox вважає Discord-бота повністю встановленим лише коли guild_count > 0.\n\n"
@@ -379,6 +380,14 @@ if __name__ == "__main__":
 У main() мають бути саме await start_health_server() та
 await bot.start(token, reconnect=True), де token прочитаний через
 os.getenv("DISCORD_TOKEN").
+Кожен Discord-бот (не лише Bot 2) ОБОВ'ЯЗКОВО має містити import sys,
+функцію run_self_tests() і CLI-перемикач --self-test. Self-test має бути
+детермінованим та офлайн: використовуй assert для перевірки наявності й
+зв'язності bot, health_handler та main; не читай DISCORD_TOKEN, не запускай
+Gateway, HTTP-сервер, базу даних, мережеві запити чи subprocess. Для Bot 2
+run_self_tests додатково запускає всі чотири доменні self-test функції.
+У main entrypoint використовуй if "--self-test" in sys.argv: run_self_tests()
+інакше asyncio.run(main()). Self-test має завершуватися до виклику main().
 Реалізуй функції ТЗ, не вигадуй інтеграцій. Без TODO, placeholder, тестових
 даних, секретів, subprocess, eval або exec. HTTP лише для health.
 Для slash-команд дотримуйся таких правил:
