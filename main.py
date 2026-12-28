@@ -3552,6 +3552,7 @@ def validate_generated_project(
         }
         forbidden_native_modules = {"ctypes", "cffi", "posix", "_posixsubprocess", "_imp"}
         forbidden_process_modules = {"pty", "multiprocessing"}
+        forbidden_dynamic_import_modules = {"runpy", "pkgutil", "zipimport", "pydoc"}
         dangerous_os_functions = {
             "system", "popen", "popen2", "popen3", "popen4",
             "execl", "execle", "execlp", "execlpe", "execv", "execve",
@@ -4210,6 +4211,12 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт pickle.")
                 if "importlib" in modules:
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
+                blocked_dynamic_imports = sorted(modules & forbidden_dynamic_import_modules)
+                if blocked_dynamic_imports:
+                    errors.append(
+                        f"У {filename} заборонено обхід перевірки імпорту через: "
+                        + ", ".join(blocked_dynamic_imports) + "."
+                    )
             elif isinstance(node, ast.ImportFrom):
                 full_module = node.module or ""
                 module = full_module.split(".", 1)[0]
@@ -4246,6 +4253,10 @@ def validate_generated_project(
                     errors.append(f"У {filename} заборонено імпорт pickle.")
                 if module == "importlib":
                     errors.append(f"У {filename} заборонено динамічне завантаження модулів через importlib.")
+                if full_module in forbidden_dynamic_import_modules or module in forbidden_dynamic_import_modules:
+                    errors.append(
+                        f"У {filename} заборонено обхід перевірки імпорту через {full_module}."
+                    )
                 if module == "os" and any(alias.name in dangerous_os_functions for alias in node.names):
                     errors.append(f"У {filename} заборонено імпорт небезпечних функцій запуску процесів з os.")
                 if module == "builtins" and any(alias.name in dangerous_builtin_functions for alias in node.names):
