@@ -38,6 +38,10 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "FOR UPDATE SKIP LOCKED"
             )
             self.assertEqual(claimed["id"], 1)
+            await first.execute(
+                f'UPDATE public."{table}" '
+                "SET claim_until_epoch = EXTRACT(EPOCH FROM NOW()) + 120 WHERE id = 1"
+            )
 
             skipped = await second.fetch(
                 f'SELECT id FROM public."{table}" '
@@ -46,6 +50,16 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "FOR UPDATE SKIP LOCKED"
             )
             self.assertEqual(skipped, [])
+
+            old_lease_only_probe = await second.fetchval(
+                f'SELECT EXISTS (SELECT 1 FROM public."{table}" '
+                "WHERE status = 'INTERRUPTED' "
+                "AND claim_until_epoch > EXTRACT(EPOCH FROM NOW()))"
+            )
+            self.assertFalse(
+                old_lease_only_probe,
+                "An uncommitted claim lease is invisible to another transaction.",
+            )
 
             pending = await second.fetchval(
                 f'SELECT EXISTS (SELECT 1 FROM public."{table}" '
