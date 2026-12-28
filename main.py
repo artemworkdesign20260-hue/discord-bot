@@ -402,6 +402,7 @@ class Order:
 active_orders: set[int] = set()
 order_tasks: set[asyncio.Task] = set()
 recovered_order_verification_task: asyncio.Task | None = None
+recovered_order_verification_requested = False
 recovered_order_verification_lock = asyncio.Lock()
 
 # Suppress rapid repeats of the same owner request when Discord is rate-limiting
@@ -845,22 +846,37 @@ async def run_recovered_order_verification_with_retries():
         await asyncio.sleep(delay)
 
 
+def _on_recovered_order_verification_done(task: asyncio.Task) -> None:
+    """Coalesce requests that arrive while a recovery pass is already running."""
+    global recovered_order_verification_requested
+    order_tasks.discard(task)
+    if recovered_order_verification_requested:
+        recovered_order_verification_requested = False
+        schedule_recovered_order_verification()
+
+
 def schedule_recovered_order_verification():
-    """Schedule a single recovery pass whenever Discord becomes ready or resumes."""
-    global recovered_order_verification_task
+    """Schedule a recovery pass, retaining requests made during an active pass."""
+    global recovered_order_verification_task, recovered_order_verification_requested
     if not discord_ready or db_pool is None:
         return
     if (
-        recovered_order_verification_task is None
-        or recovered_order_verification_task.done()
+        recovered_order_verification_task is not None
+        and not recovered_order_verification_task.done()
     ):
-        recovered_order_verification_task = asyncio.create_task(
-            run_recovered_order_verification_with_retries(),
-            name="verify-recovered-render-orders",
-        )
-        order_tasks.add(recovered_order_verification_task)
-        recovered_order_verification_task.add_done_callback(order_tasks.discard)
-        print("[RENDER RECOVERY VERIFY] Scheduled post-Discord recovery verification.")
+        recovered_order_verification_requested = True
+        return
+
+    recovered_order_verification_requested = False
+    recovered_order_verification_task = asyncio.create_task(
+        run_recovered_order_verification_with_retries(),
+        name="verify-recovered-render-orders",
+    )
+    order_tasks.add(recovered_order_verification_task)
+    recovered_order_verification_task.add_done_callback(
+        _on_recovered_order_verification_done
+    )
+    print("[RENDER RECOVERY VERIFY] Scheduled post-Discord recovery verification.")
 
 
 async def close_database():
