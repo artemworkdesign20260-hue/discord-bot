@@ -296,7 +296,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
 
-    async def test_verification_pending_probe_excludes_manual_review_rows(self):
+    async def test_verification_pending_probe_excludes_ineligible_reservation_rows(self):
         connection = await asyncpg.connect(os.environ["GROX_TEST_DATABASE_URL"])
         schema = f"grox_verify_probe_{uuid.uuid4().hex}"
 
