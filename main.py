@@ -21,7 +21,7 @@ from groq_retry import is_groq_tpm_limit_error, is_retryable_groq_error, parse_r
 from project_generation import generate_discord_project
 from gemini_provider import generate_gemini_text
 from dual_brain import review_generated_project
-from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
+from render_deploy import build_render_service_payload, normalize_render_service_response, normalize_discord_token, requires_groq_api_key, requires_database_url, validate_bot2_storage, RenderServiceCreationError, render_creation_outcome_uncertain, render_service_matches_request, render_recovery_identity_from_order, render_owner_id_from_response, render_recovery_payload_updates, select_render_service_candidate
 from grox_platform import detect_bot_platform, is_website_project
 from order_intent import has_order_intent
 from order_limits import reserve_order_slot, release_order_slot
@@ -8059,6 +8059,17 @@ async def build_and_deploy_software_bot(
         order.error_type = type(error).__name__
         order.error_stage = "project_generation"
         raise
+
+    # Ordinary generated bots are not provisioned with their own PostgreSQL
+    # database. Never deploy code that reads DATABASE_URL unless it is Bot 2,
+    # whose dedicated persistent database was validated above.
+    if not bot2 and requires_database_url(files):
+        await retry_discord_request(thread.send,
+            "🔒 **Проєкт потребує DATABASE_URL, але окрема база для звичайних ботів не налаштована.**\\n\\n"
+            "Я зупинив створення до запиту токена, публікації в GitHub і запуску Render. "
+            "Не можна підставляти базу самого Grox. Спочатку потрібна окрема підтримувана база для цього бота."
+        )
+        return False
 
     # A generated bot may use Groq only with a dedicated key. Never reuse
     # Grox's own credential, and check this before reserving tokens or publishing.
