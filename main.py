@@ -564,6 +564,10 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                        CASE
                            WHEN jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
                                THEN 'payload_not_object'
+                           WHEN NOT (candidate.payload ?| ARRAY[
+                               'render_service_name', 'render_service_id', 'project_repo_path', 'project_branch'
+                           ])
+                               THEN 'interrupted_before_render_identity'
                            ELSE 'invalid_render_identity'
                        END AS review_reason
                 FROM grox_orders AS candidate
@@ -574,6 +578,12 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
                   ) <> 'true'::jsonb
                   AND (
                       jsonb_typeof(candidate.payload) IS DISTINCT FROM 'object'
+                      OR (
+                          jsonb_typeof(candidate.payload) = 'object'
+                          AND NOT (candidate.payload ?| ARRAY[
+                              'render_service_name', 'render_service_id', 'project_repo_path', 'project_branch'
+                          ])
+                      )
                       OR (
                           jsonb_typeof(candidate.payload) = 'object'
                           AND candidate.payload ?| ARRAY[
@@ -625,10 +635,15 @@ async def mark_invalid_interrupted_render_orders_for_manual_review():
 
 async def recover_unlinked_render_services():
     """Link existing Render services in bounded, fair queue passes."""
-    if db_pool is None or not RENDER_API_KEY or not GITHUB_REPO:
+    if db_pool is None:
         return False
 
+    # Interrupted orders without a persisted Render identity cannot be
+    # automatically replayed safely. Quarantine them even when Render
+    # credentials are unavailable, so they remain visible for manual review.
     quarantined_count = await mark_invalid_interrupted_render_orders_for_manual_review()
+    if not RENDER_API_KEY or not GITHUB_REPO:
+        return False
     if quarantined_count >= RENDER_RECOVERY_QUARANTINE_BATCH_SIZE:
         # Keep draining malformed rows in separate bounded task windows rather than
         # silently leaving a backlog after the finite retry loop is exhausted.
