@@ -84,7 +84,8 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'render_service_name', 'grox-order-3', "
                 "'project_repo_path', 'generated_projects/order_3', "
                 "'project_branch', 'generated-projects/order_3')), "
-                "(4, 'INTERRUPTED', '{}'::jsonb)"
+                "(4, 'INTERRUPTED', '{}'::jsonb), "
+                "(5, 'INTERRUPTED', jsonb_build_object('render_service_id', 'srv-orphaned'))"
             )
 
             quarantine_sql = production_query(
