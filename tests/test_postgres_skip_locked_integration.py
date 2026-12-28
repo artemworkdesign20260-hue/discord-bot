@@ -288,7 +288,7 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
                 "(2, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric'), "
-                "(5, '123456792'), (6, '123456793')"
+                "(5, '123456792'), (6, '123456793'), (8, '123456794')"
             )
 
             quarantine_sql = production_query(
