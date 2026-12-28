@@ -144,6 +144,39 @@ class RenderReconciliationPaginationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(session.calls), 2)
 
+    async def test_repeated_non_adjacent_cursor_fails_closed(self):
+        def page(cursor, prefix):
+            return [
+                {
+                    "cursor": f"{prefix}-{index}",
+                    "service": {"id": f"srv-{prefix}-{index}", "name": "other"},
+                }
+                for index in range(99)
+            ] + [{
+                "cursor": cursor,
+                "service": {"id": f"srv-{prefix}-last", "name": "other"},
+            }]
+
+        session = FakeSession(
+            [
+                page("cursor-a", "first"),
+                page("cursor-b", "second"),
+                page("cursor-a", "third"),
+            ],
+            {},
+        )
+        function = self.make_function(session)
+
+        with self.assertRaisesRegex(RuntimeError, "repeated cursor"):
+            await function(
+                session, "https://api.render.com/v1", {},
+                service_name="grox-order-1", owner_id="owner-1",
+                repo="owner/projects", branch="generated-projects/order_1",
+                root_dir="generated_projects/order_1",
+            )
+
+        self.assertEqual(len(session.calls), 3)
+
     async def test_full_page_without_advancing_cursor_fails_closed(self):
         page = [
             {"service": {"id": f"srv-{index}", "name": "other"}}
