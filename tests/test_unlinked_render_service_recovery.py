@@ -204,6 +204,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("DEPLOYMENT_RECOVERED", pool.connection.executed[0][0])
         release_query, release_args = pool.connection.executed[1]
         self.assertIn("render_recovery_claim_until_epoch", release_query)
+        self.assertIn("updated_at = NOW()", release_query)
         self.assertEqual(release_args, (3011, "12345.0"))
         query, args = pool.connection.executed[0]
         self.assertIn("AND status = 'INTERRUPTED'", query)
@@ -228,6 +229,7 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         )
         pool.connection.pages = [[row(3010)], [row(3020)]]
         function.__globals__["RENDER_RECOVERY_PAGE_SIZE"] = 1
+        function.__globals__["RENDER_RECOVERY_MAX_ORDERS_PER_PASS"] = 2
         needs_retry = await function()
 
         self.assertFalse(needs_retry)
