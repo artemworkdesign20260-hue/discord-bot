@@ -195,7 +195,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(
             names,
             [
-                "generate", "request_token", "reserve_token", "publish",
+                "generate", "request_token", "reserve_token", "save", "publish",
                 "save", "save", "sandbox", "save", "save", "deploy", "save",
                 "readiness",
             ],
@@ -290,14 +290,14 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
             await function(self.make_order(), FakeThread())
 
         names = [event[0] for event in state["events"]]
-        self.assertIn("publish", names)
+        self.assertNotIn("publish", names)
         self.assertNotIn("deploy", names)
         self.assertIn("release_token", names)
         self.assertNotIn("readiness", names)
 
     async def test_neon_failure_after_render_preserves_token_and_skips_readiness(self):
         state = {"events": [], "notifications": []}
-        function = load_build_function(state, persist_error_on_call=5)
+        function = load_build_function(state, persist_error_on_call=6)
 
         with self.assertRaisesRegex(RuntimeError, "Neon persistence unavailable"):
             await function(self.make_order(), FakeThread())
@@ -306,7 +306,7 @@ class GeneratedBotDeploymentOrchestrationTests(unittest.IsolatedAsyncioTestCase)
         self.assertIn("deploy", names)
         self.assertNotIn("readiness", names)
         self.assertNotIn("release_token", names)
-        self.assertEqual(names.count("save"), 5)
+        self.assertEqual(names.count("save"), 6)
 
     async def test_ambiguous_render_create_failure_retains_token_reservation(self):
         state = {"events": [], "notifications": []}
