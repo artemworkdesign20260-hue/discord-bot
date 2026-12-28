@@ -350,7 +350,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             require_discord=True,
         )
         self.assertTrue(any("зареєстрованому on_message()" in error for error in errors))
-        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+        self.assertTrue(any("slash-команда модерації" in error for error in errors))
 
     def test_bot2_rejects_member_filter_called_only_outside_message_handler(self):
         files = self.bot2_files("asyncpg")
@@ -400,7 +400,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    print(message.content)\n",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+        self.assertTrue(any("slash-команда модерації" in error for error in errors))
 
     def test_bot2_rejects_moderator_command_with_wrong_actor_identity(self):
         files = self.bot2_files("asyncpg")
@@ -450,7 +450,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    )\n",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+        self.assertTrue(any("slash-команда модерації" in error for error in errors))
 
     def test_bot2_rejects_raw_moderator_roles_without_role_ids(self):
         files = self.bot2_files("asyncpg")
@@ -494,7 +494,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    return True\n",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+        self.assertTrue(any("slash-команда модерації" in error for error in errors))
 
     def test_bot2_rejects_prefix_command_as_moderator_slash_command(self):
         files = self.bot2_files("asyncpg")
@@ -503,7 +503,17 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "@bot.command(name='approve_lead')",
         )
         errors = validate_generated_project(files, bot2=True, require_discord=True)
-        self.assertTrue(any("зареєстрованій slash-команді" in error for error in errors))
+        self.assertTrue(any("slash-команда модерації" in error for error in errors))
+
+    def test_bot2_rejects_an_unprotected_second_moderation_command(self):
+        files = self.bot2_files("asyncpg")
+        files["main.py"] += (
+            "\n@bot.tree.command(name='ban_member')\n"
+            "async def ban_member(interaction):\n"
+            "    await remove_member(interaction.guild, interaction.user)\n"
+        )
+        errors = validate_generated_project(files, bot2=True, require_discord=True)
+        self.assertTrue(any("ban_member" in error for error in errors))
 
     def test_bot2_accepts_aliased_message_parameter_for_member_filter(self):
         files = self.bot2_files("asyncpg")
