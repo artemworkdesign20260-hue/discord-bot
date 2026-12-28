@@ -189,6 +189,26 @@ class UnlinkedRenderReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("interrupted_before_render_identity", query)
         self.assertIn("NOT (candidate.payload ?| ARRAY[", query)
 
+    async def test_quarantine_runs_even_when_render_credentials_are_missing(self):
+        calls = []
+
+        async def quarantine():
+            calls.append("quarantined")
+            return 1
+
+        namespace = {
+            "db_pool": object(),
+            "RENDER_API_KEY": None,
+            "GITHUB_REPO": None,
+            "mark_invalid_interrupted_render_orders_for_manual_review": quarantine,
+        }
+        function = load_function("recover_unlinked_render_services", namespace)
+
+        result = await function()
+
+        self.assertFalse(result)
+        self.assertEqual(calls, ["quarantined"])
+
     async def test_full_quarantine_batch_requests_another_bounded_pass(self):
         function, namespace, _, _ = self.make_recovery_namespace([])
 
