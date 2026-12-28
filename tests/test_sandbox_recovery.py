@@ -1,0 +1,174 @@
+"""Safety tests for observing interrupted Sandbox checkpoints without replaying dispatch."""
+
+import ast
+import asyncio
+import json
+from pathlib import Path
+import time
+import types
+import unittest
+
+
+def load_recovery_function(namespace):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "recover_interrupted_sandbox_checkpoints"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace[function.name]
+
+
+class FakeConnection:
+    def __init__(self, payload, execute_result="UPDATE 1"):
+        self.payload = payload
+        self.execute_result = execute_result
+        self.fetchrow_calls = []
+        self.execute_calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def fetchrow(self, query, *args):
+        self.fetchrow_calls.append((query, args))
+        return {"order_id": 41, "payload": self.payload}
+
+    async def execute(self, query, *args):
+        self.execute_calls.append((query, args))
+        return self.execute_result
+
+
+class FakePool:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def acquire(self):
+        return self.connection
+
+
+class FakeClientSession:
+    def __init__(self, **kwargs):
+        self.timeout = kwargs.get("timeout")
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def make_namespace(self, *, result=None, error=None, execute_result="UPDATE 1",
+                       token="github-test-token"):
+        payload = {
+            "sandbox_status": "UNKNOWN",
+            "sandbox_request_id": "a" * 32,
+            "project_commit_sha": "b" * 40,
+            "project_repo_path": "generated_projects/order_41",
+            "project_branch": "generated-projects/order_41",
+            "render_service_name": None,
+            "render_service_id": None,
+        }
+        connection = FakeConnection(payload, execute_result)
+        pool = FakePool(connection)
+        calls = []
+
+        async def observe(*args, **kwargs):
+            calls.append((args, kwargs))
+            if error:
+                raise error
+            return result or {
+                "success": True,
+                "run_id": 9876,
+                "run_url": "https://github.com/example/repo/actions/runs/9876",
+            }
+
+        namespace = {
+            "asyncio": asyncio,
+            "json": json,
+            "time": time,
+            "aiohttp": types.SimpleNamespace(
+                ClientSession=FakeClientSession,
+                ClientTimeout=lambda **kwargs: kwargs,
+            ),
+            "db_pool": pool,
+            "GITHUB_TOKEN": token,
+            "GITHUB_REPO": "example/repo",
+            "GITHUB_API_URL": "https://api.github.com",
+            "SANDBOX_RECOVERY_CLAIM_SECONDS": 180,
+            "SANDBOX_RECOVERY_OBSERVE_TIMEOUT_SECONDS": 25,
+            "validate_github_repo": lambda value: value,
+            "run_generated_project_self_test": observe,
+        }
+        function = load_recovery_function(namespace)
+        return function, connection, calls
+
+    async def test_observes_existing_run_without_dispatch_and_quarantines_deployment(self):
+        function, connection, calls = self.make_namespace()
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0][1]["dispatch"], False)
+        self.assertEqual(calls[0][1]["timeout_seconds"], 25)
+        self.assertIn("FOR UPDATE SKIP LOCKED", connection.fetchrow_calls[0][0])
+        update_sql, update_args = connection.execute_calls[0]
+        self.assertIn("sandbox_status", update_sql)
+        self.assertIn("sandbox_recovery_manual_review", update_sql)
+        self.assertNotIn("SET status", update_sql)
+        self.assertEqual(update_args[2], "PASSED")
+        self.assertEqual(update_args[3], 9876)
+        self.assertIn("deployment_not_resumed_token_unavailable", update_args[5])
+
+    async def test_unfinished_or_unavailable_run_releases_claim_and_retries_observation(self):
+        function, connection, calls = self.make_namespace(error=TimeoutError())
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0][1]["dispatch"], False)
+        self.assertEqual(len(connection.execute_calls), 1)
+        self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", connection.execute_calls[0][0])
+
+    async def test_invalid_run_identity_is_not_marked_passed(self):
+        function, connection, calls = self.make_namespace(
+            result={"success": True, "run_id": "9876", "run_url": "https://github.com/example/repo/actions/runs/9876"}
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        self.assertIn("payload - 'sandbox_recovery_claim_until_epoch'", connection.execute_calls[0][0])
+
+    async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
+        function, connection, _calls = self.make_namespace(token="")
+
+        needs_retry = await function()
+
+        self.assertFalse(needs_retry)
+        self.assertEqual(connection.fetchrow_calls, [])
+        self.assertEqual(connection.execute_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
