@@ -355,7 +355,7 @@ guild_count (len(bot.guilds)). Не підставляй вигадані ID ч�
 ОБОВ'ЯЗКОВИЙ КАРКАС ЗАПУСКУ — відтвори саме цю структуру, не замінюй
 її альтернативними способами:
 PORT = int(os.getenv("PORT", "10000"))
-DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+# Do not read DISCORD_TOKEN at module scope; read it only inside main().
 async def start_health_server():
     app = web.Application()
     app.router.add_get("/", health_handler)

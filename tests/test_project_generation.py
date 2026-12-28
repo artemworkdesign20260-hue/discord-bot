@@ -49,6 +49,38 @@ class ProjectGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("GET / повертає", readme)
 
 
+    async def test_generation_prompt_never_requests_module_level_token_read(self):
+        prompts = []
+
+        async def fake_gemini(prompt, max_output_tokens, return_metadata):
+            prompts.append(prompt)
+            return {
+                "content": "import os\nDISCORD_TOKEN = os.getenv('DISCORD_TOKEN')\n",
+                "finish_reason": "stop",
+            }
+
+        async def fake_groq(prompt, max_output_tokens, return_metadata):
+            return {"content": "unused", "finish_reason": "stop"}
+
+        async def fake_review(**kwargs):
+            return {"approved": True, "issues": []}
+
+        await generate_discord_project(
+            client_task="Створи простого Discord-бота.",
+            groq_request=fake_groq,
+            planning_request=_fake_plan,
+            code_request=fake_gemini,
+            review_request=fake_review,
+            validate_project=lambda files, bot2, require_discord: [],
+            bot2=False,
+            special_requirements="",
+            max_task_length=12000,
+        )
+
+        self.assertEqual(len(prompts), 1)
+        self.assertNotIn('DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")', prompts[0])
+        self.assertIn("Do not read DISCORD_TOKEN at module scope", prompts[0])
+
     async def test_long_task_is_rejected_without_silent_truncation(self):
         calls = []
 
