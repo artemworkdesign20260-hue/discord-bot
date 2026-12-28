@@ -254,10 +254,10 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'render_service_id', 'srv_valid', "
                 "'deployment_url', 'https://valid.onrender.com')), "
                 "(2, 12, 22, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
-                "'order_id', 999, 'discord_message_id', 12, 'client_id', 22, "
-                "'client_name', 'mismatch', 'thread_id', '32', "
-                "'render_service_id', 'srv_mismatch', "
-                "'deployment_url', 'https://mismatch.onrender.com')), "
+                "'order_id', 2, 'discord_message_id', 12, 'client_id', 22, "
+                "'client_name', 'no reservation', 'thread_id', '32', "
+                "'render_service_id', 'srv_no_reservation', "
+                "'deployment_url', 'https://no-reservation.onrender.com')), "
                 "(3, 13, 23, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
                 "'order_id', 3, 'discord_message_id', 13, 'client_id', 23, "
                 "'client_name', 'multiple', 'thread_id', '33', "
@@ -267,11 +267,17 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "'order_id', 4, 'discord_message_id', 14, 'client_id', 24, "
                 "'client_name', 'bad bot id', 'thread_id', '34', "
                 "'render_service_id', 'srv_bad_bot', "
-                "'deployment_url', 'https://bad-bot.onrender.com'))"
+                "'deployment_url', 'https://bad-bot.onrender.com')), "
+                "(5, 15, 25, 'DEPLOYMENT_RECOVERED', jsonb_build_object("
+                "'order_id', 999, 'discord_message_id', 15, 'client_id', 25, "
+                "'client_name', 'mismatch', 'thread_id', '35', "
+                "'render_service_id', 'srv_mismatch', "
+                "'deployment_url', 'https://mismatch.onrender.com'))"
             )
             await connection.execute(
                 "INSERT INTO grox_discord_token_reservations (order_id, bot_id) VALUES "
-                "(1, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric')"
+                "(1, '123456789'), (3, '123456790'), (3, '123456791'), (4, 'not-numeric'), "
+                "(5, '123456792')"
             )
 
             claim_sql = production_query("verify_recovered_render_orders", "fetch")
@@ -280,6 +286,12 @@ class SkipLockedVisibilityIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row["order_id"] for row in claimed], [1])
             self.assertEqual(claimed[0]["reservation_count"], 1)
             self.assertEqual(claimed[0]["bot_id"], "123456789")
+            untouched = await connection.fetch(
+                "SELECT order_id, payload ? 'recovered_verify_claim_until_epoch' AS claimed "
+                "FROM grox_orders WHERE order_id > 1 ORDER BY order_id"
+            )
+            self.assertEqual([row["order_id"] for row in untouched], [2, 3, 4, 5])
+            self.assertTrue(all(not row["claimed"] for row in untouched))
         finally:
             await connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             await connection.close()
