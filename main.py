@@ -5914,6 +5914,78 @@ def validate_generated_project(
                 "Bot 2 має запускати run_self_tests() у гілці --self-test під main entrypoint."
             )
 
+    # Every generated Discord bot must expose meaningful offline self-tests.
+    if require_discord and main_code.strip():
+        try:
+            self_test_tree = ast.parse(main_code, filename="main.py")
+        except SyntaxError:
+            self_test_tree = None
+        if self_test_tree is not None:
+            top_level_functions = {
+                node.name: node for node in self_test_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            generated_tests = {
+                name: node for name, node in top_level_functions.items()
+                if name.startswith("test_")
+            }
+            if not generated_tests:
+                errors.append("Кожен Discord-бот має містити хоча б один реальний test_* самотест.")
+            for test_name, test_node in generated_tests.items():
+                if not any(isinstance(child, ast.Assert) for child in ast.walk(test_node)):
+                    errors.append(f"Самотест {test_name}() має містити assert-перевірку.")
+            runner = top_level_functions.get("run_self_tests")
+            if runner is None:
+                errors.append("Кожен Discord-бот має містити run_self_tests().")
+            else:
+                called_tests = {
+                    child.func.id for child in ast.walk(runner)
+                    if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                }
+                missing_tests = sorted(set(generated_tests) - called_tests)
+                if missing_tests:
+                    errors.append(
+                        "run_self_tests() має запускати кожен самотест: "
+                        + ", ".join(missing_tests) + "."
+                    )
+            cli_ready = False
+            for guard in ast.walk(self_test_tree):
+                if not (
+                    isinstance(guard, ast.If)
+                    and isinstance(guard.test, ast.Compare)
+                    and isinstance(guard.test.left, ast.Name)
+                    and guard.test.left.id == "__name__"
+                    and any(
+                        isinstance(value, ast.Constant) and value.value == "__main__"
+                        for value in guard.test.comparators
+                    )
+                ):
+                    continue
+                for candidate in ast.walk(guard):
+                    if not isinstance(candidate, ast.If):
+                        continue
+                    has_flag = any(
+                        isinstance(value, ast.Constant) and value.value == "--self-test"
+                        for value in ast.walk(candidate.test)
+                    )
+                    calls_runner = any(
+                        isinstance(value, ast.Call)
+                        and isinstance(value.func, ast.Name)
+                        and value.func.id == "run_self_tests"
+                        for statement in candidate.body
+                        for value in ast.walk(statement)
+                    )
+                    if has_flag and calls_runner:
+                        cli_ready = True
+                        break
+                if cli_ready:
+                    break
+            if not cli_ready:
+                errors.append(
+                    'Кожен Discord-бот має запускати run_self_tests() за аргументом '
+                    '"--self-test" у блоці __main__.'
+                )
+
     readme = files.get("README.md", "").casefold()
     if "discord" not in readme or not re.search(r"environment|змін", readme):
         errors.append("README.md не містить достатніх інструкцій Discord та Environment Variables.")
