@@ -585,9 +585,14 @@ async def recover_unlinked_render_services():
                             SELECT 1
                             FROM grox_orders
                             WHERE status = 'INTERRUPTED'
+                              AND jsonb_typeof(payload) = 'object'
+                              AND jsonb_typeof(payload->'render_service_name') = 'string'
+                              AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                              AND jsonb_typeof(payload->'project_branch') = 'string'
                               AND COALESCE(payload->>'render_service_name', '') <> ''
                               AND COALESCE(payload->>'project_repo_path', '') <> ''
                               AND COALESCE(payload->>'project_branch', '') <> ''
+                              AND COALESCE(payload->'render_recovery_manual_review', 'false'::jsonb) <> 'true'::jsonb
                               -- A capped pass must leave remaining eligible work queued.
                               -- This also sees rows whose concurrent claim is uncommitted.
                         )
@@ -607,9 +612,14 @@ async def recover_unlinked_render_services():
                         SELECT order_id
                         FROM grox_orders
                         WHERE status = 'INTERRUPTED'
+                          AND jsonb_typeof(payload) = 'object'
+                          AND jsonb_typeof(payload->'render_service_name') = 'string'
+                          AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                          AND jsonb_typeof(payload->'project_branch') = 'string'
                           AND COALESCE(payload->>'render_service_name', '') <> ''
                           AND COALESCE(payload->>'project_repo_path', '') <> ''
                           AND COALESCE(payload->>'project_branch', '') <> ''
+                          AND COALESCE(payload->'render_recovery_manual_review', 'false'::jsonb) <> 'true'::jsonb
                           AND CASE
                                 WHEN jsonb_typeof(payload->'render_recovery_claim_until_epoch') = 'number'
                                 THEN (payload->>'render_recovery_claim_until_epoch')::numeric
@@ -643,6 +653,11 @@ async def recover_unlinked_render_services():
                               AND COALESCE(payload->>'render_service_name', '') <> ''
                               AND COALESCE(payload->>'project_repo_path', '') <> ''
                               AND COALESCE(payload->>'project_branch', '') <> ''
+                              AND jsonb_typeof(payload) = 'object'
+                              AND jsonb_typeof(payload->'render_service_name') = 'string'
+                              AND jsonb_typeof(payload->'project_repo_path') = 'string'
+                              AND jsonb_typeof(payload->'project_branch') = 'string'
+                              AND COALESCE(payload->'render_recovery_manual_review', 'false'::jsonb) <> 'true'::jsonb
                               -- Keep retrying while any eligible recovery row remains.
                               -- A row locked by an uncommitted SKIP LOCKED claim is still
                               -- visible here without its not-yet-committed lease.
@@ -668,9 +683,22 @@ async def recover_unlinked_render_services():
                             continue
                     identity = render_recovery_identity_from_order(payload)
                     if identity is None:
+                        async with db_pool.acquire() as connection:
+                            await connection.execute(
+                                """
+                                UPDATE grox_orders
+                                SET payload = payload || jsonb_build_object(
+                                        'render_recovery_manual_review', TRUE,
+                                        'render_recovery_manual_review_reason', 'invalid_render_identity'
+                                    ),
+                                    updated_at = NOW()
+                                WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                """,
+                                row["order_id"],
+                            )
                         print(
                             f"[RENDER RECOVERY] Order #{row['order_id']} has incomplete or invalid "
-                            "Render identity; left reserved for manual review."
+                            "Render identity; excluded from automatic retries for manual review."
                         )
                         continue
                     try:
@@ -687,9 +715,22 @@ async def recover_unlinked_render_services():
                         if not recovered_service_id:
                             raise RuntimeError("Render reconciliation returned no service ID.")
                         if persisted_service_id and persisted_service_id != recovered_service_id:
+                            async with db_pool.acquire() as connection:
+                                await connection.execute(
+                                    """
+                                    UPDATE grox_orders
+                                    SET payload = payload || jsonb_build_object(
+                                            'render_recovery_manual_review', TRUE,
+                                            'render_recovery_manual_review_reason', 'render_service_id_mismatch'
+                                        ),
+                                        updated_at = NOW()
+                                    WHERE order_id = $1 AND status = 'INTERRUPTED'
+                                    """,
+                                    row["order_id"],
+                                )
                             print(
                                 f"[RENDER RECOVERY] Order #{row['order_id']} identity mismatch; "
-                                "persisted service ID was not overwritten."
+                                "persisted service ID was not overwritten and automatic retries were stopped."
                             )
                             continue
                         async with db_pool.acquire() as connection:
