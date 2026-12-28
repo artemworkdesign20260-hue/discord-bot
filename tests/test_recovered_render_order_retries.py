@@ -220,5 +220,37 @@ class RecoveredRenderOrderSchedulerCallbackTests(unittest.TestCase):
         self.assertNotIn(task, order_tasks)
 
 
+class RecoveryReadinessWakeupTests(unittest.TestCase):
+    def test_gateway_ready_handlers_request_followup_for_an_active_task(self):
+        source_path = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+
+        for handler_name in ("on_ready", "on_resumed"):
+            handler = next(
+                node for node in tree.body
+                if isinstance(node, ast.AsyncFunctionDef)
+                and node.name == handler_name
+            )
+            calls = [
+                node for node in ast.walk(handler)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "schedule_recovered_order_verification"
+            ]
+            self.assertTrue(calls, f"{handler_name} must schedule recovery")
+            self.assertTrue(
+                any(
+                    any(
+                        keyword.arg == "force_followup"
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True
+                        for keyword in call.keywords
+                    )
+                    for call in calls
+                ),
+                f"{handler_name} must request a follow-up when an old task is active",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
