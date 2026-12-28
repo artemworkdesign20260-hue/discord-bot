@@ -137,5 +137,88 @@ class RecoveredRenderOrderRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake_asyncio.delays, [])
 
 
+
+class FakeTask:
+    def __init__(self, cancelled=False):
+        self._cancelled = cancelled
+
+    def cancelled(self):
+        return self._cancelled
+
+
+def load_completion_callback(namespace):
+    source_path = Path(__file__).resolve().parents[1] / "main.py"
+    tree = ast.parse(source_path.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_on_recovered_order_verification_done"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__",
+                names=[ast.alias(name="annotations")],
+                level=0,
+            ),
+            function,
+        ],
+        type_ignores=[],
+    )
+    exec(compile(ast.fix_missing_locations(module), str(source_path), "exec"), namespace)
+    return namespace[function.name]
+
+
+class RecoveredRenderOrderSchedulerCallbackTests(unittest.TestCase):
+    def make_callback(self, current_task, requested=True, cancelled=False):
+        scheduled = []
+        order_tasks = {current_task}
+        namespace = {
+            "asyncio": asyncio,
+            "recovered_order_verification_task": current_task,
+            "recovered_order_verification_requested": requested,
+            "order_tasks": order_tasks,
+            "discord_ready": True,
+            "db_pool": object(),
+            "schedule_recovered_order_verification": lambda: scheduled.append(True),
+        }
+        callback = load_completion_callback(namespace)
+        return callback, namespace, scheduled, order_tasks
+
+    def test_stale_completion_callback_cannot_consume_new_tasks_followup(self):
+        old_task = FakeTask()
+        new_task = FakeTask()
+        callback, namespace, scheduled, order_tasks = self.make_callback(new_task)
+
+        callback(old_task)
+
+        self.assertIs(namespace["recovered_order_verification_task"], new_task)
+        self.assertTrue(namespace["recovered_order_verification_requested"])
+        self.assertEqual(scheduled, [])
+        self.assertNotIn(old_task, order_tasks)
+
+    def test_current_completion_callback_schedules_requested_followup(self):
+        task = FakeTask()
+        callback, namespace, scheduled, order_tasks = self.make_callback(task)
+
+        callback(task)
+
+        self.assertIsNone(namespace["recovered_order_verification_task"])
+        self.assertFalse(namespace["recovered_order_verification_requested"])
+        self.assertEqual(scheduled, [True])
+        self.assertNotIn(task, order_tasks)
+
+    def test_cancelled_completion_does_not_schedule_followup(self):
+        task = FakeTask(cancelled=True)
+        callback, namespace, scheduled, order_tasks = self.make_callback(task)
+
+        callback(task)
+
+        self.assertIsNone(namespace["recovered_order_verification_task"])
+        self.assertFalse(namespace["recovered_order_verification_requested"])
+        self.assertEqual(scheduled, [])
+        self.assertNotIn(task, order_tasks)
+
+
 if __name__ == "__main__":
     unittest.main()
