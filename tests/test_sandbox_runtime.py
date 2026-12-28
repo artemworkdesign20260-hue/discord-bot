@@ -184,13 +184,14 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
     def make_project(self, root):
         project = root / "generated_projects" / "order_1049_f9ffcb"
         project.mkdir(parents=True)
-        source = "import discord\\nfrom aiohttp import web\\n"
+        source = "import discord\nfrom aiohttp import web\n"
         (project / "main.py").write_text(source, encoding="utf-8")
         (project / "requirements.txt").write_text(
             _requirements(source), encoding="utf-8"
         )
-        (project / "README.md").write_text("# Bot\\n", encoding="utf-8")
+        (project / "README.md").write_text("# Bot\n", encoding="utf-8")
         return project
+
     def test_workflow_uses_minimal_permissions_and_secretless_checkout(self):
         workflow = (
             Path(__file__).resolve().parents[1]
@@ -212,8 +213,8 @@ class SandboxWorkflowHardeningTests(unittest.TestCase):
             / "workflows"
             / "grox-sandbox-smoke.yml"
         ).read_text(encoding="utf-8")
-        self.assertIn('push:\\n    branches: [main]', workflow)
-        self.assertIn('pull_request:\\n    branches: [main, "fix/**"]', workflow)
+        self.assertIn('push:\n    branches: [main]', workflow)
+        self.assertIn('pull_request:\n    branches: [main, "fix/**"]', workflow)
 
     def test_timeout_cleanup_preserves_timeout_when_process_exits_during_kill(self):
         class ExitingProcess:
