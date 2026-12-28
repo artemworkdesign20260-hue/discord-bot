@@ -239,6 +239,21 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertEqual(len(connection.fetchval_calls), 1)
 
+    async def test_invalid_persisted_reference_is_quarantined_not_retried_forever(self):
+        function, connection, calls = self.make_namespace(
+            error=ValueError("Invalid generated project path")
+        )
+
+        needs_retry = await function()
+
+        self.assertTrue(needs_retry)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(connection.execute_calls), 1)
+        query, args = connection.execute_calls[0]
+        self.assertIn("invalid_persisted_sandbox_checkpoint", query)
+        self.assertIn("sandbox_recovery_manual_review", query)
+        self.assertEqual(args, (41, "a" * 32, str(180 + int(time.time()))))
+
     async def test_missing_github_credentials_does_not_claim_or_mutate_orders(self):
         function, connection, _calls = self.make_namespace(token="")
 
