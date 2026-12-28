@@ -3450,7 +3450,7 @@ def validate_generated_project(
                         dangerous_process_aliases.add(alias.asname or alias.name)
                     elif alias.name in {"open_connection", "create_connection"}:
                         asyncio_connection_aliases.add(alias.asname or alias.name)
-            elif isinstance(node, ast.ImportFrom) and node.module == "aiohttp":
+            elif isinstance(node, ast.ImportFrom) and node.module in {"aiohttp", "aiohttp.client"}:
                 for alias in node.names:
                     if alias.name in {"ClientSession", "request"}:
                         aiohttp_client_aliases.add(alias.asname or alias.name)
@@ -3916,8 +3916,18 @@ def validate_generated_project(
                 ) or (
                     isinstance(function, ast.Attribute)
                     and function.attr in {"ClientSession", "request"}
-                    and isinstance(function.value, ast.Name)
-                    and function.value.id in aiohttp_aliases
+                    and (
+                        (
+                            isinstance(function.value, ast.Name)
+                            and function.value.id in aiohttp_aliases
+                        )
+                        or (
+                            isinstance(function.value, ast.Attribute)
+                            and function.value.attr == "client"
+                            and isinstance(function.value.value, ast.Name)
+                            and function.value.value.id in aiohttp_aliases
+                        )
+                    )
                 ):
                     errors.append(
                         f"У {filename} заборонено створювати HTTP-клієнт або надсилати зовнішні HTTP-запити; "
