@@ -3552,7 +3552,7 @@ def validate_generated_project(
         }
         forbidden_native_modules = {"ctypes", "cffi", "posix", "_posixsubprocess", "_imp"}
         forbidden_process_modules = {"pty", "multiprocessing"}
-        forbidden_dynamic_import_modules = {"runpy", "pkgutil", "zipimport", "pydoc"}
+        forbidden_dynamic_import_modules = {"runpy", "pkgutil", "zipimport", "pydoc", "marshal", "code", "codeop"}
         dangerous_os_functions = {
             "system", "popen", "popen2", "popen3", "popen4",
             "execl", "execle", "execlp", "execlpe", "execv", "execve",
