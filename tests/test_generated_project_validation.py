@@ -1026,6 +1026,8 @@ class GeneratedProjectValidationTests(unittest.TestCase):
 
     def test_rejects_indirect_os_and_builtins_module_dict_access(self):
         for source in (
+            "from sys import modules\\nmodules['os'].system('echo unsafe')\\n",
+            "from sys import modules as loaded\\nloaded['subprocess']\\n",
             "import os\nmodule_dict = getattr(os, '__dict__')\nrun = module_dict['system']\n",
             "import builtins as runtime\nmodule_dict = runtime.getattr(runtime, '__dict__')\nevaluate = module_dict['eval']\n",
             "import operator\nimport os\nget_dict = operator.attrgetter('__dict__')\nmodule_dict = get_dict(os)\nrun = module_dict['system']\n",
