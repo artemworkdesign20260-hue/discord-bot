@@ -318,7 +318,7 @@ class GeneratedProjectValidationTests(unittest.TestCase):
             "    if not meets_minimum_member_filter(message.guild.member_count):\n"
             "        return\n"
             "    if not is_authorized_moderator(message.author.id, [], set(), set()):\n"
-            "        return\\n",
+            "        return\n",
             "",
         )
         errors = validate_generated_project(
